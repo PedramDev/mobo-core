@@ -66,7 +66,8 @@ final class Mobo_Core_Connection_Context {
 	public static function get_effective_connection_id() { return 1; }
 }
 final class Mobo_Core_Order_Submission_Policy {
-	public static function is_enabled() { return true; }
+	public static $enabled = true;
+	public static function is_enabled() { return self::$enabled; }
 }
 /** Destination preflight double: records what was validated; "Unmapped" is rejected. */
 final class Mobo_Core_Checkout_Preflight {
@@ -161,6 +162,16 @@ mobo_assert( $e instanceof $RE && 400 === $e->getCode() && array( array( 'order'
 $order = new WC_Order( 904, array( $local( 3 ) ), 'Unmapped' );
 $e = $attempt( function () use ( $validator, $order, $body ) { $validator->validate_store_api_checkout_request( $order, new T_Request( 'POST', $body( 'Unmapped' ) ) ); } );
 mobo_assert( null === $e, 'non-Mobo order is never blocked' );
+
+echo "Automatic Source order submission OFF: the destination preflight never blocks\n";
+Mobo_Core_Order_Submission_Policy::$enabled = false;
+Mobo_Core_Checkout_Preflight::$calls = array();
+$validator = new Mobo_Core_Checkout_Validator();
+$order = new WC_Order( 905, array( $mobo( 1 ) ), 'Unmapped' );
+$e = $attempt( function () use ( $validator, $order, $body ) { $validator->validate_store_api_checkout_request( $order, new T_Request( 'POST', $body( 'Unmapped' ) ) ); } );
+$e2 = $attempt( function () use ( $validator, $order ) { $validator->validate_store_api_checkout_order( $order ); } );
+mobo_assert( null === $e && null === $e2 && array() === Mobo_Core_Checkout_Preflight::$calls, 'auto order off (incl. a 10.33.67 store in the upgrade gap with its legacy switch off): unmapped shipping / unresolvable city are never checked, checkout proceeds as on 10.33.67' );
+Mobo_Core_Order_Submission_Policy::$enabled = true;
 
 echo "Wiring (static)\n";
 $root = dirname( __DIR__ ) . '/wp-content/plugins/mobo-core/';
