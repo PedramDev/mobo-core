@@ -1,6 +1,6 @@
 <?php
 /**
- * fix-audit3-money-1122: round-3/4/5 money review (tests [R1]-[R9]).
+ * fix-audit3-money-1122: round-3/4/5/6 money review (tests [R1]-[R10]).
  *
  *  [1] G1  one decision per old/gap order: legacy (10.33.67) queue rows and
  *          upgrade-gap orders older than 24 h are held AND dequeued; the
@@ -491,6 +491,65 @@ $off = order_at( 4941, 600 ); $off->status = 'completed'; $GLOBALS['orders'][494
 $cv->handle_order_status_changed( 4941, 'processing', 'completed', $off );
 check( '' === $off->get_meta( '_mobo_order_submit_status' ) && empty( $off->notes ) && empty( Mobo_Core_Problem_Report::$log ), 'auto-order off -> no abort, no note, no problem' );
 unset( $GLOBALS['auto_off'] ); $GLOBALS['logged_in'] = false;
+
+/* ------------------------------------------------------------------ */
+function get_current_user_id() { return 1; }
+echo "\n[R10] round 6: gateway first, pending->completed, first purchase only, Send everywhere\n";
+$GLOBALS['logged_in'] = false; $GLOBALS['doing_cron'] = false; $GLOBALS['is_admin'] = false;
+$GLOBALS['opts'] = array(); $GLOBALS['orders'] = array();
+$cv = new $V();
+/* item 1: gateway completion while auto-order reads OFF still records the trigger */
+$GLOBALS['auto_off'] = true;
+$g = r9_order( 5001, 300 ); $g->status = 'completed';
+$cv->mark_payment_request( 5001 );
+$cv->handle_order_status_changed( 5001, 'processing', 'completed', $g );
+check( 'payment_complete' === $g->get_meta( '_mobo_order_paid_trigger' ) && true === call( $cv, 'order_status_allows_submission', $g ), 'gateway completion while auto-order reads off -> paid trigger set anyway (bought once it reads on)' );
+$n = r9_order( 5002, 300, array( '_mobo_order_paid_trigger' => 'payment_complete' ) ); $n->status = 'completed';
+$GLOBALS['doing_cron'] = true;
+$cv->handle_order_status_changed( 5002, 'processing', 'completed', $n );
+$GLOBALS['doing_cron'] = false;
+check( '' === $n->get_meta( '_mobo_order_paid_trigger' ) && '' === $n->get_meta( '_mobo_order_submit_status' ) && empty( $n->notes ), 'auto-order off + cron completion -> stale payment_complete trigger cleared, otherwise nothing (step 0)' );
+unset( $GLOBALS['auto_off'] );
+/* item 2: pending -> completed */
+$GLOBALS['logged_in'] = true;
+$pm = r9_order( 5003, 300 ); $pm->status = 'completed';
+$cv->handle_order_status_changed( 5003, 'pending', 'completed', $pm );
+check( 'held_completed_review' === $pm->get_meta( '_mobo_order_submit_status' ), 'pending -> completed by a shop manager (not the payment request) -> the one rule: review' );
+$GLOBALS['logged_in'] = false;
+$pr = r9_order( 5004, 5 ); $pr->status = 'completed';
+$cv->mark_payment_request( 5004 );
+$cv->handle_order_status_changed( 5004, 'pending', 'completed', $pr );
+check( '' === $pr->get_meta( '_mobo_order_submit_status' ) && isset( q_rows()['5004'] ), 'pending -> completed inside the payment request -> left to handle_payment_complete (bought)' );
+/* item 1b: the processor holds a completed order instead of aborting it */
+$GLOBALS['opts'] = array( Mobo_Core_Checkout_Validator::STALE_HOLD_DONE_OPTION => array( 'at' => time() ) );
+$GLOBALS['orders'] = array();
+$pc = r9_order( 5005, 300 ); $pc->status = 'completed';
+$cv = new $V();
+$cv->process_queued_mobo_order_submissions( 1, 'test' );
+check( 'held_completed_review' === $pc->get_meta( '_mobo_order_submit_status' ) && isset( get_option( Mobo_Core_Checkout_Validator::STALE_INDEX_OPTION )[5005] ), 'processor meets a completed order without trigger -> held_completed_review with Send/Dismiss (not a bare abort)' );
+/* item 3: only the first purchase of the request starts from a fresh budget */
+$GLOBALS['tl_allowed'] = false; $GLOBALS['ini'] = array( 'max_execution_time' => 30 );
+$_SERVER['REQUEST_TIME_FLOAT'] = microtime( true ) - 25;
+Mobo_Core_Checkout_Validator::set_order_stage_first( true );
+call( $cv, 'start_purchase_budget' );
+$first = call( $cv, 'purchase_seconds_remaining' );
+call( $cv, 'start_purchase_budget' );
+$second = call( $cv, 'purchase_seconds_remaining' );
+check( $first > 29 && $second < 6, 'first purchase: ~30 s from its start; second purchase in the same request: request-start deadline (~5 s)' );
+Mobo_Core_Checkout_Validator::set_order_stage_first( false );
+$GLOBALS['ini'] = array(); unset( $_SERVER['REQUEST_TIME_FLOAT'] );
+/* item 4: Send from the order screen / Retry */
+$GLOBALS['opts'] = array();
+$hr = r9_order( 5006, 300, array( '_mobo_order_submit_status' => 'held_completed_review', '_mobo_order_requires_review' => 'yes' ) ); $hr->status = 'completed';
+unset( $GLOBALS['opts']['mobo_core_mobo_order_submission_queue']['5006'] );
+$GLOBALS['opts'][ Mobo_Core_Checkout_Validator::STALE_INDEX_OPTION ] = array( 5006 => time() );
+Mobo_Core_Problem_Report::$log = array();
+$cv = new $V();
+call( $cv, 'release_held_order_by_admin', $hr, 'admin_retry_as_send' );
+check( 'admin_send' === $hr->get_meta( '_mobo_order_paid_trigger' ) && ! isset( get_option( Mobo_Core_Checkout_Validator::STALE_INDEX_OPTION )[5006] ) && in_array( array( 'resolve', 'order_completed_review', '5006', 1 ), Mobo_Core_Problem_Report::$log, true ), 'administrator Send (shared by notice, order screen and Retry): explicit trigger, out of the held list, problem resolved' );
+$retry = substr( $src, strpos( $src, 'public function handle_admin_retry_mobo_order_submission()' ), 3200 );
+check( false !== strpos( $retry, "\$this->release_held_order_by_admin( \$order, 'admin_retry_as_send' );" ) && strpos( $retry, "check_admin_referer( 'mobo_core_retry_mobo_order_submission_' . \$order_id );" ) < strpos( $retry, 'release_held_order_by_admin' ) && strpos( $retry, "current_user_can( 'manage_woocommerce' )" ) < strpos( $retry, 'release_held_order_by_admin' ), 'Retry acts as Send for held orders, after the capability and nonce checks' );
+check( false !== strpos( $src, '$this->render_held_order_actions( $order );' ) && false !== strpos( $src, "wp_nonce_field( \$action[0] . '_' . \$order_id );" ), 'order edit screen shows Send/Dismiss for held_stale and held_completed_review (manage_woocommerce, per-order nonce)' );
 
 echo PHP_EOL . ( $failures ? "FAILED: $failures of $checks" : "ALL $checks CHECKS PASSED" ) . PHP_EOL;
 exit( $failures ? 1 : 0 );
