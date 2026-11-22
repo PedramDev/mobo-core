@@ -2990,6 +2990,7 @@ class Mobo_Core_Admin {
 							<?php $this->bool_field( 'تکمیل خودکار سفارش‌های تماما موبو بعد از ثبت موفق', 'mobo_core_mobo_order_auto_complete_enabled' ); ?>
 							<?php $this->bool_field( 'بررسی اختلاف قیمت قبل از خرید خودکار', 'mobo_core_source_price_guard_enabled', false, '', 'پیش از پرداخت، قیمت هر عدد در سبد Source با قیمت همگام‌شده مقایسه می‌شود. قیمت ارزان‌تر (تا نصف) خودکار پرداخت می‌شود؛ قیمت گران‌تر از حد مجاز سفارش را به بررسی دستی می‌برد. فقط اگر قالب قیمت Source ناسازگار است و پشتیبانی موبو تأیید کرده، خاموش کنید.', '1' ); ?>
 							<?php $this->int_field( 'حد مجاز گران‌تر بودن قیمت Source / درصد', 'mobo_core_source_price_tolerance_percent', 0, 20, 0 ); ?>
+							<?php $this->int_field( 'حداکثر سن سفارش برای خرید خودکار / ساعت (قدیمی‌ترها برای تأیید مدیر نگه داشته می‌شوند)', 'mobo_core_order_auto_submit_max_age_hours', 1, 720, 48 ); ?>
 							<div class="mobo-field">
 								<label for="mobo_core_mixed_cart_policy">سبد ترکیبی (موبو + غیرموبو)</label>
 								<select id="mobo_core_mixed_cart_policy" name="mobo_core_mixed_cart_policy">
@@ -9866,6 +9867,7 @@ https://source.example/products/test-product/
 						'mobo_core_checkout_mobo_cart_lock_ttl_seconds' => array( 15, 300 ),
 						'mobo_core_checkout_external_timeout_seconds' => array( 1, 10 ),
 						'mobo_core_source_price_tolerance_percent' => array( 0, 20 ),
+						'mobo_core_order_auto_submit_max_age_hours' => array( 1, 720 ),
 						'mobo_core_address_mapping_sync_interval_days' => array( 1, 30 ),
 						'mobo_core_remote_shipping_sync_interval_hours' => array( 1, 168 ),
 					)

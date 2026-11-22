@@ -45,6 +45,13 @@ class Mobo_Core_Checkout_Validator {
 	const RECOVERY_SWEEP_INTERVAL     = 300;
 	/** Only orders created within this window are re-checked automatically. */
 	const RECOVERY_SWEEP_MAX_AGE_DAYS = 14;
+	/** Per-Connection setting: never buy automatically an order older than this (hours). */
+	const OPTION_MAX_AUTO_AGE_HOURS   = 'mobo_core_order_auto_submit_max_age_hours';
+	const DEFAULT_MAX_AUTO_AGE_HOURS  = 48;
+	/** One-time hold at upgrade: legacy "queued" orders older than this (seconds). */
+	const LEGACY_QUEUED_HOLD_AGE      = 86400;
+	const STALE_HOLD_DONE_OPTION      = 'mobo_core_legacy_stale_queue_hold_v1';
+	const STALE_INDEX_OPTION          = 'mobo_core_stale_held_orders';
 
 	/**
 	 * Internal immutable line-item identity keys. These values are required for
@@ -365,6 +372,9 @@ class Mobo_Core_Checkout_Validator {
 			if ( class_exists( 'Mobo_Core_Order_Price_Review' ) ) {
 				Mobo_Core_Order_Price_Review::register_admin_hooks();
 			}
+			add_action( 'admin_notices', array( $this, 'render_stale_held_orders_notice' ) );
+			add_action( 'admin_post_mobo_core_stale_order_send', array( $this, 'handle_admin_stale_order_send' ) );
+			add_action( 'admin_post_mobo_core_stale_order_dismiss', array( $this, 'handle_admin_stale_order_dismiss' ) );
 			if ( class_exists( 'Mobo_Core_Address_Attention' ) ) {
 				Mobo_Core_Address_Attention::register_admin_hooks();
 			}
@@ -4498,7 +4508,7 @@ class Mobo_Core_Checkout_Validator {
 				array(
 					'limit'        => self::RECOVERY_SWEEP_LIMIT,
 					'status'       => array( 'processing' ),
-					'date_created' => '>' . ( time() - self::RECOVERY_SWEEP_MAX_AGE_DAYS * DAY_IN_SECONDS ),
+					'date_created' => '>' . ( time() - min( self::RECOVERY_SWEEP_MAX_AGE_DAYS * DAY_IN_SECONDS, $this->max_auto_submit_age_seconds() ) ),
 					'meta_key'     => '_mobo_order_submit_status', // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- bounded, throttled recovery lookup.
 					'meta_value'   => $held_status, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_value -- bounded, throttled recovery lookup.
 					'orderby'      => 'date',
@@ -4641,6 +4651,238 @@ class Mobo_Core_Checkout_Validator {
 			$fresh->add_order_note( 'این سفارش هنگام به‌روزرسانی افزونه ثبت شد و بعد از آن هم به‌صورت خودکار قابل ارسال به موبو نبود: ' . ( is_wp_error( $queued ) ? $queued->get_error_message() : 'شرایط ارسال برقرار نیست' ) . ' لطفاً بررسی و در صورت نیاز ارسال مجدد کنید.' );
 		}
 		return $out;
+	}
+
+	/** @return int Per-Connection maximum age (seconds) of an automatically bought order. */
+	private function max_auto_submit_age_seconds() {
+		return 3600 * Mobo_Core_Settings::get_int( self::OPTION_MAX_AUTO_AGE_HOURS, self::DEFAULT_MAX_AUTO_AGE_HOURS, 1, 720 );
+	}
+
+	/**
+	 * Order age reference: payment time, else creation time.
+	 *
+	 * @param WC_Order $order Order.
+	 * @return int Unix time (0 when unknown).
+	 */
+	private function order_age_reference( $order ) {
+		if ( ! $order instanceof WC_Order ) {
+			return 0;
+		}
+		foreach ( array( 'get_date_paid', 'get_date_created' ) as $getter ) {
+			if ( method_exists( $order, $getter ) ) {
+				$date = $order->{$getter}();
+				if ( is_object( $date ) && method_exists( $date, 'getTimestamp' ) && $date->getTimestamp() > 0 ) {
+					return (int) $date->getTimestamp();
+				}
+			}
+		}
+		return 0;
+	}
+
+	/**
+	 * Whether an order is too old to be bought automatically. An unknown age
+	 * counts as too old (fail closed to the administrator, never to a purchase).
+	 *
+	 * @param WC_Order $order Order.
+	 * @return bool
+	 */
+	private function order_exceeds_auto_submit_age( $order ) {
+		if ( ! $order instanceof WC_Order ) {
+			return true;
+		}
+		$override = $order->get_meta( '_mobo_order_stale_override', true );
+		if ( is_array( $override ) && ! empty( $override['at'] ) ) {
+			return false; // An administrator explicitly released this order.
+		}
+		$reference = $this->order_age_reference( $order );
+		return $reference <= 0 || ( time() - $reference ) > $this->max_auto_submit_age_seconds();
+	}
+
+	/**
+	 * Hold one order for the administrator instead of buying it automatically.
+	 *
+	 * @param WC_Order $order Order.
+	 * @param string   $reason max_age|legacy_queued.
+	 * @param string   $source Caller.
+	 * @return void
+	 */
+	private function hold_stale_order( $order, $reason, $source = '' ) {
+		if ( ! $order instanceof WC_Order ) {
+			return;
+		}
+		$order->delete_meta_data( '_mobo_order_submit_queued' );
+		$order->delete_meta_data( '_mobo_order_submit_context' );
+		$order->update_meta_data( '_mobo_order_submit_status', 'held_stale' );
+		$order->update_meta_data( '_mobo_order_requires_review', 'yes' );
+		$order->update_meta_data( '_mobo_order_last_error_code', 'stale_' . sanitize_key( (string) $reason ) );
+		$order->update_meta_data( '_mobo_order_last_error', 'سفارش برای ارسال خودکار به موبو قدیمی است و برای تأیید مدیر نگه داشته شد.' );
+		$order->update_meta_data( '_mobo_order_stale_held_at', time() );
+		$order->save();
+		$order->add_order_note(
+			( 'legacy_queued' === $reason
+				? 'این سفارش از نسخه قبلی افزونه بیش از ۲۴ ساعت در صف ارسال به موبو مانده بود.'
+				: 'این سفارش از حد مجاز سن برای خرید خودکار (' . absint( $this->max_auto_submit_age_seconds() / 3600 ) . ' ساعت) قدیمی‌تر است.' )
+			. ' برای جلوگیری از خرید دوباره (اگر قبلاً دستی در موبو ثبت شده باشد) خرید خودکار انجام نشد. از اعلان بالای پیشخوان یا دکمه ارسال مجدد همین سفارش، «ارسال» یا «رد» را انتخاب کنید.'
+		);
+		$this->append_order_log( $order, 'order_held_stale', array( 'reason' => $reason, 'source' => sanitize_key( (string) $source ), 'ageReference' => $this->order_age_reference( $order ) ) );
+		$index = get_option( self::STALE_INDEX_OPTION, array() );
+		$index = is_array( $index ) ? $index : array();
+		$index[ absint( $order->get_id() ) ] = time();
+		if ( count( $index ) > 100 ) {
+			asort( $index );
+			$index = array_slice( $index, -100, null, true );
+		}
+		update_option( self::STALE_INDEX_OPTION, $index, false );
+	}
+
+	/**
+	 * One-time hold at upgrade: orders still "queued" by the previous release for
+	 * more than 24 h (queued time, or the order date when missing) are never bought
+	 * automatically; the administrator decides per order. Bounded per pass.
+	 *
+	 * @return array{held:int,done:bool}
+	 */
+	private function maybe_hold_legacy_stale_queued_orders() {
+		$out = array( 'held' => 0, 'done' => true );
+		if ( false !== get_option( self::STALE_HOLD_DONE_OPTION, false ) || ! function_exists( 'wc_get_orders' ) ) {
+			return $out;
+		}
+		$ids = wc_get_orders(
+			array(
+				'limit'      => 50,
+				'status'     => array( 'processing', 'on-hold', 'pending' ),
+				'meta_key'   => '_mobo_order_submit_status', // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- one-time bounded upgrade scan.
+				'meta_value' => 'queued', // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_value -- one-time bounded upgrade scan.
+				'orderby'    => 'date',
+				'order'      => 'ASC',
+				'return'     => 'ids',
+			)
+		);
+		$ids  = is_array( $ids ) ? $ids : array();
+		$seen = 0;
+		foreach ( $ids as $order_id ) {
+			$order = wc_get_order( absint( $order_id ) );
+			if ( ! $order instanceof WC_Order ) {
+				continue;
+			}
+			$queued_at = absint( $order->get_meta( '_mobo_order_submit_queued_at', true ) );
+			$reference = $queued_at > 0 ? $queued_at : $this->order_age_reference( $order );
+			if ( $reference > 0 && ( time() - $reference ) <= self::LEGACY_QUEUED_HOLD_AGE ) {
+				$seen++;
+				continue; // Recent: the normal path (with the max-age guard) handles it.
+			}
+			if ( $this->order_was_already_sent_to_mobo( $order ) || 'none' !== $this->get_order_submission_attempt_state( $order ) ) {
+				continue; // Remote evidence: reconciliation path, never a new purchase.
+			}
+			$this->hold_stale_order( $order, 'legacy_queued', 'upgrade_one_time_hold' );
+			$out['held']++;
+		}
+		/* All remaining "queued" orders are recent (or none left): done. */
+		if ( count( $ids ) < 50 || $seen + $out['held'] === 0 || $seen === count( $ids ) ) {
+			update_option( self::STALE_HOLD_DONE_OPTION, array( 'at' => time() ), false );
+		} else {
+			$out['done'] = false;
+		}
+		return $out;
+	}
+
+	/** wp-admin notice listing orders held for being too old (manage_woocommerce). */
+	public function render_stale_held_orders_notice() {
+		if ( ! current_user_can( 'manage_woocommerce' ) ) {
+			return;
+		}
+		$index = get_option( self::STALE_INDEX_OPTION, array() );
+		if ( ! is_array( $index ) || empty( $index ) ) {
+			return;
+		}
+		$rows = array();
+		foreach ( array_slice( array_keys( $index ), 0, 15 ) as $order_id ) {
+			$order = wc_get_order( absint( $order_id ) );
+			if ( ! $order instanceof WC_Order || 'held_stale' !== sanitize_key( (string) $order->get_meta( '_mobo_order_submit_status', true ) ) ) {
+				unset( $index[ $order_id ] );
+				continue;
+			}
+			$form = static function ( $action, $label, $class, $confirm ) use ( $order_id ) {
+				return '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '" style="display:inline" onsubmit="return confirm(' . esc_attr( wp_json_encode( $confirm ) ) . ');">'
+					. '<input type="hidden" name="action" value="' . esc_attr( $action ) . '"><input type="hidden" name="order_id" value="' . absint( $order_id ) . '">'
+					. wp_nonce_field( $action . '_' . absint( $order_id ), '_wpnonce', true, false )
+					. '<button type="submit" class="button ' . esc_attr( $class ) . '">' . esc_html( $label ) . '</button></form>';
+			};
+			$rows[] = '<li><a href="' . esc_url( $order->get_edit_order_url() ) . '">سفارش #' . absint( $order_id ) . '</a> ('
+				. esc_html( function_exists( 'wc_format_datetime' ) && $order->get_date_created() ? wc_format_datetime( $order->get_date_created() ) : '' ) . ') '
+				. $form( 'mobo_core_stale_order_send', 'ارسال به موبو', 'button-primary', 'مطمئن هستید این سفارش قبلاً دستی در موبو ثبت نشده و اکنون باید خرید شود؟' ) . ' '
+				. $form( 'mobo_core_stale_order_dismiss', 'رد (ارسال نشود)', '', 'این سفارش هرگز خودکار به موبو ارسال نمی‌شود. ادامه می‌دهید؟' ) . '</li>';
+		}
+		update_option( self::STALE_INDEX_OPTION, $index, false );
+		if ( empty( $rows ) ) {
+			return;
+		}
+		echo '<div class="notice notice-warning"><p><strong>موبو: سفارش‌های قدیمی برای ارسال خودکار نگه داشته شدند.</strong> این سفارش‌ها مدت زیادی منتظر ارسال به موبو بوده‌اند (مثلاً از قبل از به‌روزرسانی). اگر قبلاً آن‌ها را دستی در موبو ثبت کرده‌اید «رد» را بزنید؛ در غیر این صورت «ارسال به موبو» را بزنید. هیچ خریدی بدون تأیید شما انجام نمی‌شود.</p><ul>' . implode( '', $rows ) . '</ul></div>';
+	}
+
+	/** admin-post: administrator releases one held old order for purchase. */
+	public function handle_admin_stale_order_send() {
+		$order = $this->stale_order_from_admin_request( 'mobo_core_stale_order_send' );
+		$order->update_meta_data( '_mobo_order_stale_override', array( 'userId' => get_current_user_id(), 'at' => time() ) );
+		$order->update_meta_data( '_mobo_order_submit_status', 'stale_released' );
+		$order->delete_meta_data( '_mobo_order_requires_review' );
+		$order->save();
+		$this->forget_stale_index( absint( $order->get_id() ) );
+		$scope         = $this->get_order_mobo_item_scope( $order );
+		$connection_id = absint( $scope['connectionId'] ?? 0 );
+		$run           = function () use ( $order, $connection_id ) {
+			$queued = $this->queue_mobo_order_submission( $order, array( 'trigger' => 'admin_stale_release', 'userId' => get_current_user_id(), 'connectionId' => $connection_id ) );
+			if ( true === $queued ) {
+				$this->queue_mobo_order_id_for_later( absint( $order->get_id() ), array( 'trigger' => 'admin_stale_release', 'connectionId' => $connection_id ) );
+			}
+			return $queued;
+		};
+		$queued = $connection_id > 0 && class_exists( 'Mobo_Core_Connection_Context' ) ? Mobo_Core_Connection_Context::run( $connection_id, $run ) : $run();
+		$fresh  = wc_get_order( absint( $order->get_id() ) );
+		if ( $fresh instanceof WC_Order ) {
+			$fresh->add_order_note( true === $queued
+				? 'مدیر سفارش قدیمی را برای خرید از موبو تأیید کرد؛ سفارش در صف ثبت قرار گرفت.'
+				: 'مدیر سفارش قدیمی را تأیید کرد، اما در صف قرار نگرفت: ' . ( is_wp_error( $queued ) ? $queued->get_error_message() : 'شرایط ارسال برقرار نیست' ) );
+			$this->append_order_log( $fresh, 'admin_stale_order_send', array( 'userId' => get_current_user_id(), 'queued' => true === $queued ) );
+		}
+		wp_safe_redirect( wp_get_referer() ? wp_get_referer() : admin_url() );
+		exit;
+	}
+
+	/** admin-post: administrator confirms the held old order must never be bought automatically. */
+	public function handle_admin_stale_order_dismiss() {
+		$order = $this->stale_order_from_admin_request( 'mobo_core_stale_order_dismiss' );
+		$order->update_meta_data( '_mobo_order_submit_status', 'dismissed_stale' );
+		$order->delete_meta_data( '_mobo_order_requires_review' );
+		$order->save();
+		$order->add_order_note( 'مدیر اعلام کرد این سفارش قدیمی نباید خودکار به موبو ارسال شود (مثلاً قبلاً دستی ثبت شده است).' );
+		$this->append_order_log( $order, 'admin_stale_order_dismiss', array( 'userId' => get_current_user_id() ) );
+		$this->forget_stale_index( absint( $order->get_id() ) );
+		wp_safe_redirect( wp_get_referer() ? wp_get_referer() : admin_url() );
+		exit;
+	}
+
+	/** @return WC_Order Validated held order of an admin-post request (dies otherwise). */
+	private function stale_order_from_admin_request( $action ) {
+		if ( ! current_user_can( 'manage_woocommerce' ) ) {
+			wp_die( 'دسترسی کافی ندارید.', '', array( 'response' => 403 ) );
+		}
+		$order_id = isset( $_POST['order_id'] ) ? absint( $_POST['order_id'] ) : 0;
+		check_admin_referer( $action . '_' . $order_id );
+		$order = $order_id > 0 ? wc_get_order( $order_id ) : null;
+		if ( ! $order instanceof WC_Order || 'held_stale' !== sanitize_key( (string) $order->get_meta( '_mobo_order_submit_status', true ) ) ) {
+			wp_die( 'این سفارش در وضعیت «نگه‌داشته‌شده به‌دلیل قدیمی بودن» نیست.', '', array( 'response' => 409, 'back_link' => true ) );
+		}
+		return $order;
+	}
+
+	/** Remove one order from the held-old-orders notice index. */
+	private function forget_stale_index( $order_id ) {
+		$index = get_option( self::STALE_INDEX_OPTION, array() );
+		if ( is_array( $index ) && isset( $index[ $order_id ] ) ) {
+			unset( $index[ $order_id ] );
+			update_option( self::STALE_INDEX_OPTION, $index, false );
+		}
 	}
 
 	/**
@@ -4891,7 +5133,8 @@ class Mobo_Core_Checkout_Validator {
 		}
 
 		try {
-			$result['recovery'] = $this->maybe_run_held_order_recovery_sweep();
+			$result['staleHold'] = $this->maybe_hold_legacy_stale_queued_orders();
+			$result['recovery']  = $this->maybe_run_held_order_recovery_sweep();
 		} catch ( Throwable $e ) {
 			$result['recovery'] = array( 'error' => get_class( $e ) );
 		}
@@ -5134,7 +5377,7 @@ class Mobo_Core_Checkout_Validator {
 			 * Only a separately authorized administrator action may retry it.
 			 * A price-review order is terminal for automation in the same way. */
 			$durable_submit_status = sanitize_key( (string) $order->get_meta( '_mobo_order_submit_status', true ) );
-			if ( in_array( $durable_submit_status, array( 'failed', 'aborted', 'price_review', 'blocked_clone' ), true ) ) {
+			if ( in_array( $durable_submit_status, array( 'failed', 'aborted', 'price_review', 'blocked_clone', 'held_stale', 'dismissed_stale' ), true ) ) {
 				$result['skipped']++;
 				$this->cleanup_order_queue_item( $queue_item );
 				continue;
@@ -5238,7 +5481,7 @@ class Mobo_Core_Checkout_Validator {
 			$this->cleanup_order_queue_item( $queue_item );
 
 			/* Price review: queue row retired above, so later paid orders proceed. */
-			if ( is_wp_error( $submit ) && in_array( $submit->get_error_code(), array( 'mobo_core_order_submission_superseded', 'mobo_core_order_submission_uncertain', 'mobo_core_order_submission_aborted', 'mobo_core_order_not_processing', 'mobo_core_order_submission_price_review' ), true ) ) {
+			if ( is_wp_error( $submit ) && in_array( $submit->get_error_code(), array( 'mobo_core_order_submission_superseded', 'mobo_core_order_submission_uncertain', 'mobo_core_order_submission_aborted', 'mobo_core_order_not_processing', 'mobo_core_order_submission_price_review', 'mobo_core_order_submission_stale_hold' ), true ) ) {
 				$result['skipped']++;
 				continue;
 			}
@@ -6439,6 +6682,16 @@ class Mobo_Core_Checkout_Validator {
 		$current_connection_id = class_exists( 'Mobo_Core_Connection_Context' ) ? absint( Mobo_Core_Connection_Context::get_effective_connection_id() ) : 0;
 		if ( $current_connection_id <= 0 || $current_connection_id !== absint( $scope['connectionId'] ) ) {
 			return new WP_Error( 'mobo_core_order_connection_context_mismatch', 'Order Source context changed before remote submission.' );
+		}
+
+		/* Never buy automatically an order older than the per-Connection limit:
+		 * it may already have been fulfilled by hand at the Source. Only an
+		 * explicit administrator action (retry or "send" on the held notice)
+		 * may submit it. */
+		$trigger = sanitize_key( (string) ( is_array( $context ) && isset( $context['trigger'] ) ? $context['trigger'] : '' ) );
+		if ( 'admin_manual_retry' !== $trigger && $this->order_exceeds_auto_submit_age( $order ) ) {
+			$this->hold_stale_order( $order, 'max_age', $trigger );
+			return new WP_Error( 'mobo_core_order_submission_stale_hold', 'سفارش از حد سن ارسال خودکار قدیمی‌تر است و برای تأیید مدیر نگه داشته شد.' );
 		}
 
 		$attempted_at = time();

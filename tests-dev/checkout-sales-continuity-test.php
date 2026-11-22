@@ -301,7 +301,7 @@ check( '' === call( $cv, 'held_order_recovery_reason', $x, 1 ), 'other failures 
 check( '' === call( $cv, 'held_order_recovery_reason', $failed, 2 ), 'another Connection never re-queues it' );
 $GLOBALS['money_ok'] = false;
 check( false !== strpos( $src, '$queued = $this->queue_mobo_order_submission( $order, array( \'trigger\' => \'held_order_recovery\'' ), 're-queue goes through queue_mobo_order_submission() (processing, not sent, clone guard, scope, money/connection guards)' );
-check( false !== strpos( $src, '$result[\'recovery\'] = $this->maybe_run_held_order_recovery_sweep();' ), 'sweep runs inside the per-Connection order queue pass' );
+check( false !== strpos( $src, '$result[\'recovery\']  = $this->maybe_run_held_order_recovery_sweep();' ), 'sweep runs inside the per-Connection order queue pass' );
 check( false !== strpos( $src, "( time() - \$last ) < self::RECOVERY_SWEEP_INTERVAL" ) && 300 === Mobo_Core_Checkout_Validator::RECOVERY_SWEEP_INTERVAL && 10 === Mobo_Core_Checkout_Validator::RECOVERY_SWEEP_LIMIT && 14 === Mobo_Core_Checkout_Validator::RECOVERY_SWEEP_MAX_AGE_DAYS, 'sweep throttled (5 min) and bounded (10 orders, 14 days)' );
 
 /* ------------------------------------------------------------------ */
@@ -375,6 +375,57 @@ $GLOBALS['opts']['mobo_core_migration_order_window'] = array( 'since' => time() 
 $GLOBALS['orders'] = array( 1103 => new WC_Order( 1103, array( new WC_Order_Item_Product( 70, 71, 'Already sent' ) ), array( '_mobo_order_submitted' => 'yes' ) ) );
 call( $cv, 'catch_up_migration_window_orders', 1 );
 check( '' === $GLOBALS['orders'][1103]->get_meta( '_mobo_order_submit_status' ) && 'skip' === $GLOBALS['orders'][1103]->get_meta( '_mobo_order_window_checked' ), 'an order with remote evidence is never queued again' );
+
+/* ------------------------------------------------------------------ */
+echo "\n[11] maximum age of an automatic purchase + one-time hold of legacy queued orders\n";
+final class T_Date { private $t; public function __construct( $t ) { $this->t = $t; } public function getTimestamp() { return $this->t; } }
+class Aged_Order extends WC_Order {
+	public $created = 0; public $paid = 0;
+	public function get_date_created() { return $this->created ? new T_Date( $this->created ) : null; }
+	public function get_date_paid() { return $this->paid ? new T_Date( $this->paid ) : null; }
+}
+function aged( $id, $created, $paid = 0, $meta = array() ) {
+	$o = new Aged_Order( $id, array( mobo_item( 80, 81, 1, 981 ) ), $meta );
+	$o->created = $created; $o->paid = $paid;
+	return $o;
+}
+$GLOBALS['opts'] = array();
+$cv = new $V();
+check( 48 === Mobo_Core_Checkout_Validator::DEFAULT_MAX_AUTO_AGE_HOURS && 48 * 3600 === call( $cv, 'max_auto_submit_age_seconds' ), 'safe default: 48 h' );
+check( false === call( $cv, 'order_exceeds_auto_submit_age', aged( 1201, time() - 3600 ) ), 'order of 1 h -> bought automatically' );
+check( true === call( $cv, 'order_exceeds_auto_submit_age', aged( 1202, time() - 49 * 3600 ) ), 'order of 49 h -> never bought automatically' );
+check( false === call( $cv, 'order_exceeds_auto_submit_age', aged( 1203, time() - 90 * 3600, time() - 3600 ) ), 'age counts from payment when paid later (created 90 h ago, paid 1 h ago)' );
+check( true === call( $cv, 'order_exceeds_auto_submit_age', aged( 1204, 0 ) ), 'unknown age -> held (fails closed to the administrator)' );
+check( false === call( $cv, 'order_exceeds_auto_submit_age', aged( 1205, time() - 200 * 3600, 0, array( '_mobo_order_stale_override' => array( 'userId' => 1, 'at' => time() ) ) ) ), 'administrator release overrides the age limit' );
+$GLOBALS['opts'][ Mobo_Core_Checkout_Validator::OPTION_MAX_AUTO_AGE_HOURS ] = 2000;
+check( 720 * 3600 === call( $cv, 'max_auto_submit_age_seconds' ), 'setting clamped to 30 days' );
+$GLOBALS['opts'] = array();
+
+$h = aged( 1210, time() - 60 * 3600, 0, array( '_mobo_order_submit_status' => 'queued', '_mobo_order_submit_queued' => 'yes' ) );
+call( $cv, 'hold_stale_order', $h, 'max_age', 'test' );
+check( 'held_stale' === $h->get_meta( '_mobo_order_submit_status' ) && 'yes' === $h->get_meta( '_mobo_order_requires_review' ) && '' === $h->get_meta( '_mobo_order_submit_queued' ) && isset( $GLOBALS['opts'][ Mobo_Core_Checkout_Validator::STALE_INDEX_OPTION ][1210] ), 'hold: status held_stale, review flag, queue marker removed, listed in the admin notice' );
+
+$GLOBALS['orders'] = array(
+	1301 => aged( 1301, time() - 72 * 3600, 0, array( '_mobo_order_submit_status' => 'queued', '_mobo_order_submit_queued_at' => time() - 30 * 3600 ) ),
+	1302 => aged( 1302, time() - 72 * 3600, 0, array( '_mobo_order_submit_status' => 'queued', '_mobo_order_submit_queued_at' => time() - 3600 ) ),
+	1303 => aged( 1303, time() - 50 * 3600, 0, array( '_mobo_order_submit_status' => 'queued' ) ),
+	1304 => aged( 1304, time() - 72 * 3600, 0, array( '_mobo_order_submit_status' => 'queued', '_mobo_order_pending_remote_id' => 55 ) ),
+	1305 => aged( 1305, time() - 72 * 3600, 0, array( '_mobo_order_submit_status' => 'queued', '_mobo_order_submitted' => 'yes' ) ),
+);
+$r = call( $cv, 'maybe_hold_legacy_stale_queued_orders' );
+check( 'held_stale' === $GLOBALS['orders'][1301]->get_meta( '_mobo_order_submit_status' ), 'legacy order queued 30 h ago -> held' );
+check( 'queued' === $GLOBALS['orders'][1302]->get_meta( '_mobo_order_submit_status' ), 'queued 1 h ago -> left to the normal path (still under the age guard)' );
+check( 'held_stale' === $GLOBALS['orders'][1303]->get_meta( '_mobo_order_submit_status' ), 'no queued time -> order date (50 h) decides -> held' );
+check( 'queued' === $GLOBALS['orders'][1304]->get_meta( '_mobo_order_submit_status' ) && 'queued' === $GLOBALS['orders'][1305]->get_meta( '_mobo_order_submit_status' ), 'orders with remote evidence / already sent are left to reconciliation (never a new purchase)' );
+check( 2 === $r['held'] && false !== get_option( Mobo_Core_Checkout_Validator::STALE_HOLD_DONE_OPTION, false ), 'one-time: marked done after the scan' );
+$GLOBALS['orders'][1306] = aged( 1306, time() - 99 * 3600, 0, array( '_mobo_order_submit_status' => 'queued' ) );
+$r = call( $cv, 'maybe_hold_legacy_stale_queued_orders' );
+check( 0 === $r['held'] && 'queued' === $GLOBALS['orders'][1306]->get_meta( '_mobo_order_submit_status' ), 'never runs twice (later orders are handled by the age guard at submission)' );
+
+check( false !== strpos( $src, "if ( 'admin_manual_retry' !== \$trigger && \$this->order_exceeds_auto_submit_age( \$order ) ) {" ) && strpos( $src, 'order_exceeds_auto_submit_age( $order ) ) {' ) < strpos( $src, "\$order->update_meta_data( '_mobo_order_submit_status', 'running' );" ), 'age guard sits in submit_order_to_mobo() before the running checkpoint: every automatic path (queue, legacy meta queue, recovery sweep, migration/update catch-ups) is covered' );
+check( false !== strpos( $src, "array( 'failed', 'aborted', 'price_review', 'blocked_clone', 'held_stale', 'dismissed_stale' )" ), 'processor never revives held/dismissed old orders from a queue row' );
+check( false !== strpos( $src, "min( self::RECOVERY_SWEEP_MAX_AGE_DAYS * DAY_IN_SECONDS, \$this->max_auto_submit_age_seconds() )" ), 'recovery sweep never looks past the age limit' );
+check( false !== strpos( $src, "check_admin_referer( \$action . '_' . \$order_id );" ) && false !== strpos( $src, "current_user_can( 'manage_woocommerce' )" ) && false !== strpos( $src, "'_mobo_order_stale_override', array( 'userId' => get_current_user_id(), 'at' => time() )" ), 'admin send/dismiss: capability, per-order nonce, audited override' );
 
 echo PHP_EOL . ( $failures ? "FAILED: $failures of $checks" : "ALL $checks CHECKS PASSED" ) . PHP_EOL;
 exit( $failures ? 1 : 0 );
