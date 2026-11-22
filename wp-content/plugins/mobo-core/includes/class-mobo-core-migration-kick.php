@@ -279,8 +279,11 @@ final class Mobo_Core_Migration_Kick {
 			'workPending'    => false,
 			'revisions'      => self::revision_convergence(),
 		);
+		/* Before the Connection foundation (103412) the queue tables lack their
+		 * connection_id columns: reading them only logs database errors. */
+		$state['available'] = ! class_exists( 'Mobo_Core_Migration' ) || Mobo_Core_Migration::runtime_foundation_ready();
 		try {
-			if ( class_exists( 'Mobo_Core_Webhook_Queue' ) ) {
+			if ( $state['available'] && class_exists( 'Mobo_Core_Webhook_Queue' ) ) {
 				$queue = new Mobo_Core_Webhook_Queue();
 				$q     = $queue->get_installation_status();
 				$state['pendingEvents'] = absint( $q['pendingTableEvents'] ?? 0 ) + absint( $q['processingTableEvents'] ?? 0 );

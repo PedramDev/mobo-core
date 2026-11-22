@@ -84,5 +84,7 @@ mobo_assert( false === strpos( $kick, 'record_real_cron_hit' ), 'a kick is not c
 $dep = (string) file_get_contents( $inc . 'class-mobo-core-dependencies.php' );
 mobo_assert( false !== strpos( $dep, "'/connection/provision', '/migration/kick'," ), 'WooCommerce missing -> the route answers the retryable 503 like other Backend routes' );
 
+mobo_assert( false !== strpos( $kick, "\$state['available'] = ! class_exists( 'Mobo_Core_Migration' ) || Mobo_Core_Migration::runtime_foundation_ready();" ) && false !== strpos( $kick, "if ( \$state['available'] && class_exists( 'Mobo_Core_Webhook_Queue' ) ) {" ), 'queue state is not read before the Connection foundation (no DB errors on the first kick)' );
+
 echo "\n" . $GLOBALS['t_pass'] . ' assertions passed, ' . $GLOBALS['t_fail'] . " failed\n";
 exit( $GLOBALS['t_fail'] > 0 ? 1 : 0 );
