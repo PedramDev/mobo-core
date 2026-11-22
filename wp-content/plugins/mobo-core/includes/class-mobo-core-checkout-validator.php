@@ -1832,7 +1832,13 @@ class Mobo_Core_Checkout_Validator {
 				 * request owns the same cart/session lease. */
 				if ( '1' === (string) Mobo_Core_Settings::get( 'mobo_core_checkout_mobo_cookie_reset_pending', '0' ) ) {
 					Mobo_Core_Settings::delete( 'mobo_core_checkout_mobo_cookie_jar' );
-					if ( null !== Mobo_Core_Settings::get( 'mobo_core_checkout_mobo_cookie_jar', null ) ) {
+					/* Settings::get() replaces a null fallback with the registered default
+					 * (array()), so "null !==" was always true: the reset never completed
+					 * and every purchase/cart validation after a credential change was
+					 * deferred as cart_lock_busy forever (found live with the Source
+					 * double). Cleared means: no cookie left in the jar. */
+					$jar_after_reset = Mobo_Core_Settings::get( 'mobo_core_checkout_mobo_cookie_jar', array() );
+					if ( ! empty( $jar_after_reset ) ) {
 						Mobo_Core_Lock::release( 'shared_mobo_cart', $this->active_mobo_cart_lock_token );
 						$this->active_mobo_cart_lock_token = '';
 						return new WP_Error( 'mobo_core_shared_cart_cookie_reset_failed', 'Shared Mobo session reset is pending because the cookie jar could not be cleared.' );
