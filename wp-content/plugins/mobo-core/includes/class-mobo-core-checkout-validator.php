@@ -84,7 +84,7 @@ class Mobo_Core_Checkout_Validator {
 	const LEDGER_SEQ_OPTION           = 'mobo_core_submission_ledger_seq';
 	const RESTORE_HOLD_OPTION         = 'mobo_core_restore_detected_hold';
 	/** Problem-registry codes of order dead ends (resolved together when the order moves on). */
-	const ORDER_PROBLEM_CODES = array( 'order_uncertain_unpaid', 'order_failed', 'order_price_review_held', 'order_blocked_clone', 'order_held_stale', 'order_blocked_scope', 'order_aborted_returned', 'variant_attribute_mismatch', 'location_resolution_pending', 'location_numeric_city_unknown', 'order_cart_race_persistent', 'order_completed_manually', 'order_dropped_not_processing', 'order_purchase_budget_starved', 'order_completed_review' );
+	const ORDER_PROBLEM_CODES = array( 'order_uncertain_unpaid', 'order_failed', 'order_price_review_held', 'order_blocked_clone', 'order_held_stale', 'order_blocked_scope', 'order_aborted_returned', 'variant_attribute_mismatch', 'location_resolution_pending', 'location_numeric_city_unknown', 'order_cart_race_persistent', 'order_completed_manually', 'order_dropped_not_processing', 'order_purchase_budget_starved', 'order_completed_review', 'order_paid_remote_mismatch' );
 	const LEDGER_MAX_ORDERS           = 1000;
 
 	/**
@@ -6783,16 +6783,29 @@ class Mobo_Core_Checkout_Validator {
 	 * @return bool
 	 */
 	private function remote_details_match_order_items( $order, $details ) {
+		return 'match' === $this->remote_details_lines_verdict( $order, $details );
+	}
+
+	/**
+	 * The remote order's lines compared with this order's Mobo items:
+	 * 'match', 'mismatch' (readable lines that differ) or 'unverified' (no
+	 * readable lines, or this order's items cannot be built).
+	 *
+	 * @param WC_Order $order Order.
+	 * @param array    $details Source order Details.
+	 * @return string
+	 */
+	private function remote_details_lines_verdict( $order, $details ) {
 		$details = is_array( $details ) ? $details : array();
 		$errors  = array();
 		$items   = $this->build_order_items_payload( $order, $errors );
 		if ( empty( $items ) || ! empty( $errors ) ) {
-			return false;
+			return 'unverified';
 		}
 		$aggregate_errors = array();
 		$items = $this->aggregate_mobo_items_by_variant( $items, $aggregate_errors );
 		if ( ! empty( $aggregate_errors ) ) {
-			return false;
+			return 'unverified';
 		}
 		/* Live money-path finding: reconcile_remote_order_details() keeps the whole
 		 * JSON, and Portal.ir puts the order under "details" ({success, details:
@@ -6809,10 +6822,67 @@ class Mobo_Core_Checkout_Validator {
 			}
 			$check = $this->verify_payment_details_against_snapshot( $candidate, array(), $items, 0, array() );
 			if ( ! empty( $check['linesChecked'] ) ) {
-				return '' === $check['mismatch'];
+				return '' === $check['mismatch'] ? 'match' : 'mismatch';
 			}
 		}
-		return false;
+		return 'unverified';
+	}
+
+	/**
+	 * The pending remote order of this order is already known to hold other
+	 * lines (B2-4 post_checkout_mismatch: on a shared Source account another
+	 * site's cart was checked out under this order).
+	 *
+	 * @param WC_Order $order Order.
+	 * @param int      $remote_id Remote order id.
+	 * @return bool
+	 */
+	private function order_remote_lines_known_mismatch( $order, $remote_id ) {
+		$remote_id = absint( $remote_id );
+		if ( ! $order instanceof WC_Order || $remote_id <= 0 ) {
+			return false;
+		}
+		if ( $remote_id === absint( $order->get_meta( '_mobo_order_remote_lines_mismatch', true ) ) ) {
+			return true;
+		}
+		/* Orders that went uncertain before the marker existed. */
+		return in_array( sanitize_key( (string) $order->get_meta( '_mobo_order_last_error_code', true ) ), array( 'post_checkout_mismatch', 'paid_remote_order_mismatch' ), true );
+	}
+
+	/**
+	 * A paid remote order whose lines are not this order's lines: never adopted
+	 * as this order's purchase. The order stays uncertain (no new Checkout), the
+	 * administrator is told to cancel/refund it on the Source, and the problem
+	 * registry gets order_paid_remote_mismatch.
+	 *
+	 * @param WC_Order $order Order.
+	 * @param int      $remote_id Remote order id.
+	 * @param string   $verdict Lines verdict.
+	 * @return WP_Error
+	 */
+	private function hold_paid_remote_order_mismatch( $order, $remote_id, $verdict ) {
+		$remote_id = absint( $remote_id );
+		$message   = sprintf( 'سفارش موبو #%d پرداخت شده است اما اقلام آن با این سفارش یکسان نیست؛ این سفارش خریداری‌شده ثبت نشد.', $remote_id );
+		$order->update_meta_data( '_mobo_order_remote_lines_mismatch', $remote_id );
+		$order->update_meta_data( '_mobo_order_last_error_code', 'paid_remote_order_mismatch' );
+		$order->update_meta_data( '_mobo_order_last_error', $message );
+		$order->update_meta_data( '_mobo_order_requires_review', 'yes' );
+		$noted = $remote_id === absint( $order->get_meta( '_mobo_order_paid_mismatch_noted', true ) );
+		$order->update_meta_data( '_mobo_order_paid_mismatch_noted', $remote_id );
+		$order->save();
+		if ( ! $noted ) {
+			$order->add_order_note( $message . ' سفارش موبو را در پنل موبو لغو یا استرداد کنید، سپس «سفارش را در موبو لغو کردم» را بزنید تا خرید درست انجام شود.' );
+			$this->append_order_log( $order, 'order_reconcile_rejected_lines', array( 'moboOrderId' => $remote_id, 'verdict' => sanitize_key( (string) $verdict ) ) );
+		}
+		$this->report_order_problem(
+			$order,
+			'order_paid_remote_mismatch',
+			'error',
+			'سفارش موبو پرداخت شد اما اقلام آن با سفارش فروشگاه یکسان نیست',
+			'A paid Source order holds other lines than this order; it was not recorded as this order\'s purchase.',
+			array( 'moboOrderId' => $remote_id, 'verdict' => sanitize_key( (string) $verdict ) )
+		);
+		return new WP_Error( 'mobo_core_order_reconciliation_lines_mismatch', 'The remote order is paid but its lines are not this order\'s lines; it was not adopted.', array( 'remoteOrderId' => $remote_id ) );
 	}
 
 	/**
@@ -6837,6 +6907,16 @@ class Mobo_Core_Checkout_Validator {
 		if ( is_wp_error( $state ) ) { return $state; }
 		if ( empty( $state['paidKnown'] ) || empty( $state['paid'] ) ) {
 			return new WP_Error( 'mobo_core_order_reconciliation_payment_inconclusive', 'The remote order exists, but paid=true was not positively proven. Automatic replay remains blocked.', array( 'remoteOrderId' => $remote_id ) );
+		}
+		/* Live money-path finding (release 10.34.78, two sites on one Source account):
+		 * B2-4 leaves an order uncertain when the remote order holds the OTHER site's
+		 * cart. The order box then said "pay it in the Source panel and re-check", and
+		 * paid=true alone adopted it: the order was recorded as bought with someone
+		 * else's items. paid=true counts only for this order's lines; a remote order
+		 * already known to differ needs readable, equal lines. */
+		$verdict = $this->remote_details_lines_verdict( $order, $state['details'] ?? array() );
+		if ( 'mismatch' === $verdict || ( 'match' !== $verdict && $this->order_remote_lines_known_mismatch( $order, $remote_id ) ) ) {
+			return $this->hold_paid_remote_order_mismatch( $order, $remote_id, $verdict );
 		}
 		$payment_json = array( 'success' => true, 'paid' => true, 'id' => $remote_id, 'reconciled' => true );
 		if ( ! $this->mark_mobo_order_submission_success( $order, $remote_id, $token, $shipping_id, $payment_json ) ) {
@@ -8806,10 +8886,13 @@ class Mobo_Core_Checkout_Validator {
 				);
 			}
 			if ( '' !== $post_checkout['mismatch'] ) {
+				/* Remember which remote order differs: it must never be paid for this
+				 * order nor adopted by a later re-check (see reconcile_uncertain_paid_order). */
+				$order->update_meta_data( '_mobo_order_remote_lines_mismatch', absint( $pre_payment_mobo_order_id ) );
 				return $this->mark_order_submission_uncertain(
 					$order,
 					'post_checkout_mismatch',
-					'سفارش ساخته‌شده در موبو با سبد تأییدشده یکسان نیست (' . $post_checkout['mismatch'] . '). پرداخت از کیف پول انجام نشد؛ سفارش موبو را بررسی کنید.',
+					'سفارش ساخته‌شده در موبو با سبد تأییدشده یکسان نیست (' . $post_checkout['mismatch'] . '). پرداخت از کیف پول انجام نشد. این سفارش موبو را در پنل موبو پرداخت نکنید؛ آن را در موبو لغو کنید و «سفارش را در موبو لغو کردم» را بزنید.',
 					array( 'remoteSideEffectsStarted' => true, 'moboOrderId' => $pre_payment_mobo_order_id, 'remoteStage' => 'post_checkout_check' )
 				);
 			}
@@ -10126,6 +10209,7 @@ class Mobo_Core_Checkout_Validator {
 			'payment_guard_persist_failed'            => 'قفل ایمنی پیش از پرداخت ذخیره نشد',
 			'payment_checkpoint_persist_failed'       => 'ذخیره وضعیت پرداخت انجام نشد',
 			'post_checkout_mismatch'                  => 'سفارش ساخته‌شده در موبو با سبد تأییدشده یکسان نیست',
+			'paid_remote_order_mismatch'              => 'سفارش موبو پرداخت شده اما اقلام آن با این سفارش یکسان نیست',
 			'already_bought_per_ledger'               => 'این سفارش طبق دفتر خرید قبلاً خریده شده است',
 			'payment_guard_present'                   => 'قفل ایمنی پرداخت از تلاش قبلی باقی مانده است',
 			'submission_state_uncertain'              => 'نتیجه آخرین تلاش نامشخص است',
@@ -11315,6 +11399,16 @@ class Mobo_Core_Checkout_Validator {
 					wp_safe_redirect( wp_get_referer() ? wp_get_referer() : ( $order instanceof WC_Order ? $order->get_edit_order_url() : admin_url( 'edit.php?post_type=shop_order' ) ) );
 					exit;
 				}
+				if ( is_wp_error( $reconciled ) && 'mobo_core_order_reconciliation_lines_mismatch' === $reconciled->get_error_code() ) {
+					/* hold_paid_remote_order_mismatch() already wrote the note. */
+					wp_safe_redirect( wp_get_referer() ? wp_get_referer() : $order->get_edit_order_url() );
+					exit;
+				}
+				if ( $this->order_remote_lines_known_mismatch( $order, $pending_remote_id ) ) {
+					$order->add_order_note( sprintf( 'سفارش موبو #%d اقلامی متفاوت با این سفارش دارد و پرداخت نشده است؛ خرید تازه‌ای انجام نشد. آن را در پنل موبو پرداخت نکنید؛ در موبو لغو کنید و «سفارش را در موبو لغو کردم» را بزنید.', $pending_remote_id ) );
+					wp_safe_redirect( wp_get_referer() ? wp_get_referer() : $order->get_edit_order_url() );
+					exit;
+				}
 				$order->add_order_note( sprintf( 'سفارش موبو #%d وجود دارد اما پرداخت آن در موبو تأیید نشد؛ خرید تازه‌ای انجام نشد. یا آن را در پنل موبو پرداخت کنید و دوباره «بررسی دوباره پرداخت در موبو» را بزنید، یا آن را در موبو لغو کنید و «سفارش را در موبو لغو کردم» را بزنید.', $pending_remote_id ) );
 				wp_safe_redirect( wp_get_referer() ? wp_get_referer() : $order->get_edit_order_url() );
 				exit;
@@ -11587,6 +11681,14 @@ class Mobo_Core_Checkout_Validator {
 			$state['retryLabel']    = 'بررسی دوباره پرداخت در موبو';
 			$state['confirmText']   = sprintf( 'وضعیت پرداخت سفارش موبو #%d دوباره استعلام شود؟ (خرید تازه‌ای انجام نمی‌شود)', $pending_remote_order_id );
 			$state['remoteOrderId'] = $pending_remote_order_id;
+			if ( $this->order_remote_lines_known_mismatch( $order, $pending_remote_order_id ) ) {
+				/* That remote order holds other lines (shared Source cart): paying it
+				 * would buy someone else's items for this customer. */
+				$state['label']       = 'سفارش موبو با اقلام دیگری ساخته شد';
+				$state['message']     = sprintf( 'سفارش موبو #%d اقلامی متفاوت با این سفارش دارد (سبد مشترک موبو هم‌زمان توسط سایت یا کاربر دیگری تغییر کرد). آن را در پنل موبو پرداخت نکنید؛ در موبو لغو کنید و «سفارش را در موبو لغو کردم» را بزنید تا خرید درست انجام شود. خرید تازه‌ای خودکار انجام نمی‌شود.', $pending_remote_order_id );
+				$state['retryLabel']  = 'بررسی دوباره در موبو';
+				$state['confirmText'] = sprintf( 'وضعیت سفارش موبو #%d دوباره استعلام شود؟ (خرید تازه‌ای انجام نمی‌شود و این سفارش موبو به نام این سفارش ثبت نمی‌شود)', $pending_remote_order_id );
+			}
 			return $state;
 		}
 		if ( $currently_queued ) {
