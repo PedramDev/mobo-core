@@ -591,7 +591,9 @@ class Mobo_Core_Rest_Controller {
 	 * @return void
 	 */
 	public function support_login( $request ) {
-		$ip      = isset( $_SERVER['REMOTE_ADDR'] ) ? sanitize_text_field( wp_unslash( $_SERVER['REMOTE_ADDR'] ) ) : ''; // Proxy headers are spoofable; never trusted here.
+		/* Coverage audit: forwarding headers count only from a trusted edge
+		 * (Cloudflare/ArvanCloud ranges or the filter); otherwise REMOTE_ADDR. */
+		$ip      = Mobo_Core_Support_Access::client_ip();
 		$token   = (string) $request->get_param( 'token' );
 		$is_post = 'POST' === strtoupper( (string) $request->get_method() );
 		$style   = '<style>body{font-family:Tahoma,Arial,sans-serif;background:#f6f7f7;color:#1d2327;display:flex;min-height:100vh;align-items:center;justify-content:center;margin:0}main{background:#fff;border:1px solid #dcdcde;border-radius:8px;padding:32px;max-width:420px;text-align:center}h1{font-size:20px}button{font:inherit;background:#2271b1;color:#fff;border:0;border-radius:4px;padding:10px 24px;cursor:pointer}</style>';
@@ -643,10 +645,13 @@ class Mobo_Core_Rest_Controller {
 	public function support_request_access( $request ) {
 		$body = $request->get_json_params();
 		$body = is_array( $body ) ? $body : array();
-		Mobo_Core_Support_Access::record_access_request(
+		$recorded = Mobo_Core_Support_Access::record_access_request(
 			isset( $body['message'] ) ? $body['message'] : (string) $request->get_param( 'message' ),
 			isset( $body['requestedBy'] ) ? $body['requestedBy'] : (string) $request->get_param( 'requestedBy' )
 		);
+		if ( is_wp_error( $recorded ) ) {
+			return $recorded; /* 429: throttled (coverage audit) */
+		}
 		return new WP_REST_Response( array( 'success' => true ), 200 );
 	}
 
@@ -681,10 +686,10 @@ class Mobo_Core_Rest_Controller {
 		if ( class_exists( 'Mobo_Core_Connection_Repository' ) && Mobo_Core_Connection_Repository::table_exists() ) {
 			$connection = Mobo_Core_Connection_Repository::authenticate_inbound( $webhook_id, $provided );
 			if ( is_wp_error( $connection ) ) {
-				if ( $record_test ) {
-					$status = 'mobo_core_security_missing' === $connection->get_error_code() ? 'missing' : ( 'mobo_core_security_invalid' === $connection->get_error_code() ? 'misconfigured' : 'invalid' );
-					$this->record_webhook_auth_status_for_candidate( $webhook_id, $status, $connection->get_error_message() );
-				}
+				/* Coverage audit: a failed authentication is not evidence. An
+				 * unauthenticated request with a wrong X-SEC (anyone who knows the
+				 * site URL and a WebHookId) must not overwrite the displayed webhook
+				 * credential status; only an authenticated request records it. */
 				return $connection;
 			}
 
@@ -770,47 +775,6 @@ class Mobo_Core_Rest_Controller {
 		}
 
 		return true;
-	}
-
-
-
-	/**
-	 * Record explicit webhook-auth diagnostics under the Connection identified by
-	 * WebHookId without treating that identifier as authentication. The candidate
-	 * context is used only for the scoped diagnostic write; the request still fails
-	 * unless authenticate_inbound() has independently validated X-SEC.
-	 *
-	 * @param string $webhook_id WebHookId header value.
-	 * @param string $status     valid|invalid|missing|misconfigured.
-	 * @param string $message    Safe diagnostic message.
-	 * @return void
-	 */
-	private function record_webhook_auth_status_for_candidate( $webhook_id, $status, $message ) {
-		$callback = static function () use ( $status, $message ) {
-			Mobo_Core_Webhook_Auth_Status::record( $status, 'portal', $message );
-		};
-
-		$candidate = null;
-		if ( class_exists( 'Mobo_Core_Connection_Repository' ) && Mobo_Core_Connection_Repository::table_exists() ) {
-			$normalized_webhook_id = Mobo_Core_Connection_Repository::normalize_webhook_id( $webhook_id );
-			if ( '' !== $normalized_webhook_id ) {
-				$candidate = Mobo_Core_Connection_Repository::get_by_webhook_id( $normalized_webhook_id );
-			} elseif ( 1 === Mobo_Core_Connection_Repository::count_enabled() ) {
-				/* With exactly one enabled Connection the diagnostic owner is
-				 * unambiguous even when that Connection is not the Default. This
-				 * does not authenticate the request; X-SEC remains mandatory. */
-				$enabled = Mobo_Core_Connection_Repository::list_enabled();
-				$candidate = 1 === count( $enabled ) ? $enabled[0] : null;
-			}
-		}
-
-		$connection_id = is_array( $candidate ) ? absint( $candidate['id'] ?? 0 ) : 0;
-		if ( $connection_id > 0 && class_exists( 'Mobo_Core_Connection_Context' ) ) {
-			Mobo_Core_Connection_Context::run( $connection_id, $callback );
-			return;
-		}
-
-		call_user_func( $callback );
 	}
 
 

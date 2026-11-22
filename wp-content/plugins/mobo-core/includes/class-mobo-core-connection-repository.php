@@ -556,14 +556,27 @@ final class Mobo_Core_Connection_Repository {
 			return new WP_Error( $url_check->get_error_code(), $url_check->get_error_message(), array( 'status' => 422 ) );
 		}
 		$api_base_url = $url_check;
-		/* G1: identity adopted from 10.33.x is not a server binding. A signed
-		 * provisioning may replace it (Source/Provider/money/host) exactly like an
-		 * unprovisioned row; the exact-preimage CAS below still guards races. */
+		/* G1: identity adopted from 10.33.x is not a server binding: a signed
+		 * provisioning may complete it like an unprovisioned row. Coverage audit:
+		 * but the License Token alone may only CONFIRM the adopted 10.33.x routing
+		 * and money values (same Backend host, same Source site, same unit and
+		 * format); moving an adopted row anywhere else needs the X-SEC proof, as
+		 * a host change does for a provisioned row. The CAS below guards races. */
 		$legacy_adopted = self::is_legacy_adopted( absint( $row['id'] ?? 0 ) );
+		$options        = is_array( $options ) ? $options : array();
+		$proof          = isset( $options['security_code'] ) ? (string) $options['security_code'] : '';
+		if ( $legacy_adopted ) {
+			$adopted_change = self::adopted_change_needing_proof( $row, $api_base_url, $source_site_url, $money_unit, $money_fraction_digits, $money_price_representation );
+			if ( '' !== $adopted_change && ! self::security_matches( self::security_code_for_row( $row ), $proof ) ) {
+				return new WP_Error(
+					'mobo_core_provision_adopted_change_forbidden',
+					'An adopted 10.33.x Connection can change its Backend host, Source site or money unit only with its X-SEC.',
+					array( 'status' => 409, 'change' => $adopted_change )
+				);
+			}
+		}
 		if ( ! $legacy_adopted && self::is_provisioned( $row )
 			&& ! self::same_url_host( (string) ( $row['api_base_url'] ?? '' ), $api_base_url ) ) {
-			$options = is_array( $options ) ? $options : array();
-			$proof = isset( $options['security_code'] ) ? (string) $options['security_code'] : '';
 			if ( ! self::security_matches( self::security_code_for_row( $row ), $proof ) ) {
 				return new WP_Error(
 					'mobo_core_provision_api_host_change_forbidden',
@@ -1337,6 +1350,58 @@ final class Mobo_Core_Connection_Repository {
 			'money_price_representation' => defined( 'Mobo_Core_Money_Policy::REPRESENTATION_MAJOR' ) ? (string) constant( 'Mobo_Core_Money_Policy::REPRESENTATION_MAJOR' ) : 'major',
 			'money_contract_version'     => defined( 'Mobo_Core_Money_Policy::CONTRACT_VERSION' ) ? (int) constant( 'Mobo_Core_Money_Policy::CONTRACT_VERSION' ) : 1,
 		);
+	}
+
+	/**
+	 * Coverage audit: what a provisioning would change on a legacy-adopted row
+	 * beyond the adopted 10.33.x values ('' = it only confirms them). Hosts are
+	 * compared without scheme, port, path or a leading "www.".
+	 *
+	 * @param array  $row                 Adopted row.
+	 * @param string $api_base_url        Requested Backend URL (validated).
+	 * @param string $source_site_url     Requested Source site URL.
+	 * @param string $money_unit          Requested unit.
+	 * @param int    $fraction_digits     Requested fraction digits.
+	 * @param string $representation      Requested price representation.
+	 * @return string api-host|source-site|money-unit|money-format|''
+	 */
+	public static function adopted_change_needing_proof( $row, $api_base_url, $source_site_url, $money_unit, $fraction_digits, $representation ) {
+		$row      = is_array( $row ) ? $row : array();
+		$identity = self::legacy_adoption_identity( true );
+		$api_now  = trim( (string) ( $row['api_base_url'] ?? '' ) );
+		if ( '' === $api_now ) {
+			$api_now = self::legacy_adoption_api_base_url( true );
+		}
+		if ( ! self::same_url_host_loose( $api_now, (string) $api_base_url ) ) {
+			return 'api-host';
+		}
+		$site_now = trim( (string) ( $row['source_site_url'] ?? '' ) );
+		if ( '' === $site_now ) {
+			$site_now = (string) ( $identity['source_site_url'] ?? self::LEGACY_SOURCE_SITE_URL );
+		}
+		if ( ! self::same_url_host_loose( $site_now, (string) $source_site_url ) ) {
+			return 'source-site';
+		}
+		$unit_now = '' !== (string) ( $row['money_unit'] ?? '' ) ? (string) $row['money_unit'] : (string) ( $identity['money_unit'] ?? 'IRT' );
+		if ( strtoupper( $unit_now ) !== strtoupper( (string) $money_unit ) ) {
+			return 'money-unit';
+		}
+		$digits_now = '' !== (string) ( $row['money_unit'] ?? '' ) ? absint( $row['money_fraction_digits'] ?? 0 ) : absint( $identity['money_fraction_digits'] ?? 0 );
+		$repr_now   = '' !== (string) ( $row['money_price_representation'] ?? '' ) ? (string) $row['money_price_representation'] : (string) ( $identity['money_price_representation'] ?? 'major' );
+		if ( $digits_now !== (int) $fraction_digits || $repr_now !== (string) $representation ) {
+			return 'money-format';
+		}
+		return '';
+	}
+
+	/** Same host ignoring a leading "www." (scheme, port and path may differ). @return bool */
+	public static function same_url_host_loose( $a, $b ) {
+		$strip = static function ( $url ) {
+			$host = self::normalize_url_host( (string) wp_parse_url( (string) $url, PHP_URL_HOST ) );
+			return 0 === strpos( $host, 'www.' ) ? substr( $host, 4 ) : $host;
+		};
+		$ha = $strip( $a );
+		return '' !== $ha && $ha === $strip( $b );
 	}
 
 	/** Whether a Connection's identity came from 10.33.x adoption (not signed provisioning). */

@@ -108,7 +108,7 @@ class Mobo_Core_Health_Reporter {
 			'retirementFinalizer'=> class_exists( 'Mobo_Core_Storage_Retirement_Finalizer' ) ? Mobo_Core_Storage_Retirement_Finalizer::get_status() : array( 'logicalRetirementComplete'=>false, 'status'=>'unavailable', 'physicalDeletionAllowed'=>false ),
 		);
 
-		return array(
+		return self::privacy_filter( array(
 			'siteUrl'               => home_url( '/' ),
 			'licenseToken'          => $include_license_token ? $license_token : self::mask_secret( $license_token ),
 			'licenseTokenLast4'     => self::mask_secret( $license_token ),
@@ -276,6 +276,106 @@ class Mobo_Core_Health_Reporter {
 			'lastError'             => $last_error,
 			'healthReportMode'      => $non_blocking ? 'non-blocking' : 'full',
 			'healthReportDurationMs'=> (int) round( ( microtime( true ) - $started_at ) * 1000 ),
+		) );
+	}
+
+	/**
+	 * Coverage audit (privacy): free text in the Health payload can carry customer
+	 * data or secrets (error messages, heartbeat answers, upload errors), and
+	 * absolute server paths reveal the hosting account layout. Free text goes
+	 * through Mobo_Core_Error_Log::scrub_text(); paths become ABSPATH-relative or
+	 * a short hash plus the file name.
+	 *
+	 * @param array $data Health data.
+	 * @return array
+	 */
+	public static function privacy_filter( $data ) {
+		if ( ! is_array( $data ) ) {
+			return $data;
+		}
+		foreach ( array( 'lastError', 'storageWriteProbeError' ) as $key ) {
+			if ( isset( $data[ $key ] ) && is_string( $data[ $key ] ) ) {
+				$data[ $key ] = self::privacy_text( $data[ $key ] );
+			}
+		}
+		foreach ( array( 'uploadsError', 'writeProbeError' ) as $key ) {
+			if ( isset( $data['imageProcessing'][ $key ] ) && is_string( $data['imageProcessing'][ $key ] ) ) {
+				$data['imageProcessing'][ $key ] = self::privacy_text( $data['imageProcessing'][ $key ] );
+			}
+		}
+		if ( isset( $data['portalHeartbeat']['lastResult'] ) ) {
+			$data['portalHeartbeat']['lastResult'] = self::privacy_deep( $data['portalHeartbeat']['lastResult'] );
+		}
+		foreach ( array( 'supportAccess', 'sourceAccount', 'hostingAccess', 'readiness' ) as $key ) {
+			if ( isset( $data[ $key ] ) ) {
+				$data[ $key ] = self::privacy_deep( $data[ $key ] );
+			}
+		}
+		foreach ( array( 'debugLogPath', 'phpErrorLogPath' ) as $key ) {
+			if ( isset( $data[ $key ] ) && is_string( $data[ $key ] ) ) {
+				$data[ $key ] = self::privacy_path( $data[ $key ] );
+			}
+		}
+		if ( isset( $data['phpInfoSummary']['iniFile'] ) && is_string( $data['phpInfoSummary']['iniFile'] ) ) {
+			$data['phpInfoSummary']['iniFile'] = self::privacy_path( $data['phpInfoSummary']['iniFile'] );
+		}
+		return $data;
+	}
+
+	/** @param string $text Free text. @return string */
+	public static function privacy_text( $text ) {
+		$text = (string) $text;
+		if ( '' === $text ) {
+			return '';
+		}
+		$text = class_exists( 'Mobo_Core_Error_Log' ) ? Mobo_Core_Error_Log::scrub_text( $text ) : $text;
+		return self::privacy_paths_in_text( $text );
+	}
+
+	/** @param mixed $value Value. @return mixed Strings scrubbed (depth-bounded). */
+	private static function privacy_deep( $value, $depth = 0 ) {
+		if ( is_string( $value ) ) {
+			return self::privacy_text( $value );
+		}
+		if ( is_array( $value ) && $depth < 6 ) {
+			foreach ( $value as $k => $v ) {
+				$value[ $k ] = self::privacy_deep( $v, $depth + 1 );
+			}
+		}
+		return $value;
+	}
+
+	/**
+	 * Pure: an absolute server path in a privacy-safe form. Inside the WordPress
+	 * root -> "ABSPATH/<relative>"; elsewhere -> "[path:<hash12>]/<basename>".
+	 *
+	 * @param string      $path Path.
+	 * @param string|null $root WordPress root (tests); null = ABSPATH.
+	 * @return string
+	 */
+	public static function privacy_path( $path, $root = null ) {
+		$path = trim( (string) $path );
+		if ( '' === $path ) {
+			return '';
+		}
+		$norm = str_replace( '\\', '/', $path );
+		$root = null === $root ? ( defined( 'ABSPATH' ) ? (string) ABSPATH : '' ) : (string) $root;
+		$root = rtrim( str_replace( '\\', '/', $root ), '/' );
+		if ( '' !== $root && 0 === stripos( $norm, $root . '/' ) ) {
+			return 'ABSPATH/' . ltrim( substr( $norm, strlen( $root ) + 1 ), '/' );
+		}
+		$base = basename( $norm );
+		return '[path:' . substr( hash( 'sha256', $norm ), 0, 12 ) . ']' . ( '' !== $base && $base !== $norm ? '/' . $base : '' );
+	}
+
+	/** Replace absolute paths embedded in free text (PHP error messages). @return string */
+	private static function privacy_paths_in_text( $text ) {
+		return (string) preg_replace_callback(
+			'#(?<![A-Za-z0-9:/])(?:[A-Za-z]:[\\\\/]|/(?:home|var|srv|usr|opt|tmp|www|data|mnt|Users)[\\\\/])[^\s"\'<>,;)]+#',
+			static function ( $m ) {
+				return self::privacy_path( $m[0] );
+			},
+			(string) $text
 		);
 	}
 

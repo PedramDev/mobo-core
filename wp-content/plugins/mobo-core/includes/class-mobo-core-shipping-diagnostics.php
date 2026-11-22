@@ -16,6 +16,11 @@ if ( ! defined( 'ABSPATH' ) ) {
 class Mobo_Core_Shipping_Diagnostics {
 
 	const OPTION_LAST = 'mobo_core_shipping_diagnostics_last';
+	/* Coverage audit: at most one write per WRITE_EVERY seconds (a no-shipping
+	 * event may replace an ordinary one at once), no postcodes, and the report
+	 * expires after RETENTION seconds. */
+	const WRITE_EVERY = 300;
+	const RETENTION   = 604800;
 
 	/**
 	 * Bootstrap hooks.
@@ -36,7 +41,47 @@ class Mobo_Core_Shipping_Diagnostics {
 	 */
 	public function get_last_report() {
 		$report = get_option( self::OPTION_LAST, array() );
-		return is_array( $report ) ? $report : array();
+		$report = is_array( $report ) ? $report : array();
+		if ( self::is_expired( $report, time() ) ) {
+			delete_option( self::OPTION_LAST );
+			return array();
+		}
+		return $report;
+	}
+
+	/** Pure: whether a stored report is past its retention. @return bool */
+	public static function is_expired( $report, $now ) {
+		return is_array( $report ) && ! empty( $report ) && (int) $now - absint( $report['capturedAt'] ?? 0 ) >= self::RETENTION;
+	}
+
+	/**
+	 * Pure: whether a new report of $event should be written over $existing.
+	 *
+	 * @param array  $existing Stored report.
+	 * @param string $event    New event.
+	 * @param int    $now      Unix time.
+	 * @return bool
+	 */
+	public static function should_write( $existing, $event, $now ) {
+		if ( ! is_array( $existing ) || empty( $existing['capturedAt'] ) ) {
+			return true;
+		}
+		if ( (int) $now - absint( $existing['capturedAt'] ) >= self::WRITE_EVERY ) {
+			return true;
+		}
+		$no_shipping = static function ( $e ) {
+			return false !== strpos( (string) $e, 'no_shipping' );
+		};
+		return $no_shipping( $event ) && ! $no_shipping( $existing['event'] ?? '' );
+	}
+
+	/** Maintenance: drop an expired report nobody looked at. @return bool */
+	public static function purge_expired() {
+		$report = get_option( self::OPTION_LAST, array() );
+		if ( self::is_expired( $report, time() ) ) {
+			return delete_option( self::OPTION_LAST );
+		}
+		return false;
 	}
 
 	/**
@@ -147,6 +192,9 @@ class Mobo_Core_Shipping_Diagnostics {
 	 */
 	private function store_report( $report ) {
 		$report = is_array( $report ) ? $report : array();
+		if ( ! self::should_write( get_option( self::OPTION_LAST, array() ), (string) ( $report['event'] ?? '' ), time() ) ) {
+			return;
+		}
 		$report['capturedAt'] = time();
 		$report['request']    = array(
 			'isAjax'     => function_exists( 'wp_doing_ajax' ) && wp_doing_ajax(),
@@ -169,11 +217,9 @@ class Mobo_Core_Shipping_Diagnostics {
 			'billing_country',
 			'billing_state',
 			'billing_city',
-			'billing_postcode',
 			'shipping_country',
 			'shipping_state',
 			'shipping_city',
-			'shipping_postcode',
 			'ship_to_different_address',
 		);
 
@@ -201,11 +247,9 @@ class Mobo_Core_Shipping_Diagnostics {
 			'shipping_country'  => method_exists( $customer, 'get_shipping_country' ) ? (string) $customer->get_shipping_country() : '',
 			'shipping_state'    => method_exists( $customer, 'get_shipping_state' ) ? (string) $customer->get_shipping_state() : '',
 			'shipping_city'     => method_exists( $customer, 'get_shipping_city' ) ? (string) $customer->get_shipping_city() : '',
-			'shipping_postcode' => method_exists( $customer, 'get_shipping_postcode' ) ? (string) $customer->get_shipping_postcode() : '',
 			'billing_country'   => method_exists( $customer, 'get_billing_country' ) ? (string) $customer->get_billing_country() : '',
 			'billing_state'     => method_exists( $customer, 'get_billing_state' ) ? (string) $customer->get_billing_state() : '',
 			'billing_city'      => method_exists( $customer, 'get_billing_city' ) ? (string) $customer->get_billing_city() : '',
-			'billing_postcode'  => method_exists( $customer, 'get_billing_postcode' ) ? (string) $customer->get_billing_postcode() : '',
 		);
 	}
 
@@ -351,7 +395,6 @@ class Mobo_Core_Shipping_Diagnostics {
 				'country'  => isset( $destination['country'] ) ? (string) $destination['country'] : '',
 				'state'    => isset( $destination['state'] ) ? (string) $destination['state'] : '',
 				'city'     => isset( $destination['city'] ) ? (string) $destination['city'] : '',
-				'postcode' => isset( $destination['postcode'] ) ? (string) $destination['postcode'] : '',
 			),
 			'contentsCount'  => count( $contents ),
 			'ratesCount'     => count( $rate_ids ),
