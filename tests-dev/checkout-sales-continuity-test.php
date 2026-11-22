@@ -524,6 +524,11 @@ check( false !== strpos( $src, "'ارسال دستی به موبو انجام ن
 check( false !== strpos( $src, "static \$in_owner_context = false;" ), "B2-10: admin \"in queue\" check uses the order's Connection" );
 check( false !== strpos( $src, "add_action( 'woocommerce_order_refunded', array( \$this, 'handle_order_refunded' ), 20, 2 );" ) && false !== strpos( $src, "'cancelled', 'refunded' ), true ) ) {\n\t\t\t\$this->flag_sent_order_changed_after_submission(" ), 'B2-11: cancel/refund after submission -> review flag + cancel note' );
 check( false !== strpos( file_get_contents( $inc . 'class-mobo-core-health-reporter.php' ), "'orderSubmissionOutcomes' => get_option( 'mobo_core_order_outcome_counters', array() )" ), 'B2-1: outcome counters reported in health' );
+/* found live: the address/location preflight (Backend) answering 503 made the order terminal "failed" */
+check( true === call( $cv, 'preflight_error_is_outage', new WP_Error( 'mobo_core_payload_http_error', 'Portal API POST returned HTTP 503.' ) ), 'location service HTTP 503 -> outage (deferred)' );
+check( true === call( $cv, 'preflight_error_is_outage', new WP_Error( 'mobo_core_dependency_backoff', 'x' ) ) && true === call( $cv, 'preflight_error_is_outage', new WP_Error( 'x', 'y', array( 'status' => 429 ) ) ), 'network backoff / 429 -> outage' );
+check( false === call( $cv, 'preflight_error_is_outage', new WP_Error( 'mobo_core_order_city_unmapped', 'شهر سفارش نگاشت نشده است.' ) ) && false === call( $cv, 'preflight_error_is_outage', new WP_Error( 'x', 'Portal API POST returned HTTP 400.' ) ), 'a definitive address problem / 400 stays a failure for the administrator' );
+check( false !== strpos( $src, "defer_mobo_order_submission( \$order, 'location_service_unavailable'" ), 'outage of the location service defers with backoff' );
 
 echo PHP_EOL . ( $failures ? "FAILED: $failures of $checks" : "ALL $checks CHECKS PASSED" ) . PHP_EOL;
 exit( $failures ? 1 : 0 );

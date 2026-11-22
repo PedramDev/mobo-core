@@ -7159,6 +7159,12 @@ class Mobo_Core_Checkout_Validator {
 			if ( is_array( $error_data ) && 'defer' === sanitize_key( (string) ( $error_data['action'] ?? '' ) ) ) {
 				return $this->defer_mobo_order_submission( $order, 'location_resolution_pending', $contact_preflight->get_error_message(), array( 'remoteSideEffectsStarted' => false ) );
 			}
+			/* B2-1 (found live): the location resolver / Backend being unreachable
+			 * (transport error, 5xx, 408/429, network backoff) is an outage, not a bad
+			 * address: defer with backoff. No Source call has happened yet. */
+			if ( $this->preflight_error_is_outage( $contact_preflight ) ) {
+				return $this->defer_mobo_order_submission( $order, 'location_service_unavailable', 'سرویس تطبیق آدرس در دسترس نبود: ' . $contact_preflight->get_error_code(), array( 'remoteSideEffectsStarted' => false ) );
+			}
 			return $this->fail_mobo_order_submission( $order, 'checkout_payload_failed', $contact_preflight->get_error_message() );
 		}
 
@@ -8603,6 +8609,39 @@ class Mobo_Core_Checkout_Validator {
 	}
 
 	/**
+	 * Whether a pre-purchase dependency error is an outage (retry later) rather
+	 * than a definitive answer: transport/timeout, network backoff, retryable
+	 * failure class, or HTTP 5xx/408/429.
+	 *
+	 * @param WP_Error $error Error.
+	 * @return bool
+	 */
+	private function preflight_error_is_outage( $error ) {
+		if ( ! is_wp_error( $error ) ) {
+			return false;
+		}
+		$code = strtolower( (string) $error->get_error_code() );
+		foreach ( array( 'backoff', 'transport', 'http_request_failed', 'timeout', 'unavailable', 'upstream' ) as $needle ) {
+			if ( false !== strpos( $code, $needle ) ) {
+				return true;
+			}
+		}
+		$data = $error->get_error_data();
+		if ( is_array( $data ) ) {
+			if ( ! empty( $data['retryable'] ) || in_array( (string) ( $data['failureClass'] ?? '' ), array( 'timeout', 'upstream_failure', 'rate_limited', 'transport_failure', 'connection_failed', 'dns_failure' ), true ) ) {
+				return true;
+			}
+			foreach ( array( 'status', 'httpStatus', 'http_status' ) as $key ) {
+				$status = absint( $data[ $key ] ?? 0 );
+				if ( $status >= 500 || 408 === $status || 429 === $status ) {
+					return true;
+				}
+			}
+		}
+		return 1 === preg_match( '/\bHTTP (5\d\d|408|429)\b/', (string) $error->get_error_message() );
+	}
+
+	/**
 	 * Persian label of a submission outcome code (admin notes/order box). The
 	 * code stays in parentheses for support; a Persian detail is appended.
 	 *
@@ -8638,6 +8677,7 @@ class Mobo_Core_Checkout_Validator {
 			'mobo_identity_incomplete'                => 'شناسه موبوی اقلام هنوز همگام نشده است',
 			'price_guard_unavailable'                 => 'کنترل قیمت در دسترس نیست',
 			'location_resolution_pending'             => 'آدرس سفارش هنوز با شهرهای موبو تطبیق داده نشده است',
+			'location_service_unavailable'            => 'سرویس تطبیق آدرس موقتاً در دسترس نبود',
 			'checkout_result_uncertain'               => 'پاسخ ثبت سفارش در موبو دریافت نشد',
 			'checkout_committed_details_unavailable'  => 'سفارش احتمالاً در موبو ساخته شد ولی جزئیات آن خوانده نشد',
 			'checkout_reconciliation_inconclusive'    => 'شناسه سفارش موبو از پاسخ قابل تشخیص نبود',
