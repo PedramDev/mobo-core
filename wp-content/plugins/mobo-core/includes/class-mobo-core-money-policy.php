@@ -79,6 +79,11 @@ final class Mobo_Core_Money_Policy {
 	}
 
 	public static function get_source_contract( $connection_id = 0, $fresh = false ) {
+		return self::contract_from_row( self::resolve_row( $connection_id, $fresh ) );
+	}
+
+	/** @return array|null The Connection row whose contract applies. */
+	private static function resolve_row( $connection_id = 0, $fresh = false ) {
 		$row = null;
 		$id = absint( $connection_id );
 		if ( class_exists( 'Mobo_Core_Connection_Repository' ) ) {
@@ -90,7 +95,27 @@ final class Mobo_Core_Money_Policy {
 				$row = Mobo_Core_Connection_Repository::get_runtime_connection();
 			}
 		}
-		return self::contract_from_row( $row );
+		return is_array( $row ) ? $row : null;
+	}
+
+	/**
+	 * 10.33.67 pass-through for the adopted legacy Default Connection (raw Source
+	 * prices, no unit block) until the administrator explicitly enables currency
+	 * conversion. See Mobo_Core_Money_Legacy_Mode.
+	 *
+	 * @param array $status Mismatch status.
+	 * @param mixed $row Connection row.
+	 * @return array|null Compatible legacy status, or null.
+	 */
+	private static function legacy_status( array $status, $row ) {
+		if ( ! class_exists( 'Mobo_Core_Money_Legacy_Mode' ) || ! Mobo_Core_Money_Legacy_Mode::covers_row( $row ) ) {
+			return null;
+		}
+		$status['compatible']        = true;
+		$status['code']              = 'legacy_passthrough';
+		$status['legacyPassthrough'] = true;
+		$status['message']           = 'Legacy 10.33.67 behavior: raw Source amounts are used without conversion until currency conversion is explicitly enabled.';
+		return $status;
 	}
 
 	public static function store_unit() {
@@ -124,12 +149,14 @@ final class Mobo_Core_Money_Policy {
 		if ( '' === $store_unit ) {
 			$status['code'] = 'store_money_unit_unknown';
 			$status['message'] = 'WooCommerce store currency is unavailable or unsupported.';
-			return $status;
+			$legacy = self::legacy_status( $status, self::resolve_row( $connection_id, $fresh ) );
+			return null !== $legacy ? $legacy : $status;
 		}
 		if ( $store_unit !== (string) $contract['unit'] ) {
 			$status['code'] = 'money_unit_mismatch';
 			$status['message'] = sprintf( 'Source monetary unit %s does not match WooCommerce store unit %s.', (string) $contract['unit'], $store_unit );
-			return $status;
+			$legacy = self::legacy_status( $status, self::resolve_row( $connection_id, $fresh ) );
+			return null !== $legacy ? $legacy : $status;
 		}
 		$status['compatible'] = true;
 		$status['code'] = 'compatible';
@@ -159,12 +186,14 @@ final class Mobo_Core_Money_Policy {
 		if ( '' === $store_unit ) {
 			$status['code'] = 'store_money_unit_unknown';
 			$status['message'] = 'WooCommerce store currency is unavailable or unsupported.';
-			return $status;
+			$legacy = self::legacy_status( $status, $row );
+			return null !== $legacy ? $legacy : $status;
 		}
 		if ( $store_unit !== (string) $contract['unit'] ) {
 			$status['code'] = 'money_unit_mismatch';
 			$status['message'] = sprintf( 'Source monetary unit %s does not match WooCommerce store unit %s.', (string) $contract['unit'], $store_unit );
-			return $status;
+			$legacy = self::legacy_status( $status, $row );
+			return null !== $legacy ? $legacy : $status;
 		}
 		$status['compatible'] = true;
 		$status['code'] = 'compatible';
@@ -325,6 +354,11 @@ final class Mobo_Core_Money_Policy {
 	public static function shipping_source_to_store( $amount, $connection_id = 0 ) {
 		$connection_id = self::shipping_owner_id( $connection_id );
 		if ( $connection_id <= 0 ) { return null; }
+		$legacy = self::legacy_shipping_factor( $connection_id );
+		if ( null !== $legacy ) {
+			$value = self::normalize_source_number( $amount );
+			return null === $value ? null : max( 0.0, $value * $legacy );
+		}
 		if ( ! is_wp_error( self::assert_compatible( $connection_id ) ) ) {
 			// Never use the runtime/default owner's contract for an explicit Shipping Connection.
 			if ( ! class_exists( 'Mobo_Core_Money_Converter' ) ) { return null; }
@@ -352,6 +386,11 @@ final class Mobo_Core_Money_Policy {
 	public static function shipping_store_to_source( $amount, $connection_id = 0 ) {
 		$connection_id = self::shipping_owner_id( $connection_id );
 		if ( $connection_id <= 0 ) { return null; }
+		$legacy = self::legacy_shipping_factor( $connection_id );
+		if ( null !== $legacy ) {
+			if ( is_bool( $amount ) || ! is_numeric( $amount ) || ! is_finite( (float) $amount ) || (float) $amount < 0 ) { return null; }
+			return max( 0.0, (float) $amount / $legacy );
+		}
 		if ( ! is_wp_error( self::assert_compatible( $connection_id ) ) ) {
 			if ( ! class_exists( 'Mobo_Core_Money_Converter' ) ) { return null; }
 			$contract = self::get_source_contract( $connection_id );
@@ -368,6 +407,21 @@ final class Mobo_Core_Money_Policy {
 			$amount, $context['store'], $contract['unit'], (int) $context['digits'], (int) $contract['fractionDigits']
 		);
 		return ! empty( $result['ok'] ) ? (float) $result['amount'] : null;
+	}
+
+	/**
+	 * 10.33.67 shipping factor (x10 only for IRR) while the legacy pass-through
+	 * covers this Connection, otherwise null.
+	 *
+	 * @param int $connection_id Connection.
+	 * @return float|null
+	 */
+	private static function legacy_shipping_factor( $connection_id ) {
+		if ( ! class_exists( 'Mobo_Core_Money_Legacy_Mode' ) || ! class_exists( 'Mobo_Core_Connection_Repository' ) ) { return null; }
+		$row = Mobo_Core_Connection_Repository::get_by_id( absint( $connection_id ) );
+		if ( ! Mobo_Core_Money_Legacy_Mode::covers_row( $row ) ) { return null; }
+		$status = self::compatibility_status( absint( $connection_id ) );
+		return ! empty( $status['legacyPassthrough'] ) ? Mobo_Core_Money_Legacy_Mode::shipping_multiplier() : null;
 	}
 
 	/** Shipping visibility never overrides the stricter purchase-money gate. */

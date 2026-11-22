@@ -38,6 +38,10 @@ class Mobo_Core_Admin {
 		add_action( 'admin_notices', array( $this, 'render_db_charset_notice' ) );
 		/* Support access: "پشتیبانی" tab handlers, request/Source notices, expiry. */
 		Mobo_Core_Support_Admin::register_hooks();
+		/* Persian notice when price sync / auto-ordering is stopped by currency. */
+		if ( class_exists( 'Mobo_Core_Money_Legacy_Mode' ) ) {
+			Mobo_Core_Money_Legacy_Mode::register_hooks();
+		}
 		/* Data health: "سلامت داده" tab handlers, AJAX slices, hourly tick schedule. */
 		Mobo_Core_Data_Health_Admin::register_hooks();
 		add_action( 'admin_menu', array( $this, 'register_menu' ) );
@@ -2216,8 +2220,8 @@ class Mobo_Core_Admin {
 				</div>
 
                 <?php
-                // C75B-P4G-P1: read-only visibility only. No conversion is enabled
-                // until product/reprice/shipping/checkout integration is audited.
+                // Monetary contract visibility. Conversion is applied only after an
+                // explicit administrator opt-in in the settings form below.
                 $source_money = class_exists( 'Mobo_Core_Money_Policy' )
                     ? Mobo_Core_Money_Policy::contract_from_row( $connection ) : array();
                 $source_unit = (string) ( $source_money['unit'] ?? '' );
@@ -2229,7 +2233,7 @@ class Mobo_Core_Admin {
                 if ( ! empty( $conversion_pair['supported'] ) ) {
                     $conversion_label = 'identity' === (string) $conversion_pair['code']
                         ? 'یکسان؛ تبدیل لازم نیست'
-                        : 'ضریب ثابت ریال/تومان موجود است؛ هنوز فعال نشده';
+                        : 'ضریب ثابت ریال/تومان موجود است؛ فقط با فعال‌سازی صریح «تبدیل ارز» اعمال می‌شود';
                 }
                 ?>
                 <div class="mobo-admin-connection-meta" aria-label="قرارداد مالی اتصال — فقط خواندنی">
@@ -2239,18 +2243,29 @@ class Mobo_Core_Admin {
                     <div class="mobo-admin-meta-row"><span class="mobo-admin-meta-row__label">نسخه قرارداد منبع</span><div class="mobo-admin-meta-row__value"><code dir="ltr"><?php echo esc_html( (string) ( $source_money['contractVersion'] ?? 0 ) ); ?></code></div></div>
                 </div>
                 <?php
-                $selected_preference = class_exists( 'Mobo_Core_Money_Target_Settings' )
+                $money_conversion_on = class_exists( 'Mobo_Core_Money_Legacy_Mode' ) && Mobo_Core_Money_Legacy_Mode::conversion_explicitly_enabled();
+                $selected_preference = $money_conversion_on && class_exists( 'Mobo_Core_Money_Target_Settings' )
                     ? Mobo_Core_Money_Target_Settings::preference() : '';
-                $destination_preview = class_exists( 'Mobo_Core_Money_Target_Settings' )
+                $destination_preview = '' !== $selected_preference && class_exists( 'Mobo_Core_Money_Target_Settings' )
                     ? Mobo_Core_Money_Target_Settings::preview( $source_unit, $store_unit, $selected_preference )
-                    : array( 'code' => 'target_settings_unavailable', 'target' => '' );
+                    : array( 'code' => '—', 'target' => '' );
+                $money_status_now = class_exists( 'Mobo_Core_Money_Policy' ) ? Mobo_Core_Money_Policy::compatibility_status( $connection_id, true ) : array();
+                if ( ! empty( $money_status_now['legacyPassthrough'] ) ) {
+                    $money_runtime_label = 'سازگاری با نسخه 10.33.67: قیمت خام منبع بدون تبدیل؛ ارسال ×۱۰ فقط برای ریال؛ ثبت سفارش فعال';
+                } elseif ( ! empty( $money_status_now['compatible'] ) ) {
+                    $money_runtime_label = 'واحدها یکسان است؛ تبدیل لازم نیست';
+                } elseif ( $money_conversion_on ) {
+                    $money_runtime_label = 'فعال: قیمت (Sync، Reprice، Repair) و ارسال تبدیل می‌شوند؛ خرید منبع و Wallet به‌دلیل یکسان نبودن واحد متوقف است';
+                } else {
+                    $money_runtime_label = 'متوقف: واحدها یکسان نیست و تبدیل فعال نشده؛ همگام‌سازی قیمت و ثبت خودکار سفارش انجام نمی‌شود';
+                }
                 ?>
                 <div class="mobo-admin-connection-meta" aria-label="وضعیت ارز مقصد فروشگاه">
-                    <div class="mobo-admin-meta-row"><span class="mobo-admin-meta-row__label">ارز مقصد انتخاب‌شده در Plugin</span><div class="mobo-admin-meta-row__value"><code dir="ltr"><?php echo esc_html( (string) ( $destination_preview['target'] ?? '' ) ); ?></code></div></div>
+                    <div class="mobo-admin-meta-row"><span class="mobo-admin-meta-row__label">ارز مقصد فعال‌شده</span><div class="mobo-admin-meta-row__value"><code dir="ltr"><?php echo esc_html( '' !== (string) ( $destination_preview['target'] ?? '' ) ? (string) $destination_preview['target'] : '—' ); ?></code></div></div>
                     <div class="mobo-admin-meta-row"><span class="mobo-admin-meta-row__label">سازگاری مقصد با WooCommerce</span><div class="mobo-admin-meta-row__value"><?php echo esc_html( (string) ( $destination_preview['code'] ?? '' ) ); ?></div></div>
-                    <div class="mobo-admin-meta-row"><span class="mobo-admin-meta-row__label">وضعیت تبدیل در Runtime</span><div class="mobo-admin-meta-row__value">غیرفعال — در انتظار تکمیل و تست پایپ‌لاین مالی</div></div>
+                    <div class="mobo-admin-meta-row"><span class="mobo-admin-meta-row__label">وضعیت فعلی پول</span><div class="mobo-admin-meta-row__value"><?php echo esc_html( $money_runtime_label ); ?></div></div>
                 </div>
-                <p class="description">این وضعیت صرفاً پیش‌نمایش است؛ Source Currency فقط از Backend دریافت می‌شود و تبدیل قیمت/ارسال/ثبت سفارش هنوز فعال نیست.</p>
+                <p class="description">ارز منبع فقط از Backend دریافت می‌شود. تبدیل ارز فقط وقتی اعمال می‌شود که آن را در فرم زیر صریحاً فعال کنید.</p>
 				<?php if ( 0 === strpos( strtolower( $api_base_url ), 'http://' ) ) : ?>
 					<div class="mobo-alert mobo-alert-warning mobo-admin-http-warning">
 						این اتصال طبق پیکربندی سرویس مرکزی با HTTP برقرار می‌شود؛ داده‌های این مسیر در سطح HTTP رمزگذاری نمی‌شوند.
@@ -2268,7 +2283,7 @@ class Mobo_Core_Admin {
 				<div class="mobo-admin-card-heading">
 					<div>
 						<h2 class="mobo-admin-section-title"><span class="dashicons dashicons-admin-generic" aria-hidden="true"></span>تنظیمات اتصال و فروشگاه</h2>
-						<p>توکن و کد امنیتی را فقط برای تغییر وارد کنید. واحد پول Source توسط Backend مدیریت می‌شود؛ انتخاب ارز مقصد در این نسخه فقط پیش‌نمایش است.</p>
+						<p>توکن و کد امنیتی را فقط برای تغییر وارد کنید. واحد پول Source توسط Backend مدیریت می‌شود؛ تبدیل ارز فقط با تیک صریح «فعال‌سازی تبدیل ارز» ذخیره می‌شود.</p>
 					</div>
 				</div>
 
@@ -2304,9 +2319,9 @@ class Mobo_Core_Admin {
 					</div>
 				</div>
 
-                <div class="mobo-admin-settings-panel" aria-label="تنظیمات ارز مقصد فروشگاه">
-                    <h3>ارز مقصد قیمت محصولات Mobo</h3>
-                    <label for="mobo_core_money_target_preference">انتخاب ارز مقصد — مشترک برای همه Connectionها</label>
+                <div class="mobo-admin-settings-panel" aria-label="تنظیمات تبدیل ارز فروشگاه">
+                    <h3>تبدیل ارز قیمت محصولات Mobo</h3>
+                    <label for="mobo_core_money_target_preference">ارز مقصد — مشترک برای همه Connectionها (فقط همراه با تیک فعال‌سازی ذخیره می‌شود)</label>
                     <select name="mobo_core_money_target_preference" id="mobo_core_money_target_preference">
                         <?php
                         $money_current_preference = class_exists( 'Mobo_Core_Money_Target_Settings' ) ? Mobo_Core_Money_Target_Settings::preference() : '';
@@ -2315,7 +2330,23 @@ class Mobo_Core_Admin {
                             <option value="<?php echo esc_attr( $money_target_key ); ?>" <?php selected( $money_current_preference, $money_target_key ); ?>><?php echo esc_html( $money_target_label ); ?></option>
                         <?php endforeach; ?>
                     </select>
-                    <p class="description">ارز مقصد باید با ارز WooCommerce یکسان باشد. بعد از ذخیره، تبدیل ریال/تومان در محاسبه قیمت Product Sync و Reprice اعمال می‌شود. تغییر ارز، قیمت محصولات قبلاً همگام‌شده را خودکار بازنویسی نمی‌کند؛ برای یکسان‌شدن قیمت‌ها باید اجرای جدید Reprice را از ابتدا شروع کنید. ادامه صفی که سیاست ارز آن تغییر کرده باشد، مسدود می‌شود. تبدیل مبالغ Shipping و خرید Provider هنوز فعال نیست و محافظ ناسازگاری ارز آن مسیرها حفظ می‌شود.</p>
+                    <label style="display:block;margin-top:8px;"><input type="checkbox" name="mobo_core_money_conversion_enable" value="1" data-mobo-money-enable="1"> فعال‌سازی تبدیل ارز با ارز مقصد بالا (قیمت‌ها تغییر می‌کنند)</label>
+                    <?php if ( class_exists( 'Mobo_Core_Money_Legacy_Mode' ) && Mobo_Core_Money_Legacy_Mode::conversion_explicitly_enabled() ) : ?>
+                        <label style="display:block;"><input type="checkbox" name="mobo_core_money_conversion_disable" value="1"> غیرفعال‌سازی تبدیل ارز</label>
+                    <?php endif; ?>
+                    <p class="description">بدون این تیک، ذخیره فرم (مثلاً تغییر توکن) هیچ تنظیم ارزی را تغییر نمی‌دهد. ارز مقصد باید با ارز WooCommerce یکسان باشد و فقط ریال/تومان پشتیبانی می‌شود. بعد از فعال‌سازی، مبالغ منبع در Product Sync، Reprice، Repair و هزینه ارسال تبدیل می‌شوند؛ خرید از منبع و Wallet همچنان واحد یکسان می‌خواهند. قیمت‌های فعلی خودکار بازنویسی نمی‌شوند؛ برای یکسان‌شدن، Reprice را از ابتدا اجرا کنید. اگر قبلاً با قواعد قیمت (مثلاً حدود ۹۰۰٪) اختلاف ریال/تومان را جبران کرده‌اید، پیش از فعال‌سازی آن قاعده را اصلاح کنید؛ وگرنه قیمت‌ها ۱۰ برابر می‌شوند.</p>
+                    <script>
+                    (function () {
+                        var form = document.getElementById('mobo-connection-settings-form');
+                        if (!form) { return; }
+                        form.addEventListener('submit', function (e) {
+                            var box = form.querySelector('[data-mobo-money-enable]');
+                            if (box && box.checked && !window.confirm('تبدیل ارز فعال شود؟ قیمت محصولات موبو در همگام‌سازی بعدی با ضریب تبدیل نوشته می‌شوند.')) {
+                                e.preventDefault();
+                            }
+                        });
+                    })();
+                    </script>
                 </div>
 
 				<?php $this->save_button( 'ذخیره اطلاعات اتصال' ); ?>
@@ -10351,16 +10382,24 @@ https://source.example/products/test-product/
 			$this->redirect_with_message( 'تنظیمات پیامک و هشدار موجودی ذخیره و read-back شدند.', 'success', 'sms' );
 		}
 
-        // C75B-P4G-P2: reject invalid target currency before any settings mutation.
-        // This is only a staged preference: the V1 strict money guard remains active.
-        $money_target_posted = null;
-        if ( 'connection' === $tab && array_key_exists( 'mobo_core_money_target_preference', $_POST ) ) {
-            $money_raw_preference = wp_unslash( $_POST['mobo_core_money_target_preference'] );
-            if ( ! class_exists( 'Mobo_Core_Money_Target_Settings' )
-                || ! Mobo_Core_Money_Target_Settings::valid_preference( $money_raw_preference ) ) {
+        // Currency conversion changes prices: the select is saved ONLY with the
+        // explicit enable checkbox (or removed with the disable checkbox). Saving
+        // the Connection form for anything else never touches it. Invalid input
+        // is rejected before any settings mutation.
+        $money_post = null;
+        if ( 'connection' === $tab && class_exists( 'Mobo_Core_Money_Legacy_Mode' ) ) {
+            $money_post = array(
+                'mobo_core_money_conversion_enable'  => empty( $_POST['mobo_core_money_conversion_enable'] ) ? '' : '1',
+                'mobo_core_money_conversion_disable' => empty( $_POST['mobo_core_money_conversion_disable'] ) ? '' : '1',
+                'mobo_core_money_target_preference'  => isset( $_POST['mobo_core_money_target_preference'] ) ? sanitize_text_field( wp_unslash( $_POST['mobo_core_money_target_preference'] ) ) : '',
+            );
+            if ( '1' === $money_post['mobo_core_money_conversion_enable'] && '1' === $money_post['mobo_core_money_conversion_disable'] ) {
+                $this->redirect_with_message( 'فعال‌سازی و غیرفعال‌سازی تبدیل ارز هم‌زمان انتخاب شده است؛ هیچ تنظیمی ذخیره نشد.', 'error', 'connection' );
+            }
+            if ( '1' === $money_post['mobo_core_money_conversion_enable']
+                && ( ! class_exists( 'Mobo_Core_Money_Target_Settings' ) || ! Mobo_Core_Money_Target_Settings::valid_preference( $money_post['mobo_core_money_target_preference'] ) ) ) {
                 $this->redirect_with_message( 'ارز مقصد انتخاب‌شده معتبر نیست؛ هیچ تنظیمی ذخیره نشد.', 'error', 'connection' );
             }
-            $money_target_posted = $money_raw_preference;
         }
 
 		$was_order_submission_enabled = Mobo_Core_Order_Submission_Policy::is_enabled();
@@ -10377,11 +10416,11 @@ https://source.example/products/test-product/
 			}
 		}
 
-        if ( null !== $money_target_posted ) {
+        if ( null !== $money_post ) {
             // Global store-owned option; never write Backend-signed Connection fields.
-            Mobo_Core_Settings::update( Mobo_Core_Money_Target_Settings::OPTION, $money_target_posted, false );
-            if ( (string) get_option( Mobo_Core_Money_Target_Settings::OPTION, '' ) !== $money_target_posted ) {
-                $this->redirect_with_message( 'ذخیره ارز مقصد تأیید نشد؛ قیمت‌ها تغییر نکردند.', 'error', 'connection' );
+            $money_result = Mobo_Core_Money_Legacy_Mode::apply_admin_post( $money_post );
+            if ( '' !== $money_result['error'] ) {
+                $this->redirect_with_message( $money_result['error'], 'error', 'connection' );
             }
         }
 

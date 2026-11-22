@@ -1,10 +1,13 @@
 <?php
 /**
- * C75B-P4G-P2: Store-wide target currency preference, STAGED ONLY.
+ * C75B-P4G-P2: Store-wide target currency preference.
  *
  * The Source currency is provisioned and signed by Backend per Connection.
  * WooCommerce owns checkout currency; this setting cannot alter WooCommerce.
- * No conversion pipeline invokes this helper yet; V1 remains fail-closed.
+ * ACTIVE when explicitly saved: Product Sync, Reprice, Repair and Shipping convert
+ * Source amounts (IRT<->IRR only) when the store unit differs. Provider purchase
+ * and Wallet still require equal units. The option is never materialized as a
+ * default (an unsaved value means "not enabled"); see Mobo_Core_Money_Legacy_Mode.
  *
  * PHP 7.4 compatible.
  */

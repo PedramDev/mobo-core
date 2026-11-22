@@ -242,6 +242,10 @@ class Mobo_Core_Migration {
 
 		try {
 		self::ensure_defaults();
+		/* 10.33.67 money semantics for non-Toman stores until an explicit opt-in. */
+		if ( class_exists( 'Mobo_Core_Money_Legacy_Mode' ) ) {
+			Mobo_Core_Money_Legacy_Mode::adopt_on_upgrade( $current );
+		}
 		self::apply_10331613_runtime_option_autoload_cleanup( $current );
 		self::apply_10307_default_adjustments( $current );
 		self::ensure_cron_token();
@@ -1125,6 +1129,12 @@ class Mobo_Core_Migration {
 			/* Source-owned defaults are materialized in mobo_connection_settings by the
 			 * Connection migration; never recreate terminally retired wp_options rows. */
 			if ( class_exists( 'Mobo_Core_Connection_Settings' ) && Mobo_Core_Connection_Settings::is_scoped_key( $key ) ) {
+				continue;
+			}
+			/* Currency conversion changes prices: it exists only as an explicit
+			 * administrator choice, never as a materialized default (an unsaved
+			 * value means "not enabled" for Pricing, Shipping and the Sync hash). */
+			if ( 'mobo_core_money_target_preference' === $key ) {
 				continue;
 			}
 			if ( false === get_option( $key, false ) ) {

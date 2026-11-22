@@ -118,6 +118,8 @@ class Mobo_Core_Health_Reporter {
 			'needFullSnapshotProducts' => self::full_snapshot_requests(),
 			'webhookCredential'      => $webhook_auth,
 			'moneyContract'          => class_exists( 'Mobo_Core_Money_Policy' ) ? Mobo_Core_Money_Policy::compatibility_status( 0, true ) : array( 'compatible' => false, 'code' => 'money_policy_unavailable', 'requiresReprovision' => true ),
+			/* 10.33.67 money pass-through for non-Toman stores (flags only). */
+			'moneyLegacyMode'        => class_exists( 'Mobo_Core_Money_Legacy_Mode' ) ? Mobo_Core_Money_Legacy_Mode::health_payload() : null,
 			'licenseInstallation'   => class_exists( 'Mobo_Core_Portal_Request_Signer' ) ? Mobo_Core_Portal_Request_Signer::get_status() : array( 'identityReady' => false, 'opensslAvailable' => function_exists( 'openssl_sign' ) ),
 			/* S1: clone/staging copy or un-reprovisioned domain move. While true, Source
 			 * purchases and wallet payments are refused locally; the Backend should flag
