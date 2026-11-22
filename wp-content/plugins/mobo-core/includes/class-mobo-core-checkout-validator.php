@@ -3726,11 +3726,11 @@ class Mobo_Core_Checkout_Validator {
 		if ( in_array( $status, array( 'aborted', 'dismissed_stale', 'not_mobo', 'blocked_clone', self::COMPLETED_REVIEW_STATUS ), true ) ) {
 			return; // Already a final decision for automation.
 		}
-		$scope = $this->get_order_mobo_item_scope( $order );
-		if ( ! $this->order_scope_is_submittable( $scope ) || ! $this->auto_order_enabled_for_connection_ids( array( absint( $scope['connectionId'] ?? 0 ) ) ) ) {
-			return; // 0: automation cannot buy it anyway; nothing to stop or announce.
-		}
+		/* Round 6 item 1: the gateway decision comes first and sets the paid trigger
+		 * whatever auto-order reads right now (a read failure or a brief switch-off
+		 * must not turn a paid gateway completion into a later abort). */
 		$gateway = isset( self::$paid_in_request[ absint( $order_id ) ] ) || $this->completion_is_gateways( $order );
+		$scope   = $this->get_order_mobo_item_scope( $order );
 		if ( 'none' !== $this->get_order_submission_attempt_state( $order ) ) {
 			if ( $gateway ) {
 				$order->update_meta_data( '_mobo_order_paid_trigger', 'payment_complete' );
@@ -3746,6 +3746,15 @@ class Mobo_Core_Checkout_Validator {
 				$order->save_meta_data();
 			}
 			return;
+		}
+		/* Round 6 item 2: not the gateway's -> a stale payment_complete trigger
+		 * (e.g. set at payment time) never lets this completion be bought. */
+		if ( 'payment_complete' === (string) $order->get_meta( '_mobo_order_paid_trigger', true ) ) {
+			$order->delete_meta_data( '_mobo_order_paid_trigger' );
+			$order->save_meta_data();
+		}
+		if ( ! $this->order_scope_is_submittable( $scope ) || ! $this->auto_order_enabled_for_connection_ids( array( absint( $scope['connectionId'] ?? 0 ) ) ) ) {
+			return; // 0: automation cannot buy it anyway; nothing to stop or announce.
 		}
 		$this->hold_completed_for_review( $order, $status, $scope );
 	}
@@ -4417,8 +4426,13 @@ class Mobo_Core_Checkout_Validator {
 			$this->resolve_order_problems( absint( $order_id ) );
 			return;
 		}
-		if ( 'completed' === (string) $new_status && 'pending' !== (string) $old_status ) {
-			$this->decide_completion( absint( $order_id ) );
+		if ( 'completed' === (string) $new_status ) {
+			/* Round 6 item 2: pending -> completed inside the payment request is
+			 * handled by handle_payment_complete(); every other completion (also
+			 * pending -> completed by hand) goes through the one rule. */
+			if ( 'pending' !== (string) $old_status || ! isset( self::$paid_in_request[ absint( $order_id ) ] ) ) {
+				$this->decide_completion( absint( $order_id ) );
+			}
 			return;
 		}
 		if ( 'processing' !== (string) $new_status || 'completed' === (string) $old_status ) {
@@ -5648,6 +5662,20 @@ class Mobo_Core_Checkout_Validator {
 	/** admin-post: administrator releases one held old order for purchase. */
 	public function handle_admin_stale_order_send() {
 		$order = $this->stale_order_from_admin_request( 'mobo_core_stale_order_send' );
+		$this->release_held_order_by_admin( $order, 'admin_stale_release' );
+		wp_safe_redirect( wp_get_referer() ? wp_get_referer() : admin_url() );
+		exit;
+	}
+
+	/**
+	 * Explicit administrator Send of a held_stale / held_completed_review order
+	 * (notice, order screen, or Retry). Callers check capability and nonce.
+	 *
+	 * @param WC_Order $order Order.
+	 * @param string   $trigger Trigger label.
+	 * @return true|WP_Error|false Queue result.
+	 */
+	private function release_held_order_by_admin( $order, $trigger ) {
 		$order->update_meta_data( '_mobo_order_stale_override', array( 'userId' => get_current_user_id(), 'at' => time() ) );
 		if ( 'completed' === sanitize_key( (string) $order->get_status() ) ) {
 			/* Round 5: an explicit administrator Send may buy a completed order. */
@@ -5660,10 +5688,10 @@ class Mobo_Core_Checkout_Validator {
 		$this->resolve_order_problems( $order );
 		$scope         = $this->get_order_mobo_item_scope( $order );
 		$connection_id = absint( $scope['connectionId'] ?? 0 );
-		$run           = function () use ( $order, $connection_id ) {
-			$queued = $this->queue_mobo_order_submission( $order, array( 'trigger' => 'admin_stale_release', 'userId' => get_current_user_id(), 'connectionId' => $connection_id ) );
+		$run           = function () use ( $order, $connection_id, $trigger ) {
+			$queued = $this->queue_mobo_order_submission( $order, array( 'trigger' => sanitize_key( (string) $trigger ), 'userId' => get_current_user_id(), 'connectionId' => $connection_id ) );
 			if ( true === $queued ) {
-				$this->queue_mobo_order_id_for_later( absint( $order->get_id() ), array( 'trigger' => 'admin_stale_release', 'connectionId' => $connection_id ) );
+				$this->queue_mobo_order_id_for_later( absint( $order->get_id() ), array( 'trigger' => sanitize_key( (string) $trigger ), 'connectionId' => $connection_id ) );
 			}
 			return $queued;
 		};
@@ -5671,12 +5699,11 @@ class Mobo_Core_Checkout_Validator {
 		$fresh  = wc_get_order( absint( $order->get_id() ) );
 		if ( $fresh instanceof WC_Order ) {
 			$fresh->add_order_note( true === $queued
-				? 'مدیر سفارش قدیمی را برای خرید از موبو تأیید کرد؛ سفارش در صف ثبت قرار گرفت.'
-				: 'مدیر سفارش قدیمی را تأیید کرد، اما در صف قرار نگرفت: ' . ( is_wp_error( $queued ) ? $queued->get_error_message() : 'شرایط ارسال برقرار نیست' ) );
-			$this->append_order_log( $fresh, 'admin_stale_order_send', array( 'userId' => get_current_user_id(), 'queued' => true === $queued ) );
+				? 'مدیر سفارش نگه‌داشته‌شده را برای خرید از موبو تأیید کرد؛ سفارش در صف ثبت قرار گرفت.'
+				: 'مدیر سفارش نگه‌داشته‌شده را تأیید کرد، اما در صف قرار نگرفت: ' . ( is_wp_error( $queued ) ? $queued->get_error_message() : 'شرایط ارسال برقرار نیست' ) );
+			$this->append_order_log( $fresh, 'admin_stale_order_send', array( 'userId' => get_current_user_id(), 'queued' => true === $queued, 'trigger' => sanitize_key( (string) $trigger ) ) );
 		}
-		wp_safe_redirect( wp_get_referer() ? wp_get_referer() : admin_url() );
-		exit;
+		return $queued;
 	}
 
 	/** admin-post: administrator confirms the held old order must never be bought automatically. */
@@ -6224,7 +6251,12 @@ class Mobo_Core_Checkout_Validator {
 				/* A cancelled/refunded/on-hold order must not remain visually "queued" after
 				 * its durable queue marker is removed. Record a terminal pre-payment abort. */
 				$drop_status = sanitize_key( (string) $order->get_meta( '_mobo_order_submit_status', true ) );
-				if ( 'queued' === $drop_status || ( '' === $drop_status && $this->order_scope_has_mobo_items( $this->get_order_mobo_item_scope( $order ) ) ) ) {
+				$drop_scope  = $this->get_order_mobo_item_scope( $order );
+				if ( 'completed' === sanitize_key( (string) $order->get_status() ) && in_array( $drop_status, array( '', 'queued' ), true ) && $this->order_scope_is_submittable( $drop_scope ) ) {
+					/* Round 6 item 1: a completed order is held for Send/Dismiss
+					 * (Retry acts as Send), never left as a bare abort. */
+					$this->hold_completed_for_review( $order, $drop_status, $drop_scope );
+				} elseif ( 'queued' === $drop_status || ( '' === $drop_status && $this->order_scope_has_mobo_items( $drop_scope ) ) ) {
 					$order->delete_meta_data( '_mobo_order_submit_queued' );
 					$order->delete_meta_data( '_mobo_order_submit_context' );
 					$order->delete_meta_data( '_mobo_order_submit_attempted' );
@@ -7020,6 +7052,9 @@ class Mobo_Core_Checkout_Validator {
 		if ( self::$order_stage_first ) {
 			$this->purchase_deadline = $now + $limit;
 			self::$purchase_started_at = $now;
+			/* Round 6 item 3: only the FIRST purchase of the request starts fresh;
+			 * the next one must count the time the first used. */
+			self::$order_stage_first = false;
 			return;
 		}
 		$raw   = isset( $_SERVER['REQUEST_TIME_FLOAT'] ) ? $_SERVER['REQUEST_TIME_FLOAT'] : null; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput -- numeric server timestamp, validated below.
@@ -11209,6 +11244,14 @@ class Mobo_Core_Checkout_Validator {
 			exit;
 		}
 
+		/* Round 6 item 4: for a held order Retry is the administrator's Send (same
+		 * capability + nonce checks above), so a held order never loses its Send. */
+		if ( in_array( sanitize_key( (string) $order->get_meta( '_mobo_order_submit_status', true ) ), array( 'held_stale', self::COMPLETED_REVIEW_STATUS ), true ) ) {
+			$this->release_held_order_by_admin( $order, 'admin_retry_as_send' );
+			wp_safe_redirect( wp_get_referer() ? wp_get_referer() : $order->get_edit_order_url() );
+			exit;
+		}
+
 		if ( ! $this->order_status_allows_submission( $order ) ) {
 			$order->add_order_note( 'ارسال به موبو انجام نشد، چون سفارش در وضعیت درحال انجام نیست.' );
 			wp_safe_redirect( wp_get_referer() ? wp_get_referer() : $order->get_edit_order_url() );
@@ -11641,6 +11684,34 @@ class Mobo_Core_Checkout_Validator {
 		}
 	}
 
+	/**
+	 * Round 6 item 4: Send / Dismiss on the order screen for held_stale and
+	 * held_completed_review (the admin notice lists only the newest ones).
+	 *
+	 * @param WC_Order $order Order.
+	 * @return void
+	 */
+	private function render_held_order_actions( $order ) {
+		if ( ! $order instanceof WC_Order || ! current_user_can( 'manage_woocommerce' ) ) {
+			return;
+		}
+		$status = sanitize_key( (string) $order->get_meta( '_mobo_order_submit_status', true ) );
+		if ( ! in_array( $status, array( 'held_stale', self::COMPLETED_REVIEW_STATUS ), true ) ) {
+			return;
+		}
+		$order_id = absint( $order->get_id() );
+		echo '<p><strong>' . esc_html( self::COMPLETED_REVIEW_STATUS === $status ? 'این سفارش پیش از خرید از موبو «تکمیل‌شده» شد و منتظر تصمیم شماست.' : 'این سفارش برای خرید خودکار نگه داشته شد و منتظر تصمیم شماست.' ) . '</strong></p>';
+		foreach ( array(
+			array( 'mobo_core_stale_order_send', 'ارسال به موبو', 'button button-primary', 'مطمئن هستید این سفارش قبلاً دستی در موبو ثبت نشده و اکنون باید خرید شود؟' ),
+			array( 'mobo_core_stale_order_dismiss', 'رد (ارسال نشود)', 'button', 'این سفارش هرگز خودکار به موبو ارسال نمی‌شود. ادامه می‌دهید؟' ),
+		) as $action ) {
+			echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '" style="display:inline;margin-inline-end:6px;" onsubmit="return confirm(' . esc_attr( wp_json_encode( $action[3] ) ) . ');">';
+			echo '<input type="hidden" name="action" value="' . esc_attr( $action[0] ) . '"><input type="hidden" name="order_id" value="' . esc_attr( (string) $order_id ) . '">';
+			wp_nonce_field( $action[0] . '_' . $order_id );
+			echo '<button type="submit" class="' . esc_attr( $action[2] ) . '">' . esc_html( $action[1] ) . '</button></form>';
+		}
+	}
+
 	public function render_order_meta_box( $object ) {
 		$order = $this->resolve_admin_order_object( $object );
 		if ( ! $order instanceof WC_Order ) {
@@ -11669,6 +11740,7 @@ class Mobo_Core_Checkout_Validator {
 			echo '<p><strong>اقدام لازم:</strong> قبل از Retry، سفارش/پرداخت را در پنل موبو جستجو کنید. Retry بدون این بررسی می‌تواند سفارش تکراری ایجاد کند.</p>';
 		}
 		$this->render_admin_order_action_form( $order_id, $state );
+		$this->render_held_order_actions( $order );
 
 		echo '<details style="margin-top:12px;">';
 		echo '<summary style="cursor:pointer;font-weight:600;">جزئیات فنی</summary>';
