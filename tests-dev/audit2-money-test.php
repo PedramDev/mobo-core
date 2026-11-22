@@ -488,9 +488,9 @@ $m1 = order_at( 2603, 3600, array( '_mobo_order_submit_status' => 'queued', '_mo
 $GLOBALS['orders'][2603] = $m1;
 $GLOBALS['opts']['mobo_core_mobo_order_submission_queue'] = array( '2603' => array( 'orderId' => 2603, 'queueToken' => 't', 'queuedAt' => time(), 'gen' => 2, 'nextAttemptAt' => time() + 600, 'context' => array() ) );
 $cv->handle_order_status_changed( 2603, 'processing', 'completed', $m1 );
-check( '' === $m1->get_meta( '_mobo_order_paid_trigger' ) && 'aborted' === $m1->get_meta( '_mobo_order_submit_status' ) && 'order_completed_manually' === $m1->get_meta( '_mobo_order_last_error_code' ), 'deferred order completed by the merchant later -> trigger cleared, final for automation' );
+check( '' === $m1->get_meta( '_mobo_order_paid_trigger' ) && 'held_completed_review' === $m1->get_meta( '_mobo_order_submit_status' ) && 'order_completed_review' === $m1->get_meta( '_mobo_order_last_error_code' ), 'deferred order completed by the merchant later -> trigger cleared, terminal review state (round 5)' );
 check( ! isset( q_rows()['2603'] ) && false === call( $cv, 'order_status_allows_submission', $m1 ), '...queue row retired; the queue and the pre-Wallet check no longer accept it' );
-check( false !== strpos( implode( ' ', $m1->notes ), 'ارسال مجدد' ), '...note tells the admin to use Retry if it was not bought by hand' );
+check( false !== strpos( implode( ' ', $m1->notes ), 'ارسال به موبو' ), '...note tells the admin to use Send if it was not bought by hand' );
 $r1 = new WC_Order( 2604, array( mobo_item( 80, 81, 1, 981 ) ), array( '_mobo_order_submit_status' => 'running', '_mobo_order_submit_attempted' => 'yes', '_mobo_order_submit_attempted_at' => time(), '_mobo_order_paid_trigger' => 'payment_complete' ) ); $r1->status = 'completed';
 $GLOBALS['orders'][2604] = $r1;
 $cv->handle_order_status_changed( 2604, 'processing', 'completed', $r1 );

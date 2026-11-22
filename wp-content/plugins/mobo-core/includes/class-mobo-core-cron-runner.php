@@ -1238,6 +1238,9 @@ class Mobo_Core_Cron_Runner {
 		}
 	}
 
+	/** @var bool Round 5 #3: a round already ran in this PHP request (any Connection). */
+	private static $round_ran_in_request = false;
+
 	/**
 	 * Run one fair pass over all queue families.
 	 *
@@ -1255,8 +1258,12 @@ class Mobo_Core_Cron_Runner {
 
 		/* Round 3 item 5: a paid order that is due runs BEFORE the webhook pass, so
 		 * it gets the fresh part of the request budget. */
+		/* Round 5 #3: run_locked() runs once per Connection in one PHP request;
+		 * only the very first round of the request starts from a fresh budget. */
+		$first_slice = ! self::$round_ran_in_request;
+		self::$round_ran_in_request = true;
 		$orders_first = $this->paid_orders_due_now();
-		if ( $orders_first && ! $this->run_order_submission_stage( $source, $deadline, $config, $lock_token, $lock_renewals, $round, $disabled_stages, 1 === absint( $round_number ) ) ) {
+		if ( $orders_first && ! $this->run_order_submission_stage( $source, $deadline, $config, $lock_token, $lock_renewals, $round, $disabled_stages, $first_slice ) ) {
 			return $round;
 		}
 
