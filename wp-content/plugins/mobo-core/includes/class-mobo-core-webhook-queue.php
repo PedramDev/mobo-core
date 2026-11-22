@@ -861,6 +861,10 @@ class Mobo_Core_Webhook_Queue {
 				}
 				$failed++;
 				$messages[] = 'یک وب‌هوک منقضی شد و به failed منتقل شد.';
+				/* #97d: recover (full snapshot of the product) and report. */
+				if ( class_exists( 'Mobo_Core_Problem_Wiring' ) ) {
+					Mobo_Core_Problem_Wiring::file_event_expired( (string) ( $item['event'] ?? '' ), class_exists( 'Mobo_Core_Revision_Recovery' ) ? Mobo_Core_Revision_Recovery::payload_product_guid( $item['payload'] ?? array() ) : '', $file );
+				}
 				continue;
 			}
 
@@ -1247,6 +1251,9 @@ class Mobo_Core_Webhook_Queue {
 					}
 					$failed++;
 					$messages[] = 'payload یک event وب‌هوک نامعتبر بود و failed شد.';
+					if ( class_exists( 'Mobo_Core_Problem_Wiring' ) ) {
+						Mobo_Core_Problem_Wiring::payload_undecodable( $event_id, (string) $item->get_error_code() );
+					}
 					continue;
 				}
 

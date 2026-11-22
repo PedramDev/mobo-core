@@ -305,6 +305,9 @@ class Mobo_Core_Migration {
 		self::apply_103353_health_snapshot_real_cron_ownership( $current );
 		self::apply_103354_health_legacy_cron_cleanup( $current );
 		self::apply_103357_failed_variant_checkpoint_recovery( $current );
+		/* #92: the same recovery for sites that got stuck under 10.33.57+ (ungated;
+		 * it acts only on that exact failed Repair state, so it is idempotent). */
+		self::apply_103357_failed_variant_checkpoint_recovery( '' );
 		self::apply_103358_image_prune_queue_schedule( $current );
 		self::apply_103353_convergence_residue_selfheal_schedule( $current );
 		self::apply_103454_convergence_residue_selfheal_schedule( $current );
@@ -753,6 +756,7 @@ class Mobo_Core_Migration {
 			|| '1' === (string) get_option( 'mobo_core_103454_singleton_meta_dedupe_pending', '0' )
 			|| self::revenue_ledger_backfill_due()
 			|| ( class_exists( 'Mobo_Core_Post_Upgrade_Catchup' ) && Mobo_Core_Post_Upgrade_Catchup::due() )
+			|| ( class_exists( 'Mobo_Core_Stuck_Variable_Detector' ) && method_exists( 'Mobo_Core_Stuck_Variable_Detector', 'auto_requeue_due' ) && Mobo_Core_Stuck_Variable_Detector::auto_requeue_due() )
 			|| self::current_version_backup_due();
 	}
 
@@ -831,6 +835,16 @@ class Mobo_Core_Migration {
 		if ( class_exists( 'Mobo_Core_Post_Upgrade_Catchup' ) && Mobo_Core_Post_Upgrade_Catchup::due() ) {
 			Mobo_Core_Post_Upgrade_Catchup::run();
 			return true;
+		}
+		/* #92: variable products stuck as Simple + incomplete get one automatic full
+		 * snapshot request after the stamp (non-destructive) and are reported. */
+		if ( class_exists( 'Mobo_Core_Stuck_Variable_Detector' ) && method_exists( 'Mobo_Core_Stuck_Variable_Detector', 'auto_requeue_due' ) && Mobo_Core_Stuck_Variable_Detector::auto_requeue_due() ) {
+			Mobo_Core_Stuck_Variable_Detector::auto_requeue_once();
+			return true;
+		}
+		/* #77: stale hidden updater siblings left by a killed swap (healthy boot). */
+		if ( class_exists( 'Mobo_Core_Remote_Updater' ) && method_exists( 'Mobo_Core_Remote_Updater', 'cleanup_stale_siblings' ) ) {
+			Mobo_Core_Remote_Updater::cleanup_stale_siblings();
 		}
 		/* Batch G U2: verified backup of the running version for the next push. Marked
 		 * done after the first real attempt (whatever the result) so a host without

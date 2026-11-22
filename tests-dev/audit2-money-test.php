@@ -275,6 +275,8 @@ $GLOBALS['locked'] = false;
 /* post-upgrade catch-up: the note is true */
 $GLOBALS['opts'] = array(
 	'mobo_core_db_version' => '10.34.77', 'mobo_core_103412_connection_migrated_at' => time() - 60,
+	/* merge-1122 (audit-2 H4): the catch-up only handles the recorded update gap. */
+	'mobo_core_upgrade_gap_started_at' => time() - 40 * $H,
 	'mobo_core_mobo_order_submission_queue' => array( '2101' => array( 'orderId' => 2101, 'queueToken' => 't2101', 'queuedAt' => time() - 30 * $H, 'context' => array() ) ),
 );
 $GLOBALS['orders'] = array( 2101 => order_at( 2101, 30 * $H ), 2102 => order_at( 2102, 2 * $H ), 2103 => order_at( 2103, 30 * $H, array( '_mobo_order_id' => 77 ) ) );

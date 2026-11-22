@@ -10,6 +10,10 @@
  *   variant_absence_unconfirmed empty / unknown Variant probe held (A2-1/A2-11)
  *   inherited_run_frozen        products of an expired pre-upgrade Sync/Repair
  *   migration_object_quarantined object marked by the migration quarantine
+ *   webhook_event_failed        terminal failure of any other event type (audit #97a)
+ *   webhook_payload_undecodable stored event row could not be decoded (#97b)
+ *   webhook_equal_version_conflict equal version, different payload: marked failed (#97c)
+ *   webhook_file_expired        file-fallback event expired before processing (#97d)
  * Swept conditions (throttled; record while true, resolve when false):
  *   product_sync_incomplete     product left incomplete (Product Map) > 1 h, no Sync/Repair owning it
  *   migration_blocked           migration stopped with an error / quarantine overflow
@@ -77,6 +81,73 @@ final class Mobo_Core_Problem_Wiring {
 				'title'       => 'رویداد همگام‌سازی محصول به‌صورت نهایی شکست خورد؛ Snapshot کامل درخواست شد',
 				'detail'      => sanitize_text_field( (string) $event_type ) . ': ' . (string) $message,
 				'data'        => array( 'eventType' => sanitize_key( (string) $event_type ) ),
+			)
+		);
+	}
+
+	/** #97a: terminal failure of an event type other than ProductUpdated/UpdateVariant. */
+	public static function event_failed( $event_type, $guid, $event_id, $message ) {
+		self::record(
+			'webhook_event_failed',
+			array(
+				'severity'    => 'warn',
+				'scope'       => 'queue',
+				'object_type' => 'event',
+				'object_id'   => absint( $event_id ) > 0 ? (string) absint( $event_id ) : '',
+				'remote_guid' => (string) $guid,
+				'title'       => 'رویداد همگام‌سازی به‌صورت نهایی شکست خورد',
+				'detail'      => sanitize_text_field( (string) $event_type ) . ': ' . (string) $message,
+				'data'        => array( 'eventType' => sanitize_key( (string) $event_type ) ),
+			)
+		);
+	}
+
+	/** #97b: a stored event row could not be decoded and was marked failed. */
+	public static function payload_undecodable( $event_id, $error_code ) {
+		self::record(
+			'webhook_payload_undecodable',
+			array(
+				'severity'    => 'error',
+				'scope'       => 'queue',
+				'object_type' => 'event',
+				'object_id'   => (string) absint( $event_id ),
+				'title'       => 'محتوای یک رویداد همگام‌سازی قابل خواندن نبود و کنار گذاشته شد',
+				'detail'      => sanitize_key( (string) $error_code ),
+			)
+		);
+	}
+
+	/** #97c: equal event version with a conflicting payload: failed, full snapshot requested. */
+	public static function equal_version_conflict( $guid, $event_uuid ) {
+		self::record(
+			'webhook_equal_version_conflict',
+			array(
+				'severity'    => 'warn',
+				'scope'       => 'queue',
+				'object_type' => 'product',
+				'remote_guid' => (string) $guid,
+				'title'       => 'دو رویداد با نسخه یکسان و محتوای متفاوت رسید؛ Snapshot کامل درخواست شد',
+				'detail'      => 'conflicts with ' . sanitize_text_field( (string) $event_uuid ),
+			)
+		);
+	}
+
+	/** #97d: a file-fallback event expired; recovery is requested when the product is known. */
+	public static function file_event_expired( $event_type, $guid, $file ) {
+		$requested = false;
+		if ( '' !== (string) $guid && class_exists( 'Mobo_Core_Revision_Recovery' ) ) {
+			$requested = Mobo_Core_Revision_Recovery::request_full_snapshot( (string) $guid, 0, 'file_event_expired' );
+		}
+		self::record(
+			'webhook_file_expired',
+			array(
+				'severity'    => 'warn',
+				'scope'       => 'queue',
+				'object_type' => '' !== (string) $guid ? 'product' : 'event',
+				'object_id'   => '' !== (string) $guid ? '' : substr( sanitize_file_name( basename( (string) $file ) ), 0, 64 ),
+				'remote_guid' => (string) $guid,
+				'title'       => $requested ? 'رویداد صف فایل منقضی شد؛ Snapshot کامل درخواست شد' : 'رویداد صف فایل پیش از پردازش منقضی شد',
+				'detail'      => sanitize_text_field( (string) $event_type ),
 			)
 		);
 	}
@@ -205,7 +276,7 @@ final class Mobo_Core_Problem_Wiring {
 			return false;
 		}
 		update_option( self::SWEEP_OPTION, time(), false );
-		foreach ( array( 'sweep_site_conditions', 'sweep_incomplete_products', 'sweep_data_health', 'sweep_images', 'sweep_owner_pending_orders' ) as $step ) {
+		foreach ( array( 'sweep_site_conditions', 'sweep_incomplete_products', 'sweep_data_health', 'sweep_images', 'sweep_owner_pending_orders', 'sweep_updater_siblings' ) as $step ) {
 			try {
 				self::$step();
 			} catch ( Throwable $e ) {
@@ -213,6 +284,13 @@ final class Mobo_Core_Problem_Wiring {
 			}
 		}
 		return true;
+	}
+
+	/** #77: periodic home of the stale updater-sibling cleanup (own daily throttle + healthy-boot checks). */
+	private static function sweep_updater_siblings() {
+		if ( class_exists( 'Mobo_Core_Remote_Updater' ) && method_exists( 'Mobo_Core_Remote_Updater', 'cleanup_stale_siblings' ) ) {
+			Mobo_Core_Remote_Updater::cleanup_stale_siblings();
+		}
 	}
 
 	/** Pure: record/resolve decision for one site-level condition. */
@@ -246,10 +324,57 @@ final class Mobo_Core_Problem_Wiring {
 		$schema_error = trim( (string) get_option( 'mobo_core_schema_last_error', '' ) );
 		$overflow     = class_exists( 'Mobo_Core_Migration_Quarantine' ) ? Mobo_Core_Migration_Quarantine::overflow_status() : array();
 		$unstamped    = defined( 'MOBO_CORE_VERSION' ) && MOBO_CORE_VERSION !== trim( (string) get_option( 'mobo_core_db_version', '' ) );
-		$blocked      = ( $unstamped && '' !== $schema_error ) || ! empty( $overflow );
+		/* #97: any migration step stuck longer than N hours, not only a schema error. */
+		$stuck = self::migration_stuck_hours( $unstamped );
+		$blocked      = ( $unstamped && '' !== $schema_error ) || ! empty( $overflow ) || $stuck > 0;
+		$detail       = '' !== $schema_error ? $schema_error : ( ! empty( $overflow ) ? 'quarantine overflow' : ( $stuck > 0 ? 'migration made no progress for ' . $stuck . ' h' : '' ) );
 		$quarantined = class_exists( 'Mobo_Core_Migration_Quarantine' ) ? (int) Mobo_Core_Migration_Quarantine::count() : 0;
 		self::site_condition( 'migration_objects_quarantined_many', $quarantined > self::QUARANTINE_ITEM_CAP, array( 'scope' => 'migration', 'severity' => 'error', 'title' => 'تعداد زیادی محصول/تنوع در مهاجرت پایگاه داده قرنطینه شده‌اند؛ فروش و همگام‌سازی آن‌ها متوقف است', 'detail' => 'Migration quarantine holds ' . $quarantined . ' objects (per-object items are reported only for the first ' . self::QUARANTINE_ITEM_CAP . ').', 'data' => array( 'count' => $quarantined ) ) );
-		self::site_condition( 'migration_blocked', $blocked, array( 'scope' => 'migration', 'severity' => 'error', 'title' => 'مهاجرت پایگاه داده متوقف شده و نیاز به بررسی دارد', 'detail' => '' !== $schema_error ? $schema_error : 'quarantine overflow', 'data' => array( 'overflow' => ! empty( $overflow ) ) ) );
+		self::site_condition( 'migration_blocked', $blocked, array( 'scope' => 'migration', 'severity' => 'error', 'title' => 'مهاجرت پایگاه داده متوقف شده و نیاز به بررسی دارد', 'detail' => $detail, 'data' => array( 'overflow' => ! empty( $overflow ), 'stuckHours' => $stuck ) ) );
+	}
+
+	const MIGRATION_STUCK_HOURS       = 6;
+	const MIGRATION_INCOMPLETE_OPTION = 'mobo_core_migration_incomplete_since';
+
+	/**
+	 * Pure: hours a migration has been stuck (0 = not stuck).
+	 *
+	 * @param bool $unstamped          DB version not stamped yet.
+	 * @param int  $stalled_seconds    Gate: seconds without progress while unstamped.
+	 * @param int  $incomplete_since   Post-stamp: first time retirement/repairs were seen unfinished (0 = none).
+	 * @param int  $now                Now.
+	 * @return int
+	 */
+	public static function stuck_hours( $unstamped, $stalled_seconds, $incomplete_since, $now ) {
+		$limit = self::MIGRATION_STUCK_HOURS * 3600;
+		if ( $unstamped ) {
+			return absint( $stalled_seconds ) >= $limit ? (int) floor( absint( $stalled_seconds ) / 3600 ) : 0;
+		}
+		/* Post-stamp workers/repairs have no progress fingerprint: 4x the limit. */
+		$age = absint( $incomplete_since ) > 0 ? absint( $now ) - absint( $incomplete_since ) : 0;
+		return $age >= 4 * $limit ? (int) floor( $age / 3600 ) : 0;
+	}
+
+	/** @return int */
+	private static function migration_stuck_hours( $unstamped ) {
+		$stalled = 0;
+		if ( $unstamped && class_exists( 'Mobo_Core_Remote_Updater' ) && method_exists( 'Mobo_Core_Remote_Updater', 'get_migration_gate_status' ) ) {
+			$gate    = Mobo_Core_Remote_Updater::get_migration_gate_status();
+			$stalled = empty( $gate['lockHeld'] ) ? absint( $gate['stalledForSeconds'] ?? 0 ) : 0;
+		}
+		$since = 0;
+		if ( ! $unstamped ) {
+			$incomplete = class_exists( 'Mobo_Core_Migration' ) && Mobo_Core_Migration::needs_budgeted_migration_slice();
+			$since      = absint( get_option( self::MIGRATION_INCOMPLETE_OPTION, 0 ) );
+			if ( $incomplete && $since <= 0 ) {
+				update_option( self::MIGRATION_INCOMPLETE_OPTION, time(), false );
+				$since = time();
+			} elseif ( ! $incomplete && $since > 0 ) {
+				delete_option( self::MIGRATION_INCOMPLETE_OPTION );
+				$since = 0;
+			}
+		}
+		return self::stuck_hours( $unstamped, $stalled, $since, time() );
 	}
 
 	/** Open problem items of one code (for swept resolution). */

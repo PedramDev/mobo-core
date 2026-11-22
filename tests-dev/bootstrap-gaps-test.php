@@ -76,9 +76,10 @@ mobo_assert( false === strpos( substr( $src, strpos( $src, 'function adopt_legac
 echo "\n[G2] bounded foundation + one-time order catch-up\n";
 $C = 'Mobo_Core_Post_Upgrade_Catchup';
 $now = 1800000000;
-mobo_assert_same( 'queue', $C::classify( $now - 3600, $now, true, false ), 'processing Mobo order from the gap, 1 h old -> queued for automatic submission' );
-mobo_assert_same( 'review', $C::classify( $now - 2 * 86400, $now, true, false ), '  2 days old -> admin review, never auto-buy' );
-mobo_assert_same( 'skip', $C::classify( $now - 40 * 86400, $now, true, false ), '  older than 30 days -> ignored' );
+$gap0 = $now - 4 * 86400;
+mobo_assert_same( 'queue', $C::classify( $now - 3600, $now, true, false, $gap0 ), 'processing Mobo order from the gap, 1 h old -> queued for automatic submission' );
+mobo_assert_same( 'review', $C::classify( $now - 2 * 86400, $now, true, false, $gap0 ), '  2 days old -> admin review, never auto-buy' );
+mobo_assert_same( 'skip', $C::classify( $now - 40 * 86400, $now, true, false, $now - 50 * 86400 ), '  older than 30 days -> ignored' );
 mobo_assert_same( 'skip', $C::classify( $now - 3600, $now, true, true ), '  already has a submit status -> untouched' );
 mobo_assert_same( 'skip', $C::classify( $now - 3600, $now, false, false ), '  no Mobo item -> untouched' );
 /* Live a3 finding: a gap checkout captured its Mobo item as "not Mobo" (no Custom Storage owner yet). */
@@ -95,7 +96,7 @@ mobo_assert( false !== strpos( $main_src0, "add_option( 'mobo_core_upgrade_gap_s
 $mig_src0 = (string) file_get_contents( $inc . 'class-mobo-core-migration.php' );
 mobo_assert( false !== strpos( $mig_src0, "return MOBO_CORE_VERSION === trim( (string) get_option( 'mobo_core_db_version', '' ) )\n\t\t\t&& MOBO_CORE_VERSION !== (string) get_option( 'mobo_core_current_backup_done_version', '' )" ), 'U2 backup only on the first healthy (stamped) boot' );
 $main_src = (string) file_get_contents( $main );
-mobo_assert( false !== strpos( $main_src, "( is_admin() || mobo_core_is_rest_request_early() ) && method_exists( 'Mobo_Core_Migration', 'ensure_runtime_foundation_bounded' )" ), 'admin/REST requests build the Connection foundation before the first cron' );
+mobo_assert( false !== strpos( $main_src, "( \$mobo_admin_page || \$mobo_backend_rest ) && method_exists( 'Mobo_Core_Migration', 'ensure_runtime_foundation_bounded' )" ), 'admin pages and Backend REST routes build the Connection foundation before the first cron (audit L1: not shopper Store API)' );
 $mig_src = (string) file_get_contents( $inc . 'class-mobo-core-migration.php' );
 $fpos = strpos( $mig_src, 'function ensure_runtime_foundation_bounded' );
 $fbody = substr( $mig_src, $fpos, 2600 );

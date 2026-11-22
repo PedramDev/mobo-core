@@ -31,6 +31,51 @@ class Mobo_Core_Remote_Updater {
 	 *
 	 * @return array
 	 */
+	/**
+	 * Pure: combined fix-forward gate for the Backend coordinator (#82).
+	 *
+	 * @param bool $migration_allowed Migration gate allows a push (complete/stalled/blocked).
+	 * @param bool $build_ready       Installed build matches its manifest.
+	 * @param bool $rollback_ready    A verified rollback snapshot exists.
+	 * @param bool $recovery_hold     A failed rollback left a manual-recovery hold.
+	 * @return array{upgradeAllowed:bool,reason:string}
+	 */
+	public static function readiness_decision( $migration_allowed, $build_ready, $rollback_ready, $recovery_hold ) {
+		if ( $recovery_hold ) {
+			return array( 'upgradeAllowed' => false, 'reason' => 'manual_recovery_hold' );
+		}
+		if ( ! $migration_allowed ) {
+			return array( 'upgradeAllowed' => false, 'reason' => 'migration_in_progress' );
+		}
+		if ( ! $build_ready && ! $rollback_ready ) {
+			return array( 'upgradeAllowed' => false, 'reason' => 'integrity_unverified' );
+		}
+		return array( 'upgradeAllowed' => true, 'reason' => '' );
+	}
+
+	/**
+	 * #82: what the Backend coordinator reads from Health (databaseMigration):
+	 * whether a push may start now, and why not.
+	 *
+	 * @return array
+	 */
+	public static function upgrade_readiness() {
+		$gate          = self::get_migration_gate_status();
+		$build         = self::get_build_integrity_status();
+		$rollback      = self::get_rollback_integrity_status();
+		$recovery_hold = class_exists( 'Mobo_Core_Upgrade_Coordinator' ) && false !== get_option( Mobo_Core_Upgrade_Coordinator::RECOVERY_HOLD_OPTION, false );
+		$decision      = self::readiness_decision( ! empty( $gate['upgradeAllowed'] ), ! empty( $build['ready'] ), ! empty( $rollback['ready'] ), $recovery_hold );
+		return array(
+			'upgradeAllowed'     => $decision['upgradeAllowed'],
+			'upgradeBlockReason' => $decision['reason'],
+			'migrationState'     => (string) ( $gate['state'] ?? '' ),
+			'retryAfter'         => $decision['upgradeAllowed'] ? 0 : absint( $gate['retryAfter'] ?? 120 ),
+			'buildIntegrity'     => ! empty( $build['ready'] ),
+			'rollbackReady'      => ! empty( $rollback['ready'] ),
+			'manualRecoveryHold' => $recovery_hold,
+		);
+	}
+
 	public static function get_status() {
 		$status = get_option( self::STATUS_OPTION, array() );
 		if ( ! is_array( $status ) ) {
@@ -982,6 +1027,64 @@ class Mobo_Core_Remote_Updater {
 	 * @param string $purpose incoming|previous|restore|probe.
 	 * @return string
 	 */
+	const SIBLING_CLEANUP_OPTION = 'mobo_core_updater_sibling_cleanup_at';
+	const SIBLING_MAX_AGE        = 86400;
+
+	/**
+	 * Pure (#77): whether a plugins-dir entry is a stale hidden updater sibling.
+	 *
+	 * @param string $name  Directory name.
+	 * @param int    $mtime Modification time.
+	 * @param int    $now   Now.
+	 * @return bool
+	 */
+	public static function is_stale_sibling( $name, $mtime, $now ) {
+		return 1 === preg_match( '/^\.mobo-core-(previous|incoming|restore|probe|new)-[0-9]{14}-[a-f0-9]{8}$/', (string) $name )
+			&& absint( $mtime ) > 0 && ( absint( $now ) - absint( $mtime ) ) > self::SIBLING_MAX_AGE;
+	}
+
+	/**
+	 * #77: on a healthy (stamped, running, manifest-verified) boot, remove hidden
+	 * updater siblings older than one day left by a killed swap. Throttled to once
+	 * a day; never touches the live plugin directory.
+	 *
+	 * @return int Directories removed.
+	 */
+	public static function cleanup_stale_siblings() {
+		$now  = time();
+		$last = absint( get_option( self::SIBLING_CLEANUP_OPTION, 0 ) );
+		if ( $last > 0 && ( $now - $last ) < DAY_IN_SECONDS ) {
+			return 0;
+		}
+		update_option( self::SIBLING_CLEANUP_OPTION, $now, false );
+		if ( ! defined( 'MOBO_CORE_PLUGIN_DIR' ) || ! defined( 'MOBO_CORE_VERSION' )
+			|| MOBO_CORE_VERSION !== trim( (string) get_option( 'mobo_core_db_version', '' ) ) ) {
+			return 0;
+		}
+		$integrity = self::get_build_integrity_status();
+		if ( empty( $integrity['ready'] ) ) {
+			return 0; /* the live tree is not proven healthy: keep every copy */
+		}
+		$live   = untrailingslashit( MOBO_CORE_PLUGIN_DIR );
+		$parent = dirname( $live );
+		$names  = @scandir( $parent ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+		$removed = 0;
+		foreach ( is_array( $names ) ? $names : array() as $name ) {
+			$path = $parent . DIRECTORY_SEPARATOR . $name;
+			if ( $path === $live || ! is_dir( $path ) || ! self::is_stale_sibling( $name, (int) @filemtime( $path ), $now ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+				continue;
+			}
+			self::delete_tree( $path );
+			if ( ! is_dir( $path ) ) {
+				$removed++;
+			}
+		}
+		if ( $removed > 0 && class_exists( 'Mobo_Core_Logger' ) ) {
+			Mobo_Core_Logger::warning( 'Removed ' . $removed . ' stale hidden updater director' . ( 1 === $removed ? 'y' : 'ies' ) . ' (.mobo-core-*) older than one day.' );
+		}
+		return $removed;
+	}
+
 	private static function sibling_dir( $purpose ) {
 		$live = untrailingslashit( MOBO_CORE_PLUGIN_DIR );
 		return trailingslashit( dirname( $live ) ) . '.mobo-core-' . sanitize_key( (string) $purpose ) . '-' . gmdate( 'YmdHis' ) . '-' . substr( md5( uniqid( '', true ) ), 0, 8 );

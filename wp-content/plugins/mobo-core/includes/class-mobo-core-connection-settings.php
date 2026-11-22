@@ -25,6 +25,14 @@ final class Mobo_Core_Connection_Settings {
 	 * they are never kept or mirrored (a kept copy blocked the upgrade forever).
 	 */
 	const LEGACY_MIRROR_EXCLUDED_KEYS = array( 'mobo_core_address_mapping_data' );
+
+	/**
+	 * Audit-2 G2: first write to durable settings while the settings contract was
+	 * still pending (103412 done, 103413 not yet). 103413 prefers the legacy value
+	 * for rows written at/after this moment, so code defaults written in that window
+	 * can never replace the store's real markup/rounding/auto-order values.
+	 */
+	const PENDING_WINDOW_OPTION = 'mobo_core_settings_pending_window_since';
 	const LEGACY_MIRROR_EXCLUDED_PREFIXES = array( 'mobo_core_mobo_order_recovery_' );
 
 	/** @var array<string,mixed> */
@@ -302,6 +310,33 @@ final class Mobo_Core_Connection_Settings {
 		return get_option( (string) $key, $fallback );
 	}
 
+	/**
+	 * Audit-2 G2: the durable settings contract (103413) has not completed yet.
+	 *
+	 * @return bool
+	 */
+	public static function contract_pending() {
+		if ( ! defined( 'MOBO_CORE_CONNECTION_SETTINGS_CONTRACT_VERSION' ) ) { return false; }
+		return (string) MOBO_CORE_CONNECTION_SETTINGS_CONTRACT_VERSION !== (string) get_option( 'mobo_core_connection_settings_contract_version', '' );
+	}
+
+	/**
+	 * Pure: whether 103413 must replace an existing durable row with the legacy value.
+	 *
+	 * @param string $row_updated_at  Row updated_at (UTC mysql) or ''.
+	 * @param int    $window_since    PENDING_WINDOW_OPTION (0 = no write in the window).
+	 * @param bool   $legacy_present  A legacy wp_options row exists.
+	 * @param bool   $mirror_allowed  Key is configuration (legacy_mirror_allowed()).
+	 * @return bool
+	 */
+	public static function prefer_legacy_over_window_row( $row_updated_at, $window_since, $legacy_present, $mirror_allowed ) {
+		$window_since = absint( $window_since );
+		if ( $window_since <= 0 || ! $legacy_present || ! $mirror_allowed ) { return false; }
+		$updated = strtotime( (string) $row_updated_at . ' UTC' );
+		/* Unknown timestamp inside a known window: the legacy value is the safe one. */
+		return false === $updated || $updated >= $window_since - 1;
+	}
+
 	/** @return bool */
 	private static function value_is_enabled( $value ) {
 		return in_array( strtolower( trim( (string) $value ) ), array( '1', 'true', 'yes', 'on' ), true );
@@ -369,6 +404,11 @@ final class Mobo_Core_Connection_Settings {
 				self::$last_read_failed = true;
 				return $fallback;
 			}
+			if ( self::contract_pending() ) {
+				/* Audit-2 G2: row not copied yet (103413 pending): the 10.33.x value,
+				 * not the code default. Not cached; 103413 may land mid-request. */
+				return self::legacy_fallback( $key, $fallback, $id );
+			}
 			self::$missing_cache[ $cache_key ] = true;
 			return $fallback;
 		}
@@ -431,12 +471,19 @@ final class Mobo_Core_Connection_Settings {
 			'INSERT INTO ' . self::table_name() . ' (connection_id,setting_key,setting_value,created_at,updated_at) VALUES (%d,%s,%s,%s,%s) ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value), updated_at = VALUES(updated_at)',
 			$id, $key, $encoded, $now, $now
 		);
+		$pending = self::contract_pending();
+		if ( $pending && false === get_option( self::PENDING_WINDOW_OPTION, false ) ) {
+			add_option( self::PENDING_WINDOW_OPTION, time(), '', 'no' );
+		}
 		$result = $wpdb->query( $sql );
 		if ( false === $result ) { return false; }
 		$cache_key = $id . '|' . $key;
 		unset( self::$missing_cache[ $cache_key ] );
 		self::$cache[ $cache_key ] = $value;
-		self::mirror_legacy_option( $id, $key, $value, false );
+		if ( ! $pending ) {
+			/* Audit-2 G2: never overwrite the legacy original before 103413 used it. */
+			self::mirror_legacy_option( $id, $key, $value, false );
+		}
 		return true;
 	}
 
@@ -545,13 +592,28 @@ final class Mobo_Core_Connection_Settings {
 		$id = absint( $connection_id );
 		if ( $id <= 0 || ! self::table_exists() ) { return false; }
 		$defaults = Mobo_Core_Settings::defaults();
+		$window   = self::is_default_connection( $id ) ? absint( get_option( self::PENDING_WINDOW_OPTION, 0 ) ) : 0;
 		foreach ( array_keys( self::scoped_keys() ) as $key ) {
-			$exists = $wpdb->get_var( $wpdb->prepare( 'SELECT id FROM ' . self::table_name() . ' WHERE connection_id = %d AND setting_key = %s LIMIT 1', $id, $key ) );
-			if ( null !== $exists ) { continue; }
+			$row = $wpdb->get_row( $wpdb->prepare( 'SELECT id, updated_at FROM ' . self::table_name() . ' WHERE connection_id = %d AND setting_key = %s LIMIT 1', $id, $key ), ARRAY_A );
+			if ( is_array( $row ) ) {
+				/* Audit-2 G2: a row written during the pending window (e.g. defaults
+				 * saved before 103413 ran) yields to the 10.33.x original. */
+				if ( $window > 0 ) {
+					$legacy_present = null !== $wpdb->get_var( $wpdb->prepare( "SELECT option_id FROM {$wpdb->options} WHERE option_name = %s LIMIT 1", $key ) );
+					if ( self::prefer_legacy_over_window_row( (string) ( $row['updated_at'] ?? '' ), $window, $legacy_present, self::legacy_mirror_allowed( $key ) ) ) {
+						wp_cache_delete( $key, 'options' );
+						if ( ! self::set( $id, $key, get_option( $key, null ) ) ) { return false; }
+					}
+				}
+				continue;
+			}
 			$fallback = array_key_exists( $key, $defaults ) ? $defaults[ $key ] : null;
 			if ( ! self::set( $id, $key, get_option( $key, $fallback ) ) ) { return false; }
 		}
-		return self::migrate_dynamic_legacy_options( $id );
+		if ( ! self::migrate_dynamic_legacy_options( $id ) ) { return false; }
+		/* The window is consumed; 103413 sets the contract marker right after. */
+		delete_option( self::PENDING_WINDOW_OPTION );
+		return true;
 	}
 
 	/**

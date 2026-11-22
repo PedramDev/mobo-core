@@ -688,6 +688,24 @@ class Mobo_Core_Checkout_Validator {
 	 * @param int $variation_id Variation ID.
 	 * @return int
 	 */
+	/** @var array<string,int> M7: request-local owner cache (ids => owner). */
+	private static $pre_stamp_owner_cache = array();
+	/** @var array|null M7: request-local table facts (exists, has connection_id). */
+	private static $pre_stamp_table_facts = null;
+
+	/**
+	 * Pure (M7): whether the legacy Product Map may decide ownership.
+	 *
+	 * @param bool $unstamped      DB version not stamped.
+	 * @param bool $adoption       Upgrade from 10.33.x (legacy adoption context).
+	 * @param bool $excluded       Product locally excluded by the merchant.
+	 * @param bool $has_identity   The object still carries Mobo identity meta (not detached).
+	 * @return bool
+	 */
+	public static function pre_stamp_fallback_allowed( $unstamped, $adoption, $excluded, $has_identity ) {
+		return $unstamped && $adoption && ! $excluded && $has_identity;
+	}
+
 	private static function pre_stamp_legacy_owner( $product_id, $variation_id ) {
 		global $wpdb;
 		if ( ! defined( 'MOBO_CORE_VERSION' ) || MOBO_CORE_VERSION === trim( (string) get_option( 'mobo_core_db_version', '' ) ) ) {
@@ -696,10 +714,31 @@ class Mobo_Core_Checkout_Validator {
 		if ( ! class_exists( 'Mobo_Core_Product_Map' ) || ! method_exists( 'Mobo_Core_Product_Map', 'table_name' ) ) {
 			return 0;
 		}
+		$cache_key = absint( $product_id ) . ':' . absint( $variation_id );
+		if ( array_key_exists( $cache_key, self::$pre_stamp_owner_cache ) ) {
+			return self::$pre_stamp_owner_cache[ $cache_key ];
+		}
+		/* M7: only the 10.33.x -> 10.34 adoption window (not every future update),
+		 * never a locally excluded or detached product. */
+		$adoption = class_exists( 'Mobo_Core_Connection_Repository' ) && method_exists( 'Mobo_Core_Connection_Repository', 'is_legacy_adoption_context' ) && Mobo_Core_Connection_Repository::is_legacy_adoption_context();
+		$excluded = class_exists( 'Mobo_Core_Product_Exclusions' ) && method_exists( 'Mobo_Core_Product_Exclusions', 'is_local_product_excluded' ) && absint( $product_id ) > 0 && Mobo_Core_Product_Exclusions::is_local_product_excluded( absint( $product_id ), false );
+		$identity = class_exists( 'Mobo_Core_Product_Identity_Policy' ) && ( ( absint( $variation_id ) > 0 && Mobo_Core_Product_Identity_Policy::is_mobo_object_id( absint( $variation_id ) ) ) || ( absint( $product_id ) > 0 && Mobo_Core_Product_Identity_Policy::is_mobo_object_id( absint( $product_id ) ) ) );
+		if ( ! self::pre_stamp_fallback_allowed( true, $adoption, $excluded, $identity ) ) {
+			self::$pre_stamp_owner_cache[ $cache_key ] = 0;
+			return 0;
+		}
+		self::$pre_stamp_owner_cache[ $cache_key ] = 0;
 		$table = Mobo_Core_Product_Map::table_name();
 		$prev  = $wpdb->suppress_errors( true );
 		try {
-			if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) ) !== $table ) {
+			if ( null === self::$pre_stamp_table_facts ) {
+				$exists = $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) ) === $table;
+				self::$pre_stamp_table_facts = array(
+					'exists' => $exists,
+					'column' => $exists && (bool) $wpdb->get_var( "SHOW COLUMNS FROM {$table} LIKE 'connection_id'" ),
+				);
+			}
+			if ( empty( self::$pre_stamp_table_facts['exists'] ) ) {
 				return 0;
 			}
 			$ids = array_values( array_filter( array( absint( $variation_id ), absint( $product_id ) ) ) );
@@ -707,10 +746,11 @@ class Mobo_Core_Checkout_Validator {
 				return 0;
 			}
 			$in          = implode( ',', array_map( 'absint', $ids ) );
-			$has_column  = (bool) $wpdb->get_var( "SHOW COLUMNS FROM {$table} LIKE 'connection_id'" );
+			$has_column  = ! empty( self::$pre_stamp_table_facts['column'] );
 			if ( $has_column ) {
 				$owners = array_values( array_unique( array_filter( array_map( 'absint', (array) $wpdb->get_col( "SELECT DISTINCT connection_id FROM {$table} WHERE wp_post_id IN ({$in})" ) ) ) ) );
 				if ( 1 === count( $owners ) ) {
+					self::$pre_stamp_owner_cache[ $cache_key ] = $owners[0];
 					return $owners[0];
 				}
 				if ( count( $owners ) > 1 ) {
@@ -722,7 +762,8 @@ class Mobo_Core_Checkout_Validator {
 				return 0;
 			}
 			$default = Mobo_Core_Connection_Repository::get_default();
-			return is_array( $default ) ? absint( $default['id'] ?? 0 ) : 0;
+			self::$pre_stamp_owner_cache[ $cache_key ] = is_array( $default ) ? absint( $default['id'] ?? 0 ) : 0;
+			return self::$pre_stamp_owner_cache[ $cache_key ];
 		} catch ( Throwable $e ) {
 			return 0;
 		} finally {

@@ -14,9 +14,16 @@
  *      version is not stamped and the Default Connection has not been rebound
  *      by signed provisioning.
  *
- * Work: at most one bounded, migration-only runner pass (<= 8 s) under the same
- * worker lease as /cron/run, rate-limited to one per 20 s per site (atomic
- * option slot). The response carries the migration state.
+ * Work (one per 20 s per site, atomic option slot, same worker lease as /cron/run):
+ *   - migration still needs work and the runtime prerequisites are missing:
+ *     one bounded migration-only pass (<= 8 s);
+ *   - otherwise, while migration or queued work is pending (webhook events,
+ *     Source revisions not yet applied): one bounded ordinary runner pass
+ *     (<= 8 s, a few rounds), so hosts without cron and with loopback blocked
+ *     still drain between Backend heartbeats (audit-2 G10);
+ *   - nothing pending: no work ("complete").
+ * Every response carries the migration state, the queue depth and the
+ * desired/applied revision convergence.
  *
  * PHP 7.4 compatible.
  */
@@ -32,6 +39,22 @@ final class Mobo_Core_Migration_Kick {
 	const MIN_INTERVAL  = 20;
 	const BUDGET        = 8;
 	const LEGACY_OPTION = 'mobo_core_security_code';
+	const QUEUE_ROUNDS  = 3;
+
+	/**
+	 * Pure: which pass a kick runs.
+	 *
+	 * @param bool $migration_needed Migration::needs_budgeted_migration_slice().
+	 * @param bool $runtime_ready    Migration::normal_runtime_ready().
+	 * @param bool $work_pending     Queue/revision work pending.
+	 * @return string migration|runner|none
+	 */
+	public static function decide_pass( $migration_needed, $runtime_ready, $work_pending ) {
+		if ( $migration_needed && ! $runtime_ready ) {
+			return 'migration';
+		}
+		return ( $migration_needed || $work_pending ) ? 'runner' : 'none';
+	}
 
 	/**
 	 * Pure: whether the legacy 10.33.67 X-SEC may authenticate a kick.
@@ -139,25 +162,44 @@ final class Mobo_Core_Migration_Kick {
 		$now   = time();
 		$retry = self::claim_slot( $now );
 		if ( $retry > 0 ) {
-			return self::response( 429, array( 'success' => false, 'status' => 'rate-limited', 'retryAfter' => $retry, 'migration' => self::state() ), $retry );
+			return self::response( 429, array( 'success' => false, 'status' => 'rate-limited', 'retryAfter' => $retry, 'migration' => self::state(), 'queue' => self::queue_state() ), $retry );
 		}
 		if ( ! class_exists( 'Mobo_Core_Migration' ) ) {
 			return self::response( 503, array( 'success' => false, 'status' => 'migration-unavailable', 'migration' => self::state() ), self::MIN_INTERVAL );
 		}
-		if ( ! Mobo_Core_Migration::needs_budgeted_migration_slice() ) {
-			return self::response( 200, array( 'success' => true, 'status' => 'complete', 'migration' => self::state() ) );
+		$migration_needed = Mobo_Core_Migration::needs_budgeted_migration_slice();
+		$reason           = '';
+		$runtime_ready    = (bool) Mobo_Core_Migration::normal_runtime_ready( $reason );
+		$queue_before     = self::queue_state();
+		$pass             = self::decide_pass( $migration_needed, $runtime_ready, ! empty( $queue_before['workPending'] ) );
+		if ( 'none' === $pass ) {
+			return self::response( 200, array( 'success' => true, 'status' => 'complete', 'migration' => self::state(), 'queue' => $queue_before ) );
 		}
 
 		$claim = class_exists( 'Mobo_Core_Self_Runner' ) ? Mobo_Core_Self_Runner::claim_worker_request( '' ) : array( 'success' => true, 'token' => '' );
 		if ( empty( $claim['success'] ) ) {
-			return self::response( 423, array( 'success' => false, 'status' => 'runner-busy', 'retryAfter' => self::MIN_INTERVAL, 'migration' => self::state() ), self::MIN_INTERVAL );
+			return self::response( 423, array( 'success' => false, 'status' => 'runner-busy', 'retryAfter' => self::MIN_INTERVAL, 'migration' => self::state(), 'queue' => $queue_before ), self::MIN_INTERVAL );
 		}
 		$token  = isset( $claim['token'] ) ? (string) $claim['token'] : '';
 		$budget = class_exists( 'Mobo_Core_Request_Deadline' )
 			? (int) max( 2, min( self::BUDGET, floor( Mobo_Core_Request_Deadline::remaining() - 1.0 ) ) )
 			: self::BUDGET;
 		try {
-			$slice = Mobo_Core_Migration::run_budgeted_slice( 'backend-kick', $budget, 200 );
+			if ( 'migration' === $pass ) {
+				$slice = Mobo_Core_Migration::run_budgeted_slice( 'backend-kick', $budget, 200 );
+			} else {
+				$runner = new Mobo_Core_Cron_Runner();
+				$slice  = $runner->run(
+					'backend-kick',
+					false,
+					array(
+						'maxTimeBudgetSeconds'     => $budget,
+						'maxRounds'                => self::QUEUE_ROUNDS,
+						'suppressContinuationKick' => true,
+						'dispatcherToken'          => $token,
+					)
+				);
+			}
 		} finally {
 			if ( '' !== $token && class_exists( 'Mobo_Core_Self_Runner' ) ) {
 				Mobo_Core_Self_Runner::release_worker_request( $token );
@@ -167,11 +209,16 @@ final class Mobo_Core_Migration_Kick {
 		$body  = array(
 			'success'   => ! empty( $slice['success'] ),
 			'status'    => 'kicked',
-			'pass'      => self::compact_pass( $slice ),
+			'mode'      => $pass,
+			'pass'      => 'migration' === $pass ? self::compact_pass( $slice ) : self::compact_runner_pass( $slice ),
 			'migration' => self::state(),
+			'queue'     => self::queue_state(),
 		);
 		/* Continue in the background only after real progress (same rule as cron). */
-		if ( ! empty( $slice['needsContinuation'] ) && 'progressed' === (string) ( $slice['status'] ?? '' ) && class_exists( 'Mobo_Core_Self_Runner' ) ) {
+		$progressed = 'migration' === $pass
+			? ( ! empty( $slice['needsContinuation'] ) && 'progressed' === (string) ( $slice['status'] ?? '' ) )
+			: ( class_exists( 'Mobo_Core_Self_Runner' ) && Mobo_Core_Self_Runner::should_continue_after_result( $slice ) );
+		if ( $progressed && class_exists( 'Mobo_Core_Self_Runner' ) ) {
 			$kick = Mobo_Core_Self_Runner::kick( 'backend-kick-continuation', true );
 			$body['continuation'] = is_array( $kick ) ? sanitize_key( (string) ( $kick['status'] ?? '' ) ) : '';
 		}
@@ -201,6 +248,80 @@ final class Mobo_Core_Migration_Kick {
 		}
 		$stored = (string) $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s LIMIT 1", self::RATE_OPTION ) );
 		return self::retry_after( $stored, $token, $now );
+	}
+
+	/** @param array $result Cron runner result. @return array */
+	private static function compact_runner_pass( $result ) {
+		$webhook = isset( $result['webhookQueue'] ) && is_array( $result['webhookQueue'] ) ? $result['webhookQueue'] : array();
+		$migration = isset( $result['databaseMigration'] ) && is_array( $result['databaseMigration'] ) ? $result['databaseMigration'] : array();
+		return array(
+			'status'            => sanitize_key( (string) ( $result['status'] ?? '' ) ),
+			'needsContinuation' => ! empty( $result['needsContinuation'] ),
+			'rounds'            => absint( $result['rounds'] ?? 0 ),
+			'webhookProcessed'  => absint( $webhook['processed'] ?? 0 ),
+			'webhookFailed'     => absint( $webhook['failed'] ?? 0 ),
+			'migrationStatus'   => sanitize_key( (string) ( $migration['status'] ?? '' ) ),
+		);
+	}
+
+	/**
+	 * Queue depth + Source revision convergence (installation-wide), so the
+	 * Backend can tell "converged" from "accepted but still queued".
+	 *
+	 * @return array
+	 */
+	public static function queue_state() {
+		$state = array(
+			'pendingEvents'  => 0,
+			'dueEvents'      => 0,
+			'failedEvents'   => 0,
+			'pendingFiles'   => 0,
+			'workPending'    => false,
+			'revisions'      => self::revision_convergence(),
+		);
+		try {
+			if ( class_exists( 'Mobo_Core_Webhook_Queue' ) ) {
+				$queue = new Mobo_Core_Webhook_Queue();
+				$q     = $queue->get_installation_status();
+				$state['pendingEvents'] = absint( $q['pendingTableEvents'] ?? 0 ) + absint( $q['processingTableEvents'] ?? 0 );
+				$state['dueEvents']     = absint( $q['dueTableEvents'] ?? 0 );
+				$state['failedEvents']  = absint( $q['failedTableEvents'] ?? 0 );
+				$state['pendingFiles']  = absint( $q['pendingFiles'] ?? 0 );
+				$state['workPending']   = ! empty( $q['hasPending'] ) || $state['pendingEvents'] > 0 || $state['pendingFiles'] > 0;
+			}
+		} catch ( Throwable $e ) {
+			$state['error'] = sanitize_text_field( get_class( $e ) );
+		}
+		$state['workPending'] = $state['workPending'] || ! empty( $state['revisions']['behind'] );
+		return $state;
+	}
+
+	/**
+	 * Desired vs applied Source revision over Custom Storage products/variants.
+	 * Uses the revision_due (connection_id,desired_revision,applied_revision) index.
+	 *
+	 * @return array{available:bool,productsBehind:int,variantsBehind:int,behind:int,maxDesiredRevision:int,maxAppliedRevision:int,converged:bool}
+	 */
+	public static function revision_convergence() {
+		global $wpdb;
+		$out = array( 'available' => false, 'productsBehind' => 0, 'variantsBehind' => 0, 'behind' => 0, 'maxDesiredRevision' => 0, 'maxAppliedRevision' => 0, 'converged' => false );
+		if ( ! class_exists( 'Mobo_Core_Storage_Schema' ) || ! Mobo_Core_Storage_Schema::is_ready() || ! class_exists( 'Mobo_Core_Product_State_Repository' ) || ! class_exists( 'Mobo_Core_Variant_State_Repository' ) ) {
+			return $out;
+		}
+		foreach ( array( 'products' => Mobo_Core_Product_State_Repository::table_name(), 'variants' => Mobo_Core_Variant_State_Repository::table_name() ) as $kind => $table ) {
+			$wpdb->last_error = '';
+			$row = $wpdb->get_row( "SELECT SUM(desired_revision > applied_revision) AS behind, MAX(desired_revision) AS max_desired, MAX(applied_revision) AS max_applied FROM {$table}", ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- internal table name.
+			if ( '' !== (string) $wpdb->last_error || ! is_array( $row ) ) {
+				return $out;
+			}
+			$out[ $kind . 'Behind' ]     = absint( $row['behind'] ?? 0 );
+			$out['maxDesiredRevision'] = max( $out['maxDesiredRevision'], absint( $row['max_desired'] ?? 0 ) );
+			$out['maxAppliedRevision'] = max( $out['maxAppliedRevision'], absint( $row['max_applied'] ?? 0 ) );
+		}
+		$out['available'] = true;
+		$out['behind']    = $out['productsBehind'] + $out['variantsBehind'];
+		$out['converged'] = 0 === $out['behind'];
+		return $out;
 	}
 
 	/** @param array $slice Runner result. @return array */

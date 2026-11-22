@@ -10345,6 +10345,17 @@ https://source.example/products/test-product/
 			$tab = 'dashboard';
 		}
 
+		/* Audit-2 G2: while the upgrade has not copied the store's settings into the
+		 * Connection tables, the form shows (and would save) defaults over the real
+		 * markup/rounding/auto-order values. Refuse until the foundation is ready. */
+		if ( class_exists( 'Mobo_Core_Migration' ) && method_exists( 'Mobo_Core_Migration', 'runtime_foundation_ready' ) && ! Mobo_Core_Migration::runtime_foundation_ready() ) {
+			$this->redirect_with_message(
+				'به‌روزرسانی افزونه هنوز تنظیمات فروشگاه را به ساختار جدید منتقل نکرده است؛ برای جلوگیری از جایگزینی تنظیمات واقعی با مقادیر پیش‌فرض، هیچ تغییری ذخیره نشد. چند دقیقه دیگر دوباره تلاش کنید.',
+				'warning',
+				$tab
+			);
+		}
+
 		if ( 'pricing' === $tab && class_exists( 'Mobo_Core_Reprice_Queue' ) ) {
 			$reprice_status = ( new Mobo_Core_Reprice_Queue() )->get_status();
 			if ( isset( $reprice_status['status'] ) && 'running' === (string) $reprice_status['status'] ) {

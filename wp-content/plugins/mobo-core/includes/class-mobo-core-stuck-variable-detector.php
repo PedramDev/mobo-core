@@ -154,6 +154,46 @@ final class Mobo_Core_Stuck_Variable_Detector {
 		return $done;
 	}
 
+	const AUTO_REQUEUE_OPTION = 'mobo_core_stuck_variable_auto_requeue_version';
+
+	/** #92: one automatic re-queue per build, after the stamp. @return bool */
+	public static function auto_requeue_due() {
+		return defined( 'MOBO_CORE_VERSION' )
+			&& MOBO_CORE_VERSION === trim( (string) get_option( 'mobo_core_db_version', '' ) )
+			&& MOBO_CORE_VERSION !== (string) get_option( self::AUTO_REQUEUE_OPTION, '' );
+	}
+
+	/**
+	 * #92: request an authoritative full snapshot (Revision Recovery, never
+	 * destructive) for every stuck "variable still Simple + incomplete" product,
+	 * once per build, and report them as problems. The admin button stays as a
+	 * manual retry.
+	 *
+	 * @return int Products requested.
+	 */
+	public static function auto_requeue_once() {
+		global $wpdb;
+		update_option( self::AUTO_REQUEUE_OPTION, defined( 'MOBO_CORE_VERSION' ) ? MOBO_CORE_VERSION : '', false );
+		$ids  = self::find( 200 );
+		$done = 0;
+		foreach ( $ids as $id ) {
+			$guid = (string) $wpdb->get_var( $wpdb->prepare( "SELECT remote_guid FROM {$wpdb->prefix}mobo_product_map WHERE wp_post_id = %d AND object_type = 'product' LIMIT 1", $id ) );
+			if ( '' === $guid ) {
+				continue;
+			}
+			update_post_meta( $id, 'mobo_sync_incomplete', '1' );
+			if ( class_exists( 'Mobo_Core_Revision_Recovery' ) && Mobo_Core_Revision_Recovery::request_full_snapshot( sanitize_text_field( $guid ), $id, 'stuck_variable_simple' ) ) {
+				$done++;
+			}
+		}
+		self::report( $ids );
+		delete_transient( self::COUNT_TRANSIENT );
+		if ( $done > 0 && class_exists( 'Mobo_Core_Logger' ) ) {
+			Mobo_Core_Logger::warning( 'Requested a full Source snapshot for ' . $done . ' Mobo variable product(s) stuck as Simple (one automatic re-queue after the update).', array( 'ids' => array_slice( $ids, 0, 50 ) ) );
+		}
+		return $done;
+	}
+
 	/** wp-admin hooks. */
 	public static function register_admin_hooks() {
 		add_action( 'admin_notices', array( __CLASS__, 'render_notice' ) );
