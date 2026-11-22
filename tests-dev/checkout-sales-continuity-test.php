@@ -652,7 +652,12 @@ check( false !== strpos( $src, "if ( ! empty( \$state['remoteOrderId'] ) ) {\n\t
 $bad = call( $cv, 'confirm_remote_order_cancelled', $uo, 778, 1 );
 check( is_wp_error( $bad ) && 'mobo_core_remote_id_mismatch' === $bad->get_error_code() && 777 === absint( $uo->get_meta( '_mobo_order_pending_remote_id' ) ), 'typed remote id must equal the durable one (nothing changes otherwise)' );
 Mobo_Core_Problem_Report::$log = array();
+if ( ! defined( 'ARRAY_A' ) ) { define( 'ARRAY_A', 'ARRAY_A' ); }
+$GLOBALS['wpdb'] = new Lock_WPDB();
+$GLOBALS['opts']['mobo_core_mobo_order_submission_queue'] = array( '6101' => array( 'orderId' => 6101, 'queueToken' => 'tok6101', 'queuedAt' => time(), 'context' => array() ) );
 $ok = call( $cv, 'confirm_remote_order_cancelled', $uo, 777, 1 );
+check( ! isset( get_option( 'mobo_core_mobo_order_submission_queue', array() )['6101'] ), '...its leftover queue row is retired, so the order box offers the retry at once (found live)' );
+unset( $GLOBALS['wpdb'] );
 check( true === $ok && 'failed' === $uo->get_meta( '_mobo_order_submit_status' ) && '' === $uo->get_meta( '_mobo_order_pending_remote_id' ) && '' === $uo->get_meta( '_mobo_order_pending_token' ) && 777 === $uo->get_meta( '_mobo_order_remote_cancelled' )['remoteOrderId'], 'confirmed: remote identity retired (audited), order is "failed" so the normal retry may buy it again' );
 check( 'none' === call( $cv, 'get_order_submission_attempt_state', $uo ) && in_array( 'order_uncertain_unpaid', Mobo_Core_Problem_Report::resolved( '6101' ), true ), '...attempt state cleared; the open problem is resolved' );
 $sent = new WC_Order( 6102, array(), array( '_mobo_order_submitted' => 'yes', '_mobo_order_id' => 5, '_mobo_order_pending_remote_id' => 5 ) );

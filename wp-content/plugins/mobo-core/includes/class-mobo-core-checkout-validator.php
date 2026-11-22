@@ -9005,9 +9005,40 @@ class Mobo_Core_Checkout_Validator {
 		$fresh->update_meta_data( '_mobo_order_last_error', sprintf( 'مدیر تأیید کرد سفارش موبو #%d در موبو لغو شده است. برای خرید دوباره «ارسال مجدد به موبو» را بزنید.', $remote_id ) );
 		$fresh->save();
 		$fresh->add_order_note( sprintf( 'مدیر (کاربر #%d) تأیید کرد سفارش موبو #%d در پنل موبو لغو شده است. سفارش تازه‌ای به‌صورت خودکار ساخته نمی‌شود؛ در صورت نیاز «ارسال مجدد به موبو» را بزنید.', absint( $user_id ), $remote_id ) );
-		$this->append_order_log( $fresh, 'admin_confirmed_remote_order_cancelled', array( 'remoteOrderId' => $remote_id, 'userId' => absint( $user_id ) ) );
+		/* The uncertain attempt kept its queue row for a reconciliation pass; while it
+		 * exists the order box shows "in queue" and refuses the retry (found live). */
+		$retired = $this->retire_order_queue_row( absint( $fresh->get_id() ) );
+		$this->append_order_log( $fresh, 'admin_confirmed_remote_order_cancelled', array( 'remoteOrderId' => $remote_id, 'userId' => absint( $user_id ), 'queueRowRetired' => $retired ) );
 		$this->resolve_order_problems( $fresh );
 		return true;
+	}
+
+	/**
+	 * Remove the order's queue row (the current token is re-read under the queue lock).
+	 *
+	 * @param int $order_id Order id.
+	 * @return bool True when no row is left.
+	 */
+	private function retire_order_queue_row( $order_id ) {
+		global $wpdb;
+		$key = (string) absint( $order_id );
+		if ( '0' === $key || ! is_object( $wpdb ) ) {
+			return false;
+		}
+		if ( class_exists( 'Mobo_Core_Work_Queue_Store' ) && Mobo_Core_Work_Queue_Store::is_available() ) {
+			$read = Mobo_Core_Work_Queue_Store::read_one_checked( self::ORDER_QUEUE_TYPE, $key );
+			if ( 'missing' === $read['status'] ) {
+				return true;
+			}
+			$token = 'ok' === $read['status'] ? $this->order_queue_item_token( $read['row']['payload'], $key ) : '';
+		} else {
+			$queue = $this->get_option_backed_order_queue();
+			if ( ! array_key_exists( $key, $queue ) ) {
+				return true;
+			}
+			$token = $this->order_queue_item_token( $queue[ $key ], $key );
+		}
+		return '' !== $token && $this->remove_order_queue_item_if_token_matches( $key, $token );
 	}
 
 	/** admin-post: "I cancelled remote order #X on the Source" (manage_woocommerce, per-order nonce, typed id + confirmation). */
