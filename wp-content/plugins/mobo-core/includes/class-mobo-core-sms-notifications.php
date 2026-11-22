@@ -391,16 +391,19 @@ class Mobo_Core_SMS_Notifications {
 	 * @return array
 	 */
 	private function normalize_recipients( $raw, $order, $client = null ) {
+		/* The billing phone is normalized BEFORE substitution: "0912 345 6789",
+		 * "+98 912-345-6789" or Persian digits used to be split on whitespace into
+		 * invalid pieces and the customer got no SMS. */
+		$customer = $this->normalize_mobile_number( $this->get_order_billing_phone( $order ) );
 		$raw = str_ireplace(
 			array( '{customer_mobile}', '{billing_phone}', '{phone}', '{mobile}' ),
-			array( $this->get_order_billing_phone( $order ), $this->get_order_billing_phone( $order ), $this->get_order_billing_phone( $order ), $this->get_order_billing_phone( $order ) ),
+			array( $customer, $customer, $customer, $customer ),
 			(string) $raw
 		);
 
-		$parts = preg_split( '/[\s,،;]+/u', $raw );
 		$valid = array();
 
-		foreach ( $parts as $part ) {
+		foreach ( self::split_recipient_candidates( $raw ) as $part ) {
 			$mobile = $this->normalize_mobile_number( (string) $part );
 			if ( '' === $mobile ) {
 				continue;
@@ -548,12 +551,54 @@ class Mobo_Core_SMS_Notifications {
 	}
 
 	/**
+	 * Recipient list split: only "," "،" ";" and newlines separate recipients, so a
+	 * number written with spaces stays one number. Backward compatibility: a chunk
+	 * that is not one valid mobile but whose whitespace-separated pieces are (an
+	 * older space-separated list) is still split on whitespace.
+	 *
+	 * @param string $raw Raw recipient text (after substitution).
+	 * @return array
+	 */
+	public static function split_recipient_candidates( $raw ) {
+		$out = array();
+		foreach ( preg_split( '/[,،;\r\n]+/u', (string) $raw ) as $chunk ) {
+			$chunk = trim( (string) $chunk );
+			if ( '' === $chunk ) {
+				continue;
+			}
+			$pieces = preg_split( '/\s+/u', $chunk );
+			if ( count( $pieces ) > 1 && ! self::looks_like_one_mobile( $chunk ) ) {
+				$all_valid = true;
+				foreach ( $pieces as $piece ) {
+					if ( ! self::looks_like_one_mobile( $piece ) ) {
+						$all_valid = false;
+						break;
+					}
+				}
+				if ( $all_valid ) {
+					foreach ( $pieces as $piece ) {
+						$out[] = $piece;
+					}
+					continue;
+				}
+			}
+			$out[] = $chunk;
+		}
+		return $out;
+	}
+
+	/** @return bool True when the text normalizes to one Iranian mobile number. */
+	private static function looks_like_one_mobile( $text ) {
+		return (bool) preg_match( '/^09[0-9]{9}$/', self::normalize_mobile_static( $text ) );
+	}
+
+	/**
 	 * Normalize Persian/Arabic digits and common Iranian mobile prefixes.
 	 *
 	 * @param string $mobile Raw mobile.
 	 * @return string
 	 */
-	private function normalize_mobile_number( $mobile ) {
+	public static function normalize_mobile_static( $mobile ) {
 		$mobile = strtr(
 			trim( (string) $mobile ),
 			array(
@@ -577,6 +622,16 @@ class Mobo_Core_SMS_Notifications {
 		}
 
 		return $mobile;
+	}
+
+	/**
+	 * Normalize Persian/Arabic digits and common Iranian mobile prefixes.
+	 *
+	 * @param string $mobile Raw mobile.
+	 * @return string
+	 */
+	private function normalize_mobile_number( $mobile ) {
+		return self::normalize_mobile_static( $mobile );
 	}
 
 	/**

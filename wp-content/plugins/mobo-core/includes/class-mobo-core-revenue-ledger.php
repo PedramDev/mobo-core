@@ -27,6 +27,20 @@ class Mobo_Core_Revenue_Ledger {
 	const OPTION_REVISION = 'mobo_core_revenue_ledger_revision';
 	const OPTION_CACHE    = 'mobo_core_revenue_summary_cache';
 
+	/** Bounded summary: resumable build state per scope (keyset cursor + partial aggregates). */
+	const OPTION_BUILD = 'mobo_core_revenue_summary_build';
+
+	/** A complete summary is rebuilt after this long (the 30-day window ages; new records are applied incrementally). */
+	const SUMMARY_TTL_SECONDS = 21600;
+
+	/** Wall-clock budget of one summary build slice inside a REST request. */
+	const BUILD_BUDGET_SECONDS = 3.0;
+
+	/** Ledger rows read per keyset page (no order objects are loaded). */
+	const BUILD_PAGE_SIZE = 200;
+
+	const RECENT_KEEP = 10;
+
 	/**
 	 * Internal line-item metadata must remain stored for immutable revenue
 	 * calculations, but it must never leak into order screens, customer order
@@ -303,6 +317,7 @@ class Mobo_Core_Revenue_Ledger {
 			$customer_sales = 0.0;
 			$customer_tax = 0.0;
 			$mobo_cost = 0.0;
+			$source_units = array();
 
 			foreach ( $order->get_items( 'line_item' ) as $item ) {
 				if ( ! $item instanceof WC_Order_Item_Product ) {
@@ -325,6 +340,7 @@ class Mobo_Core_Revenue_Ledger {
 				if ( '' === $source_unit ) {
 					$source_unit = $this->source_unit_for_connection( $connection_id );
 				}
+				$source_units[ strtoupper( sanitize_text_field( $source_unit ) ) ] = true;
 				$unit_cost = self::convert_cost_to_order_currency( $unit_cost, $source_unit, (string) $order->get_currency() );
 				if ( null === $unit_cost ) {
 					return new WP_Error( 'mobo_core_revenue_currency_unconvertible', 'Source cost unit cannot be converted to the order currency.' );
@@ -362,6 +378,12 @@ class Mobo_Core_Revenue_Ledger {
 				'calculatedAt'         => gmdate( 'c', $calculated_at ),
 				'calculatedAtUnix'     => $calculated_at,
 				'costBasis'            => 'mobo-api-price-snapshot',
+				/* moboCost is in costUnit (the order currency), converted from costSourceUnit.
+				 * Records without costConverted (10.33.x) hold an unconverted Source-unit
+				 * cost and are reported separately by the summary. */
+				'costUnit'             => strtoupper( sanitize_text_field( (string) $order->get_currency() ) ),
+				'costSourceUnit'       => 1 === count( $source_units ) ? (string) array_key_first( $source_units ) : 'MIXED',
+				'costConverted'        => true,
 			);
 
 			$order->update_meta_data( self::META_LEDGER_VERSION, (string) self::LEDGER_VERSION );
@@ -386,7 +408,10 @@ class Mobo_Core_Revenue_Ledger {
 				return new WP_Error( 'mobo_core_revenue_ledger_postcondition_failed', 'Revenue ledger save failed its durable post-write verification.' );
 			}
 
-			$this->invalidate_summary_cache();
+			/* Incremental: the new record is added to the cached summaries (and to a
+			 * build in progress that already passed this order) instead of dropping the
+			 * cache, which forced a full rebuild on the next summary request. */
+			$this->apply_record_to_summary_cache( $fresh_record );
 			do_action( 'mobo_core_revenue_ledger_recorded', $order_id, $fresh_record );
 
 			return $fresh_record;
@@ -554,20 +579,42 @@ class Mobo_Core_Revenue_Ledger {
 		$connection_id = absint( $connection_id );
 		$revision = absint( get_option( self::OPTION_REVISION, 0 ) );
 		$scope_key = $connection_id > 0 ? 'connection:' . $connection_id : 'all';
-		$cache = get_option( self::OPTION_CACHE, array() );
+		$cache = $this->read_summary_cache();
+		$entry = isset( $cache['entries'][ $scope_key ] ) && is_array( $cache['entries'][ $scope_key ] ) ? $cache['entries'][ $scope_key ] : null;
+		$fresh = null !== $entry && absint( $cache['revision'] ) === $revision && ( time() - absint( $entry['builtAt'] ?? 0 ) ) < self::SUMMARY_TTL_SECONDS;
 
-		if ( ! is_array( $cache ) || absint( $cache['revision'] ?? -1 ) !== $revision || ! isset( $cache['summaries'] ) || ! is_array( $cache['summaries'] ) ) {
-			$cache = array( 'revision' => $revision, 'summaries' => array() );
-		}
-
-		if ( isset( $cache['summaries'][ $scope_key ] ) && is_array( $cache['summaries'][ $scope_key ] ) ) {
-			$summary = $cache['summaries'][ $scope_key ];
+		$status = 'complete';
+		$progress = null;
+		if ( $fresh ) {
+			$state = $entry['state'];
 		} else {
-			$summary = $this->build_summary( $connection_id );
-			$cache['summaries'][ $scope_key ] = $summary;
-			update_option( self::OPTION_CACHE, $cache, false );
+			/* Bounded: at most BUILD_BUDGET_SECONDS of keyset pages per request; the
+			 * build resumes on the next request. Until it completes the last complete
+			 * summary is served (stale), or the partial aggregate when there is none. */
+			$built = $this->build_summary_bounded( $connection_id, $scope_key, $revision );
+			if ( $built['complete'] ) {
+				$state = $built['state'];
+				if ( absint( $cache['revision'] ) !== $revision ) {
+					$cache = array( 'revision' => $revision, 'entries' => array() );
+				}
+				$cache['entries'][ $scope_key ] = array( 'state' => $state, 'builtAt' => time() );
+				update_option( self::OPTION_CACHE, $cache, false );
+			} elseif ( null !== $entry ) {
+				$state = $entry['state'];
+				$status = 'stale-rebuilding';
+				$progress = $built['progress'];
+			} else {
+				$state = $built['state'];
+				$status = 'partial-building';
+				$progress = $built['progress'];
+			}
 		}
 
+		$summary = $this->finalize_state( $state );
+		$summary['summaryStatus'] = $status;
+		if ( null !== $progress ) {
+			$summary['buildProgress'] = $progress;
+		}
 		$summary['generatedAt'] = gmdate( 'c' );
 		$summary['pluginVersion'] = defined( 'MOBO_CORE_VERSION' ) ? MOBO_CORE_VERSION : '';
 		$summary['scope'] = $connection_id > 0 ? 'connection' : 'installation';
@@ -602,82 +649,254 @@ class Mobo_Core_Revenue_Ledger {
 		);
 	}
 
-	private function build_summary( $connection_id = 0 ) {
-		$connection_id = absint( $connection_id );
-		$all_time = array();
-		$last_30 = array();
-		$recent = array();
-		$record_count = 0;
-		$cutoff = time() - ( 30 * DAY_IN_SECONDS );
-		$page = 1;
-		$limit = 200;
+	/** @return array{revision:int,entries:array} */
+	private function read_summary_cache() {
+		$cache = get_option( self::OPTION_CACHE, array() );
+		if ( ! is_array( $cache ) || ! isset( $cache['entries'] ) || ! is_array( $cache['entries'] ) ) {
+			return array( 'revision' => -1, 'entries' => array() );
+		}
+		$cache['revision'] = isset( $cache['revision'] ) ? (int) $cache['revision'] : -1;
+		return $cache;
+	}
 
-		do {
-			$ids = wc_get_orders( self::summary_query_args( $limit, $page ) );
+	/** @return array Empty internal (unfinalized) summary state. */
+	private function empty_state() {
+		return array(
+			'cutoff'      => time() - ( 30 * DAY_IN_SECONDS ),
+			'recordCount' => 0,
+			'allTime'     => array(),
+			'last30'      => array(),
+			'recent'      => array(),
+			'legacyCount' => 0,
+			'legacy'      => array(),
+		);
+	}
 
-			if ( ! is_array( $ids ) || empty( $ids ) ) {
-				break;
-			}
-
-			foreach ( $ids as $order_id ) {
-				$order = wc_get_order( absint( $order_id ) );
-				if ( ! $order instanceof WC_Order ) {
-					continue;
-				}
-
-				$record = $order->get_meta( self::META_LEDGER_RECORD, true );
-				if ( ! is_array( $record ) || empty( $record ) ) {
-					continue;
-				}
-
-				if ( $connection_id > 0 ) {
-					$record_connection_id = $this->resolve_record_connection_id( $record, $order );
-					if ( $record_connection_id !== $connection_id ) {
-						continue;
-					}
-					if ( absint( $record['connectionId'] ?? 0 ) <= 0 ) {
-						/* Response-only normalization for pre-UX28 immutable records. */
-						$record['connectionId'] = $record_connection_id;
-					}
-				}
-
-				$record_count++;
-				$this->aggregate_record( $all_time, $record );
-
-				if ( absint( isset( $record['orderCompletedAtUnix'] ) ? $record['orderCompletedAtUnix'] : 0 ) >= $cutoff ) {
-					$this->aggregate_record( $last_30, $record );
-				}
-
-				$recent[] = $record;
-			}
-
-			$page++;
-		} while ( count( $ids ) === $limit );
-
+	/**
+	 * Add one ledger record to an internal summary state. A record without
+	 * costConverted (10.33.x: unconverted Source-unit cost) goes to the legacy
+	 * section only and never into the converted totals.
+	 *
+	 * @param array $state State (by reference).
+	 * @param array $record Ledger record.
+	 * @return void
+	 */
+	private function add_record_to_state( &$state, $record ) {
+		if ( empty( $record['costConverted'] ) ) {
+			$state['legacyCount']++;
+			$this->aggregate_record( $state['legacy'], $record );
+			return;
+		}
+		$state['recordCount']++;
+		$this->aggregate_record( $state['allTime'], $record );
+		if ( absint( $record['orderCompletedAtUnix'] ?? 0 ) >= absint( $state['cutoff'] ) ) {
+			$this->aggregate_record( $state['last30'], $record );
+		}
+		$state['recent'][] = $this->public_recent_record( $record ) + array( 'calculatedAtUnix' => absint( $record['calculatedAtUnix'] ?? 0 ) );
 		usort(
-			$recent,
-			function ( $a, $b ) {
-				$a_ts = absint( isset( $a['calculatedAtUnix'] ) ? $a['calculatedAtUnix'] : 0 );
-				$b_ts = absint( isset( $b['calculatedAtUnix'] ) ? $b['calculatedAtUnix'] : 0 );
+			$state['recent'],
+			static function ( $a, $b ) {
+				$a_ts = absint( $a['calculatedAtUnix'] ?? 0 );
+				$b_ts = absint( $b['calculatedAtUnix'] ?? 0 );
 				if ( $a_ts === $b_ts ) {
-					return absint( isset( $b['orderId'] ) ? $b['orderId'] : 0 ) <=> absint( isset( $a['orderId'] ) ? $a['orderId'] : 0 );
+					return absint( $b['orderId'] ?? 0 ) <=> absint( $a['orderId'] ?? 0 );
 				}
 				return $b_ts <=> $a_ts;
 			}
 		);
+		$state['recent'] = array_slice( $state['recent'], 0, self::RECENT_KEEP );
+	}
 
-		$public_recent = array();
-		foreach ( array_slice( $recent, 0, 10 ) as $record ) {
-			$public_recent[] = $this->public_recent_record( $record );
+	/** @return array Public summary of an internal state. */
+	private function finalize_state( $state ) {
+		$recent = array();
+		foreach ( is_array( $state['recent'] ?? null ) ? $state['recent'] : array() as $row ) {
+			unset( $row['calculatedAtUnix'] );
+			$recent[] = $row;
 		}
-
 		return array(
-			'ledgerVersion' => self::LEDGER_VERSION,
-			'recordCount'   => $record_count,
-			'allTime'       => $this->finalize_aggregate( $all_time ),
-			'last30Days'    => $this->finalize_aggregate( $last_30 ),
-			'recent'        => $public_recent,
+			'ledgerVersion'     => self::LEDGER_VERSION,
+			'recordCount'       => absint( $state['recordCount'] ?? 0 ),
+			'allTime'           => $this->finalize_aggregate( is_array( $state['allTime'] ?? null ) ? $state['allTime'] : array() ),
+			'last30Days'        => $this->finalize_aggregate( is_array( $state['last30'] ?? null ) ? $state['last30'] : array() ),
+			'recent'            => $recent,
+			/* 10.33.x records: moboCost is an unconverted Source-unit amount (unit unknown
+			 * at write time), so it is reported apart from the converted totals. */
+			'legacyUnconverted' => array(
+				'recordCount' => absint( $state['legacyCount'] ?? 0 ),
+				'totals'      => $this->finalize_aggregate( is_array( $state['legacy'] ?? null ) ? $state['legacy'] : array() ),
+				'note'        => 'Recorded before cost conversion: moboCost is in the Source money unit and grossProfit may be wrong. Not included in allTime/last30Days.',
+			),
 		);
+	}
+
+	/**
+	 * One bounded slice of a summary build: keyset pages of ledger meta rows read
+	 * directly with SQL (no WC_Order is loaded), resumed from OPTION_BUILD.
+	 *
+	 * @param int    $connection_id Scope (0 = installation).
+	 * @param string $scope_key Scope key.
+	 * @param int    $revision Ledger revision.
+	 * @return array{complete:bool,state:array,progress:array}
+	 */
+	private function build_summary_bounded( $connection_id, $scope_key, $revision ) {
+		$builds = get_option( self::OPTION_BUILD, array() );
+		$builds = is_array( $builds ) ? $builds : array();
+		$build = isset( $builds[ $scope_key ] ) && is_array( $builds[ $scope_key ] ) ? $builds[ $scope_key ] : null;
+		if ( null === $build || absint( $build['revision'] ?? -1 ) !== absint( $revision ) || ! isset( $build['state'] ) || ! is_array( $build['state'] ) ) {
+			$build = array( 'revision' => absint( $revision ), 'cursor' => 0, 'state' => $this->empty_state(), 'startedAt' => time() );
+		}
+		$deadline = microtime( true ) + self::BUILD_BUDGET_SECONDS;
+		$complete = false;
+		do {
+			$rows = $this->read_ledger_page( absint( $build['cursor'] ), self::BUILD_PAGE_SIZE );
+			if ( null === $rows ) {
+				break; /* read failure: keep the cursor, retry next request */
+			}
+			foreach ( $rows as $row ) {
+				$order_id = absint( $row['order_id'] ?? 0 );
+				if ( $order_id <= absint( $build['cursor'] ) ) {
+					continue;
+				}
+				$build['cursor'] = $order_id;
+				$record = function_exists( 'maybe_unserialize' ) ? maybe_unserialize( $row['record'] ?? '' ) : @unserialize( (string) ( $row['record'] ?? '' ) ); // phpcs:ignore
+				if ( ! is_array( $record ) || empty( $record ) ) {
+					continue;
+				}
+				if ( $connection_id > 0 ) {
+					$owner = $this->record_owner_from_row( $record, $row );
+					if ( $owner !== $connection_id ) {
+						continue;
+					}
+					if ( absint( $record['connectionId'] ?? 0 ) <= 0 ) {
+						$record['connectionId'] = $owner;
+					}
+				}
+				$this->add_record_to_state( $build['state'], $record );
+			}
+			if ( count( $rows ) < self::BUILD_PAGE_SIZE ) {
+				$complete = true;
+				break;
+			}
+		} while ( microtime( true ) < $deadline );
+
+		if ( $complete ) {
+			unset( $builds[ $scope_key ] );
+		} else {
+			$builds[ $scope_key ] = $build;
+		}
+		update_option( self::OPTION_BUILD, $builds, false );
+		return array(
+			'complete' => $complete,
+			'state'    => $build['state'],
+			'progress' => array( 'lastOrderId' => absint( $build['cursor'] ), 'startedAt' => gmdate( 'c', absint( $build['startedAt'] ?? time() ) ) ),
+		);
+	}
+
+	/**
+	 * Keyset page of ledger rows (order id, serialized record, order owner meta) from
+	 * the authoritative order store. Trashed orders and other order types excluded.
+	 *
+	 * @param int $after_id Exclusive order id cursor.
+	 * @param int $limit Page size.
+	 * @return array|null Rows, or null on a read failure.
+	 */
+	private function read_ledger_page( $after_id, $limit ) {
+		global $wpdb;
+		$hpos = self::hpos_meta_table();
+		$wpdb->last_error = '';
+		if ( '' !== $hpos ) {
+			$meta   = preg_replace( '/[^A-Za-z0-9_]/', '', $hpos );
+			$store  = '\\Automattic\\WooCommerce\\Internal\\DataStores\\Orders\\OrdersTableDataStore';
+			$orders = class_exists( $store ) && method_exists( $store, 'get_orders_table_name' ) ? (string) call_user_func( array( $store, 'get_orders_table_name' ) ) : $wpdb->prefix . 'wc_orders';
+			$orders = preg_replace( '/[^A-Za-z0-9_]/', '', $orders );
+			$sql = "SELECT r.order_id AS order_id, r.meta_value AS record,
+					(SELECT MAX(o.meta_value) FROM {$meta} o WHERE o.order_id = r.order_id AND o.meta_key = %s) AS owner
+				FROM {$meta} r
+				INNER JOIN {$meta} v ON v.order_id = r.order_id AND v.meta_key = %s AND v.meta_value = %s
+				INNER JOIN {$orders} p ON p.id = r.order_id AND p.type = 'shop_order' AND p.status <> 'trash'
+				WHERE r.meta_key = %s AND r.order_id > %d
+				ORDER BY r.order_id ASC
+				LIMIT %d";
+		} else {
+			$sql = "SELECT r.post_id AS order_id, r.meta_value AS record,
+					(SELECT MAX(o.meta_value) FROM {$wpdb->postmeta} o WHERE o.post_id = r.post_id AND o.meta_key = %s) AS owner
+				FROM {$wpdb->postmeta} r
+				INNER JOIN {$wpdb->postmeta} v ON v.post_id = r.post_id AND v.meta_key = %s AND v.meta_value = %s
+				INNER JOIN {$wpdb->posts} p ON p.ID = r.post_id AND p.post_type = 'shop_order' AND p.post_status <> 'trash'
+				WHERE r.meta_key = %s AND r.post_id > %d
+				ORDER BY r.post_id ASC
+				LIMIT %d";
+		}
+		$rows = $wpdb->get_results(
+			$wpdb->prepare( $sql, self::META_CONNECTION_ID, self::META_LEDGER_VERSION, (string) self::LEDGER_VERSION, self::META_LEDGER_RECORD, absint( $after_id ), max( 1, absint( $limit ) ) ), // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- table names are internal and sanitized.
+			ARRAY_A
+		);
+		if ( '' !== trim( (string) $wpdb->last_error ) || ! is_array( $rows ) ) {
+			return null;
+		}
+		return $rows;
+	}
+
+	/**
+	 * Owner of a ledger row without loading the order when the record or the order
+	 * owner meta proves it (pre-UX28 records without either fall back to the order).
+	 *
+	 * @param array $record Record.
+	 * @param array $row Ledger row.
+	 * @return int
+	 */
+	private function record_owner_from_row( $record, $row ) {
+		$owner = absint( $record['connectionId'] ?? 0 );
+		if ( $owner > 0 ) {
+			return $owner;
+		}
+		$owner = absint( $row['owner'] ?? 0 );
+		if ( $owner > 0 ) {
+			return $owner;
+		}
+		$order = function_exists( 'wc_get_order' ) ? wc_get_order( absint( $row['order_id'] ?? 0 ) ) : null;
+		return $order instanceof WC_Order ? $this->resolve_record_connection_id( $record, $order ) : 0;
+	}
+
+	/**
+	 * Incremental summary maintenance for a NEW record: add it to every cached
+	 * complete summary of its scopes, and to builds in progress that already passed
+	 * this order id (later orders are read by the build itself).
+	 *
+	 * @param array $record New ledger record.
+	 * @return void
+	 */
+	private function apply_record_to_summary_cache( $record ) {
+		if ( ! is_array( $record ) || empty( $record ) ) {
+			return;
+		}
+		$revision = absint( get_option( self::OPTION_REVISION, 0 ) );
+		$scopes = array( 'all' => true );
+		$owner = absint( $record['connectionId'] ?? 0 );
+		if ( $owner > 0 ) {
+			$scopes[ 'connection:' . $owner ] = true;
+		}
+		$cache = $this->read_summary_cache();
+		if ( absint( $cache['revision'] ) === $revision && ! empty( $cache['entries'] ) ) {
+			foreach ( $cache['entries'] as $scope => $entry ) {
+				if ( isset( $scopes[ $scope ] ) && is_array( $entry ) && isset( $entry['state'] ) && is_array( $entry['state'] ) ) {
+					$this->add_record_to_state( $cache['entries'][ $scope ]['state'], $record );
+				}
+			}
+			update_option( self::OPTION_CACHE, $cache, false );
+		}
+		$builds = get_option( self::OPTION_BUILD, array() );
+		if ( is_array( $builds ) && ! empty( $builds ) ) {
+			$order_id = absint( $record['orderId'] ?? 0 );
+			foreach ( $builds as $scope => $build ) {
+				if ( isset( $scopes[ $scope ] ) && is_array( $build ) && absint( $build['revision'] ?? -1 ) === $revision
+					&& $order_id > 0 && $order_id <= absint( $build['cursor'] ?? 0 ) && isset( $build['state'] ) && is_array( $build['state'] ) ) {
+					$this->add_record_to_state( $builds[ $scope ]['state'], $record );
+				}
+			}
+			update_option( self::OPTION_BUILD, $builds, false );
+		}
 	}
 
 	private function aggregate_record( &$buckets, $record ) {
@@ -953,6 +1172,7 @@ class Mobo_Core_Revenue_Ledger {
 	private function invalidate_summary_cache() {
 		update_option( self::OPTION_REVISION, absint( get_option( self::OPTION_REVISION, 0 ) ) + 1, false );
 		delete_option( self::OPTION_CACHE );
+		delete_option( self::OPTION_BUILD );
 	}
 
 	private function round_number( $value ) {
