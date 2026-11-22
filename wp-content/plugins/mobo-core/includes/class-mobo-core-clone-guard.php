@@ -385,13 +385,33 @@ final class Mobo_Core_Clone_Guard {
 		if ( empty( $status['purchaseBlocked'] ) ) {
 			return;
 		}
-		if ( empty( $status['cloneSuspected'] ) ) {
-			$auto_order = class_exists( 'Mobo_Core_Order_Submission_Policy' ) && method_exists( 'Mobo_Core_Order_Submission_Policy', 'is_enabled_for_any_connection' )
-				&& Mobo_Core_Order_Submission_Policy::is_enabled_for_any_connection();
-			if ( ! $auto_order ) {
-				return;
-			}
+		echo self::admin_notice_html( $status ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped in admin_notice_html().
+	}
+
+	/**
+	 * Admin notice markup (pure; escaped). A suspected clone is an error notice.
+	 * A non-production environment (owner decision: blocked + warning) is always
+	 * shown as a warning, whether or not automatic order submission is enabled,
+	 * and says that the rest of the plugin is not guaranteed in that mode.
+	 *
+	 * @param array $status Clone guard status.
+	 * @return string
+	 */
+	public static function admin_notice_html( $status ) {
+		if ( ! is_array( $status ) || empty( $status['purchaseBlocked'] ) ) {
+			return '';
 		}
-		echo '<div class="notice notice-error mobo-clone-guard-notice" dir="rtl"><p><strong>موبوکور: خرید خودکار و پرداخت کیف پول متوقف است.</strong></p><p>' . esc_html( self::blocked_message( $status ) ) . '</p></div>';
+		$reasons = isset( $status['reasons'] ) && is_array( $status['reasons'] ) ? $status['reasons'] : array();
+		if ( empty( $status['cloneSuspected'] ) && in_array( self::REASON_NON_PRODUCTION, $reasons, true ) ) {
+			$type = (string) ( $status['environmentType'] ?? '' );
+			return '<div class="notice notice-warning mobo-clone-guard-notice mobo-non-production-notice" dir="rtl"><p><strong>'
+				. esc_html( sprintf( 'موبوکور: این سایت در حالت «%s» (غیرعملیاتی) اجرا می‌شود.', $type ) )
+				. '</strong></p><p>'
+				. esc_html( 'در این حالت خرید خودکار از منبع، پرداخت کیف پول و هر درخواست مالی به منبع مسدود است تا از کپی یا نسخه‌ی آزمایشی سایت پول واقعی خرج نشود. رفتار بقیه‌ی بخش‌ها (همگام‌سازی محصولات، تصاویر، زمان‌بند و آپدیت) در این حالت تضمین نمی‌شود و پشتیبانی نمی‌شود.' )
+				. '</p><p>'
+				. esc_html( 'اگر این سایت اصلی فروشگاه شماست، مقدار WP_ENVIRONMENT_TYPE را در wp-config.php حذف کنید یا روی production بگذارید.' )
+				. '</p></div>';
+		}
+		return '<div class="notice notice-error mobo-clone-guard-notice" dir="rtl"><p><strong>' . esc_html( 'موبوکور: خرید خودکار و پرداخت کیف پول متوقف است.' ) . '</strong></p><p>' . esc_html( self::blocked_message( $status ) ) . '</p></div>';
 	}
 }

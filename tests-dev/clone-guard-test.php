@@ -96,6 +96,14 @@ $d = $C::evaluate( $binding, array( 'home' => 'https://shop.ir', 'site' => 'http
 mobo_assert( ! $d['purchaseBlocked'] && $d['databaseChanged'], 'DB change alone (hosting move) never blocks' );
 $d = $C::evaluate( $binding, array( 'home' => 'https://shop.ir', 'site' => 'https://shop.ir' ), 'staging', false );
 mobo_assert( $d['purchaseBlocked'] && ! $d['cloneSuspected'] && array( 'non_production_environment' ) === $d['reasons'], 'WP_ENVIRONMENT_TYPE=staging blocks purchase' );
+$html = $C::admin_notice_html( $d );
+mobo_assert( false !== strpos( $html, 'notice-warning' ) && false !== strpos( $html, 'mobo-non-production-notice' ), 'staging shows a warning notice (owner decision: blocked + warning)' );
+mobo_assert( false !== strpos( $html, 'staging' ) && false !== strpos( $html, 'تضمین نمی‌شود' ) && false !== strpos( $html, 'مسدود' ), 'staging notice says purchases are blocked and the rest is not guaranteed' );
+mobo_assert( '' === $C::admin_notice_html( array( 'purchaseBlocked' => false ) ), 'no notice when nothing is blocked' );
+$clone = $C::evaluate( $binding, array( 'home' => 'https://staging.shop.ir', 'site' => 'https://staging.shop.ir' ), 'staging', false, 'bbb' );
+mobo_assert( false !== strpos( $C::admin_notice_html( $clone ), 'notice-error' ), 'a suspected clone stays an error notice even in staging' );
+$guard_src = file_get_contents( $inc . 'class-mobo-core-clone-guard.php' );
+mobo_assert( false === strpos( $guard_src, 'is_enabled_for_any_connection' ), 'non-production warning no longer depends on automatic order submission' );
 $d = $C::evaluate( $binding, array( 'home' => 'https://shop.ir', 'site' => 'https://shop.ir' ), 'local', true );
 mobo_assert( ! $d['purchaseBlocked'], 'developer override MOBO_CORE_ALLOW_NON_PRODUCTION_PURCHASE allows local test benches' );
 $d = $C::evaluate( null, array( 'home' => 'https://shop.ir' ), 'production', false );
