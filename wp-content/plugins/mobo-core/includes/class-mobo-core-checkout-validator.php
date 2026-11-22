@@ -52,6 +52,9 @@ class Mobo_Core_Checkout_Validator {
 	const LEGACY_QUEUED_HOLD_AGE      = 86400;
 	const STALE_HOLD_DONE_OPTION      = 'mobo_core_legacy_stale_queue_hold_v1';
 	const STALE_INDEX_OPTION          = 'mobo_core_stale_held_orders';
+	/** Orders held because their WooCommerce shipping method has no Source mapping (order id => method key). */
+	const SHIPPING_HOLD_INDEX_OPTION  = 'mobo_core_shipping_mapping_held_orders';
+	const SHIPPING_HOLD_STATUS        = 'held_shipping_mapping';
 	/** B2-5: purchase ledger kept OUTSIDE the database (restore detector). */
 	const LEDGER_FILE                 = 'submission-ledger.json';
 	const LEDGER_SEQ_OPTION           = 'mobo_core_submission_ledger_seq';
@@ -390,6 +393,7 @@ class Mobo_Core_Checkout_Validator {
 			add_action( 'admin_post_mobo_core_stale_order_dismiss', array( $this, 'handle_admin_stale_order_dismiss' ) );
 			add_action( 'admin_notices', array( $this, 'render_restore_hold_notice' ) );
 			add_action( 'admin_notices', array( $this, 'render_order_attention_notice' ) );
+			add_action( 'admin_notices', array( $this, 'render_shipping_hold_notice' ) );
 			add_action( 'admin_post_mobo_core_release_restore_hold', array( $this, 'handle_admin_release_restore_hold' ) );
 			if ( class_exists( 'Mobo_Core_Address_Attention' ) ) {
 				Mobo_Core_Address_Attention::register_admin_hooks();
@@ -5436,6 +5440,7 @@ class Mobo_Core_Checkout_Validator {
 	 * @return array
 	 */
 	public function process_queued_mobo_order_submissions( $limit = 1, $source = 'real-cron' ) {
+		$this->recheck_shipping_mapping_holds();
 		$limit = max( 1, min( 5, absint( $limit ) ) );
 
 		$result = array(
@@ -5707,6 +5712,12 @@ class Mobo_Core_Checkout_Validator {
 			 * Only a separately authorized administrator action may retry it.
 			 * A price-review order is terminal for automation in the same way. */
 			$durable_submit_status = sanitize_key( (string) $order->get_meta( '_mobo_order_submit_status', true ) );
+			if ( self::SHIPPING_HOLD_STATUS === $durable_submit_status ) {
+				/* Re-queued by recheck_shipping_mapping_holds() once the mapping exists. */
+				$result['skipped']++;
+				$this->cleanup_order_queue_item( $queue_item );
+				continue;
+			}
 			if ( in_array( $durable_submit_status, array( 'failed', 'aborted', 'price_review', 'blocked_clone', 'held_stale', 'dismissed_stale', 'held_refunded' ), true ) ) {
 				$result['skipped']++;
 				$this->cleanup_order_queue_item( $queue_item );
@@ -5825,6 +5836,10 @@ class Mobo_Core_Checkout_Validator {
 			$this->cleanup_order_queue_item( $queue_item );
 
 			/* Price review: queue row retired above, so later paid orders proceed. */
+			if ( is_wp_error( $submit ) && 'mobo_core_order_submission_shipping_hold' === $submit->get_error_code() ) {
+				$result['skipped']++;
+				continue;
+			}
 			if ( is_wp_error( $submit ) && in_array( $submit->get_error_code(), array( 'mobo_core_order_submission_superseded', 'mobo_core_order_submission_uncertain', 'mobo_core_order_submission_aborted', 'mobo_core_order_not_processing', 'mobo_core_order_submission_price_review', 'mobo_core_order_submission_stale_hold' ), true ) ) {
 				$result['skipped']++;
 				continue;
@@ -7396,6 +7411,14 @@ class Mobo_Core_Checkout_Validator {
 		}
 
 		$address_fingerprint = $this->order_address_fingerprint( $order );
+
+		/* Owner decision 2026-11-22 (sell and hold): checkout no longer refuses an
+		 * unmapped shipping method; the paid order is held here, before any Source
+		 * call, and re-queued automatically once the mapping exists. */
+		$shipping_hold = $this->hold_if_shipping_method_unmapped( $order );
+		if ( true !== $shipping_hold ) {
+			return $shipping_hold;
+		}
 
 		if ( ! $this->provider_uses_replace_cart_sync() ) {
 			return $this->fail_mobo_order_submission( $order, 'provider_cart_strategy_unsupported', 'The active Source provider does not support deterministic replace/rebuild cart synchronization.' );
@@ -9236,6 +9259,162 @@ class Mobo_Core_Checkout_Validator {
 			return new WP_Error( 'mobo_core_order_submission_deferred', 'Processing exception; retried later with backoff.' );
 		}
 		return $this->fail_mobo_order_submission( $order, 'order_processing_exception', sprintf( 'پردازش این سفارش %d بار با خطای داخلی (%s) متوقف شد؛ برای اینکه صف سفارش‌های دیگر متوقف نشود کنار گذاشته شد.', $count, $class ) );
+	}
+
+	/**
+	 * Sell and hold (owner decision 2026-11-22): the order's WooCommerce shipping
+	 * method has no Source mapping -> hold it for review BEFORE any Source call
+	 * (Persian note, admin notice, shipping_mapping_missing problem per Connection
+	 * and method). Any failure to evaluate lets the normal flow continue.
+	 *
+	 * @param WC_Order $order Order.
+	 * @return true|WP_Error
+	 */
+	private function hold_if_shipping_method_unmapped( $order ) {
+		$status = $this->order_shipping_mapping_status_safe( $order );
+		if ( ! is_wp_error( $status ) ) {
+			return true;
+		}
+		$method = $this->order_shipping_method_key( $order );
+		$order->delete_meta_data( '_mobo_order_submit_queued' );
+		$order->delete_meta_data( '_mobo_order_submit_context' );
+		$order->delete_meta_data( '_mobo_order_submit_attempted' );
+		$order->delete_meta_data( '_mobo_order_submit_attempted_at' );
+		$this->clear_order_defer_backoff_meta( $order );
+		$order->update_meta_data( '_mobo_order_submit_status', self::SHIPPING_HOLD_STATUS );
+		$order->update_meta_data( '_mobo_order_requires_review', 'yes' );
+		$order->update_meta_data( '_mobo_order_last_error_code', 'shipping_mapping_missing' );
+		$order->update_meta_data( '_mobo_order_last_error', sanitize_text_field( $status->get_error_message() ) );
+		$order->save();
+		$first = '' === (string) $order->get_meta( '_mobo_order_shipping_hold_noted', true );
+		if ( $first ) {
+			$order->add_order_note( sanitize_text_field( $status->get_error_message() ) . ' سفارش ثبت شد، اما تا تعیین روش ارسال موبوی معادل، خرید خودکار از موبو انجام نمی‌شود و سفارش برای بررسی نگه داشته شد. پس از افزودن این نگاشت در تنظیمات ارسال افزونه، سفارش (اگر هنوز «در حال انجام» و در محدوده سن خرید خودکار باشد) خودکار دوباره ارسال می‌شود؛ وگرنه «ارسال مجدد به موبو» را بزنید.' );
+			$order->update_meta_data( '_mobo_order_shipping_hold_noted', time() );
+			$order->save_meta_data();
+		}
+		$this->append_order_log( $order, 'order_held_shipping_mapping_missing', array( 'method' => $method ) );
+		$index = get_option( self::SHIPPING_HOLD_INDEX_OPTION, array() );
+		$index = is_array( $index ) ? $index : array();
+		$index[ absint( $order->get_id() ) ] = $method;
+		if ( count( $index ) > 200 ) {
+			$index = array_slice( $index, -200, null, true );
+		}
+		update_option( self::SHIPPING_HOLD_INDEX_OPTION, $index, false );
+		if ( class_exists( 'Mobo_Core_Problem_Report' ) ) {
+			$held = array_keys( array_filter( $index, function ( $m ) use ( $method ) { return $m === $method; } ) );
+			Mobo_Core_Problem_Report::record(
+				'shipping_mapping_missing',
+				array(
+					'severity'    => 'error',
+					'scope'       => 'config',
+					'object_type' => 'shipping_method',
+					'object_id'   => $method,
+					'title'       => 'روش ارسال ووکامرس به روش ارسال موبو نگاشت نشده است؛ سفارش‌های پرداخت‌شده برای بررسی نگه داشته می‌شوند',
+					'detail'      => sanitize_text_field( $status->get_error_message() ),
+					'data'        => array( 'method' => $method, 'heldOrders' => count( $held ), 'orderIds' => array_slice( array_map( 'absint', $held ), -20 ) ),
+				)
+			);
+		}
+		return new WP_Error( 'mobo_core_order_submission_shipping_hold', sanitize_text_field( $status->get_error_message() ) );
+	}
+
+	/** @return true|WP_Error Mapping status of the order's shipping method (true when it cannot be evaluated). */
+	private function order_shipping_mapping_status_safe( $order ) {
+		if ( ! $order instanceof WC_Order || ! class_exists( 'Mobo_Core_Remote_Shipping_Methods' ) ) {
+			return true;
+		}
+		try {
+			$status = ( new Mobo_Core_Remote_Shipping_Methods() )->order_shipping_mapping_status( $order );
+		} catch ( Throwable $e ) {
+			return true;
+		}
+		return is_wp_error( $status ) && 'mobo_core_shipping_method_mapping_missing' === $status->get_error_code() ? $status : true;
+	}
+
+	/** Stable key of the order's WooCommerce shipping method: "<method_id>:<instance_id>". */
+	private function order_shipping_method_key( $order ) {
+		foreach ( $order instanceof WC_Order ? $order->get_items( 'shipping' ) : array() as $item ) {
+			$method   = method_exists( $item, 'get_method_id' ) ? sanitize_key( (string) $item->get_method_id() ) : '';
+			$instance = method_exists( $item, 'get_instance_id' ) ? absint( $item->get_instance_id() ) : 0;
+			if ( '' !== $method ) {
+				return $method . ':' . $instance;
+			}
+		}
+		return 'unknown:0';
+	}
+
+	/**
+	 * Held orders whose shipping method is mapped now are re-queued through the
+	 * normal guarded path (age limit, refunds, scope, clone guard ...). Orders no
+	 * longer processing simply leave the index. Throttled to once a minute.
+	 *
+	 * @return int Orders re-queued.
+	 */
+	private function recheck_shipping_mapping_holds() {
+		$index = get_option( self::SHIPPING_HOLD_INDEX_OPTION, array() );
+		if ( ! is_array( $index ) || empty( $index ) || ! function_exists( 'wc_get_order' ) ) {
+			return 0;
+		}
+		$last = absint( get_option( 'mobo_core_shipping_hold_recheck_at', 0 ) );
+		if ( $last > 0 && time() - $last < 60 ) {
+			return 0;
+		}
+		update_option( 'mobo_core_shipping_hold_recheck_at', time(), false );
+		$requeued = 0;
+		$cleared  = array();
+		foreach ( array_slice( $index, 0, 50, true ) as $order_id => $method ) {
+			$order = wc_get_order( absint( $order_id ) );
+			if ( ! $order instanceof WC_Order || self::SHIPPING_HOLD_STATUS !== sanitize_key( (string) $order->get_meta( '_mobo_order_submit_status', true ) ) ) {
+				unset( $index[ $order_id ] );
+				$cleared[ (string) $method ] = true;
+				continue;
+			}
+			if ( is_wp_error( $this->order_shipping_mapping_status_safe( $order ) ) ) {
+				continue;
+			}
+			unset( $index[ $order_id ] );
+			$cleared[ (string) $method ] = true;
+			if ( ! $this->order_status_allows_submission( $order ) ) {
+				continue; /* left for the administrator (e.g. no longer processing) */
+			}
+			$order->delete_meta_data( '_mobo_order_submit_status' );
+			$order->delete_meta_data( '_mobo_order_requires_review' );
+			$order->save();
+			$order->add_order_note( 'روش ارسال این سفارش اکنون به روش ارسال موبو نگاشت شده است؛ سفارش برای ثبت خودکار در موبو دوباره در صف قرار گرفت.' );
+			$queued = $this->queue_mobo_order_submission( $order, array( 'trigger' => 'shipping_mapping_added' ) );
+			if ( true === $queued ) {
+				$this->queue_mobo_order_id_for_later( absint( $order_id ), array( 'trigger' => 'shipping_mapping_added' ) );
+				$requeued++;
+			}
+		}
+		update_option( self::SHIPPING_HOLD_INDEX_OPTION, $index, false );
+		if ( class_exists( 'Mobo_Core_Problem_Report' ) ) {
+			foreach ( array_keys( $cleared ) as $method ) {
+				if ( ! in_array( $method, array_map( 'strval', $index ), true ) ) {
+					Mobo_Core_Problem_Report::resolve( 'shipping_mapping_missing', $method );
+				}
+			}
+		}
+		return $requeued;
+	}
+
+	/** wp-admin notice: paid orders held because a shipping method has no Source mapping (manage_woocommerce). */
+	public function render_shipping_hold_notice() {
+		if ( ! current_user_can( 'manage_woocommerce' ) ) {
+			return;
+		}
+		$index = get_option( self::SHIPPING_HOLD_INDEX_OPTION, array() );
+		if ( ! is_array( $index ) || empty( $index ) ) {
+			return;
+		}
+		$links = array();
+		foreach ( array_slice( array_keys( $index ), 0, 10 ) as $order_id ) {
+			$order = wc_get_order( absint( $order_id ) );
+			if ( $order instanceof WC_Order ) {
+				$links[] = '<a href="' . esc_url( $order->get_edit_order_url() ) . '">#' . absint( $order_id ) . '</a>';
+			}
+		}
+		echo '<div class="notice notice-warning"><p><strong>موبو: ' . count( $index ) . ' سفارش پرداخت‌شده به‌دلیل نگاشت‌نشدن روش ارسال به موبو نگه داشته شد.</strong> روش ارسال ووکامرس این سفارش‌ها در تنظیمات ارسال افزونه به هیچ روش ارسال موبویی وصل نشده است. پس از افزودن نگاشت، سفارش‌ها خودکار دوباره ارسال می‌شوند. ' . implode( '، ', $links ) . '</p></div>';
 	}
 
 	/**
