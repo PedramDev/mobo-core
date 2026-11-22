@@ -229,6 +229,8 @@ final class Mobo_Core_Parent_Identity_Fence {
 }
 
 class Mobo_Core_Product_Sync {
+	/** Problem-registry code of a Sync/Repair stopped by a run-level error. */
+	const RUN_STOP_PROBLEM = 'sync_run_stopped';
 
 	const STATE_OPTION = 'mobo_core_sync_state'; // legacy migration source only
 	const STATE_KEY    = 'sync_state';
@@ -327,6 +329,10 @@ class Mobo_Core_Product_Sync {
 	private function start_manual_sync_unlocked( $sync_id = '', $source = 'admin', $repair_mode = false ) {
 		if ( class_exists( 'Mobo_Core_Upgrade_Coordinator' ) && Mobo_Core_Upgrade_Coordinator::is_active() ) {
 			return $this->result( false, 'شروع Sync تا پایان آپدیت افزونه متوقف است.', array_merge( $this->get_manual_sync_status(), array( 'pausedForUpgrade' => true, 'upgradeBarrier' => Mobo_Core_Upgrade_Coordinator::get_status() ) ) );
+		}
+		if ( class_exists( 'Mobo_Core_Problem_Report' ) ) {
+			/* A new generation replaces whatever stopped run was reported. */
+			Mobo_Core_Problem_Report::resolve( self::RUN_STOP_PROBLEM, 'site' );
 		}
 
 		if ( class_exists( 'Mobo_Core_Lock' ) ) {
@@ -827,6 +833,64 @@ class Mobo_Core_Product_Sync {
 		}
 	}
 
+	/**
+	 * Batch H: administrator resumes a run frozen by lastError (the failing
+	 * step is retried; the bounded isolate path applies from now on).
+	 *
+	 * @return array
+	 */
+	public function admin_resume_after_error() {
+		$state = $this->get_manual_sync_state();
+		if ( ! is_array( $state ) || ! in_array( sanitize_key( (string) ( $state['status'] ?? '' ) ), array( 'running', 'waiting_for_portal' ), true ) || '' === trim( (string) ( $state['lastError'] ?? '' ) ) ) {
+			return $this->result( false, 'همگام‌سازی در وضعیت «متوقف با خطا» نیست.', $this->get_manual_sync_status() );
+		}
+		$state['lastItemError'] = sanitize_text_field( (string) $state['lastError'] );
+		$state['lastError']     = '';
+		$state['lastMessage']   = 'مدیر همگام‌سازی را پس از خطا دوباره راه انداخت.';
+		$state['updatedAt']     = time();
+		if ( ! $this->save_manual_sync_state( $state ) ) {
+			return $this->result( false, 'Checkpoint همگام‌سازی ذخیره نشد.', $this->get_manual_sync_status() );
+		}
+		if ( class_exists( 'Mobo_Core_Self_Runner' ) ) {
+			Mobo_Core_Self_Runner::kick( 'manual-sync-admin-resume', true );
+		}
+		return $this->result( true, $state['lastMessage'], $this->get_manual_sync_status() );
+	}
+
+	/**
+	 * Batch H: administrator skips the product that froze the run: it is marked
+	 * failed/incomplete (fresh snapshot requested) and the run continues.
+	 *
+	 * @return array
+	 */
+	public function admin_skip_failing_product() {
+		$lock = class_exists( 'Mobo_Core_Lock' ) ? Mobo_Core_Lock::acquire( 'manual_sync', 120 ) : 'no-lock';
+		if ( false === $lock ) {
+			return $this->result( false, 'یک مرحله همگام‌سازی در حال اجراست؛ چند لحظه بعد دوباره امتحان کنید.', $this->get_manual_sync_status() );
+		}
+		try {
+			$state = $this->get_manual_sync_state();
+			if ( ! is_array( $state ) || ! in_array( sanitize_key( (string) ( $state['status'] ?? '' ) ), array( 'running', 'waiting_for_portal' ), true ) ) {
+				return $this->result( false, 'همگام‌سازی در حال اجرا نیست.', $this->get_manual_sync_status() );
+			}
+			$message = '' !== trim( (string) ( $state['lastError'] ?? '' ) ) ? sanitize_text_field( (string) $state['lastError'] ) : 'Skipped by the administrator.';
+			$guid    = $this->manual_sync_step_subject( $state );
+			if ( '' === $guid ) {
+				return $this->result( false, 'محصولی برای رد کردن پیدا نشد.', $this->get_manual_sync_status() );
+			}
+			delete_option( self::INFLIGHT_OPTION );
+			if ( '' !== (string) ( $state['currentProductGuid'] ?? '' ) ) {
+				return $this->mark_product_failed_and_advance( $state, $guid, absint( $state['currentProductId'] ?? 0 ), $message, true, 0, array( 'stage' => 'admin-skip' ) );
+			}
+			array_shift( $state['productQueue'] );
+			return $this->mark_product_failed_and_advance( $state, $guid, $this->find_product_id_by_guid( $guid ), $message, false, 0, array( 'stage' => 'admin-skip' ) );
+		} finally {
+			if ( class_exists( 'Mobo_Core_Lock' ) && 'no-lock' !== $lock ) {
+				Mobo_Core_Lock::release( 'manual_sync', $lock );
+			}
+		}
+	}
+
 	public function cancel_manual_sync() {
 		if ( class_exists( 'Mobo_Core_Upgrade_Coordinator' ) && Mobo_Core_Upgrade_Coordinator::is_active() ) {
 			return $this->result( false, 'لغو Sync هنگام Drain آپدیت مجاز نیست؛ وضعیت و Cursor حفظ شده‌اند.', array_merge( $this->get_manual_sync_status(), array( 'pausedForUpgrade' => true, 'upgradeBarrier' => Mobo_Core_Upgrade_Coordinator::get_status() ) ) );
@@ -1186,6 +1250,11 @@ class Mobo_Core_Product_Sync {
 			'repairLivenessLockCount'       => absint( $state['repairLivenessLockCount'] ?? 0 ),
 			'repairProductLockQuarantined'  => absint( $state['repairProductLockQuarantined'] ?? 0 ),
 			'lastTransientError'            => sanitize_text_field( (string) ( $state['lastTransientError'] ?? '' ) ),
+			/* Batch H: a per-product failure never stops the run; it is shown here. */
+			'lastItemError'                 => sanitize_text_field( (string) ( $state['lastItemError'] ?? '' ) ),
+			'lastItemErrorGuid'             => sanitize_text_field( (string) ( $state['lastItemErrorGuid'] ?? '' ) ),
+			'failedProducts'                => absint( $state['failedProducts'] ?? 0 ),
+			'failedProductSamples'          => isset( $state['failedProductSamples'] ) && is_array( $state['failedProductSamples'] ) ? array_slice( $state['failedProductSamples'], -10 ) : array(),
 
 			'shouldContinue'               => $should_continue,
 			'recommendedDelayMs'           => $should_continue ? 0 : ( $is_waiting && $next_retry_at > time() ? max( 1000, ( $next_retry_at - time() ) * 1000 ) : 5000 ),
@@ -1200,6 +1269,10 @@ class Mobo_Core_Product_Sync {
 		$lock = class_exists( 'Mobo_Core_Lock' ) ? Mobo_Core_Lock::acquire( 'manual_sync', 300 ) : 'no-lock';
 		if ( false === $lock ) {
 			return $this->result( true, 'یک Worker دیگر در حال اجرای مرحله Sync است؛ این اجرا بدون تغییر state متوقف شد.', array_merge( $this->get_manual_sync_status(), array( 'locked' => true ) ) );
+		}
+		if ( 'no-lock' !== $lock && class_exists( 'Mobo_Core_Shutdown_Guard', false ) ) {
+			/* Batch H: released by the early shutdown guard even after an OOM fatal. */
+			Mobo_Core_Shutdown_Guard::track_lock( 'manual_sync', $lock );
 		}
 
 		try {
@@ -1232,19 +1305,33 @@ class Mobo_Core_Product_Sync {
 				}
 			}
 
-			if ( class_exists( 'Mobo_Core_Cache_Mutation_Guard' ) ) {
-				return Mobo_Core_Cache_Mutation_Guard::run(
-					function () {
-						return $this->run_manual_sync_step_guarded();
-					},
-					! empty( $this->get_manual_sync_state()['repairMode'] ) ? 'manual-repair' : 'manual-sync'
-				);
+			/* Batch H: a fatal error / OOM inside one product's step never reaches the
+			 * finally below, so its in-flight marker survives and is counted here. */
+			$fatal_skip = $this->skip_product_after_repeated_fatal();
+			if ( is_array( $fatal_skip ) ) {
+				return $fatal_skip;
 			}
+			$this->mark_manual_sync_inflight();
+			try {
+				if ( class_exists( 'Mobo_Core_Cache_Mutation_Guard' ) ) {
+					return Mobo_Core_Cache_Mutation_Guard::run(
+						function () {
+							return $this->run_manual_sync_step_guarded();
+						},
+						! empty( $this->get_manual_sync_state()['repairMode'] ) ? 'manual-repair' : 'manual-sync'
+					);
+				}
 
-			return $this->run_manual_sync_step_guarded();
+				return $this->run_manual_sync_step_guarded();
+			} finally {
+				$this->clear_manual_sync_inflight();
+			}
 		} finally {
 			if ( class_exists( 'Mobo_Core_Lock' ) && 'no-lock' !== $lock ) {
 				Mobo_Core_Lock::release( 'manual_sync', $lock );
+				if ( class_exists( 'Mobo_Core_Shutdown_Guard', false ) ) {
+					Mobo_Core_Shutdown_Guard::untrack_lock( 'manual_sync' );
+				}
 			}
 		}
 	}
@@ -1830,10 +1917,10 @@ class Mobo_Core_Product_Sync {
 				$product_portal_id       = $this->extract_portal_product_id( $product_data );
 				if ( $product_id > 0 && ( '' !== $product_source_version || $product_source_revision > 0 ) && ! $this->persist_ordering_watermarks( $product_id, 'product', $product_source_version, $product_source_revision, true ) ) {
 					$this->persist_post_meta_verified( $product_id, 'mobo_sync_incomplete', '1' );
-					$state['lastError']   = 'Product ordering watermark could not be persisted.';
-					$state['lastMessage'] = 'محصول اعمال شد اما checkpoint ترتیب آن ذخیره نشد؛ همان محصول در اجرای بعد idempotent تکرار می‌شود.';
-					$this->save_manual_sync_state( $state );
-					return $this->result( false, $state['lastMessage'], $this->get_manual_sync_status() );
+					/* Batch H: re-queued and retried a bounded number of times by the
+					 * isolate path below (it used to drop the product from the queue and
+					 * freeze the whole run with lastError). */
+					throw new RuntimeException( 'Product ordering watermark could not be persisted.' );
 				}
 				if ( $product_id > 0 && '' !== $product_guid && class_exists( 'Mobo_Core_Revision_Recovery' ) ) {
 					Mobo_Core_Revision_Recovery::record_authoritative_applied( $product_guid, $product_id, $product_source_revision, $product_source_revision > 0 && $watermark_before > $product_source_revision, false );
@@ -1910,12 +1997,11 @@ class Mobo_Core_Product_Sync {
 				: 'محصول اصلی همگام شد: ' . $product_guid;
 
 			if ( ! $this->reset_seen_variants( $product_guid, $state['syncId'] ) ) {
-				$state['lastError']   = 'Could not durably initialize the variation seen-set.';
-				$state['lastMessage'] = 'Checkpoint تنوع‌های محصول ذخیره نشد؛ برای جلوگیری از حذف اشتباه هیچ Variantی پردازش نشد.';
-				if ( ! $this->save_manual_sync_state( $state ) ) {
-					return $this->result( false, 'Checkpoint همگام‌سازی به‌صورت پایدار ذخیره نشد؛ عملیات در اجرای بعد از آخرین state تأییدشده ادامه می‌یابد.', $this->get_manual_sync_status() );
-				}
-				return $this->result( false, $state['lastMessage'], $this->get_manual_sync_status() );
+				/* Batch H: no variant was processed. Undo the current product and let
+				 * the bounded isolate path retry it from the parent step (re-queued),
+				 * then mark it failed and continue - never freeze the run. */
+				$this->reset_current_product_fields( $state );
+				return $this->isolate_failed_parent_product( $state, $product_data, $product_guid, new RuntimeException( 'Could not durably initialize the variation seen-set.' ) );
 			}
 			if ( ! $this->save_manual_sync_state( $state ) ) {
 				return $this->result( false, 'Checkpoint محصول پس از آماده‌سازی Variantها به‌صورت پایدار ذخیره نشد.', $this->get_manual_sync_status() );
@@ -2206,13 +2292,9 @@ class Mobo_Core_Product_Sync {
 		$this->clear_repair_product_lock_miss( $state, 'variant-page', $product_guid );
 
 		if ( empty( $result['success'] ) ) {
-			$state['lastError']   = isset( $result['message'] ) ? $result['message'] : 'خطا در پردازش تنوع محصول.';
-			$state['lastMessage'] = 'خطا در پردازش تنوع محصول.';
-			if ( ! $this->save_manual_sync_state( $state ) ) {
-				return $this->result( false, 'Checkpoint همگام‌سازی به‌صورت پایدار ذخیره نشد؛ عملیات در اجرای بعد از آخرین state تأییدشده ادامه می‌یابد.', $this->get_manual_sync_status() );
-			}
-
-			return $this->result( false, $state['lastError'], $this->get_manual_sync_status() );
+			/* Batch H: bounded retry of this variant page, then mark the product
+			 * failed/incomplete and continue with the next product. */
+			return $this->isolate_failed_current_product( $state, isset( $result['message'] ) ? (string) $result['message'] : 'خطا در پردازش تنوع محصول.', 'variant-page' );
 		}
 
 		if ( '' !== $variant_cursor_mode && null !== $variant_next_cursor && '' !== $variant_next_cursor ) {
@@ -5301,6 +5383,54 @@ class Mobo_Core_Product_Sync {
 		return null;
 	}
 
+	/**
+	 * Problem registry: a run stopped by a run-level lastError (repair integrity,
+	 * unresolved parent conflicts, or a run inherited frozen from an older
+	 * release) is reported once (flag in the state) and resolved as soon as the
+	 * error clears or the run ends. Product-level failures never stop the run
+	 * (they are reported as product_isolated).
+	 *
+	 * @param array $state Sync state about to be saved (flag updated in place).
+	 * @return void
+	 */
+	private function report_sync_run_stop( &$state ) {
+		if ( ! class_exists( 'Mobo_Core_Problem_Report' ) ) {
+			return;
+		}
+		$status  = sanitize_key( (string) ( $state['status'] ?? '' ) );
+		$error   = trim( (string) ( $state['lastError'] ?? '' ) );
+		$stopped = '' !== $error && in_array( $status, array( 'running', 'waiting_for_portal', 'needs_attention' ), true );
+		if ( $stopped && empty( $state['runStopReported'] ) ) {
+			Mobo_Core_Problem_Report::record(
+				self::RUN_STOP_PROBLEM,
+				array(
+					'severity'    => 'error',
+					'scope'       => 'queue',
+					'object_type' => 'sync',
+					'title'       => 'همگام‌سازی/Repair محصولات با خطا متوقف شد و منتظر بررسی است',
+					'detail'      => $error,
+					'data'        => array(
+						'status'                    => $status,
+						'syncId'                    => sanitize_text_field( (string) ( $state['syncId'] ?? '' ) ),
+						'repairMode'                => ! empty( $state['repairMode'] ),
+						'startedPluginVersion'      => sanitize_text_field( (string) ( $state['startedPluginVersion'] ?? '' ) ),
+						'repairIntegrityComplete'   => ! empty( $state['repairIntegrityComplete'] ),
+						'postSyncIntegrityPhase'    => sanitize_key( (string) ( $state['postSyncIntegrityPhase'] ?? '' ) ),
+						'repairParentConflictCount' => absint( $state['repairParentConflictCount'] ?? 0 ),
+						'processedProducts'         => absint( $state['processedProducts'] ?? 0 ),
+						'productTotalCount'         => absint( $state['productTotalCount'] ?? 0 ),
+						'currentProductGuid'        => sanitize_text_field( (string) ( $state['currentProductGuid'] ?? '' ) ),
+						'currentProductId'          => absint( $state['currentProductId'] ?? 0 ),
+					),
+				)
+			);
+			$state['runStopReported'] = 1;
+		} elseif ( ! $stopped && ! empty( $state['runStopReported'] ) ) {
+			Mobo_Core_Problem_Report::resolve( self::RUN_STOP_PROBLEM, 'site' );
+			unset( $state['runStopReported'] );
+		}
+	}
+
 	private function save_manual_sync_state( $state ) {
 		if ( ! is_array( $state ) ) {
 			return false;
@@ -5355,6 +5485,7 @@ class Mobo_Core_Product_Sync {
 			$state['lastMessage'] = sprintf( 'Repair سایر مراحل را پیمود، اما %d محصول دارای تعارض والد Variant است؛ تکمیل Repair تأیید نشد.', absint( $state['repairParentConflictCount'] ) );
 		}
 
+		$this->report_sync_run_stop( $state );
 		$state['updatedAt'] = time();
 
 		if ( $this->checkpoint_coalescing ) {
@@ -5610,7 +5741,10 @@ class Mobo_Core_Product_Sync {
 			$failures[ $key ] = $attempts;
 			$state['productFailureAttempts'] = array_slice( $failures, -50, null, true );
 			array_unshift( $state['productQueue'], $product_data );
-			$state['lastError']   = $message;
+			/* Batch H: runners continue only while lastError is empty. */
+			$state['lastError']         = '';
+			$state['lastItemError']     = $message;
+			$state['lastItemErrorGuid'] = $product_guid;
 			$state['lastMessage'] = sprintf( 'ذخیره محصول %s ناموفق بود و در مرحله بعد دوباره تلاش می‌شود (%d/%d).', '' !== $product_guid ? $product_guid : '—', $attempts, $max );
 			$state['updatedAt']   = time();
 			if ( ! $this->save_manual_sync_state( $state ) ) {
@@ -5622,14 +5756,99 @@ class Mobo_Core_Product_Sync {
 		unset( $failures[ $key ] );
 		$state['productFailureAttempts'] = $failures;
 		$product_id = '' !== $product_guid ? $this->find_product_id_by_guid( $product_guid ) : 0;
+		return $this->mark_product_failed_and_advance( $state, $product_guid, $product_id, $message, false, $max, array( 'stage' => 'parent-upsert', 'exceptionClass' => get_class( $failure ) ) );
+	}
+
+	/**
+	 * Batch H: bounded retry of the CURRENT product's step (variant page), then
+	 * mark it failed/incomplete and continue with the next product.
+	 *
+	 * @param array  $state Manual sync state (by reference).
+	 * @param string $message Failure.
+	 * @param string $stage Stage key.
+	 * @return array
+	 */
+	private function isolate_failed_current_product( &$state, $message, $stage ) {
+		$product_guid = sanitize_text_field( (string) ( $state['currentProductGuid'] ?? '' ) );
+		$product_id   = absint( $state['currentProductId'] ?? 0 );
+		$message      = substr( sanitize_text_field( (string) $message ), 0, 300 );
+		$key          = '' !== $product_guid ? $product_guid : 'product-' . $product_id;
+		$failures     = isset( $state['productFailureAttempts'] ) && is_array( $state['productFailureAttempts'] ) ? $state['productFailureAttempts'] : array();
+		$attempts     = absint( $failures[ $key ] ?? 0 ) + 1;
+		$max          = max( 1, min( 10, absint( apply_filters( 'mobo_core_manual_sync_product_failure_retry_limit', 3, $product_guid ) ) ) );
+		if ( class_exists( 'Mobo_Core_Logger' ) ) {
+			Mobo_Core_Logger::error( 'Mobo Core manual sync product step failed.', array( 'productGuid' => $product_guid, 'stage' => sanitize_key( (string) $stage ), 'attempt' => $attempts, 'max' => $max, 'error' => $message ) );
+		}
+		if ( $attempts < $max ) {
+			$failures[ $key ] = $attempts;
+			$state['productFailureAttempts'] = array_slice( $failures, -50, null, true );
+			$state['lastError']         = '';
+			$state['lastItemError']     = $message;
+			$state['lastItemErrorGuid'] = $product_guid;
+			$state['lastMessage']       = sprintf( 'مرحله %s محصول %s ناموفق بود و دوباره تلاش می‌شود (%d/%d).', sanitize_key( (string) $stage ), '' !== $product_guid ? $product_guid : '—', $attempts, $max );
+			$state['updatedAt']         = time();
+			if ( ! $this->save_manual_sync_state( $state ) ) {
+				return $this->result( false, 'Checkpoint همگام‌سازی به‌صورت پایدار ذخیره نشد؛ عملیات در اجرای بعد از آخرین state تأییدشده ادامه می‌یابد.', $this->get_manual_sync_status() );
+			}
+			return $this->result( true, $state['lastMessage'], $this->get_manual_sync_status() );
+		}
+		unset( $failures[ $key ] );
+		$state['productFailureAttempts'] = $failures;
+		return $this->mark_product_failed_and_advance( $state, $product_guid, $product_id, $message, true, $max, array( 'stage' => $stage ) );
+	}
+
+	/**
+	 * Batch H: the single "give up on this product, keep the run going" path:
+	 * incomplete marker + incomplete map row + Sync Health failed + a fresh
+	 * snapshot request, failedProductSamples, processedProducts++, lastError
+	 * stays empty.
+	 *
+	 * @return array
+	 */
+	private function mark_product_failed_and_advance( &$state, $product_guid, $product_id, $message, $reset_current, $attempts, $context = array() ) {
+		$product_guid = sanitize_text_field( (string) $product_guid );
+		$product_id   = absint( $product_id );
+		/* Owner requirement: an isolated product must be reported with what exactly is wrong. */
+		if ( class_exists( 'Mobo_Core_Problem_Report' ) ) {
+			$context = is_array( $context ) ? $context : array();
+			Mobo_Core_Problem_Report::record(
+				'product_isolated',
+				array(
+					'severity'    => 'error',
+					'scope'       => 'product',
+					'object_type' => 'product',
+					'object_id'   => $product_id > 0 ? $product_id : '',
+					'remote_guid' => $product_guid,
+					'title'       => 'همگام‌سازی این محصول پس از چند تلاش ناموفق ماند و کنار گذاشته شد',
+					'detail'      => $message,
+					'data'        => array(
+						'stage'          => sanitize_key( (string) ( $context['stage'] ?? '' ) ),
+						'exceptionClass' => sanitize_text_field( (string) ( $context['exceptionClass'] ?? '' ) ),
+						'attempts'       => absint( $attempts ),
+						'syncId'         => sanitize_text_field( (string) ( $state['syncId'] ?? '' ) ),
+						'repairMode'     => ! empty( $state['repairMode'] ),
+						'memoryPeakMb'   => function_exists( 'memory_get_peak_usage' ) ? round( memory_get_peak_usage( true ) / 1048576, 1 ) : null,
+						'memoryLimit'    => function_exists( 'ini_get' ) ? (string) ini_get( 'memory_limit' ) : '',
+						'elapsedSeconds' => isset( $_SERVER['REQUEST_TIME_FLOAT'] ) ? round( microtime( true ) - (float) $_SERVER['REQUEST_TIME_FLOAT'], 1 ) : null,
+					),
+				)
+			);
+		}
 		if ( $product_id > 0 ) {
 			$this->persist_post_meta_verified( $product_id, 'mobo_sync_incomplete', '1' );
-			$this->upsert_product_map( $product_guid, $product_id, true );
+			if ( '' !== $product_guid ) {
+				$this->upsert_product_map( $product_guid, $product_id, true );
+			}
+			/* Request a full snapshot of this product on the next pull. */
+			update_post_meta( $product_id, '_mobo_desired_state_rebuild_pending', '1' );
+			update_post_meta( $product_id, '_mobo_desired_state_rebuild_requested_at', gmdate( 'c' ) );
 		}
 		if ( '' !== $product_guid && class_exists( 'Mobo_Core_Sync_Health' ) ) {
 			Mobo_Core_Sync_Health::mark_failed( $product_guid, $product_id, $message );
 		}
-
+		if ( $reset_current ) {
+			$this->reset_current_product_fields( $state );
+		}
 		$state['failedProducts'] = absint( $state['failedProducts'] ?? 0 ) + 1;
 		if ( ! isset( $state['failedProductSamples'] ) || ! is_array( $state['failedProductSamples'] ) ) {
 			$state['failedProductSamples'] = array();
@@ -5638,10 +5857,12 @@ class Mobo_Core_Product_Sync {
 			$state['failedProductSamples'][] = array( 'productGuid' => $product_guid, 'productId' => $product_id, 'error' => $message, 'at' => time() );
 		}
 		$state['processedProducts'] = absint( $state['processedProducts'] ?? 0 ) + 1;
-		$state['lastError']         = $message;
-		$state['lastMessage']       = sprintf( 'محصول %s پس از %d تلاش ناموفق به‌عنوان «ناموفق/قابل تلاش مجدد» علامت خورد و همگام‌سازی سایر محصولات ادامه یافت.', '' !== $product_guid ? $product_guid : '—', $max );
+		$state['lastError']         = '';
+		$state['lastItemError']     = $message;
+		$state['lastItemErrorGuid'] = $product_guid;
+		$state['lastMessage']       = sprintf( 'محصول %s پس از %d تلاش ناموفق به‌عنوان «ناموفق/قابل تلاش مجدد» علامت خورد و همگام‌سازی سایر محصولات ادامه یافت.', '' !== $product_guid ? $product_guid : '—', absint( $attempts ) );
 		$state['updatedAt']         = time();
-		if ( absint( $state['productTotalCount'] ?? 0 ) > 0 && absint( $state['processedProducts'] ) >= absint( $state['productTotalCount'] ) && empty( $state['productQueue'] ) ) {
+		if ( absint( $state['productTotalCount'] ?? 0 ) > 0 && absint( $state['processedProducts'] ) >= absint( $state['productTotalCount'] ) && empty( $state['productQueue'] ) && '' === (string) ( $state['currentProductGuid'] ?? '' ) ) {
 			$state['status']      = 'done';
 			$state['completedAt'] = time();
 		}
@@ -5649,6 +5870,82 @@ class Mobo_Core_Product_Sync {
 			return $this->result( false, 'Checkpoint همگام‌سازی به‌صورت پایدار ذخیره نشد؛ عملیات در اجرای بعد از آخرین state تأییدشده ادامه می‌یابد.', $this->get_manual_sync_status() );
 		}
 		return $this->result( true, $state['lastMessage'], $this->get_manual_sync_status() );
+	}
+
+	/** Clear the current-product step fields (the next step takes the next product). */
+	private function reset_current_product_fields( &$state ) {
+		foreach ( array( 'currentProductGuid' => '', 'currentProductId' => 0, 'currentProductPortalId' => 0, 'currentProductSourceRevision' => 0, 'currentProductSourceVersion' => '', 'currentProductSourceHash' => '', 'currentProductSnapshotUs' => 0, 'currentProductImages' => array(), 'currentProductImagesPresent' => false, 'currentProductAttributes' => array(), 'currentProductImageOffset' => 0, 'currentProductWasExisting' => false, 'currentProductImagesDone' => false, 'currentProductCanHaveVariants' => false, 'variantPage' => 1, 'currentVariantTotalCount' => 0, 'currentVariantTotalPages' => 0, 'currentVariantProcessedPages' => 0, 'currentVariantCursor' => 0, 'currentVariantCursorDisabled' => false ) as $field => $empty ) {
+			$state[ $field ] = $empty;
+		}
+	}
+
+	const INFLIGHT_OPTION = 'mobo_core_manual_sync_inflight';
+
+	/** GUID the next step will work on ('' when none). @return string */
+	private function manual_sync_step_subject( $state ) {
+		if ( ! is_array( $state ) || 'running' !== sanitize_key( (string) ( $state['status'] ?? '' ) ) ) {
+			return '';
+		}
+		$current = sanitize_text_field( (string) ( $state['currentProductGuid'] ?? '' ) );
+		if ( '' !== $current ) {
+			return $current;
+		}
+		$head = isset( $state['productQueue'][0] ) && is_array( $state['productQueue'][0] ) ? $state['productQueue'][0] : array();
+		return empty( $head ) ? '' : sanitize_text_field( (string) $this->extract_product_guid( $head ) );
+	}
+
+	/** Durable in-flight marker written before the step (survives a fatal). */
+	private function mark_manual_sync_inflight() {
+		$state   = $this->get_manual_sync_state();
+		$subject = $this->manual_sync_step_subject( $state );
+		if ( '' === $subject ) {
+			return;
+		}
+		$previous = get_option( self::INFLIGHT_OPTION, array() );
+		$same     = is_array( $previous ) && ( $previous['guid'] ?? '' ) === $subject && ( $previous['syncId'] ?? '' ) === (string) ( $state['syncId'] ?? '' );
+		update_option( self::INFLIGHT_OPTION, array( 'syncId' => (string) ( $state['syncId'] ?? '' ), 'guid' => $subject, 'fatalCount' => $same ? absint( $previous['fatalCount'] ?? 0 ) : 0, 'startedAt' => time() ), false );
+	}
+
+	/** Step finished (normally or with a caught exception): no fatal to count. */
+	private function clear_manual_sync_inflight() {
+		delete_option( self::INFLIGHT_OPTION );
+	}
+
+	/**
+	 * A marker still present means the previous step on this product died
+	 * (fatal/OOM/timeout). Count it; after the retry limit mark the product
+	 * failed and continue, so one product can never stop the run.
+	 *
+	 * @return array|null Step result when the product was skipped.
+	 */
+	private function skip_product_after_repeated_fatal() {
+		$marker = get_option( self::INFLIGHT_OPTION, array() );
+		if ( ! is_array( $marker ) || empty( $marker['guid'] ) ) {
+			return null;
+		}
+		$state   = $this->get_manual_sync_state();
+		$subject = $this->manual_sync_step_subject( $state );
+		if ( '' === $subject || $subject !== $marker['guid'] || (string) ( $state['syncId'] ?? '' ) !== (string) ( $marker['syncId'] ?? '' ) ) {
+			delete_option( self::INFLIGHT_OPTION );
+			return null;
+		}
+		$count = absint( $marker['fatalCount'] ?? 0 ) + 1;
+		$max   = max( 1, min( 10, absint( apply_filters( 'mobo_core_manual_sync_product_failure_retry_limit', 3, $subject ) ) ) );
+		if ( class_exists( 'Mobo_Core_Logger' ) ) {
+			Mobo_Core_Logger::error( 'Mobo Core manual sync step ended without returning (fatal error, memory or time limit).', array( 'productGuid' => $subject, 'count' => $count, 'max' => $max ) );
+		}
+		if ( $count < $max ) {
+			$marker['fatalCount'] = $count;
+			update_option( self::INFLIGHT_OPTION, $marker, false );
+			return null;
+		}
+		delete_option( self::INFLIGHT_OPTION );
+		$message = 'Product step ended without returning ' . $count . ' times (fatal error, memory or time limit).';
+		if ( '' !== (string) ( $state['currentProductGuid'] ?? '' ) ) {
+			return $this->mark_product_failed_and_advance( $state, $subject, absint( $state['currentProductId'] ?? 0 ), $message, true, $count, array( 'stage' => 'step-fatal-current-product' ) );
+		}
+		array_shift( $state['productQueue'] );
+		return $this->mark_product_failed_and_advance( $state, $subject, $this->find_product_id_by_guid( $subject ), $message, false, $count, array( 'stage' => 'step-fatal-parent' ) );
 	}
 
 	/**
@@ -5783,6 +6080,13 @@ class Mobo_Core_Product_Sync {
 				}
 			}
 
+			if ( class_exists( 'Mobo_Core_Problem_Report' ) ) {
+				/* The product converged: its open problems are resolved. */
+				foreach ( array( 'product_isolated', 'product_type_not_persisted', 'product_variable_stuck_simple' ) as $resolved_code ) {
+					Mobo_Core_Problem_Report::resolve( $resolved_code, $completed_guid );
+					Mobo_Core_Problem_Report::resolve( $resolved_code, $completed_id );
+				}
+			}
 			if ( class_exists( 'Mobo_Core_Sync_Health' ) ) {
 				Mobo_Core_Sync_Health::mark_synced(
 					$completed_guid,

@@ -25,6 +25,18 @@ class Mobo_Core_Admin {
 	/** @var bool|null Request-local multi-Connection topology readiness cache. */
 	private $product_list_topology_ready = null;
 
+	/** Batch H: resume a Sync/Repair frozen by an error, or skip its failing product. */
+	public function handle_sync_error_action() {
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_die( 'دسترسی کافی ندارید.', '', array( 'response' => 403 ) );
+		}
+		check_admin_referer( 'mobo_core_sync_error_action' );
+		$action = isset( $_POST['sync_error_action'] ) ? sanitize_key( wp_unslash( $_POST['sync_error_action'] ) ) : '';
+		$sync   = new Mobo_Core_Product_Sync();
+		$result = 'skip' === $action ? $sync->admin_skip_failing_product() : $sync->admin_resume_after_error();
+		$this->redirect_with_message( isset( $result['message'] ) ? (string) $result['message'] : '', ! empty( $result['success'] ) ? 'success' : 'error', 'dashboard' );
+	}
+
 	/**
 	 * Bootstrap admin hooks.
 	 *
@@ -36,6 +48,10 @@ class Mobo_Core_Admin {
 		add_action( 'admin_notices', array( 'Mobo_Core_Migration_Quarantine', 'render_admin_notice' ) );
 		/* utf8mb3 tables: recommend the manual utf8mb4 conversion tool. */
 		add_action( 'admin_notices', array( $this, 'render_db_charset_notice' ) );
+		/* Batch H: Mobo variable products stuck as Simple + incomplete. */
+		if ( class_exists( 'Mobo_Core_Stuck_Variable_Detector' ) ) {
+			Mobo_Core_Stuck_Variable_Detector::register_admin_hooks();
+		}
 		/* Support access: "پشتیبانی" tab handlers, request/Source notices, expiry. */
 		Mobo_Core_Support_Admin::register_hooks();
 		/* Data health: "سلامت داده" tab handlers, AJAX slices, hourly tick schedule. */
@@ -92,6 +108,7 @@ class Mobo_Core_Admin {
 		add_action( 'admin_post_mobo_core_legacy_image_audit_stop', array( $this, 'handle_legacy_image_audit_stop' ) );
 		add_action( 'admin_post_mobo_core_legacy_image_audit_reset', array( $this, 'handle_legacy_image_audit_reset' ) );
 		add_action( 'wp_ajax_mobo_core_get_sync_status', array( $this, 'handle_ajax_sync_status' ) );
+		add_action( 'admin_post_mobo_core_sync_error_action', array( $this, 'handle_sync_error_action' ) );
 		add_action( 'wp_ajax_mobo_core_get_reprice_status', array( $this, 'handle_ajax_reprice_status' ) );
 		add_action( 'wp_ajax_mobo_core_get_recategorize_status', array( $this, 'handle_ajax_recategorize_status' ) );
 		add_action( 'wp_ajax_mobo_core_get_image_refresh_live_status', array( $this, 'handle_ajax_image_refresh_live_status' ) );
@@ -1365,6 +1382,19 @@ class Mobo_Core_Admin {
 
 				<div class="mobo-message mobo-message-error" data-mobo-sync-message="lastError" style="<?php echo empty( $status['lastError'] ) ? 'display:none;' : ''; ?>">
 					<?php echo esc_html( $status['lastError'] ); ?>
+					<?php if ( ! empty( $status['lastError'] ) && ( ! empty( $status['isRunning'] ) || 'running' === ( $status['status'] ?? '' ) ) ) : ?>
+						<?php /* Batch H: a run frozen by an error can be resumed or the failing product skipped. */ ?>
+						<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" style="display:inline-block;margin-inline-start:8px;">
+							<input type="hidden" name="action" value="mobo_core_sync_error_action">
+							<?php wp_nonce_field( 'mobo_core_sync_error_action' ); ?>
+							<button type="submit" name="sync_error_action" value="retry" class="button">تلاش دوباره</button>
+							<button type="submit" name="sync_error_action" value="skip" class="button" onclick="return confirm('این محصول به‌عنوان «ناموفق/قابل تلاش مجدد» علامت می‌خورد و همگام‌سازی بقیه محصولات ادامه می‌یابد. ادامه می‌دهید؟');">رد کردن این محصول</button>
+						</form>
+					<?php endif; ?>
+				</div>
+
+				<div class="mobo-message mobo-message-warning" data-mobo-sync-message="lastItemError" style="<?php echo empty( $status['lastItemError'] ) ? 'display:none;' : ''; ?>">
+					<?php echo esc_html( ! empty( $status['lastItemError'] ) ? 'آخرین خطای محصول (همگام‌سازی ادامه دارد): ' . $status['lastItemError'] : '' ); ?>
 				</div>
 
 				<div class="mobo-message mobo-message-warning" data-mobo-sync-message="lastTransientError" style="<?php echo empty( $status['lastTransientError'] ) ? 'display:none;' : ''; ?>">
@@ -4480,6 +4510,10 @@ type:{mobo_order_type_label}</textarea>
 			<div class="mobo-admin-details__body"><?php $this->render_health_technical_tab( $local ); ?></div>
 		</details>
 		<?php
+		/* Owner requirement: «مشکلات حل‌نشده» (read-only; also reported to the Backend). */
+		if ( class_exists( 'Mobo_Core_Problem_Report' ) ) {
+			Mobo_Core_Problem_Report::render_admin_list();
+		}
 	}
 
 	/**
@@ -10615,7 +10649,16 @@ https://source.example/products/test-product/
 					}
 
 					$before = $this->manual_sync_progress_fingerprint( $status );
-					$step   = $product_sync->run_manual_sync_step();
+					/* Batch H: a throwing step must not break the status request; the
+					 * in-flight counter in the step wrapper isolates the product. */
+					try {
+						$step = $product_sync->run_manual_sync_step();
+					} catch ( Throwable $step_error ) {
+						$step = array( 'success' => false, 'message' => 'step-exception:' . sanitize_key( get_class( $step_error ) ) );
+						if ( class_exists( 'Mobo_Core_Logger' ) ) {
+							Mobo_Core_Logger::error( 'Manual sync admin fallback step threw.', array( 'exception' => get_class( $step_error ), 'message' => substr( sanitize_text_field( $step_error->getMessage() ), 0, 200 ) ) );
+						}
+					}
 					$admin_fallback['steps']++;
 					$status = $product_sync->get_manual_sync_status();
 					if ( class_exists( 'Mobo_Core_Job_Diagnostics' ) ) {

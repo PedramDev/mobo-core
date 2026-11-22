@@ -73,6 +73,8 @@ class Mobo_Core_Sync_Event_Store {
 			// The plugin's own durable-write failure wording (product/variant sync).
 			'could not be persisted', 'could not be committed', 'could not durably', 'could not persist',
 			'could not flush', 'database write failure',
+			// Batch H: WooCommerce product-type conversion read-back (term write ignored by WC, cache, conflict).
+			'durably saved', 'did not persist',
 			// Network / Backend availability.
 			'timed out', 'timeout', 'curl error', 'could not resolve', 'connection refused', 'connection reset',
 			'http 500', 'http 502', 'http 503', 'http 504', 'http_request_failed', 'service unavailable', 'bad gateway',

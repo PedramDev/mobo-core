@@ -1724,7 +1724,10 @@ global $wpdb;
 		if ( $stored_wp_id > 0 ) {
 			update_post_meta( $stored_wp_id, '_mobo_portal_revision', absint( $data['portal_revision'] ) );
 			update_post_meta( $stored_wp_id, '_mobo_portal_version', sanitize_text_field( (string) $data['portal_version'] ) );
-			update_post_meta( $stored_wp_id, '_mobo_sync_status', $status );
+			/* Batch H: never advertise "synced" while the product itself is still
+			 * flagged incomplete (e.g. a variable product stuck as Simple). */
+			$mirror_status = ( 'synced' === $status && '1' === (string) get_post_meta( $stored_wp_id, 'mobo_sync_incomplete', true ) ) ? 'incomplete' : $status;
+			update_post_meta( $stored_wp_id, '_mobo_sync_status', $mirror_status );
 			update_post_meta( $stored_wp_id, '_mobo_sync_last_error', sanitize_textarea_field( (string) $error ) );
 			if ( $successful && $stamp_sync_time ) {
 				update_post_meta( $stored_wp_id, '_mobo_last_successful_sync_time', gmdate( 'c' ) );
