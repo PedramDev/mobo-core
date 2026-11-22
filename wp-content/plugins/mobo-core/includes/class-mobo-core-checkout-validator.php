@@ -56,6 +56,8 @@ class Mobo_Core_Checkout_Validator {
 	const LEDGER_FILE                 = 'submission-ledger.json';
 	const LEDGER_SEQ_OPTION           = 'mobo_core_submission_ledger_seq';
 	const RESTORE_HOLD_OPTION         = 'mobo_core_restore_detected_hold';
+	/** Problem-registry codes of order dead ends (resolved together when the order moves on). */
+	const ORDER_PROBLEM_CODES = array( 'order_uncertain_unpaid', 'order_failed', 'order_price_review_held', 'order_blocked_clone', 'order_held_stale', 'order_blocked_scope' );
 	const LEDGER_MAX_ORDERS           = 1000;
 
 	/**
@@ -3941,6 +3943,8 @@ class Mobo_Core_Checkout_Validator {
 	public function handle_order_status_changed( $order_id, $old_status, $new_status, $order = null ) {
 		if ( in_array( (string) $new_status, array( 'cancelled', 'refunded' ), true ) ) {
 			$this->flag_sent_order_changed_after_submission( $order_id, (string) $new_status );
+			/* Nothing is to be bought any more: its open dead ends are moot. */
+			$this->resolve_order_problems( absint( $order_id ) );
 			return;
 		}
 		if ( 'processing' !== (string) $new_status || 'completed' === (string) $old_status ) {
@@ -4593,6 +4597,7 @@ class Mobo_Core_Checkout_Validator {
 		$order->delete_meta_data( '_mobo_order_last_error_code' );
 		$order->delete_meta_data( '_mobo_order_last_error' );
 		$order->save();
+		$this->resolve_order_problems( $order );
 
 		$this->append_order_log( $order, 'order_submission_queued', array( 'context' => $context ) );
 
@@ -4865,6 +4870,14 @@ class Mobo_Core_Checkout_Validator {
 			. ' برای جلوگیری از خرید دوباره (اگر قبلاً دستی در موبو ثبت شده باشد) خرید خودکار انجام نشد. از اعلان بالای پیشخوان یا دکمه ارسال مجدد همین سفارش، «ارسال» یا «رد» را انتخاب کنید.'
 		);
 		$this->append_order_log( $order, 'order_held_stale', array( 'reason' => $reason, 'source' => sanitize_key( (string) $source ), 'ageReference' => $this->order_age_reference( $order ) ) );
+		$this->report_order_problem(
+			$order,
+			'order_held_stale',
+			'warn',
+			'سفارش قدیمی برای خرید خودکار نگه داشته شد و منتظر «ارسال» یا «رد» مدیر است',
+			'Order older than the automatic purchase age limit; held for an administrator decision.',
+			array( 'reason' => sanitize_key( (string) $reason ), 'source' => sanitize_key( (string) $source ), 'maxAgeHours' => absint( $this->max_auto_submit_age_seconds() / 3600 ) )
+		);
 		$index = get_option( self::STALE_INDEX_OPTION, array() );
 		$index = is_array( $index ) ? $index : array();
 		$index[ absint( $order->get_id() ) ] = time();
@@ -4968,6 +4981,7 @@ class Mobo_Core_Checkout_Validator {
 		$order->delete_meta_data( '_mobo_order_requires_review' );
 		$order->save();
 		$this->forget_stale_index( absint( $order->get_id() ) );
+		$this->resolve_order_problems( $order );
 		$scope         = $this->get_order_mobo_item_scope( $order );
 		$connection_id = absint( $scope['connectionId'] ?? 0 );
 		$run           = function () use ( $order, $connection_id ) {
@@ -4998,6 +5012,7 @@ class Mobo_Core_Checkout_Validator {
 		$order->add_order_note( 'مدیر اعلام کرد این سفارش قدیمی نباید خودکار به موبو ارسال شود (مثلاً قبلاً دستی ثبت شده است).' );
 		$this->append_order_log( $order, 'admin_stale_order_dismiss', array( 'userId' => get_current_user_id() ) );
 		$this->forget_stale_index( absint( $order->get_id() ) );
+		$this->resolve_order_problems( $order );
 		wp_safe_redirect( wp_get_referer() ? wp_get_referer() : admin_url() );
 		exit;
 	}
@@ -6191,6 +6206,19 @@ class Mobo_Core_Checkout_Validator {
 		$db_seq = absint( get_option( self::LEDGER_SEQ_OPTION, 0 ) );
 		if ( $ledger['seq'] > 0 && $ledger['seq'] > $db_seq ) {
 			update_option( self::RESTORE_HOLD_OPTION, array( 'fileSeq' => $ledger['seq'], 'dbSeq' => $db_seq, 'at' => time() ), false );
+			if ( class_exists( 'Mobo_Core_Problem_Report' ) ) {
+				Mobo_Core_Problem_Report::record(
+					'order_restore_hold',
+					array(
+						'severity'    => 'error',
+						'scope'       => 'queue',
+						'object_type' => 'site',
+						'title'       => 'خرید خودکار از موبو متوقف شد: پایگاه داده احتمالاً از نسخه پشتیبان بازگردانی شده است',
+						'detail'      => 'Purchase ledger file is ahead of the database; automatic Source purchases paused until an administrator releases the hold.',
+						'data'        => array( 'fileSeq' => absint( $ledger['seq'] ), 'dbSeq' => $db_seq ),
+					)
+				);
+			}
 			if ( class_exists( 'Mobo_Core_Logger' ) ) {
 				Mobo_Core_Logger::warning( 'Purchase ledger is ahead of the database (file ' . $ledger['seq'] . ' / DB ' . $db_seq . '): automatic Source purchases paused.' );
 			}
@@ -6226,6 +6254,9 @@ class Mobo_Core_Checkout_Validator {
 		$ledger = $this->read_submission_ledger();
 		update_option( self::LEDGER_SEQ_OPTION, $ledger['seq'], false );
 		delete_option( self::RESTORE_HOLD_OPTION );
+		if ( class_exists( 'Mobo_Core_Problem_Report' ) ) {
+			Mobo_Core_Problem_Report::resolve( 'order_restore_hold', 'site' );
+		}
 		if ( class_exists( 'Mobo_Core_Logger' ) ) {
 			Mobo_Core_Logger::warning( 'Restore hold released by user #' . get_current_user_id() . '.' );
 		}
@@ -6534,6 +6565,16 @@ class Mobo_Core_Checkout_Validator {
 		$order->update_meta_data( '_mobo_order_submit_status', 'blocked_' . $status );
 		$order->update_meta_data( '_mobo_order_last_error_code', 'order_scope_' . $status );
 		$order->update_meta_data( '_mobo_order_last_error', $message );
+		if ( 'owner_pending' !== $status ) { /* owner_pending resolves itself (recovery sweep) */
+			$this->report_order_problem(
+				$order,
+				'order_blocked_scope',
+				'quarantined' === $status ? 'error' : 'warn',
+				'سفارش به‌صورت خودکار قابل خرید از موبو نیست (ترکیبی/چند منبع/قرنطینه/نامشخص) و نیاز به ثبت دستی دارد',
+				'Order scope not automatically submittable: ' . $status,
+				array( 'scopeStatus' => $status, 'source' => sanitize_key( (string) $source ) )
+			);
+		}
 		if ( in_array( $status, array( 'multi_connection', 'invalid', 'quarantined', 'owner_pending', 'mixed' ), true ) ) {
 			$order->update_meta_data( '_mobo_order_requires_review', 'yes' );
 		}
@@ -6588,6 +6629,14 @@ class Mobo_Core_Checkout_Validator {
 			'status'  => $status,
 			'reasons' => Mobo_Core_Clone_Guard::health_payload()['reasons'],
 		) );
+		$this->report_order_problem(
+			$order,
+			'order_blocked_clone',
+			'error',
+			'سایت کپی/انتقال‌یافته تشخیص داده شد؛ خرید خودکار این سفارش متوقف شد',
+			'Clone guard: this site looks like a copy of another site; automatic Source purchases are blocked.',
+			array( 'source' => sanitize_key( (string) $source ), 'previousStatus' => $status )
+		);
 		return true;
 	}
 
@@ -6642,6 +6691,14 @@ class Mobo_Core_Checkout_Validator {
 		$order->update_meta_data( '_mobo_order_submit_status', 'blocked_invalid_scope' );
 		$order->update_meta_data( '_mobo_order_last_error_code', 'legacy_order_item_identity_missing' );
 		$order->update_meta_data( '_mobo_order_last_error', $message );
+		$this->report_order_problem(
+			$order,
+			'order_blocked_scope',
+			'warn',
+			'سفارش به‌صورت خودکار قابل خرید از موبو نیست (ترکیبی/چند منبع/قرنطینه/نامشخص) و نیاز به ثبت دستی دارد',
+			'Legacy order item without a readable product and without a stored Mobo identity.',
+			array( 'scopeStatus' => 'invalid_legacy_item', 'source' => sanitize_key( (string) $source ) )
+		);
 		$order->update_meta_data( '_mobo_order_requires_review', 'yes' );
 		$order->save();
 		$order->add_order_note( $message );
@@ -8421,6 +8478,7 @@ class Mobo_Core_Checkout_Validator {
 			return false;
 		}
 
+		$this->resolve_order_problems( $order );
 		$order->update_meta_data( '_mobo_order_submitted', 'yes' );
 		$order->update_meta_data( '_mobo_order_submit_status', 'success' );
 		$order->delete_meta_data( '_mobo_order_submit_queued' );
@@ -8715,6 +8773,61 @@ class Mobo_Core_Checkout_Validator {
 	}
 
 	/**
+	 * Owner requirement (problem registry): order dead ends are reported to the
+	 * Backend health payload. Order id and technical codes only - never names,
+	 * addresses, phones or e-mails.
+	 *
+	 * @param WC_Order|int $order Order.
+	 * @param string       $code Problem code.
+	 * @param string       $severity info|warn|error.
+	 * @param string       $title Persian title.
+	 * @param string       $detail Technical detail (redacted by the registry too).
+	 * @param array        $data Extra technical data.
+	 * @return void
+	 */
+	private function report_order_problem( $order, $code, $severity, $title, $detail = '', $data = array() ) {
+		if ( ! class_exists( 'Mobo_Core_Problem_Report' ) ) {
+			return;
+		}
+		$order_id = $order instanceof WC_Order ? absint( $order->get_id() ) : absint( $order );
+		if ( $order_id <= 0 ) {
+			return;
+		}
+		Mobo_Core_Problem_Report::record(
+			$code,
+			array(
+				'severity'    => $severity,
+				'scope'       => 'order',
+				'object_type' => 'order',
+				'object_id'   => $order_id,
+				'title'       => $title,
+				'detail'      => $detail,
+				'data'        => array_merge( array( 'orderId' => $order_id ), is_array( $data ) ? $data : array() ),
+			)
+		);
+	}
+
+	/**
+	 * The order left its dead end (sent, re-queued, dismissed, cancelled): its
+	 * open order problems are resolved.
+	 *
+	 * @param WC_Order|int $order Order.
+	 * @return void
+	 */
+	private function resolve_order_problems( $order ) {
+		if ( ! class_exists( 'Mobo_Core_Problem_Report' ) ) {
+			return;
+		}
+		$order_id = $order instanceof WC_Order ? absint( $order->get_id() ) : absint( $order );
+		if ( $order_id <= 0 ) {
+			return;
+		}
+		foreach ( self::ORDER_PROBLEM_CODES as $code ) {
+			Mobo_Core_Problem_Report::resolve( $code, $order_id );
+		}
+	}
+
+	/**
 	 * B2-1: failed/uncertain outcome: counter, admin notice index and one
 	 * Persian e-mail per order to the site administrator.
 	 *
@@ -8729,6 +8842,19 @@ class Mobo_Core_Checkout_Validator {
 		if ( ! $order instanceof WC_Order ) {
 			return;
 		}
+		$uncertain = 'uncertain' === $kind;
+		$this->report_order_problem(
+			$order,
+			$uncertain ? 'order_uncertain_unpaid' : 'order_failed',
+			'error',
+			$uncertain ? 'نتیجه ثبت/پرداخت سفارش در موبو نامشخص است؛ ارسال خودکار متوقف شد' : 'ثبت سفارش پرداخت‌شده در موبو ناموفق ماند',
+			(string) $message,
+			array(
+				'errorCode'   => sanitize_key( (string) $code ),
+				'wooStatus'   => sanitize_key( (string) $order->get_status() ),
+				'attemptedAt' => absint( $order->get_meta( '_mobo_order_submit_attempted_at', true ) ),
+			)
+		);
 		$index = get_option( 'mobo_core_order_attention_index', array() );
 		$index = is_array( $index ) ? $index : array();
 		$index[ absint( $order->get_id() ) ] = array( 'kind' => sanitize_key( $kind ), 'code' => sanitize_key( (string) $code ), 'at' => time() );
@@ -9049,6 +9175,25 @@ class Mobo_Core_Checkout_Validator {
 		$this->append_order_log( $order, 'order_submission_price_review', array( 'unit' => $unit, 'mismatches' => $mismatches, 'expectedOrigin' => $origins, 'remoteField' => $fields ) );
 
 		Mobo_Core_Order_Price_Review::register_order( absint( $order->get_id() ) );
+		$variant_ids = array();
+		$reasons     = array();
+		foreach ( $stored as $row ) {
+			$variant_ids[] = $row['variantId'];
+			$reasons[]     = $row['reason'];
+		}
+		$this->report_order_problem(
+			$order,
+			'order_price_review_held',
+			'warn',
+			'خرید خودکار سفارش به‌دلیل قیمت بالاتر یا نامطمئن Source برای بررسی مدیر نگه داشته شد',
+			'Source price above the expected price (or not trustworthy); no wallet payment was made.',
+			array(
+				'unit'       => sanitize_key( (string) $unit ),
+				'lines'      => count( $stored ),
+				'variantIds' => array_slice( $variant_ids, 0, 20 ),
+				'reasons'    => array_values( array_unique( array_filter( $reasons ) ) ),
+			)
+		);
 		$mailed = Mobo_Core_Order_Price_Review::send_admin_email_once( $order, $mismatches, $unit );
 		$this->append_order_log( $order, 'order_price_review_admin_email', array( 'sent' => $mailed ) );
 

@@ -530,5 +530,67 @@ check( true === call( $cv, 'preflight_error_is_outage', new WP_Error( 'mobo_core
 check( false === call( $cv, 'preflight_error_is_outage', new WP_Error( 'mobo_core_order_city_unmapped', 'شهر سفارش نگاشت نشده است.' ) ) && false === call( $cv, 'preflight_error_is_outage', new WP_Error( 'x', 'Portal API POST returned HTTP 400.' ) ), 'a definitive address problem / 400 stays a failure for the administrator' );
 check( false !== strpos( $src, "defer_mobo_order_submission( \$order, 'location_service_unavailable'" ), 'outage of the location service defers with backoff' );
 
+/* ------------------------------------------------------------------ */
+echo "\n[13] problem registry: order dead ends reported (order id only) and resolved\n";
+/** Recording stand-in (the real registry is covered by problem-report-test.php). */
+final class Mobo_Core_Problem_Report {
+	public static $log = array();
+	public static function record( $code, $args ) { self::$log[] = array( 'record', $code, $args ); return sha1( $code ); }
+	public static function resolve( $code, $key, $cid = 0 ) { self::$log[] = array( 'resolve', $code, (string) $key ); return 1; }
+	public static function records( $code ) { return array_values( array_filter( self::$log, function ( $e ) use ( $code ) { return 'record' === $e[0] && $code === $e[1]; } ) ); }
+	public static function resolved( $key ) { return array_values( array_map( function ( $e ) { return $e[1]; }, array_filter( self::$log, function ( $e ) use ( $key ) { return 'resolve' === $e[0] && (string) $key === $e[2]; } ) ) ); }
+}
+Mobo_Core_Problem_Report::$log = array(); // the class is hoisted: earlier sections recorded too
+$GLOBALS['opts'] = array();
+$cv = new $V();
+$pii_keys = '/name|phone|mobile|email|address|city|postcode|billing|shipping|customer|recipient/i';
+$no_pii = function ( $args ) use ( $pii_keys ) {
+	foreach ( array_keys( $args['data'] ) as $k ) {
+		if ( preg_match( $pii_keys, $k ) ) { return false; }
+	}
+	return true;
+};
+$o = new WC_Order( 5001, array( mobo_item( 80, 81, 1, 981 ) ), array( '_mobo_order_submit_attempted_at' => 1700000000 ) );
+call( $cv, 'record_order_outcome', $o, 'uncertain', 'checkout_timeout', 'timeout' );
+$r = Mobo_Core_Problem_Report::records( 'order_uncertain_unpaid' );
+check( 1 === count( $r ) && 'order' === $r[0][2]['scope'] && 'order' === $r[0][2]['object_type'] && 5001 === $r[0][2]['object_id'] && 'error' === $r[0][2]['severity'], 'uncertain outcome -> order_uncertain_unpaid (error, scope order, object = order id)' );
+check( 5001 === $r[0][2]['data']['orderId'] && 'checkout_timeout' === $r[0][2]['data']['errorCode'] && $no_pii( $r[0][2] ), '...data: order id + technical code only, no personal keys' );
+call( $cv, 'record_order_outcome', new WC_Order( 5002, array() ), 'failed', 'wallet_insufficient', 'x' );
+check( 1 === count( Mobo_Core_Problem_Report::records( 'order_failed' ) ) && 5002 === Mobo_Core_Problem_Report::records( 'order_failed' )[0][2]['object_id'], 'terminal failure -> order_failed' );
+
+$h = aged( 5003, time() - 60 * 3600, 0, array( '_mobo_order_submit_status' => 'queued' ) );
+call( $cv, 'hold_stale_order', $h, 'max_age', 'test' );
+$r = Mobo_Core_Problem_Report::records( 'order_held_stale' );
+check( 1 === count( $r ) && 5003 === $r[0][2]['object_id'] && 'warn' === $r[0][2]['severity'] && 'max_age' === $r[0][2]['data']['reason'], 'old order held -> order_held_stale (warn)' );
+
+if ( ! function_exists( 'wp_mail' ) ) { function wp_mail() { return true; } }
+if ( ! function_exists( 'get_bloginfo' ) ) { function get_bloginfo( $k = '' ) { return 'shop'; } }
+$po = new WC_Order( 5004, array() );
+try {
+	call( $cv, 'mark_order_price_review', $po, array( array( 'variantId' => '981', 'name' => 'Shirt for Ali 09121234567', 'expected' => '100', 'remote' => '150', 'reason' => 'higher' ) ), 'IRT', 'fp' );
+} catch ( Throwable $e ) { /* notice/e-mail helpers of the stand-in environment are not under test */ }
+$r = Mobo_Core_Problem_Report::records( 'order_price_review_held' );
+check( 1 === count( $r ) && 5004 === $r[0][2]['object_id'] && array( '981' ) === $r[0][2]['data']['variantIds'] && array( 'higher' ) === $r[0][2]['data']['reasons'] && false === strpos( json_encode( $r[0][2] ), 'Ali' ), 'price review held -> order_price_review_held (variant ids + reasons, no item names)' );
+
+unset( $GLOBALS['opts'][ Mobo_Core_Checkout_Validator::RESTORE_HOLD_OPTION ] );
+call( $cv, 'record_submission_in_ledger', 5005, 9005 );
+$GLOBALS['opts'][ Mobo_Core_Checkout_Validator::LEDGER_SEQ_OPTION ] = 0;
+call( $cv, 'restore_hold_active' );
+$r = Mobo_Core_Problem_Report::records( 'order_restore_hold' );
+check( 1 === count( $r ) && 'site' === $r[0][2]['object_type'] && 'queue' === $r[0][2]['scope'] && ! isset( $r[0][2]['object_id'] ), 'restore hold -> order_restore_hold (site-level, scope queue)' );
+call( $cv, 'restore_hold_active' );
+check( 1 === count( Mobo_Core_Problem_Report::records( 'order_restore_hold' ) ), '...recorded once when the hold starts, not on every worker pass' );
+array_map( 'unlink', glob( $tmp . '/mobo-core/order-payment-guards/*' ) ?: array() );
+
+Mobo_Core_Problem_Report::$log = array();
+call( $cv, 'resolve_order_problems', 5001 );
+check( Mobo_Core_Checkout_Validator::ORDER_PROBLEM_CODES === Mobo_Core_Problem_Report::resolved( '5001' ) && 6 === count( Mobo_Core_Checkout_Validator::ORDER_PROBLEM_CODES ), 'resolve_order_problems() resolves every order code for that order id' );
+check( false !== strpos( $src, "\t\t\$this->resolve_order_problems( \$order );\n\t\t\$order->update_meta_data( '_mobo_order_submitted', 'yes' );" ), 'resolved when the order is bought (success)' );
+check( false !== strpos( $src, "\$order->delete_meta_data( '_mobo_order_last_error' );\n\t\t\$order->save();\n\t\t\$this->resolve_order_problems( \$order );" ), 'resolved when the order is queued again (admin retry, price re-check, stale release, owner proven)' );
+check( 2 === substr_count( $src, "\$this->forget_stale_index( absint( \$order->get_id() ) );\n\t\t\$this->resolve_order_problems( \$order );" ), 'resolved when the administrator sends or dismisses a held old order' );
+check( false !== strpos( $src, "\$this->resolve_order_problems( absint( \$order_id ) );\n\t\t\treturn;" ), 'resolved when the order is cancelled/refunded' );
+check( false !== strpos( $src, "Mobo_Core_Problem_Report::resolve( 'order_restore_hold', 'site' );" ), 'restore hold resolved when the administrator releases it' );
+check( false !== strpos( $src, "'order_blocked_clone'," ) && false !== strpos( $src, "'order_blocked_scope'," ), 'clone-guard and blocked-scope (mixed/multi/quarantine/invalid) holds reported too' );
+
 echo PHP_EOL . ( $failures ? "FAILED: $failures of $checks" : "ALL $checks CHECKS PASSED" ) . PHP_EOL;
 exit( $failures ? 1 : 0 );
