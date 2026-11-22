@@ -22,6 +22,8 @@ final class Mobo_Core_Connection_Repository {
 	public static function get_runtime_value( $field, $fallback = '' ) {
 		return 'security_code' === $field ? $GLOBALS['mobo_test_security'] : $fallback;
 	}
+	/* Mirrors the real G6 rule: only the explicit constant (or local env type) relaxes it, never WP_DEBUG. */
+	public static function local_backend_urls_allowed() { return ! empty( $GLOBALS['mobo_test_allow_local'] ); }
 }
 
 final class Mobo_Core_Migration {
@@ -185,5 +187,56 @@ $canonical = implode( "\n", array( $down['deploymentId'], $down['expectedCurrent
 $down['requestSignature'] = hash_hmac( 'sha256', $canonical, $GLOBALS['mobo_test_security'] );
 $result = Mobo_Core_Remote_Updater::apply( new Mobo_Test_Request( $down ) );
 mobo_assert_error( 'mobo_core_upgrade_downgrade_rejected', $result, 'downgrade rejection unchanged' );
+
+echo "\n[batch G U1/U2] swap safety, fix-forward\n";
+$U = 'Mobo_Core_Remote_Updater';
+foreach ( array( 'error_log', 'includes/error_log', '.user.ini', 'php_errorlog', 'error_log.1', 'assets/.DS_Store', 'Thumbs.db' ) as $benign ) {
+	mobo_assert( true === $U::is_benign_untracked_file( $benign ), 'U2: benign untracked file tolerated: ' . $benign );
+}
+foreach ( array( 'evil.php', 'includes/shell.phtml', '.htaccess', 'x.phar', 'error_log.php', 'readme.txt', 'includes/new-class.inc', '../outside' ) as $bad ) {
+	mobo_assert( false === $U::is_benign_untracked_file( $bad ), 'U2: still a tamper finding: ' . $bad );
+}
+/* Real tree: manifest-valid + benign leftover passes; an executable leftover fails. */
+$tmp = sys_get_temp_dir() . '/mobo-u2-' . getmypid();
+@mkdir( $tmp . '/includes', 0777, true );
+file_put_contents( $tmp . '/mobo-core.php', "<?php\n/* Version: 10.34.77 */\n" );
+file_put_contents( $tmp . '/includes/a.php', "<?php // a\n" );
+$manifest = array( 'version' => '10.34.77', 'algorithm' => 'sha256', 'files' => array(
+	'mobo-core.php'   => hash_file( 'sha256', $tmp . '/mobo-core.php' ),
+	'includes/a.php'  => hash_file( 'sha256', $tmp . '/includes/a.php' ),
+) );
+file_put_contents( $tmp . '/mobo-core-manifest.json', json_encode( $manifest ) );
+file_put_contents( $tmp . '/error_log', 'PHP Notice: something' );
+$inspect = new ReflectionMethod( $U, 'inspect_manifest_root' );
+$inspect->setAccessible( true );
+$ok = $inspect->invoke( null, $tmp, '10.34.77' );
+mobo_assert( is_array( $ok ) && array( 'error_log' ) === $ok['benignUntracked'], 'U2: a stray error_log no longer blocks the integrity check (and is reported)' );
+file_put_contents( $tmp . '/includes/backdoor.php', '<?php system($_GET["c"]);' );
+$bad = $inspect->invoke( null, $tmp, '10.34.77' );
+mobo_assert( is_wp_error( $bad ) && 'mobo_core_upgrade_manifest_untracked_file' === $bad->get_error_code(), 'U2: an untracked PHP file is still rejected' );
+@unlink( $tmp . '/includes/backdoor.php' );
+file_put_contents( $tmp . '/includes/a.php', "<?php // tampered\n" );
+$tampered = $inspect->invoke( null, $tmp, '10.34.77' );
+mobo_assert( is_wp_error( $tampered ) && 'mobo_core_upgrade_manifest_hash_mismatch' === $tampered->get_error_code(), 'U2: a modified tracked file is still rejected' );
+foreach ( array( '/includes/a.php', '/mobo-core.php', '/mobo-core-manifest.json', '/error_log' ) as $f ) { @unlink( $tmp . $f ); }
+@rmdir( $tmp . '/includes' ); @rmdir( $tmp );
+/* Preflight refuses before draining when the plugin directory cannot be swapped. */
+$pre = new ReflectionMethod( $U, 'filesystem_preflight' );
+$pre->setAccessible( true );
+$refused = $pre->invoke( null );
+mobo_assert( is_wp_error( $refused ) && 0 === strpos( $refused->get_error_code(), 'mobo_core_upgrade_filesystem_' ), 'U1: unwritable/missing plugin dir -> refused by the preflight (before draining)' );
+$upd_src = (string) file_get_contents( dirname( __DIR__ ) . '/wp-content/plugins/mobo-core/includes/class-mobo-core-remote-updater.php' );
+mobo_assert( strpos( $upd_src, '$filesystem_preflight = self::filesystem_preflight();' ) < strpos( $upd_src, "self::update_status_stage( 'draining' );" ), 'U1: preflight runs before the drain stage' );
+mobo_assert( false === strpos( $upd_src, '$destination_touched = true;' . "\n\t\t\t" . '$installed = self::install_package( $tmp_file );' ) && false !== strpos( $upd_src, '$installed = self::swap_install_from_staging( $staging_dir, $target_version, $destination_touched );' ), 'U1: destination_touched is set only at the real rename (swap), not before install' );
+mobo_assert( false !== strpos( $upd_src, '$swapped = self::rename_swap( $incoming, $destination );' ) && false === strpos( $upd_src, "self::delete_tree( \$destination );\n\t\tif ( ! self::copy_tree( \$backup, \$destination ) )" ), 'U1: restore = verified copy + rename swap (no delete-then-copy of the live tree)' );
+mobo_assert( false !== strpos( $upd_src, "'upgradeAllowed' => ( ! empty( \$build_integrity['ready'] ) || ! empty( \$rollback_integrity['ready'] ) )" ) && false !== strpos( $upd_src, "'filesystem'     => self::filesystem_status()," ), 'U1/U2: upgrade status exposes upgradeAllowed + filesystem method/owner' );
+
+echo "\n[batch G G6] WP_DEBUG does not relax the package origin\n";
+if ( ! defined( 'WP_DEBUG' ) ) { define( 'WP_DEBUG', true ); }
+$GLOBALS['mobo_test_base_url'] = 'http://mobo.codeya.ir/';
+update_option( 'mobo_core_remote_update_allowed_hosts', '' );
+mobo_assert_same( false, $is_trusted( 'http://evil.example/api/plugin-packages/x' ), 'G6: WP_DEBUG on -> foreign http package host still rejected' );
+mobo_assert_same( true, $is_trusted( 'http://mobo.codeya.ir/api/plugin-packages/x' ), 'G6: WP_DEBUG on -> exact Backend origin still works' );
+mobo_assert( false === strpos( $upd_src, "defined( 'WP_DEBUG' ) && WP_DEBUG" ), 'G6: the updater no longer branches on WP_DEBUG' );
 
 mobo_finish();

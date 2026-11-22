@@ -292,7 +292,7 @@ final class Mobo_Core_Request_Deadline {
 		$path = (string) parse_url( (string) $request_uri, PHP_URL_PATH ); // phpcs:ignore WordPress.WP.AlternativeFunctions.parse_url_parse_url -- pure helper, no WP dependency.
 		foreach ( array( (string) $rest_route, $path ) as $candidate ) {
 			$candidate = '/' . trim( strtolower( $candidate ), '/' );
-			if ( preg_match( '#/mobo-core/v1/(cron|worker)/run$#', $candidate ) ) {
+			if ( preg_match( '#/mobo-core/v1/((cron|worker)/run|migration/kick)$#', $candidate ) ) {
 				return true;
 			}
 		}

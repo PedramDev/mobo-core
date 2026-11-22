@@ -488,7 +488,12 @@ class Mobo_Core_Revenue_Ledger {
 			delete_option('mobo_core_103477_revenue_ledger_backfill_cursor');
 			$result['remaining']=1;
 		}
-		else{delete_option('mobo_core_103477_revenue_ledger_backfill_cursor');delete_option('mobo_core_103477_revenue_ledger_backfill_phase');$result['remaining']=count($blocked_ids);}
+		else{
+			/* G3: one pass only. Blocked ids are reported (blockedIds) for admin review;
+			 * they no longer keep the pass pending, which restarted it from 0 forever. */
+			delete_option('mobo_core_103477_revenue_ledger_backfill_cursor');delete_option('mobo_core_103477_revenue_ledger_backfill_phase');$result['remaining']=0;
+			$result['status']=empty($blocked_ids)?'complete':'complete-with-blocked';
+		}
 		$result['blocked']=count($blocked_ids);$result['blockedIds']=array_slice($blocked_ids,0,25);if($result['remaining']>0&&$result['updated']===0)$result['status']='blocked';
 		if($result['updated']>0)$this->invalidate_summary_cache(); return $result;
 	}
@@ -523,14 +528,17 @@ class Mobo_Core_Revenue_Ledger {
 		global $wpdb;
 		if ( 'hpos' === $phase && '' !== (string) $hpos_meta_table ) {
 			$t = preg_replace( '/[^A-Za-z0-9_]/', '', (string) $hpos_meta_table );
+			/* G3: orders that already have an owner are skipped without loading them. */
+			$owned = "NOT EXISTS (SELECT 1 FROM {$t} o WHERE o.order_id=v.order_id AND o.meta_key='" . self::META_CONNECTION_ID . "' AND o.meta_value<>'' AND o.meta_value<>'0')";
 			return array(
-				'select' => "SELECT DISTINCT v.order_id FROM {$t} v INNER JOIN {$t} r ON r.order_id=v.order_id AND r.meta_key=%s WHERE v.meta_key=%s AND v.meta_value=%s AND v.order_id>%d ORDER BY v.order_id ASC LIMIT %d",
-				'more'   => "SELECT MIN(v.order_id) FROM {$t} v WHERE v.meta_key=%s AND v.meta_value=%s AND v.order_id>%d",
+				'select' => "SELECT DISTINCT v.order_id FROM {$t} v INNER JOIN {$t} r ON r.order_id=v.order_id AND r.meta_key=%s WHERE v.meta_key=%s AND v.meta_value=%s AND {$owned} AND v.order_id>%d ORDER BY v.order_id ASC LIMIT %d",
+				'more'   => "SELECT MIN(v.order_id) FROM {$t} v WHERE v.meta_key=%s AND v.meta_value=%s AND {$owned} AND v.order_id>%d",
 			);
 		}
+		$owned = "NOT EXISTS (SELECT 1 FROM {$wpdb->postmeta} o WHERE o.post_id=v.post_id AND o.meta_key='" . self::META_CONNECTION_ID . "' AND o.meta_value<>'' AND o.meta_value<>'0')";
 		return array(
-			'select' => "SELECT DISTINCT v.post_id FROM {$wpdb->postmeta} v INNER JOIN {$wpdb->postmeta} r ON r.post_id=v.post_id AND r.meta_key=%s WHERE v.meta_key=%s AND v.meta_value=%s AND v.post_id>%d ORDER BY v.post_id ASC LIMIT %d",
-			'more'   => "SELECT MIN(v.post_id) FROM {$wpdb->postmeta} v WHERE v.meta_key=%s AND v.meta_value=%s AND v.post_id>%d",
+			'select' => "SELECT DISTINCT v.post_id FROM {$wpdb->postmeta} v INNER JOIN {$wpdb->postmeta} r ON r.post_id=v.post_id AND r.meta_key=%s WHERE v.meta_key=%s AND v.meta_value=%s AND {$owned} AND v.post_id>%d ORDER BY v.post_id ASC LIMIT %d",
+			'more'   => "SELECT MIN(v.post_id) FROM {$wpdb->postmeta} v WHERE v.meta_key=%s AND v.meta_value=%s AND {$owned} AND v.post_id>%d",
 		);
 	}
 

@@ -330,6 +330,9 @@ final class Mobo_Core_Storage_Operational_Meta_Retirement {
 				self::persist_state( $state );
 				return false;
 			}
+			/* Batch G U4: prove rows written after the last proof page before the fence. */
+			$final_proof = self::advance_exact_proof( self::load_state() );
+			if ( empty( $final_proof['complete'] ) ) { return false; }
 			if ( ! self::activate_fence() ) { return false; }
 			return false;
 		}
@@ -862,7 +865,7 @@ final class Mobo_Core_Storage_Operational_Meta_Retirement {
 		$pt = Mobo_Core_Storage_Schema::table_name( 'products' ); $vt = Mobo_Core_Storage_Schema::table_name( 'variants' );
 		$excl_m = Mobo_Core_Migration_Quarantine::marked_exclusion_sql( 'm.wp_post_id' );
 		$wpdb->last_error = '';
-		$uncovered = $wpdb->get_col( $wpdb->prepare( "SELECT DISTINCT m.wp_post_id FROM {$map} m INNER JOIN {$wpdb->posts} p ON p.ID=m.wp_post_id LEFT JOIN {$pt} cp ON cp.connection_id=m.connection_id AND m.object_type='product' AND cp.woo_product_id=m.wp_post_id AND cp.product_guid=m.remote_guid LEFT JOIN {$vt} cv ON cv.connection_id=m.connection_id AND m.object_type='variation' AND cv.woo_variation_id=m.wp_post_id AND cv.variant_guid=m.remote_guid WHERE m.connection_id=%d AND ((m.object_type='product' AND p.post_type='product' AND cp.id IS NULL) OR (m.object_type='variation' AND p.post_type='product_variation' AND cv.id IS NULL)){$excl_m} LIMIT %d", $connection_id, $limit ) );
+		$uncovered = $wpdb->get_col( $wpdb->prepare( "SELECT DISTINCT m.wp_post_id FROM {$map} m INNER JOIN {$wpdb->posts} p ON p.ID=m.wp_post_id LEFT JOIN {$pt} cp ON cp.connection_id=m.connection_id AND m.object_type='product' AND cp.woo_product_id=m.wp_post_id AND BINARY cp.product_guid=BINARY m.remote_guid LEFT JOIN {$vt} cv ON cv.connection_id=m.connection_id AND m.object_type='variation' AND cv.woo_variation_id=m.wp_post_id AND BINARY cv.variant_guid=BINARY m.remote_guid WHERE m.connection_id=%d AND ((m.object_type='product' AND p.post_type='product' AND cp.id IS NULL) OR (m.object_type='variation' AND p.post_type='product_variation' AND cv.id IS NULL)){$excl_m} LIMIT %d", $connection_id, $limit ) );
 		if ( '' !== (string) $wpdb->last_error || ! is_array( $uncovered ) ) { $out['blockers'] = array( 'coverage_query_error' => 1 ); return $out; }
 		foreach ( $uncovered as $post_id ) {
 			if ( ! Mobo_Core_Migration_Quarantine::mark( absint( $post_id ), 'operational', 'custom_coverage_missing' ) ) { $out['blockers'] = array( 'quarantine_capacity_reached' => 1 ); return $out; }
@@ -891,7 +894,7 @@ final class Mobo_Core_Storage_Operational_Meta_Retirement {
 		$wpdb->last_error='';$mapdups=$wpdb->get_var($wpdb->prepare("SELECT 1 FROM {$map} WHERE connection_id=%d AND wp_post_id>0 AND object_type IN ('product','variation'){$excl_w} GROUP BY wp_post_id,object_type HAVING COUNT(*)>1 LIMIT 1",$connection_id));
 		if(''!==(string)$wpdb->last_error){$out['map_duplicate_query_error']=1;}elseif(null!==$mapdups){$out['duplicate_map_object']=1;}
 		$pt=Mobo_Core_Storage_Schema::table_name('products'); $vt=Mobo_Core_Storage_Schema::table_name('variants');$wpdb->last_error='';
-		$coverage=$wpdb->get_var($wpdb->prepare("SELECT 1 FROM {$map} m INNER JOIN {$wpdb->posts} p ON p.ID=m.wp_post_id LEFT JOIN {$pt} cp ON cp.connection_id=m.connection_id AND m.object_type='product' AND cp.woo_product_id=m.wp_post_id AND cp.product_guid=m.remote_guid LEFT JOIN {$vt} cv ON cv.connection_id=m.connection_id AND m.object_type='variation' AND cv.woo_variation_id=m.wp_post_id AND cv.variant_guid=m.remote_guid WHERE m.connection_id=%d AND ((m.object_type='product' AND p.post_type='product' AND cp.id IS NULL) OR (m.object_type='variation' AND p.post_type='product_variation' AND cv.id IS NULL)){$excl_m} LIMIT 1",$connection_id));
+		$coverage=$wpdb->get_var($wpdb->prepare("SELECT 1 FROM {$map} m INNER JOIN {$wpdb->posts} p ON p.ID=m.wp_post_id LEFT JOIN {$pt} cp ON cp.connection_id=m.connection_id AND m.object_type='product' AND cp.woo_product_id=m.wp_post_id AND BINARY cp.product_guid=BINARY m.remote_guid LEFT JOIN {$vt} cv ON cv.connection_id=m.connection_id AND m.object_type='variation' AND cv.woo_variation_id=m.wp_post_id AND BINARY cv.variant_guid=BINARY m.remote_guid WHERE m.connection_id=%d AND ((m.object_type='product' AND p.post_type='product' AND cp.id IS NULL) OR (m.object_type='variation' AND p.post_type='product_variation' AND cv.id IS NULL)){$excl_m} LIMIT 1",$connection_id));
 		if(''!==(string)$wpdb->last_error){$out['coverage_query_error']=1;}elseif(null!==$coverage){$out['custom_coverage_missing']=1;}
 		return $out;
 	}
@@ -926,7 +929,8 @@ final class Mobo_Core_Storage_Operational_Meta_Retirement {
 		update_option( Mobo_Core_Storage_Postmeta_Write_Suppression::OPTION, array_keys( self::managed_keys() ), false );
 		Mobo_Core_Storage_Mode::reset_request_cache();
 		Mobo_Core_Storage_Postmeta_Write_Suppression::reset_request_state();
-		if(class_exists('Mobo_Core_Storage_Primary_State_Read',false)&&method_exists('Mobo_Core_Storage_Primary_State_Read','reset_request_state')){Mobo_Core_Storage_Primary_State_Read::reset_request_state();}
+		/* Batch G6: Primary_State_Read has no reset_request_state(); the guarded call never ran. */
+		if(class_exists('Mobo_Core_Storage_Primary_State_Read',false)&&method_exists('Mobo_Core_Storage_Primary_State_Read','reset_request_cache')){Mobo_Core_Storage_Primary_State_Read::reset_request_cache();}
 	}
 
 	/** Cursor-based physical cleanup. Cursor advances only after one atomic DELETE succeeds. @return array|false */

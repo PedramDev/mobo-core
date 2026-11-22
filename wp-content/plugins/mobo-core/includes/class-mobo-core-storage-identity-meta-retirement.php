@@ -273,6 +273,10 @@ final class Mobo_Core_Storage_Identity_Meta_Retirement {
 			if ( ! empty( $blockers ) ) {
 				$state = self::load_state(); $state['status'] = 'blocked'; $state['blockers'] = $blockers; $state['lastError'] = sanitize_key( (string) key( $blockers ) ); self::persist_state( $state ); return false;
 			}
+			/* Batch G U4: rows written after the last proof page (normalization can take
+			 * several requests) are proven before the fence, not deleted unproven. */
+			$final_proof = self::advance_exact_proof( self::load_state() );
+			if ( empty( $final_proof['complete'] ) ) { return false; }
 			self::activate_fence();
 			return false;
 		}
@@ -973,7 +977,41 @@ final class Mobo_Core_Storage_Identity_Meta_Retirement {
 
 	/** Cursor-based physical cleanup; a failed/stale checkpoint can only replay, never skip. @return array|false */
 	private static function cleanup_one_batch( $cursor ) {
-		global $wpdb;$cursor=absint($cursor);$keys=array_keys(self::managed_keys());$ph=implode(',',array_fill(0,count($keys),'%s'));$args=array_merge(array($cursor),$keys,array(self::cleanup_batch_size()));$excl=self::retirement_exclusion_sql();$wpdb->last_error='';$rows=$wpdb->get_results($wpdb->prepare("SELECT pm.meta_id,pm.post_id FROM {$wpdb->postmeta} pm INNER JOIN {$wpdb->posts} p ON p.ID=pm.post_id WHERE pm.meta_id>%d AND p.post_type IN ('product','product_variation') AND pm.meta_key IN ({$ph}){$excl} ORDER BY pm.meta_id ASC LIMIT %d",$args),ARRAY_A);if(''!==(string)$wpdb->last_error){return false;}if(empty($rows)){return array('deleted'=>0,'cursor'=>$cursor);}$ids=array();$posts=array();$next=$cursor;foreach($rows as $row){$id=absint($row['meta_id']??0);if($id>0){$ids[]=$id;$next=max($next,$id);}$post_id=absint($row['post_id']??0);if($post_id>0){$posts[$post_id]=true;}}$ids=array_values(array_filter($ids));if(empty($ids)){return false;}$idph=implode(',',array_fill(0,count($ids),'%d'));$wpdb->last_error='';$deleted=$wpdb->query($wpdb->prepare("DELETE FROM {$wpdb->postmeta} WHERE meta_id IN ({$idph})",$ids));if(false===$deleted||''!==(string)$wpdb->last_error){return false;}foreach(array_keys($posts) as $post_id){wp_cache_delete($post_id,'post_meta');}return array('deleted'=>absint($deleted),'cursor'=>$next);
+		global $wpdb;$cursor=absint($cursor);$keys=array_keys(self::managed_keys());$ph=implode(',',array_fill(0,count($keys),'%s'));$args=array_merge(array($cursor),$keys,array(self::cleanup_batch_size()));$excl=self::retirement_exclusion_sql();$wpdb->last_error='';$rows=$wpdb->get_results($wpdb->prepare("SELECT pm.meta_id,pm.post_id FROM {$wpdb->postmeta} pm INNER JOIN {$wpdb->posts} p ON p.ID=pm.post_id WHERE pm.meta_id>%d AND p.post_type IN ('product','product_variation') AND pm.meta_key IN ({$ph}){$excl} ORDER BY pm.meta_id ASC LIMIT %d",$args),ARRAY_A);if(''!==(string)$wpdb->last_error){return false;}if(empty($rows)){return array('deleted'=>0,'cursor'=>$cursor);}$ids=array();$posts=array();$next=$cursor;$skip=self::cleanup_mismatched_posts($rows);if(null===$skip){return false;}foreach($rows as $row){$id=absint($row['meta_id']??0);$post_id=absint($row['post_id']??0);if($id>0){$next=max($next,$id);}if($post_id>0&&isset($skip[$post_id])){continue;}if($id>0){$ids[]=$id;}if($post_id>0){$posts[$post_id]=true;}}$ids=array_values(array_filter($ids));if(empty($ids)){return array('deleted'=>0,'cursor'=>$next,'skipped'=>count($skip));}$idph=implode(',',array_fill(0,count($ids),'%d'));$wpdb->last_error='';$deleted=$wpdb->query($wpdb->prepare("DELETE FROM {$wpdb->postmeta} WHERE meta_id IN ({$idph})",$ids));if(false===$deleted||''!==(string)$wpdb->last_error){return false;}foreach(array_keys($posts) as $post_id){wp_cache_delete($post_id,'post_meta');}return array('deleted'=>absint($deleted),'cursor'=>$next);
+	}
+
+	/**
+	 * Batch G U4: objects in this cleanup batch whose legacy identity no longer
+	 * matches Custom Storage (written/updated after the proof). Their rows are kept
+	 * and the object is quarantined for the existing post-fence re-probe instead of
+	 * losing identity. Null on a read error (fail closed: no delete this batch).
+	 *
+	 * @param array $rows meta_id/post_id rows of the batch.
+	 * @return array<int,bool>|null
+	 */
+	private static function cleanup_mismatched_posts( $rows ) {
+		global $wpdb;
+		$posts = array();
+		foreach ( (array) $rows as $row ) {
+			$post_id = absint( $row['post_id'] ?? 0 );
+			if ( $post_id > 0 ) { $posts[ $post_id ] = true; }
+		}
+		if ( empty( $posts ) ) { return array(); }
+		$ids = array_keys( $posts );
+		self::prime_proof_batch_cache( $ids );
+		$ph = implode( ',', array_fill( 0, count( $ids ), '%d' ) );
+		$wpdb->last_error = '';
+		$types = $wpdb->get_results( $wpdb->prepare( "SELECT ID,post_type FROM {$wpdb->posts} WHERE ID IN ({$ph})", $ids ), ARRAY_A );
+		if ( '' !== (string) $wpdb->last_error || ! is_array( $types ) ) { self::reset_proof_batch_cache(); return null; }
+		$skip = array(); $marked = 0;
+		foreach ( $types as $type_row ) {
+			$post_id = absint( $type_row['ID'] ?? 0 );
+			if ( $post_id <= 0 || self::object_matches_custom( $post_id, sanitize_key( (string) ( $type_row['post_type'] ?? '' ) ) ) ) { continue; }
+			$skip[ $post_id ] = true;
+			self::proof_mark( $post_id, 'cleanup_identity_mismatch', 'legacy identity differs from Custom Storage at cleanup', $marked );
+		}
+		self::reset_proof_batch_cache();
+		return $skip;
 	}
 
 	/** Fast boolean residue probe used by prerequisite/complete gates. @return bool|null */
