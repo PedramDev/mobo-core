@@ -751,7 +751,9 @@ class Mobo_Core_Migration {
 
 	/** Batch G U2: one verified backup attempt of the running version per build. @return bool */
 	private static function current_version_backup_due() {
-		return MOBO_CORE_VERSION !== (string) get_option( 'mobo_core_current_backup_done_version', '' )
+		/* "First healthy boot" = the new version is stamped (migration finished). */
+		return MOBO_CORE_VERSION === trim( (string) get_option( 'mobo_core_db_version', '' ) )
+			&& MOBO_CORE_VERSION !== (string) get_option( 'mobo_core_current_backup_done_version', '' )
 			&& class_exists( 'Mobo_Core_Remote_Updater' ) && method_exists( 'Mobo_Core_Remote_Updater', 'ensure_current_version_backup' );
 	}
 

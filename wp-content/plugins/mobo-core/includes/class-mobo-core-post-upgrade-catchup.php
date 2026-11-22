@@ -13,6 +13,11 @@
  *     re-checks scope, ownership and the per-Connection auto-order setting);
  *   - older ones (up to 30 days) are listed for admin review and NEVER auto-bought.
  *
+ * Before the stamp, Custom Storage owner rows do not exist yet, so a checkout in
+ * the gap captured its line items as "not Mobo" (connection 0) for good. Such
+ * negative captures written after the gap began are cleared when the product IS
+ * Mobo-owned now, so the validator re-resolves them (live env-A a3 finding).
+ *
  * PHP 7.4 compatible.
  */
 
@@ -28,6 +33,34 @@ final class Mobo_Core_Post_Upgrade_Catchup {
 	const AUTO_WINDOW    = 86400;   // 24 h: still eligible for automatic submission.
 	const REVIEW_WINDOW  = 2592000; // 30 days: older processing orders are ignored.
 	const SCAN_LIMIT     = 200;
+	const OPTION_GAP_STARTED = 'mobo_core_upgrade_gap_started_at';
+	const IDENTITY_META_KEYS = array(
+		'_mobo_identity_captured',
+		'_mobo_identity_is_mobo',
+		'_mobo_identity_product_guid',
+		'_mobo_identity_variant_guid',
+		'_mobo_identity_portal_product_id',
+		'_mobo_identity_portal_variant_id',
+		'_mobo_identity_sku',
+		'_mobo_identity_captured_at',
+		'_mobo_identity_connection_id',
+	);
+
+	/**
+	 * Pure: whether a captured line-item identity is a stale gap negative.
+	 *
+	 * @param string $captured     _mobo_identity_captured.
+	 * @param string $is_mobo      _mobo_identity_is_mobo.
+	 * @param int    $connection   _mobo_identity_connection_id.
+	 * @param int    $captured_at  _mobo_identity_captured_at.
+	 * @param int    $gap_started  mobo_core_upgrade_gap_started_at (0 = unknown).
+	 * @param bool   $mobo_now     The product is Mobo-owned now.
+	 * @return bool
+	 */
+	public static function is_stale_gap_negative( $captured, $is_mobo, $connection, $captured_at, $gap_started, $mobo_now ) {
+		return 'yes' === (string) $captured && 'yes' !== (string) $is_mobo && absint( $connection ) <= 0
+			&& absint( $gap_started ) > 0 && absint( $captured_at ) >= absint( $gap_started ) && (bool) $mobo_now;
+	}
 
 	/**
 	 * Pure: classify one order for the catch-up.
@@ -53,7 +86,9 @@ final class Mobo_Core_Post_Upgrade_Catchup {
 
 	/** Whether the one-time job still has to run. @return bool */
 	public static function due() {
+		/* After the stamp only: the gap is over, Custom Storage ownership exists. */
 		return false === get_option( self::OPTION_DONE, false )
+			&& defined( 'MOBO_CORE_VERSION' ) && MOBO_CORE_VERSION === trim( (string) get_option( 'mobo_core_db_version', '' ) )
 			&& absint( get_option( 'mobo_core_103412_connection_migrated_at', 0 ) ) > 0
 			&& function_exists( 'wc_get_orders' );
 	}
@@ -87,12 +122,20 @@ final class Mobo_Core_Post_Upgrade_Catchup {
 		$validator = class_exists( 'Mobo_Core_Checkout_Validator' ) ? new Mobo_Core_Checkout_Validator() : null;
 		$review    = get_option( self::OPTION_REVIEW, array() );
 		$review    = is_array( $review ) ? $review : array();
+		$result['identityReset'] = array();
 		foreach ( $ids as $order_id ) {
 			$order = wc_get_order( $order_id );
 			if ( ! $order instanceof WC_Order ) {
 				continue;
 			}
 			$result['scanned']++;
+			if ( self::reset_stale_gap_identities( $order ) ) {
+				$result['identityReset'][] = $order_id;
+				$order = wc_get_order( $order_id );
+				if ( ! $order instanceof WC_Order ) {
+					continue;
+				}
+			}
 			$created  = $order->get_date_created();
 			$class    = self::classify( $created ? $created->getTimestamp() : 0, $now, self::order_has_mobo_items( $order ), '' !== (string) $order->get_meta( '_mobo_order_submit_status', true ) );
 			if ( 'queue' === $class && $validator && method_exists( $validator, 'handle_scheduled_order_queue' ) ) {
@@ -109,6 +152,40 @@ final class Mobo_Core_Post_Upgrade_Catchup {
 		update_option( self::OPTION_RESULT, $result, false );
 		update_option( self::OPTION_DONE, $now, false );
 		return $result;
+	}
+
+	/**
+	 * Clear stale gap-negative identity captures on an order's line items.
+	 *
+	 * @param WC_Order $order Order.
+	 * @return bool True when at least one item was reset.
+	 */
+	private static function reset_stale_gap_identities( $order ) {
+		$gap_started = absint( get_option( self::OPTION_GAP_STARTED, 0 ) );
+		if ( $gap_started <= 0 || ! class_exists( 'Mobo_Core_Product_Identity_Policy' ) ) {
+			return false;
+		}
+		$reset = false;
+		foreach ( $order->get_items( 'line_item' ) as $item ) {
+			if ( ! is_object( $item ) || ! method_exists( $item, 'get_meta' ) || ! method_exists( $item, 'get_product_id' ) ) {
+				continue;
+			}
+			$variation = method_exists( $item, 'get_variation_id' ) ? absint( $item->get_variation_id() ) : 0;
+			$mobo_now  = ( $variation > 0 && Mobo_Core_Product_Identity_Policy::is_mobo_object_id( $variation ) )
+				|| Mobo_Core_Product_Identity_Policy::is_mobo_object_id( absint( $item->get_product_id() ) );
+			if ( ! self::is_stale_gap_negative( $item->get_meta( '_mobo_identity_captured', true ), $item->get_meta( '_mobo_identity_is_mobo', true ), absint( $item->get_meta( '_mobo_identity_connection_id', true ) ), absint( $item->get_meta( '_mobo_identity_captured_at', true ) ), $gap_started, $mobo_now ) ) {
+				continue;
+			}
+			foreach ( self::IDENTITY_META_KEYS as $key ) {
+				$item->delete_meta_data( $key );
+			}
+			$item->save();
+			$reset = true;
+		}
+		if ( $reset ) {
+			$order->add_order_note( 'موبو: شناسه آیتم‌های این سفارش در فاصله به‌روزرسانی افزونه قابل تشخیص نبود؛ پس از پایان به‌روزرسانی دوباره بررسی شد.' );
+		}
+		return $reset;
 	}
 
 	/** @param WC_Order $order Order. @return bool */

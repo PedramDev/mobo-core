@@ -81,6 +81,19 @@ mobo_assert_same( 'review', $C::classify( $now - 2 * 86400, $now, true, false ),
 mobo_assert_same( 'skip', $C::classify( $now - 40 * 86400, $now, true, false ), '  older than 30 days -> ignored' );
 mobo_assert_same( 'skip', $C::classify( $now - 3600, $now, true, true ), '  already has a submit status -> untouched' );
 mobo_assert_same( 'skip', $C::classify( $now - 3600, $now, false, false ), '  no Mobo item -> untouched' );
+/* Live a3 finding: a gap checkout captured its Mobo item as "not Mobo" (no Custom Storage owner yet). */
+$gap = $now - 600;
+mobo_assert( true === $C::is_stale_gap_negative( 'yes', 'no', 0, $now - 300, $gap, true ), 'gap checkout captured "not Mobo" for a product that is Mobo-owned now -> re-resolved' );
+mobo_assert( false === $C::is_stale_gap_negative( 'yes', 'no', 0, $now - 900, $gap, true ), '  negative captured BEFORE the gap (10.33.67) -> kept' );
+mobo_assert( false === $C::is_stale_gap_negative( 'yes', 'no', 0, $now - 300, $gap, false ), '  product still not Mobo -> kept' );
+mobo_assert( false === $C::is_stale_gap_negative( 'yes', 'yes', 1, $now - 300, $gap, true ), '  positive capture -> kept' );
+mobo_assert( false === $C::is_stale_gap_negative( 'yes', 'no', 0, $now - 300, 0, true ), '  no gap marker (fresh install) -> kept' );
+$cu_src = (string) file_get_contents( $inc . 'class-mobo-core-post-upgrade-catchup.php' );
+mobo_assert( false !== strpos( $cu_src, "MOBO_CORE_VERSION === trim( (string) get_option( 'mobo_core_db_version', '' ) )" ), 'catch-up waits for the stamp (an order placed between a pre-stamp catch-up and the stamp was missed)' );
+$main_src0 = (string) file_get_contents( $main );
+mobo_assert( false !== strpos( $main_src0, "add_option( 'mobo_core_upgrade_gap_started_at', time(), '', 'no' );" ) && false !== strpos( $main_src0, "if ( '' !== \$current_db_version && false === get_option( 'mobo_core_upgrade_gap_started_at', false ) ) {" ), 'gap start recorded on the first request of an upgrade (not on fresh installs)' );
+$mig_src0 = (string) file_get_contents( $inc . 'class-mobo-core-migration.php' );
+mobo_assert( false !== strpos( $mig_src0, "return MOBO_CORE_VERSION === trim( (string) get_option( 'mobo_core_db_version', '' ) )\n\t\t\t&& MOBO_CORE_VERSION !== (string) get_option( 'mobo_core_current_backup_done_version', '' )" ), 'U2 backup only on the first healthy (stamped) boot' );
 $main_src = (string) file_get_contents( $main );
 mobo_assert( false !== strpos( $main_src, "( is_admin() || mobo_core_is_rest_request_early() ) && method_exists( 'Mobo_Core_Migration', 'ensure_runtime_foundation_bounded' )" ), 'admin/REST requests build the Connection foundation before the first cron' );
 $mig_src = (string) file_get_contents( $inc . 'class-mobo-core-migration.php' );

@@ -900,6 +900,11 @@ add_action(
 		$connection_settings_contract_pending = (string) get_option( 'mobo_core_connection_settings_contract_version', '' ) !== MOBO_CORE_CONNECTION_SETTINGS_CONTRACT_VERSION;
 		$is_budgeted_cron_bootstrap = defined( 'MOBO_CORE_LOCAL_PHP_CRON' ) && MOBO_CORE_LOCAL_PHP_CRON;
 		if ( MOBO_CORE_VERSION !== $current_db_version && ! $is_budgeted_cron_bootstrap ) {
+			if ( '' !== $current_db_version && false === get_option( 'mobo_core_upgrade_gap_started_at', false ) ) {
+				/* Batch G2: when the post-swap gap began. The post-upgrade catch-up
+				 * re-checks order-item identities captured after this moment. */
+				add_option( 'mobo_core_upgrade_gap_started_at', time(), '', 'no' );
+			}
 			/* mobo-cron.php defines its context before wp-load.php. Let the dedicated
 			 * runner own the first migration pass so one Cron request cannot replay the
 			 * full historical pipeline once during bootstrap and again inside its slice.
