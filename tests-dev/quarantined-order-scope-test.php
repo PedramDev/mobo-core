@@ -90,7 +90,7 @@ mobo_assert( 'all_mobo' === $scope['status'] && true === $submittable->invoke( $
 
 echo "Wiring (static)\n";
 $src = file_get_contents( dirname( __DIR__ ) . '/wp-content/plugins/mobo-core/includes/class-mobo-core-checkout-validator.php' );
-mobo_assert( false !== strpos( $src, "array( 'multi_connection', 'invalid', 'quarantined' )" ), 'quarantined scope sets _mobo_order_requires_review' );
-mobo_assert( false !== strpos( $src, "'blocked_quarantined'" ), 'status-hook path flags the order for review' );
+mobo_assert( false !== strpos( $src, "array( 'multi_connection', 'invalid', 'quarantined', 'owner_pending', 'mixed' )" ), 'quarantined scope sets _mobo_order_requires_review' );
+mobo_assert( false !== strpos( $src, "\$hold_relevant = 'quarantined' === \$held_status" ) && false !== strpos( $src, "'blocked_' . \$held_status" ), 'status-hook path flags the order for review' );
 
 mobo_finish();

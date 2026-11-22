@@ -214,7 +214,7 @@ check( false !== strpos( $pc, "\$group['canonical_id']" ), 'resolve action keeps
 $boot = file_get_contents( $root . 'mobo-core.php' );
 check( false !== strpos( $boot, "add_action( 'transition_post_status', 'mobo_core_quarantine_sale_guard_transition'" ) && false !== strpos( $boot, "add_action( 'updated_option', 'mobo_core_quarantine_sale_guard_option_changed'" ), 'trash/draft and quarantine-change hooks registered' );
 $cv = file_get_contents( $root . 'includes/class-mobo-core-checkout-validator.php' );
-check( false !== strpos( $cv, "array( 'multi_connection', 'invalid', 'quarantined' )" ), 'orders containing quarantined items still go to manual review' );
+check( false !== strpos( $cv, "array( 'multi_connection', 'invalid', 'quarantined', 'owner_pending', 'mixed' )" ), 'orders containing quarantined items still go to manual review' );
 
 echo "\n{$checks} checks, {$failures} failure(s) on PHP " . PHP_VERSION . "\n";
 exit( $failures > 0 ? 1 : 0 );

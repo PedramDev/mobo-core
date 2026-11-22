@@ -123,11 +123,18 @@ mobo_assert( null === $e && array() === Mobo_Core_Checkout_Preflight::$calls, 'u
 $e = $attempt( function () use ( $validator, $mixed, $body ) { $validator->validate_store_api_checkout_request( $mixed, new T_Request( 'PUT', $body( 'Unmapped' ) ) ); } );
 mobo_assert( null === $e && array() === Mobo_Core_Checkout_Preflight::$calls, 'PUT/PATCH draft update never blocks' );
 
-echo "Place order POST: RouteException 400 with a Persian message\n";
+echo "Place order POST: mixed cart, default policy 'review' (fix-checkout-1122)\n";
 $e = $attempt( function () use ( $validator, $mixed, $body ) { $validator->validate_store_api_checkout_request( $mixed, new T_Request( 'POST', $body( 'Tehran' ) ) ); } );
+mobo_assert( null === $e, "default mixed-cart policy 'review': mixed order is placed (Mobo part held for review, never bought automatically)" );
+
+echo "Place order POST, mixed-cart policy 'block': RouteException 400 with a Persian message\n";
+$GLOBALS['mobo_test_options']['mobo_core_mixed_cart_policy'] = 'block';
+$validator = new Mobo_Core_Checkout_Validator();
+$e = $attempt( function () use ( $validator, $mixed, $body ) { $validator->validate_store_api_checkout_request( $mixed, new T_Request( 'POST', $body( 'Tehran' ) ) ); } );
+unset( $GLOBALS['mobo_test_options']['mobo_core_mixed_cart_policy'] );
 mobo_assert( $e instanceof $RE, 'mixed Mobo/non-Mobo order stopped with a Store API RouteException (not a plain Exception)' );
 mobo_assert( $e instanceof $RE && 400 === $e->getCode() && 'mobo_core_checkout_order_scope' === $e->getErrorCode(), 'HTTP 400, stable error code (was HTTP 500 unknown_server_error)' );
-mobo_assert( $e instanceof Exception && false !== strpos( $e->getMessage(), 'موبو' ), 'shopper sees the Persian reason' );
+mobo_assert( $e instanceof Exception && 1 === preg_match( '/[\x{0600}-\x{06FF}]/u', $e->getMessage() ) && false === strpos( $e->getMessage(), 'موبو' ) && false === stripos( $e->getMessage(), 'connection' ), 'shopper sees a plain Persian reason (no supplier name, no jargon)' );
 
 echo "Destination = the address submitted in the POST\n";
 Mobo_Core_Checkout_Preflight::$calls = array();

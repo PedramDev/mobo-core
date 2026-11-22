@@ -236,6 +236,9 @@ class Mobo_Core_Health_Reporter {
 			'diagnosticsSummary'     => $this->get_diagnostics_summary(),
 			/* Problems the plugin could not fix (owner requirement, schemaVersion 1). */
 			'problems'               => $this->get_problem_reports(),
+			/* fix-checkout-1122 B2-1: counters of automatic purchase outcomes. */
+			'orderSubmissionOutcomes' => get_option( 'mobo_core_order_outcome_counters', array() ),
+			'orderRestoreHold'        => false !== get_option( 'mobo_core_restore_detected_hold', false ),
 			'storeCurrencyChange'    => class_exists( 'Mobo_Core_Store_Currency_Guard' ) ? Mobo_Core_Store_Currency_Guard::health_payload() : array( 'pending' => false ),
 			'settingsSnapshot'       => Mobo_Core_Settings::get_portal_settings_metadata(),
 			'upgradeBarrier'        => class_exists( 'Mobo_Core_Upgrade_Coordinator' ) ? Mobo_Core_Upgrade_Coordinator::get_status() : array( 'active' => false, 'status' => 'unavailable' ),

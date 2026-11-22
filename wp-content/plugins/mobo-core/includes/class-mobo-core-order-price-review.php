@@ -10,8 +10,12 @@
  *
  * Comparison contract: every line is compared PER UNIT and PER VARIANT, never
  * on the order total, so Source shipping is never reported as a price change.
- * There is no tolerance: any difference, an unknown expected price, or an
- * unreadable Source price stops the automatic purchase before Checkout/Wallet.
+ * Decision (fix-checkout-1122, owner rule "never block sales for long, stay
+ * money-safe"): a Source unit price lower than or equal to the expected price
+ * is paid automatically as long as it is not below 50% of it (that suggests a
+ * unit/data mistake); a higher Source price is paid only within the
+ * per-Connection tolerance (default 0%). An unknown expected price or an
+ * unreadable Source price still stops the purchase before Checkout/Wallet.
  *
  * PHP 7.4 compatible.
  */
@@ -31,6 +35,13 @@ final class Mobo_Core_Order_Price_Review {
 	const DISMISS_ACTION        = 'mobo_core_dismiss_price_review';
 	/** Per-Connection setting: "بررسی اختلاف قیمت قبل از خرید خودکار" (default '1'). */
 	const OPTION_GUARD_ENABLED  = 'mobo_core_source_price_guard_enabled';
+	/** Per-Connection setting: accepted Source price increase in whole percent (default 0). */
+	const OPTION_TOLERANCE_PERCENT = 'mobo_core_source_price_tolerance_percent';
+	const MAX_TOLERANCE_PERCENT    = 20;
+	/** A Source price below this share of the expected price is held (unit/data mistake). */
+	const MIN_PRICE_PERCENT        = 50;
+	/** Automatic re-checks of one held order before it stays with the administrator. */
+	const MAX_AUTO_RECHECKS        = 3;
 
 	/* ------------------------------------------------------------------
 	 * Pure helpers.
@@ -362,6 +373,137 @@ final class Mobo_Core_Order_Price_Review {
 	}
 
 	/**
+	 * Per-Connection accepted increase of the Source unit price, whole percent.
+	 *
+	 * @return int 0..MAX_TOLERANCE_PERCENT
+	 */
+	public static function tolerance_percent() {
+		if ( ! class_exists( 'Mobo_Core_Settings' ) || ! method_exists( 'Mobo_Core_Settings', 'get_int' ) ) {
+			return 0;
+		}
+		return Mobo_Core_Settings::get_int( self::OPTION_TOLERANCE_PERCENT, 0, 0, self::MAX_TOLERANCE_PERCENT );
+	}
+
+	/**
+	 * Exact product of a canonical decimal and a small non-negative integer.
+	 *
+	 * @param string $canonical Canonical decimal.
+	 * @param int    $factor 0..1000000.
+	 * @return string|null Canonical decimal.
+	 */
+	public static function multiply_decimal( $canonical, $factor ) {
+		$canonical = self::canonical_decimal( $canonical );
+		$factor    = (int) $factor;
+		if ( null === $canonical || $factor < 0 || $factor > 1000000 ) {
+			return null;
+		}
+		$parts    = explode( '.', $canonical, 2 );
+		$fraction = isset( $parts[1] ) ? $parts[1] : '';
+		$digits   = $parts[0] . $fraction;
+		$out      = '';
+		$carry    = 0;
+		for ( $i = strlen( $digits ) - 1; $i >= 0; $i-- ) {
+			$product = ( (int) $digits[ $i ] ) * $factor + $carry;
+			$out     = (string) ( $product % 10 ) . $out;
+			$carry   = intdiv( $product, 10 );
+		}
+		while ( $carry > 0 ) {
+			$out   = (string) ( $carry % 10 ) . $out;
+			$carry = intdiv( $carry, 10 );
+		}
+		if ( '' !== $fraction ) {
+			$out = str_pad( $out, strlen( $fraction ) + 1, '0', STR_PAD_LEFT );
+			$out = substr( $out, 0, -strlen( $fraction ) ) . '.' . substr( $out, -strlen( $fraction ) );
+		}
+		return self::canonical_decimal( $out );
+	}
+
+	/**
+	 * Pure decision for one line: '' when the Source unit price may be paid
+	 * automatically, otherwise the hold reason.
+	 *  - expected_unknown / remote_unknown: no reliable comparison (hold);
+	 *  - remote_too_low: below MIN_PRICE_PERCENT of the expected price (hold);
+	 *  - remote_higher: above expected * (100 + tolerance) / 100 (hold);
+	 *  - '' : remote <= expected (+ tolerance) and >= MIN_PRICE_PERCENT.
+	 *
+	 * @param mixed $expected Expected unit price.
+	 * @param mixed $remote Source unit price (same unit).
+	 * @param int   $tolerance_percent Accepted increase in whole percent.
+	 * @return string
+	 */
+	public static function price_hold_reason( $expected, $remote, $tolerance_percent = 0 ) {
+		$expected = null === $expected ? null : self::canonical_decimal( $expected );
+		$remote   = null === $remote ? null : self::canonical_decimal( $remote );
+		if ( null === $expected ) {
+			return 'expected_unknown';
+		}
+		if ( null === $remote ) {
+			return 'remote_unknown';
+		}
+		if ( $expected === $remote ) {
+			return '';
+		}
+		if ( '0' === $expected ) {
+			return 'expected_unknown'; // A zero expected price is never a basis for paying.
+		}
+		$tolerance = max( 0, min( self::MAX_TOLERANCE_PERCENT, (int) $tolerance_percent ) );
+		/* remote * 100 < expected * MIN_PRICE_PERCENT  -> too low. */
+		$remote_x100 = self::multiply_decimal( $remote, 100 );
+		$floor       = self::multiply_decimal( $expected, self::MIN_PRICE_PERCENT );
+		if ( null === $remote_x100 || null === $floor ) {
+			return 'remote_unknown';
+		}
+		if ( ! self::decimal_lte( $floor, $remote_x100 ) ) {
+			return 'remote_too_low';
+		}
+		$ceiling = self::multiply_decimal( $expected, 100 + $tolerance );
+		if ( null === $ceiling ) {
+			return 'remote_unknown';
+		}
+		return self::decimal_lte( $remote_x100, $ceiling ) ? '' : 'remote_higher';
+	}
+
+	/**
+	 * Like compare_lines(), but returns only the lines that must stop the
+	 * automatic purchase under price_hold_reason(). Lines that differ but are
+	 * acceptable (cheaper, or within tolerance) are returned in $accepted.
+	 *
+	 * @param array $expected variantKey => array{name:string, expected:?string}.
+	 * @param array $remote variantKey => list<?string>.
+	 * @param int   $tolerance_percent Accepted increase.
+	 * @param array $accepted Out: accepted differing lines.
+	 * @return array Blocking mismatches (variantId, name, expected, remote, reason).
+	 */
+	public static function evaluate_lines( $expected, $remote, $tolerance_percent, &$accepted = array() ) {
+		$accepted = array();
+		$blocking = array();
+		foreach ( is_array( $expected ) ? $expected : array() as $key => $line ) {
+			$key           = (string) $key;
+			$name          = is_array( $line ) && isset( $line['name'] ) ? (string) $line['name'] : '';
+			$expected_raw  = is_array( $line ) && array_key_exists( 'expected', $line ) ? $line['expected'] : null;
+			$expected_norm = null === $expected_raw ? null : self::canonical_decimal( $expected_raw );
+			if ( ! isset( $remote[ $key ] ) ) {
+				continue; // Missing rows are owned by the existing cart/quantity comparison.
+			}
+			$prices = is_array( $remote[ $key ] ) ? $remote[ $key ] : array( $remote[ $key ] );
+			foreach ( $prices as $remote_raw ) {
+				$remote_norm = null === $remote_raw ? null : self::canonical_decimal( $remote_raw );
+				$reason      = self::price_hold_reason( $expected_norm, $remote_norm, $tolerance_percent );
+				$row         = array( 'variantId' => $key, 'name' => $name, 'expected' => $expected_norm, 'remote' => $remote_norm, 'reason' => $reason );
+				if ( '' !== $reason ) {
+					$blocking[] = $row;
+					break;
+				}
+				if ( $expected_norm !== $remote_norm ) {
+					$row['reason'] = self::decimal_lte( (string) $remote_norm, (string) $expected_norm ) ? 'remote_lower_accepted' : 'within_tolerance';
+					$accepted[]    = $row;
+				}
+			}
+		}
+		return $blocking;
+	}
+
+	/**
 	 * Stable identity of what the administrator reviewed: variant + Source price.
 	 * The expected side is excluded so a later catalogue sync does not by itself
 	 * invalidate an explicit administrator decision about the Source price.
@@ -423,6 +565,10 @@ final class Mobo_Core_Order_Price_Review {
 			$line = sprintf( '- %s (Variant #%s): قیمت مورد انتظار هر عدد %s، قیمت Source هر عدد %s', $name, (string) ( isset( $row['variantId'] ) ? $row['variantId'] : '' ), $expected, $remote );
 			if ( isset( $row['expected'], $row['remote'] ) && self::looks_like_unit_confusion( $row['expected'], $row['remote'] ) ) {
 				$line .= ' (اختلاف دقیقاً ۱۰ برابر است؛ احتمال ناهماهنگی واحد ریال/تومان را بررسی کنید)';
+			} elseif ( isset( $row['reason'] ) && 'remote_higher' === $row['reason'] ) {
+				$line .= ' (قیمت Source از قیمت مورد انتظار بیشتر است)';
+			} elseif ( isset( $row['reason'] ) && 'remote_too_low' === $row['reason'] ) {
+				$line .= ' (قیمت Source کمتر از نصف قیمت مورد انتظار است؛ احتمال خطای واحد یا داده)';
 			}
 			$lines[] = $line;
 		}
