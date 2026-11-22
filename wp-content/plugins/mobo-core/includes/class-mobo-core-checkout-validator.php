@@ -1892,12 +1892,41 @@ class Mobo_Core_Checkout_Validator {
 				 * request owns the same cart/session lease. */
 				if ( '1' === (string) Mobo_Core_Settings::get( 'mobo_core_checkout_mobo_cookie_reset_pending', '0' ) ) {
 					Mobo_Core_Settings::delete( 'mobo_core_checkout_mobo_cookie_jar' );
-					if ( null !== Mobo_Core_Settings::get( 'mobo_core_checkout_mobo_cookie_jar', null ) ) {
+					/* Settings::get() replaces a null fallback with the registered default
+					 * (array()), so "null !==" was always true: the reset never completed
+					 * and every purchase/cart validation after a credential change was
+					 * deferred as cart_lock_busy forever (found live with the Source
+					 * double). Cleared means: no cookie left in the jar. */
+					$jar_after_reset = Mobo_Core_Settings::get( 'mobo_core_checkout_mobo_cookie_jar', array() );
+					/* A reset that keeps failing is reported (problem registry) after 30 min. */
+					$reset_conn  = class_exists( 'Mobo_Core_Connection_Context' ) ? absint( Mobo_Core_Connection_Context::get_effective_connection_id() ) : 0;
+					$reset_since = 'mobo_core_checkout_mobo_cookie_reset_failing_since_' . $reset_conn;
+					if ( ! empty( $jar_after_reset ) ) {
 						Mobo_Core_Lock::release( 'shared_mobo_cart', $this->active_mobo_cart_lock_token );
 						$this->active_mobo_cart_lock_token = '';
+						$failing_since = absint( get_option( $reset_since, 0 ) );
+						if ( $failing_since <= 0 ) {
+							$failing_since = time();
+							update_option( $reset_since, $failing_since, false );
+						}
+						if ( time() - $failing_since >= 1800 && class_exists( 'Mobo_Core_Problem_Report' ) ) {
+							Mobo_Core_Problem_Report::record( 'source_cookie_reset_stuck', array(
+								'severity'    => 'error',
+								'scope'       => 'config',
+								'object_type' => 'connection',
+								'object_id'   => $reset_conn,
+								'title'       => 'ورود دوباره به حساب منبع پس از تغییر نام کاربری/رمز انجام نمی‌شود؛ ثبت خودکار سفارش‌ها متوقف است',
+								'detail'      => 'Shared Source session reset requested by a credential change keeps failing: the cookie jar could not be cleared.',
+								'data'        => array( 'failingMinutes' => (int) floor( ( time() - $failing_since ) / 60 ) ),
+							) );
+						}
 						return new WP_Error( 'mobo_core_shared_cart_cookie_reset_failed', 'Shared Mobo session reset is pending because the cookie jar could not be cleared.' );
 					}
 					Mobo_Core_Settings::delete( 'mobo_core_checkout_mobo_cookie_reset_pending' );
+					delete_option( $reset_since );
+					if ( class_exists( 'Mobo_Core_Problem_Report' ) ) {
+						Mobo_Core_Problem_Report::resolve( 'source_cookie_reset_stuck', $reset_conn );
+					}
 				}
 
 				$this->debug_log( 'shared_cart_lock_acquired', array( 'purpose' => $purpose, 'ttl' => $ttl, 'waited' => time() - $started_at ) );
