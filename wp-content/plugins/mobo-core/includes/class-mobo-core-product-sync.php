@@ -490,6 +490,79 @@ class Mobo_Core_Product_Sync {
 	 * @return array
 	 */
 	/**
+	 * Pure: the products an inherited run still owned, current one first: the
+	 * current product (GUID and/or local ID) and every product left in the queue.
+	 * Queue items are product payloads; $extract maps one to its GUID.
+	 *
+	 * @param array    $state Sync state.
+	 * @param callable $extract fn(array $item): string GUID.
+	 * @param int      $limit Max products.
+	 * @return array<int,array{guid:string,productId:int}>
+	 */
+	public static function inherited_run_product_refs( $state, $extract, $limit = 500 ) {
+		$out  = array();
+		$seen = array();
+		$add  = function ( $guid, $product_id ) use ( &$out, &$seen ) {
+			$guid       = sanitize_text_field( (string) $guid );
+			$product_id = absint( $product_id );
+			$key        = '' !== $guid ? 'g:' . $guid : 'p:' . $product_id;
+			if ( ( '' === $guid && $product_id <= 0 ) || isset( $seen[ $key ] ) ) {
+				return;
+			}
+			$seen[ $key ] = true;
+			$out[]        = array( 'guid' => $guid, 'productId' => $product_id );
+		};
+		$state = is_array( $state ) ? $state : array();
+		$add( $state['currentProductGuid'] ?? '', $state['currentProductId'] ?? 0 );
+		foreach ( (array) ( $state['productQueue'] ?? array() ) as $item ) {
+			if ( count( $out ) >= max( 1, absint( $limit ) ) ) {
+				break;
+			}
+			if ( is_array( $item ) ) {
+				$add( call_user_func( $extract, $item ), 0 );
+			}
+		}
+		return array_slice( $out, 0, max( 1, absint( $limit ) ) );
+	}
+
+	/**
+	 * Mark the products of an expiring inherited run for re-pull (incomplete
+	 * marker = targeted convergence target + checkout fence; durable full-snapshot
+	 * request). Never deletes or hides anything.
+	 *
+	 * @param array $state Sync state.
+	 * @return array<int,array{guid:string,productId:int}>
+	 */
+	private function preserve_inherited_run_products( $state ) {
+		$refs = self::inherited_run_product_refs(
+			$state,
+			function ( $item ) {
+				return $this->extract_product_guid( $item );
+			}
+		);
+		foreach ( $refs as $index => $ref ) {
+			$guid       = $ref['guid'];
+			$product_id = $ref['productId'] > 0 ? $ref['productId'] : ( '' !== $guid ? $this->find_product_id_by_guid( $guid ) : 0 );
+			if ( '' === $guid && $product_id > 0 ) {
+				$guid = sanitize_text_field( (string) get_post_meta( $product_id, 'product_guid', true ) );
+			}
+			if ( $product_id > 0 ) {
+				if ( '1' !== (string) get_post_meta( $product_id, 'mobo_sync_incomplete', true ) ) {
+					$this->persist_post_meta_verified( $product_id, 'mobo_sync_incomplete', '1' );
+				}
+				if ( '' !== $guid ) {
+					$this->upsert_product_map( $guid, $product_id, true );
+				}
+			}
+			if ( '' !== $guid && class_exists( 'Mobo_Core_Revision_Recovery' ) ) {
+				Mobo_Core_Revision_Recovery::request_full_snapshot( $guid, $product_id, 'inherited_run_frozen' );
+			}
+			$refs[ $index ] = array( 'guid' => $guid, 'productId' => $product_id );
+		}
+		return $refs;
+	}
+
+	/**
 	 * Pure: whether a stored Sync/Repair state was started by this plugin version.
 	 * States written before the upgrade carry no (or another) startedPluginVersion.
 	 *
@@ -522,15 +595,32 @@ class Mobo_Core_Product_Sync {
 				 * (e.g. a "running" 10.33.67 run) must not hold off the post-upgrade
 				 * convergence until someone cancels it by hand: it expires here. */
 				if ( ! self::sync_state_started_by_current_build( $this->load_durable_sync_state() ) ) {
-					$now                          = time();
-					$current_state['status']      = 'cancelled';
-					$current_state['completedAt'] = $now;
-					$current_state['updatedAt']   = $now;
-					$current_state['nextRetryAt'] = 0;
-					$current_state['lastMessage'] = 'Sync/Repair به‌جامانده از نسخه قبل از آپدیت به‌صورت خودکار منقضی شد تا همگام‌سازی پس از آپدیت شروع شود.';
+					/* Nothing of the inherited run is lost: its frozen product and the
+					 * products still queued after the cursor are marked incomplete
+					 * (targeted convergence + checkout fence) and get a durable
+					 * full-snapshot request, so they are re-pulled. */
+					$frozen = $this->preserve_inherited_run_products( $current_state );
+					// PROBLEM-REPORT: inherited_run_frozen / product_isolated (batch H wires Mobo_Core_Problem_Report::record here at merge; $frozen lists the products, $current_state['lastError'] the frozen error).
+					$now                                     = time();
+					$current_state['inheritedLastError']     = (string) ( $current_state['lastError'] ?? '' );
+					$current_state['inheritedFrozenProducts'] = $frozen;
+					$current_state['inheritedExpiredAt']     = $now;
+					$current_state['status']                 = 'cancelled';
+					$current_state['completedAt']            = $now;
+					$current_state['updatedAt']              = $now;
+					$current_state['nextRetryAt']            = 0;
+					$current_state['lastMessage']            = sprintf( 'Sync/Repair به‌جامانده از نسخه قبل از آپدیت به‌صورت خودکار منقضی شد تا همگام‌سازی پس از آپدیت شروع شود؛ %d محصول آن برای همگام‌سازی دوباره علامت خورد.', count( $frozen ) );
 					if ( ! $this->save_manual_sync_state( $current_state ) ) {
 						return $this->result( false, 'The inherited pre-upgrade Sync/Repair could not be expired durably.', $this->get_manual_sync_status() );
 					}
+					/* The targeted run below replaces the state: keep the diagnosis. */
+					$inherited = array(
+						'inheritedLastError'      => $current_state['inheritedLastError'],
+						'inheritedFrozenProducts' => $frozen,
+						'inheritedExpiredAt'      => $now,
+						'inheritedSyncId'         => sanitize_text_field( (string) ( $current_state['syncId'] ?? '' ) ),
+					);
+					update_option( 'mobo_core_inherited_run_expired', $inherited, false );
 				} else {
 					return $this->result( false, 'Another Sync/Repair generation already owns Product Sync.', $this->get_manual_sync_status() );
 				}
@@ -583,6 +673,8 @@ class Mobo_Core_Product_Sync {
 				'processedProducts'            => 0,
 				'startedAt'                    => $now,
 				'startedPluginVersion'         => defined( 'MOBO_CORE_VERSION' ) ? MOBO_CORE_VERSION : '',
+				'inheritedLastError'           => isset( $inherited ) ? $inherited['inheritedLastError'] : '',
+				'inheritedFrozenProducts'      => isset( $inherited ) ? $inherited['inheritedFrozenProducts'] : array(),
 				'completedAt'                  => 0,
 				'updatedAt'                    => $now,
 				'lastMessage'                  => sprintf( 'Post-upgrade targeted convergence recovery owns %d actionable local product(s); current worker window: %d.', $total_unowned, count( $targets ) ),

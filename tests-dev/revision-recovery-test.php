@@ -241,5 +241,25 @@ check( false !== strpos( $ps, '$simple_turning_multi' ), 'A2-10: a Simple produc
 check( false !== strpos( $ps, "'empty_attributes_unconfirmed'" ), 'A2-11: [] attributes are held on a variable product with live variations' );
 check( false !== strpos( $ps, 'self::sync_state_started_by_current_build( $this->load_durable_sync_state() )' ) && 2 === substr_count( $ps, "'startedPluginVersion'         => defined( 'MOBO_CORE_VERSION' )" ), 'inherited pre-upgrade Sync/Repair expires before the post-upgrade convergence' );
 
+// --- 15. inherited pre-upgrade run: products preserved before it expires
+if ( ! defined( 'MOBO_CORE_VERSION' ) ) {
+	define( 'MOBO_CORE_VERSION', '10.34.77' );
+}
+require_once $inc . 'class-mobo-core-product-sync.php';
+$PS   = 'Mobo_Core_Product_Sync';
+$refs = $PS::inherited_run_product_refs(
+	array( 'currentProductGuid' => 'g-cur', 'currentProductId' => 5, 'productQueue' => array( array( 'productId' => 'g-q1' ), array( 'productId' => 'g-cur' ), 'junk', array(), array( 'productId' => 'g-q2' ) ) ),
+	function ( $item ) { return isset( $item['productId'] ) ? $item['productId'] : ''; }
+);
+check( 3 === count( $refs ) && 'g-cur' === $refs[0]['guid'] && 5 === $refs[0]['productId'] && 'g-q1' === $refs[1]['guid'] && 'g-q2' === $refs[2]['guid'], 'inherited run: frozen product first, then every product left in the queue (deduped)' );
+check( 1 === count( $PS::inherited_run_product_refs( array( 'currentProductId' => 9 ), function () { return ''; } ) ), 'inherited run: a frozen product known only by local ID is kept' );
+check( 2 === count( $PS::inherited_run_product_refs( array( 'productQueue' => array( array( 'productId' => 'a' ), array( 'productId' => 'b' ), array( 'productId' => 'c' ) ) ), function ( $i ) { return $i['productId']; }, 2 ) ), 'inherited run: bounded' );
+check( ! $PS::sync_state_started_by_current_build( array( 'status' => 'running' ) ) && ! $PS::sync_state_started_by_current_build( array( 'startedPluginVersion' => '10.33.67' ) ) && $PS::sync_state_started_by_current_build( array( 'startedPluginVersion' => MOBO_CORE_VERSION ) ), 'inherited run: detected by a missing / other startedPluginVersion' );
+$exp = substr( $ps, strpos( $ps, 'if ( ! self::sync_state_started_by_current_build( $this->load_durable_sync_state() ) ) {' ), 2600 );
+check( false !== strpos( $exp, '$frozen = $this->preserve_inherited_run_products( $current_state );' ) && strpos( $exp, 'preserve_inherited_run_products' ) < strpos( $exp, "'cancelled'" ), 'inherited run: products preserved BEFORE the run is cancelled' );
+check( false !== strpos( $exp, "\$current_state['inheritedLastError']     = (string) ( \$current_state['lastError'] ?? '' );" ) && false === strpos( $exp, "\$current_state['lastError'] = ''" ), 'inherited run: lastError kept (inheritedLastError), never discarded' );
+check( false !== strpos( $exp, '// PROBLEM-REPORT:' ) && false !== strpos( $ps, 'update_option( \'mobo_core_inherited_run_expired\', $inherited, false );' ) && false !== strpos( $ps, '\'inheritedLastError\'           => isset( $inherited )' ), 'inherited run: PROBLEM-REPORT marker; diagnosis kept in an option and in the new targeted state' );
+check( false !== strpos( $ps, "request_full_snapshot( \$guid, \$product_id, 'inherited_run_frozen' )" ) && false !== strpos( $ps, "\$this->persist_post_meta_verified( \$product_id, 'mobo_sync_incomplete', '1' );\n\t\t\t\t}\n\t\t\t\tif ( '' !== \$guid ) {\n\t\t\t\t\t\$this->upsert_product_map( \$guid, \$product_id, true );" ), 'inherited run: products marked incomplete (convergence) and requested (durable flag)' );
+
 echo PHP_EOL . ( $failures ? "FAILED: {$failures}" : 'ALL PASS' ) . PHP_EOL;
 exit( $failures ? 1 : 0 );
