@@ -281,7 +281,8 @@ final class Mobo_Core_Migration_Kick {
 		);
 		/* Before the Connection foundation (103412) the queue tables lack their
 		 * connection_id columns: reading them only logs database errors. */
-		$state['available'] = ! class_exists( 'Mobo_Core_Migration' ) || Mobo_Core_Migration::runtime_foundation_ready();
+		$foundation         = ! class_exists( 'Mobo_Core_Migration' ) || Mobo_Core_Migration::runtime_foundation_ready();
+		$state['available'] = $foundation;
 		try {
 			if ( $state['available'] && class_exists( 'Mobo_Core_Webhook_Queue' ) ) {
 				$queue = new Mobo_Core_Webhook_Queue();
@@ -291,7 +292,9 @@ final class Mobo_Core_Migration_Kick {
 				if ( ! empty( $q['tableMetricsReadFailed'] ) || ( isset( $q['tableMetricsAvailable'] ) && false === $q['tableMetricsAvailable'] ) ) {
 					$state['available'] = false;
 					$state['error']     = 'queue_metrics_read_failed';
-					$q = array();
+					/* Audit-6: only the table metrics are unknown; pendingFiles is a
+					 * filesystem count and stays. */
+					$q = array( 'pendingFiles' => $q['pendingFiles'] ?? 0 );
 				}
 				$state['pendingEvents'] = absint( $q['pendingTableEvents'] ?? 0 ) + absint( $q['processingTableEvents'] ?? 0 );
 				$state['dueEvents']     = absint( $q['dueTableEvents'] ?? 0 );
@@ -303,7 +306,12 @@ final class Mobo_Core_Migration_Kick {
 			$state['error'] = sanitize_text_field( get_class( $e ) );
 			$state['available'] = false; /* audit-4: unknown is not zero */
 		}
-		$state['workPending'] = $state['workPending'] || ! empty( $state['revisions']['behind'] );
+		/* Audit-6: the foundation is in place but the queue could not be read, so
+		 * the work left is unknown. Unknown counts as pending: the kick runs a
+		 * runner pass and answers "kicked", never "complete". (Before the
+		 * foundation the migration itself is pending, so nothing is needed here.) */
+		$state['queueUnknown'] = $foundation && empty( $state['available'] );
+		$state['workPending']  = $state['workPending'] || $state['queueUnknown'] || ! empty( $state['revisions']['behind'] );
 		$state['pendingWebhookJobs'] = absint( $state['pendingEvents'] ) + absint( $state['pendingFiles'] );
 		return $state;
 	}
