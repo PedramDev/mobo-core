@@ -811,7 +811,14 @@ final class Mobo_Core_Revision_Recovery {
 		try {
 			if ( function_exists( 'wp_cache_delete' ) ) {
 				wp_cache_delete( $option, 'options' );
-				wp_cache_delete( 'alloptions', 'options' );
+				/* Audit3 #2: these options are not autoloaded; dropping `alloptions`
+				 * made every storefront request on a persistent object cache reload
+				 * all autoloaded options during a full resend. Only an option that is
+				 * still autoloaded (legacy row) needs the alloptions entry refreshed. */
+				$alloptions = function_exists( 'wp_load_alloptions' ) ? wp_load_alloptions() : array();
+				if ( is_array( $alloptions ) && array_key_exists( $option, $alloptions ) ) {
+					wp_cache_delete( 'alloptions', 'options' );
+				}
 			}
 			$plain = in_array( $option, array( self::ABSENCE_OPTION, self::GAPS_OPTION ), true );
 			$rows  = $plain ? get_option( $option, array() ) : ( class_exists( 'Mobo_Core_Settings' ) ? Mobo_Core_Settings::get( $option, array() ) : get_option( $option, array() ) );

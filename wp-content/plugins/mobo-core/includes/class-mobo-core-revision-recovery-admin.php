@@ -28,6 +28,114 @@ final class Mobo_Core_Revision_Recovery_Admin {
 		add_action( 'admin_menu', array( __CLASS__, 'register_page' ), 30 );
 		add_action( 'admin_post_mobo_core_resync_product', array( __CLASS__, 'handle_resync' ) );
 		add_action( 'admin_post_mobo_core_release_awaiting_product', array( __CLASS__, 'handle_release' ) );
+		add_action( 'admin_post_mobo_core_price_holds', array( __CLASS__, 'handle_price_holds' ) );
+	}
+
+	/**
+	 * Audit3 #1: approve (apply the new Source price) or keep (old price stays)
+	 * held prices: one product, the selected ones, or every fleet-shaped hold.
+	 *
+	 * @param string $op  approve|keep.
+	 * @param int[]  $ids Object ids.
+	 * @return array{success:bool,message:string}
+	 */
+	public static function apply_price_hold_decision( $op, $ids ) {
+		$ids = array_values( array_unique( array_filter( array_map( 'absint', (array) $ids ) ) ) );
+		if ( empty( $ids ) || ! in_array( $op, array( 'approve', 'keep' ), true ) || ! class_exists( 'Mobo_Core_Product_Sync' ) ) {
+			return array( 'success' => false, 'message' => 'هیچ محصولی انتخاب نشد.' );
+		}
+		$done   = 0;
+		$failed = 0;
+		$sync   = new Mobo_Core_Product_Sync();
+		foreach ( $ids as $id ) {
+			try {
+				$ok = 'approve' === $op ? $sync->approve_price_hold( $id ) : Mobo_Core_Product_Sync::keep_price_hold( $id );
+			} catch ( Throwable $e ) {
+				$ok = false;
+			}
+			$ok ? $done++ : $failed++;
+		}
+		$verb = 'approve' === $op ? 'قیمت جدید منبع برای %d محصول اعمال شد' : 'قیمت قبلی %d محصول نگه داشته شد';
+		return array(
+			'success' => $done > 0,
+			'message' => sprintf( $verb, $done ) . ( $failed > 0 ? sprintf( '؛ %d مورد ناموفق بود (جزئیات در گزارش مشکلات).', $failed ) : '.' ),
+		);
+	}
+
+	public static function handle_price_holds() {
+		self::guard( 'mobo_core_price_holds' );
+		$op  = '';
+		$ids = array();
+		if ( isset( $_POST['row_action'] ) ) {
+			$parts = explode( ':', sanitize_text_field( wp_unslash( $_POST['row_action'] ) ), 2 );
+			$op    = sanitize_key( $parts[0] );
+			$ids   = array( absint( isset( $parts[1] ) ? $parts[1] : 0 ) );
+		} elseif ( isset( $_POST['fleet_action'] ) ) {
+			$op = sanitize_key( wp_unslash( $_POST['fleet_action'] ) );
+			foreach ( Mobo_Core_Product_Sync::price_holds( 2000 ) as $hold ) {
+				if ( ! empty( $hold['fleet'] ) ) {
+					$ids[] = absint( $hold['objectId'] );
+				}
+			}
+		} else {
+			$op  = isset( $_POST['bulk_action'] ) ? sanitize_key( wp_unslash( $_POST['bulk_action'] ) ) : '';
+			$ids = isset( $_POST['hold_ids'] ) ? array_map( 'absint', (array) wp_unslash( $_POST['hold_ids'] ) ) : array();
+		}
+		self::redirect( self::apply_price_hold_decision( $op, $ids ) );
+	}
+
+	/** Audit3 #1 (pure): human ratio label, e.g. "÷10" / "×10". @return string */
+	public static function ratio_label( $previous, $incoming ) {
+		$previous = (float) $previous;
+		$incoming = (float) $incoming;
+		if ( $previous <= 0 || $incoming <= 0 ) {
+			return '-';
+		}
+		$ratio = $incoming / $previous;
+		return $ratio >= 1 ? '×' . rtrim( rtrim( number_format( $ratio, 2, '.', '' ), '0' ), '.' ) : '÷' . rtrim( rtrim( number_format( 1 / $ratio, 2, '.', '' ), '0' ), '.' );
+	}
+
+	/** Audit3 #1: the held-prices section. */
+	private static function render_price_holds() {
+		if ( ! class_exists( 'Mobo_Core_Product_Sync' ) || ! method_exists( 'Mobo_Core_Product_Sync', 'price_holds' ) ) {
+			return;
+		}
+		$holds = Mobo_Core_Product_Sync::price_holds( 500 );
+		echo '<h2 id="mobo-price-holds">قیمت‌های نگه‌داشته‌شده</h2>';
+		echo '<p>وقتی قیمت یک محصول در منبع ناگهان بیش از ۵ برابر بالا یا پایین می‌رود، یا قیمت تعداد زیادی محصول هم‌زمان با یک نسبت ثابت تغییر می‌کند (مثلاً اشتباه ریال/تومان)، موبو قیمت جدید را اعمال نمی‌کند و قیمت قبلی را نگه می‌دارد. ارسال دوباره همان قیمت از منبع این حالت را آزاد نمی‌کند. اگر قیمت جدید درست است «تأیید قیمت جدید» را بزنید؛ اگر اشتباه است «نگه‌داشتن قیمت قبلی» را بزنید. اگر نگه‌داشتن قیمت قبلی به معنی فروش زیر قیمت تمام‌شده باشد، فروش آن محصول تا تصمیم شما بسته می‌ماند. اتصال دوباره و ثبت مجدد واحد پول منبع هم این حالت را آزاد می‌کند.</p>';
+		if ( empty( $holds ) ) {
+			echo '<p>موردی نیست.</p>';
+			return;
+		}
+		$fleet = count( array_filter( $holds, function ( $h ) { return ! empty( $h['fleet'] ); } ) );
+		echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '">';
+		echo '<input type="hidden" name="action" value="mobo_core_price_holds">';
+		wp_nonce_field( 'mobo_core_price_holds', 'mobo_core_nonce' );
+		if ( $fleet > 0 ) {
+			echo '<div class="notice notice-warning inline"><p>' . esc_html( sprintf( '%d قیمت به‌عنوان تغییر گروهی (هم‌زمان و با نسبت یکسان) نگه داشته شده است.', $fleet ) ) . ' ';
+			echo '<button type="submit" class="button button-primary" name="fleet_action" value="approve">تأیید قیمت جدید برای همه تغییرات گروهی</button> ';
+			echo '<button type="submit" class="button" name="fleet_action" value="keep">نگه‌داشتن قیمت قبلی برای همه تغییرات گروهی</button></p></div>';
+		}
+		echo '<table class="widefat striped"><thead><tr><th></th><th>محصول</th><th>قیمت قبلی منبع</th><th>قیمت جدید منبع</th><th>نسبت</th><th>قیمت فعلی فروشگاه</th><th>نوع</th><th>فروش</th><th>از</th><th>عملیات</th></tr></thead><tbody>';
+		foreach ( $holds as $hold ) {
+			$id      = absint( $hold['objectId'] );
+			$product = function_exists( 'wc_get_product' ) ? wc_get_product( $id ) : null;
+			$parent  = $product && method_exists( $product, 'get_parent_id' ) ? absint( $product->get_parent_id() ) : 0;
+			$title   = get_the_title( $parent > 0 ? $parent : $id ) . ( $parent > 0 ? ' — ' . ( $product ? $product->get_name() : '' ) : '' );
+			echo '<tr><td><input type="checkbox" name="hold_ids[]" value="' . esc_attr( $id ) . '"></td>';
+			echo '<td><a href="' . esc_url( (string) get_edit_post_link( $parent > 0 ? $parent : $id ) ) . '">' . esc_html( $title ) . '</a> (#' . esc_html( $id ) . ')</td>';
+			echo '<td>' . esc_html( (string) $hold['previous'] ) . '</td><td>' . esc_html( (string) $hold['price'] ) . '</td>';
+			echo '<td>' . esc_html( self::ratio_label( $hold['previous'], $hold['price'] ) ) . '</td>';
+			echo '<td>' . esc_html( $product ? (string) $product->get_price( 'edit' ) : '-' ) . '</td>';
+			echo '<td>' . ( ! empty( $hold['fleet'] ) ? 'تغییر گروهی' : 'جهش تکی' ) . ( ! empty( $hold['kept'] ) ? '، نگه‌داشته‌شده توسط مدیر' : '' ) . '</td>';
+			echo '<td>' . ( ! empty( $hold['block'] ) ? 'بسته (زیر قیمت تمام‌شده)' : 'باز' ) . '</td>';
+			echo '<td>' . esc_html( ! empty( $hold['at'] ) ? wp_date( 'Y-m-d H:i', absint( $hold['at'] ) ) : '-' ) . '</td><td>';
+			echo '<button type="submit" class="button button-small button-primary" name="row_action" value="approve:' . esc_attr( $id ) . '">تأیید قیمت جدید</button> ';
+			echo '<button type="submit" class="button button-small" name="row_action" value="keep:' . esc_attr( $id ) . '">نگه‌داشتن قیمت قبلی</button>';
+			echo '</td></tr>';
+		}
+		echo '</tbody></table><p><select name="bulk_action"><option value="approve">تأیید قیمت جدید برای انتخاب‌شده‌ها</option><option value="keep">نگه‌داشتن قیمت قبلی برای انتخاب‌شده‌ها</option></select> ';
+		echo '<button type="submit" class="button">اجرا</button></p></form>';
 	}
 
 	public static function register_page() {
@@ -199,6 +307,8 @@ final class Mobo_Core_Revision_Recovery_Admin {
 			absint( $t['terminalFailures'] ),
 			absint( $health['awaitingVariants'] )
 		);
+
+		self::render_price_holds();
 
 		echo '<h2>محصولات در انتظار تنوع‌ها بیش از ۳۰ دقیقه</h2>';
 		if ( empty( $health['awaitingVariantsTimedOut'] ) ) {
