@@ -266,7 +266,7 @@ class Mobo_Core_Sync_Event_Store {
 	 *
 	 * @return void
 	 */
-	private static function invalidate_summary_cache() {
+	public static function invalidate_summary_cache() { /* L7: public (Revision Recovery calls it) */
 		self::$summary_cache = array();
 	}
 
@@ -536,7 +536,11 @@ class Mobo_Core_Sync_Event_Store {
 			 * variant list (variantListAuthoritative / isFullVariantSnapshot, the
 			 * same opt-in Product Sync uses) is full desired state for every variant
 			 * of the product, so a newer one makes older pending ones redundant. */
-			return 'product' === $entity_type && $this->is_authoritative_full_variant_snapshot( $payload );
+			/* M5: only a single-page snapshot is the complete desired state; pages of
+			 * a multi-page snapshot are parts of it and must never supersede (or
+			 * equal-version-conflict) each other. */
+			return 'product' === $entity_type && $this->is_authoritative_full_variant_snapshot( $payload )
+				&& self::is_single_page_variant_snapshot( $payload );
 		}
 
 		if ( 'ProductUpdated' !== $event_type || 'product' !== $entity_type || ! is_array( $payload ) ) {
@@ -571,6 +575,43 @@ class Mobo_Core_Sync_Event_Store {
 	 * @param mixed $payload Payload.
 	 * @return bool
 	 */
+	/**
+	 * M5 (pure): page 1 that is also the last page (isLastPage, else !hasMore —
+	 * the rule Product Sync uses).
+	 *
+	 * @param mixed $payload Payload.
+	 * @return bool
+	 */
+	public static function is_single_page_variant_snapshot( $payload ) {
+		if ( ! is_array( $payload ) ) {
+			return false;
+		}
+		$truthy = function ( $v ) {
+			return true === $v || 1 === $v || in_array( strtolower( trim( (string) $v ) ), array( '1', 'true', 'yes' ), true );
+		};
+		$page = 1;
+		foreach ( array( 'pageNumber', 'PageNumber', 'page_number' ) as $key ) {
+			if ( isset( $payload[ $key ] ) && is_scalar( $payload[ $key ] ) ) {
+				$page = max( 1, (int) $payload[ $key ] );
+				break;
+			}
+		}
+		if ( 1 !== $page ) {
+			return false;
+		}
+		foreach ( array( 'isLastPage', 'IsLastPage', 'is_last_page' ) as $key ) {
+			if ( array_key_exists( $key, $payload ) && null !== $payload[ $key ] && '' !== $payload[ $key ] ) {
+				return $truthy( $payload[ $key ] );
+			}
+		}
+		foreach ( array( 'hasMore', 'HasMore', 'has_more' ) as $key ) {
+			if ( array_key_exists( $key, $payload ) ) {
+				return ! $truthy( $payload[ $key ] );
+			}
+		}
+		return true;
+	}
+
 	private function is_authoritative_full_variant_snapshot( $payload ) {
 		if ( ! is_array( $payload ) ) {
 			return false;
@@ -655,6 +696,9 @@ class Mobo_Core_Sync_Event_Store {
 		 * supersedes older pending rows. The processor decides and reports. */
 		$new_payload   = json_decode( $new_payload_json, true );
 		$product_guid  = 'product' === $entity_type ? $entity_guid : ( is_array( $new_payload ) ? sanitize_text_field( (string) $this->get_value( $new_payload, 'productId', '' ) ) : '' );
+		/* H3: without a known applied watermark here, an unflagged answer is not
+		 * authoritative (is_authoritative() needs the incoming revision): only a
+		 * Backend-flagged delivery may supersede a newer retained row. */
 		$authoritative = class_exists( 'Mobo_Core_Revision_Recovery' ) && is_array( $new_payload ) && Mobo_Core_Revision_Recovery::is_authoritative( $new_payload, $product_guid );
 
 		$ids_to_supersede = array();

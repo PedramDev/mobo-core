@@ -663,7 +663,9 @@ final class Mobo_Core_Data_Health_Detectors {
 			$rows = $wpdb->get_results( $wpdb->prepare( "SELECT c.id, c.woo_product_id AS wid, 'missing_post' AS reason FROM {$table} c LEFT JOIN {$wpdb->posts} p ON p.ID=c.woo_product_id WHERE c.id>%d AND c.id<=%d AND c.woo_product_id>0 AND (p.ID IS NULL OR p.post_type<>'product')", $pos, $high ), ARRAY_A );
 		} else {
 			$products = self::has( 'custom_products' ) ? self::table( 'custom_products' ) : '';
-			$orphan   = '' !== $products ? " OR (c.product_guid<>'' AND NOT EXISTS (SELECT 1 FROM {$products} pr WHERE pr.connection_id=c.connection_id AND BINARY pr.product_guid=BINARY c.product_guid))" : '';
+			/* H2: index-friendly exact match (pr unique key connection_id,product_guid). */
+			$guid_eq  = '' !== $products && class_exists( 'Mobo_Core_Database_Charset' ) && method_exists( 'Mobo_Core_Database_Charset', 'exact_eq' ) ? Mobo_Core_Database_Charset::exact_eq( 'pr.product_guid', $products, 'product_guid', 'c.product_guid' ) : 'BINARY pr.product_guid=BINARY c.product_guid';
+			$orphan   = '' !== $products ? " OR (c.product_guid<>'' AND NOT EXISTS (SELECT 1 FROM {$products} pr WHERE pr.connection_id=c.connection_id AND {$guid_eq}))" : '';
 			$rows = $wpdb->get_results( $wpdb->prepare( "SELECT c.id, c.woo_variation_id AS wid, CASE WHEN p.ID IS NULL OR p.post_type<>'product_variation' THEN 'missing_post' WHEN c.woo_product_id>0 AND p.post_parent<>c.woo_product_id THEN 'parent_mismatch' ELSE 'product_row_missing' END AS reason FROM {$table} c LEFT JOIN {$wpdb->posts} p ON p.ID=c.woo_variation_id WHERE c.id>%d AND c.id<=%d AND ((c.woo_variation_id>0 AND (p.ID IS NULL OR p.post_type<>'product_variation')) OR (c.woo_product_id>0 AND p.ID IS NOT NULL AND p.post_parent<>c.woo_product_id){$orphan})", $pos, $high ), ARRAY_A );
 		}
 		if ( self::db_failed() ) {

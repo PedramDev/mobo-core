@@ -1352,6 +1352,10 @@ class Mobo_Core_Category_Sync {
 		$error = '';
 		$product_id = absint( $product_id );
 		$mobo_terms = array_values( array_unique( array_filter( array_map( 'absint', is_array( $term_ids ) ? $term_ids : array() ) ) ) );
+		if ( $product_id > 0 && class_exists( 'Mobo_Core_Translation_Groups' ) && method_exists( 'Mobo_Core_Translation_Groups', 'map_terms_to_post_language' ) ) {
+			/* #56: a translated product gets the translated category terms. */
+			$mobo_terms = Mobo_Core_Translation_Groups::map_terms_to_post_language( $mobo_terms, $product_id, 'product_cat' );
+		}
 		sort( $mobo_terms, SORT_NUMERIC );
 
 		if ( $product_id <= 0 ) {

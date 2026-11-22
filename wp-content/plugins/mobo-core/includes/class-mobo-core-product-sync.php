@@ -546,6 +546,7 @@ class Mobo_Core_Product_Sync {
 				return $this->extract_product_guid( $item );
 			}
 		);
+		$request_guids = array();
 		foreach ( $refs as $index => $ref ) {
 			$guid       = $ref['guid'];
 			$product_id = $ref['productId'] > 0 ? $ref['productId'] : ( '' !== $guid ? $this->find_product_id_by_guid( $guid ) : 0 );
@@ -560,10 +561,23 @@ class Mobo_Core_Product_Sync {
 					$this->upsert_product_map( $guid, $product_id, true );
 				}
 			}
-			if ( '' !== $guid && class_exists( 'Mobo_Core_Revision_Recovery' ) ) {
-				Mobo_Core_Revision_Recovery::request_full_snapshot( $guid, $product_id, 'inherited_run_frozen' );
+			if ( '' !== $guid ) {
+				$request_guids[] = $guid;
+				if ( $product_id > 0 && class_exists( 'Mobo_Core_Sync_Health' ) && method_exists( 'Mobo_Core_Sync_Health', 'mark_behind' ) ) {
+					Mobo_Core_Sync_Health::mark_behind( $guid, $product_id );
+				}
 			}
 			$refs[ $index ] = array( 'guid' => $guid, 'productId' => $product_id );
+		}
+		/* M8: one locked write of the request map for the whole run (not per product). */
+		if ( ! empty( $request_guids ) && class_exists( 'Mobo_Core_Revision_Recovery' ) ) {
+			if ( method_exists( 'Mobo_Core_Revision_Recovery', 'request_full_snapshots' ) ) {
+				Mobo_Core_Revision_Recovery::request_full_snapshots( $request_guids, 'inherited_run_frozen' );
+			} else {
+				foreach ( $request_guids as $guid ) {
+					Mobo_Core_Revision_Recovery::request_full_snapshot( $guid, 0, 'inherited_run_frozen' );
+				}
+			}
 		}
 		return $refs;
 	}
@@ -590,7 +604,7 @@ class Mobo_Core_Product_Sync {
 	 * @param string $version    Running plugin version.
 	 * @return bool
 	 */
-	public static function inherited_run_should_expire( $raw, $db_version, $version ) {
+	public static function inherited_run_should_expire( $raw, $db_version, $version, $now = null ) {
 		if ( ! is_array( $raw ) || '' === (string) $version || (string) $db_version !== (string) $version ) {
 			return false;
 		}
@@ -599,7 +613,29 @@ class Mobo_Core_Product_Sync {
 			return false;
 		}
 		$started = isset( $raw['startedPluginVersion'] ) ? (string) $raw['startedPluginVersion'] : '';
-		return $started !== (string) $version;
+		return $started !== (string) $version && self::inherited_run_is_frozen( $raw, null === $now ? time() : (int) $now );
+	}
+
+	/** M8: an inherited run without progress for this long is frozen. */
+	const INHERITED_FROZEN_AFTER = 1800;
+
+	/**
+	 * M8 (pure): a run is frozen when it stopped on an error, needs attention, or
+	 * made no progress (updatedAt) for INHERITED_FROZEN_AFTER seconds.
+	 *
+	 * @param array $raw Raw stored state.
+	 * @param int   $now Unix time.
+	 * @return bool
+	 */
+	public static function inherited_run_is_frozen( $raw, $now ) {
+		if ( ! is_array( $raw ) ) {
+			return false;
+		}
+		if ( '' !== trim( (string) ( isset( $raw['lastError'] ) ? $raw['lastError'] : '' ) ) || 'needs_attention' === sanitize_key( (string) ( isset( $raw['status'] ) ? $raw['status'] : '' ) ) ) {
+			return true;
+		}
+		$updated = absint( isset( $raw['updatedAt'] ) ? $raw['updatedAt'] : 0 );
+		return $updated <= 0 || ( (int) $now - $updated ) >= self::INHERITED_FROZEN_AFTER;
 	}
 
 	/**
@@ -684,15 +720,18 @@ class Mobo_Core_Product_Sync {
 				}
 				/* A Sync/Repair inherited from the plugin version before the upgrade
 				 * (e.g. a "running" 10.33.67 run) must not hold off the post-upgrade
-				 * convergence until someone cancels it by hand: it expires here. */
-				if ( ! self::sync_state_started_by_current_build( $this->load_durable_sync_state() ) ) {
-					$inherited = $this->expire_inherited_run( $current_state );
-					if ( false === $inherited ) {
-						return $this->result( false, 'The inherited pre-upgrade Sync/Repair could not be expired durably.', $this->get_manual_sync_status() );
-					}
-				} else {
+				 * convergence until someone cancels it by hand. M8: only a FROZEN one
+				 * expires (stopped on an error, needs attention, or no progress for
+				 * 30 minutes), and only after the health check below succeeded; a
+				 * healthy inherited run keeps going and the convergence waits. */
+				$durable_raw = $this->load_durable_sync_state();
+				if ( self::sync_state_started_by_current_build( $durable_raw ) ) {
 					return $this->result( false, 'Another Sync/Repair generation already owns Product Sync.', $this->get_manual_sync_status() );
 				}
+				if ( ! self::inherited_run_is_frozen( $durable_raw, time() ) ) {
+					return $this->result( false, 'An inherited Sync/Repair is still progressing; post-upgrade convergence waits for it.', array_merge( $this->get_manual_sync_status(), array( 'inheritedRunActive' => true ) ) );
+				}
+				$expire_inherited = true;
 			}
 
 			if ( ! class_exists( 'Mobo_Core_Sync_Health' ) || ! method_exists( 'Mobo_Core_Sync_Health', 'get_operational_dashboard_status' ) ) {
@@ -704,6 +743,13 @@ class Mobo_Core_Product_Sync {
 			$dashboard = Mobo_Core_Sync_Health::get_operational_dashboard_status( self::TARGETED_CONVERGENCE_WINDOW, false, false, 120 );
 			if ( ! is_array( $dashboard ) || 'unavailable' === sanitize_key( (string) ( $dashboard['operationalStatus'] ?? '' ) ) ) {
 				return $this->result( false, 'Operational Sync Health could not classify post-upgrade recovery targets.', $this->get_manual_sync_status() );
+			}
+			/* M8: the frozen inherited run is cancelled only now that health is known. */
+			if ( ! empty( $expire_inherited ) ) {
+				$inherited = $this->expire_inherited_run( $current_state );
+				if ( false === $inherited ) {
+					return $this->result( false, 'The inherited pre-upgrade Sync/Repair could not be expired durably.', $this->get_manual_sync_status() );
+				}
 			}
 
 			$targets = array();
@@ -3296,7 +3342,10 @@ class Mobo_Core_Product_Sync {
 		}
 		$this->sweep_interrupted_deltas(); /* G9: once per request; also reports killed full applies */
 		$context  = $this->extract_product_updated_result_context( $payload );
-		$previous = $this->enter_revision_recovery( $payload, $context['productGuid'], absint( $context['productId'] ), 'product' );
+		$items_l6 = $this->get_value( is_array( $payload ) ? $payload : array(), 'data', array() );
+		$index_l6 = max( 0, absint( $this->get_value( is_array( $payload ) ? $payload : array(), '_moboProductIndex', 0 ) ) );
+		$item_l6  = is_array( $items_l6 ) && isset( $items_l6[ $index_l6 ] ) && is_array( $items_l6[ $index_l6 ] ) ? $items_l6[ $index_l6 ] : array();
+		$previous = $this->enter_revision_recovery( $payload, $context['productGuid'], absint( $context['productId'] ), 'product', absint( $context['sourceRevision'] ) );
 		try {
 			if ( class_exists( 'Mobo_Core_Cache_Mutation_Guard' ) ) {
 				$result = Mobo_Core_Cache_Mutation_Guard::run(
@@ -3312,8 +3361,10 @@ class Mobo_Core_Product_Sync {
 			$recovery = $this->leave_revision_recovery( $previous );
 		}
 		/* The product part alone never answers the request: the variant pages of the
-		 * same snapshot may still fail (1b). The last variant page answers it. */
-		$this->finish_revision_recovery( $recovery, $result, absint( $context['sourceRevision'] ), false );
+		 * same snapshot may still fail (1b). The last variant page answers it.
+		 * L6: a Simple product has no variant pages; its ProductUpdated with the
+		 * embedded purchase variant IS the complete snapshot and answers it. */
+		$this->finish_revision_recovery( $recovery, $result, absint( $context['sourceRevision'] ), $this->product_updated_completes_simple( $item_l6, $result, absint( $context['productId'] ) ) );
 
 		return $this->attach_result_sync_context( $result, $context );
 	}
@@ -3324,7 +3375,7 @@ class Mobo_Core_Product_Sync {
 	 *
 	 * @return array|null Previous context (restore with leave_revision_recovery()).
 	 */
-	private function enter_revision_recovery( $payload, $guid, $product_id, $scope ) {
+	private function enter_revision_recovery( $payload, $guid, $product_id, $scope, $incoming = null ) {
 		$previous                  = $this->revision_recovery;
 		$this->price_held_in_apply = false;
 		if ( ! class_exists( 'Mobo_Core_Revision_Recovery' ) ) {
@@ -3333,8 +3384,9 @@ class Mobo_Core_Product_Sync {
 		}
 		$product_id    = absint( $product_id );
 		$guid          = sanitize_text_field( (string) $guid );
-		$authoritative = Mobo_Core_Revision_Recovery::is_authoritative( $payload, $guid );
 		$key           = 'variant' === $scope ? '_mobo_variant_seen_revision' : '_mobo_product_seen_revision';
+		$watermark_now = $product_id > 0 ? absint( get_post_meta( $product_id, $key, true ) ) : 0;
+		$authoritative = Mobo_Core_Revision_Recovery::is_authoritative( $payload, $guid, null === $incoming ? null : absint( $incoming ), $watermark_now );
 		$this->revision_recovery = array(
 			'authoritative' => $authoritative,
 			'reset'         => false,
@@ -3422,8 +3474,9 @@ class Mobo_Core_Product_Sync {
 		if ( ! is_array( $state ) || ! class_exists( 'Mobo_Core_Revision_Recovery' ) ) {
 			return;
 		}
-		$sync_id = isset( $state['syncId'] ) ? (string) $state['syncId'] : '';
-		$page    = isset( $state['page'] ) ? (string) $state['page'] : '';
+		$sync_id  = isset( $state['syncId'] ) ? (string) $state['syncId'] : '';
+		$page     = isset( $state['page'] ) ? (string) $state['page'] : '';
+		$intended = (bool) $answer; /* #20: this page was meant to answer */
 		if ( ! is_array( $result ) || empty( $result['success'] ) ) {
 			/* G6: a failed page leaves a gap in its snapshot. */
 			Mobo_Core_Revision_Recovery::snapshot_gap( (string) $state['guid'], $sync_id, $page, true );
@@ -3462,6 +3515,13 @@ class Mobo_Core_Product_Sync {
 		 * or resolves the request. */
 		$answer = (bool) $answer && self::result_completes_snapshot( $data );
 		Mobo_Core_Revision_Recovery::record_authoritative_applied( $guid, $product_id, $revision, $revision > 0 && absint( $state['watermark'] ) > $revision, $answer );
+		/* #20: the authoritative answer finished (last page done, not kept for retry)
+		 * but did not complete the snapshot: re-ask with a NEW `at` so the Backend's
+		 * (product, at) dedupe does not swallow it (renewed at most every 30 min). */
+		$finished = ! ( array_key_exists( 'deleteFile', $data ) && false === (bool) $data['deleteFile'] );
+		if ( $intended && ! $answer && $finished && '' !== $guid ) {
+			Mobo_Core_Revision_Recovery::request_full_snapshot( $guid, $product_id, 'authoritative_answer_incomplete', 0, true );
+		}
 	}
 
 	/**
@@ -4163,7 +4223,7 @@ class Mobo_Core_Product_Sync {
 		$guid       = $this->extract_product_guid_from_update_variant_payload( $payload );
 		$product_id = '' !== $guid ? $this->find_product_id_by_guid( $guid ) : 0;
 		$this->sweep_interrupted_deltas(); /* G9 */
-		$previous   = $this->enter_revision_recovery( $payload, $guid, $product_id, 'variant' );
+		$previous   = $this->enter_revision_recovery( $payload, $guid, $product_id, 'variant', $this->extract_source_revision( is_array( $payload ) ? $payload : array(), is_array( $payload ) ? $payload : array() ) );
 		$result     = null;
 		try {
 			if ( class_exists( 'Mobo_Core_Cache_Mutation_Guard' ) ) {
@@ -8952,6 +9012,29 @@ class Mobo_Core_Product_Sync {
 	 * Resolve whether the desired/current product is variable without treating an
 	 * omitted partial-payload attributes field as an explicit empty attribute set.
 	 */
+	/**
+	 * L6: a ProductUpdated applied a complete Simple product (no variation
+	 * attributes, embedded purchase variant present, product is Simple and not
+	 * marked incomplete).
+	 *
+	 * @param array $item       Product item of the payload.
+	 * @param mixed $result     Apply result.
+	 * @param int   $product_id Product ID known before the apply (0 = new).
+	 * @return bool
+	 */
+	private function product_updated_completes_simple( $item, $result, $product_id ) {
+		if ( ! is_array( $item ) || empty( $item ) || ! is_array( $result ) || empty( $result['success'] ) ) {
+			return false;
+		}
+		$data       = isset( $result['data'] ) && is_array( $result['data'] ) ? $result['data'] : array();
+		$product_id = absint( isset( $data['productId'] ) ? $data['productId'] : $product_id );
+		if ( $product_id <= 0 || $this->product_payload_can_have_variants( $item, $product_id ) || empty( $this->extract_embedded_simple_variant_data( $item ) ) ) {
+			return false;
+		}
+		$product = function_exists( 'wc_get_product' ) ? wc_get_product( $product_id ) : null;
+		return $product instanceof WC_Product && $product->is_type( 'simple' ) && '1' !== (string) get_post_meta( $product_id, 'mobo_sync_incomplete', true );
+	}
+
 	private function product_payload_can_have_variants( $data, $product_id = 0 ) {
 		if ( $this->product_attributes_field_present( $data ) ) {
 			return $this->product_has_variation_attributes( $data );

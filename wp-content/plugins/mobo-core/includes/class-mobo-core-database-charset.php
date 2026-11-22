@@ -221,7 +221,61 @@ final class Mobo_Core_Database_Charset {
 
 	/** Clear request-local diagnostic cache after schema/config changes. */
 	public static function reset_cache() {
-		self::$status_cache = null;
+		self::$status_cache    = null;
+		self::$collation_cache = array();
+	}
+
+	/** @var array<string,string> H2: request-local column collations. */
+	private static $collation_cache = array();
+
+	/**
+	 * H2: collation of one column ('' when unknown). One SHOW query per column
+	 * and request.
+	 *
+	 * @param string $table  Table.
+	 * @param string $column Column.
+	 * @return string
+	 */
+	public static function column_collation( $table, $column ) {
+		global $wpdb;
+		$table  = preg_replace( '/[^A-Za-z0-9_]/', '', (string) $table );
+		$column = preg_replace( '/[^A-Za-z0-9_]/', '', (string) $column );
+		$key    = $table . '.' . $column;
+		if ( '' === $table || '' === $column || ! isset( $wpdb ) ) {
+			return '';
+		}
+		if ( ! isset( self::$collation_cache[ $key ] ) ) {
+			$prev = $wpdb->suppress_errors( true );
+			$row  = $wpdb->get_row( $wpdb->prepare( "SHOW FULL COLUMNS FROM `{$table}` LIKE %s", $column ), ARRAY_A );
+			$wpdb->suppress_errors( $prev );
+			$coll = is_array( $row ) && isset( $row['Collation'] ) ? strtolower( (string) $row['Collation'] ) : '';
+			self::$collation_cache[ $key ] = preg_match( '/^[a-z0-9]+_[a-z0-9_]+$/', $coll ) ? $coll : '';
+		}
+		return self::$collation_cache[ $key ];
+	}
+
+	/**
+	 * H2 (pure): exact, index-friendly GUID equality. The indexed column is
+	 * compared with the other expression converted into its own charset and
+	 * collation (so its index is used and mixed collations never raise "Illegal
+	 * mix of collations"); BINARY stays as an extra exact (case-sensitive) filter.
+	 *
+	 * @param string $indexed   Indexed column expression (e.g. h.product_guid).
+	 * @param string $other     Other expression (column or placeholder).
+	 * @param string $collation Collation of the indexed column ('' = unknown).
+	 * @return string SQL
+	 */
+	public static function exact_eq_sql( $indexed, $other, $collation ) {
+		$collation = strtolower( (string) $collation );
+		if ( ! preg_match( '/^([a-z0-9]+)_[a-z0-9_]+$/', $collation, $m ) ) {
+			return "BINARY {$indexed} = BINARY {$other}";
+		}
+		return "({$indexed} = CONVERT({$other} USING {$m[1]}) COLLATE {$collation} AND BINARY {$indexed} = BINARY {$other})";
+	}
+
+	/** H2: exact_eq_sql() with the indexed column's live collation. @return string */
+	public static function exact_eq( $indexed, $table, $column, $other ) {
+		return self::exact_eq_sql( $indexed, $other, self::column_collation( $table, $column ) );
 	}
 
 	/**

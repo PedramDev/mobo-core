@@ -54,6 +54,8 @@ final class Mobo_Core_Revision_Recovery {
 	const REQUEST_TTL = 7 * DAY_IN_SECONDS;
 	/** R1: a new product may wait this long for its Variant topology. */
 	const AWAITING_TIMEOUT = 1800;
+	/** #20: a re-ask renews the request `at` at most this often. */
+	const RENEW_AFTER = 1800;
 	/** Backend reset: incoming * RATIO <= watermark and watermark - incoming >= MIN_GAP. */
 	const RESET_RATIO = 10;
 	const RESET_MIN_GAP = 1000;
@@ -189,11 +191,29 @@ final class Mobo_Core_Revision_Recovery {
 	 * @param string $guid Product GUID.
 	 * @return bool
 	 */
-	public static function is_authoritative( $payload, $guid = '' ) {
+	public static function is_authoritative( $payload, $guid = '', $incoming = null, $watermark = null ) {
 		if ( self::in_admin_scope() || self::payload_flagged_authoritative( $payload ) ) {
-			return true;
+			return true; /* Backend-flagged (incl. a genuine Backend reset) or admin */
 		}
-		return '' !== (string) $guid && self::is_full_snapshot( $payload ) && self::has_open_request( $guid );
+		/* H3: an unflagged full snapshot answering an open request is authoritative
+		 * only when it is not older than what this site already applied; no grace
+		 * window after the answer. Without a known revision it is not. */
+		if ( null === $incoming || '' === (string) $guid || ! self::is_full_snapshot( $payload ) || ! self::has_unanswered_request( $guid ) ) {
+			return false;
+		}
+		return self::unflagged_answer_authoritative( $incoming, $watermark );
+	}
+
+	/** H3 (pure): an unflagged answer never moves a watermark down. @return bool */
+	public static function unflagged_answer_authoritative( $incoming, $watermark ) {
+		return absint( $watermark ) <= absint( $incoming );
+	}
+
+	/** H3: an open request that was not answered yet (no grace window). @return bool */
+	public static function has_unanswered_request( $guid ) {
+		$guid     = sanitize_text_field( (string) $guid );
+		$requests = '' === $guid ? array() : self::requests();
+		return isset( $requests[ $guid ] ) && is_array( $requests[ $guid ] ) && self::request_is_reportable( $requests[ $guid ], time() );
 	}
 
 	/* -------------------------------------------------------------- requests */
@@ -211,7 +231,7 @@ final class Mobo_Core_Revision_Recovery {
 	 * @param int    $revision Revision the answer must reach (0 = any full snapshot).
 	 * @return bool
 	 */
-	public static function request_full_snapshot( $guid, $product_id = 0, $reason = '', $revision = 0 ) {
+	public static function request_full_snapshot( $guid, $product_id = 0, $reason = '', $revision = 0, $renew = false ) {
 		$guid = sanitize_text_field( (string) $guid );
 		if ( '' === $guid ) {
 			return false;
@@ -220,8 +240,8 @@ final class Mobo_Core_Revision_Recovery {
 		$revision = absint( $revision );
 		$stored   = self::mutate_option(
 			self::REQUESTS_OPTION,
-			function ( $requests ) use ( $guid, $reason, $revision ) {
-				$requests[ $guid ] = self::merge_request( isset( $requests[ $guid ] ) ? $requests[ $guid ] : null, $reason, $revision, time() );
+			function ( $requests ) use ( $guid, $reason, $revision, $renew ) {
+				$requests[ $guid ] = self::merge_request( isset( $requests[ $guid ] ) ? $requests[ $guid ] : null, $reason, $revision, time(), $renew );
 				if ( count( $requests ) > self::MAX_REQUESTS ) {
 					$requests = self::prune_requests( $requests, time(), self::MAX_REQUESTS );
 				}
@@ -239,6 +259,35 @@ final class Mobo_Core_Revision_Recovery {
 	}
 
 	/**
+	 * #13: request full snapshots for many products with ONE locked write of the
+	 * request map (never truncates it).
+	 *
+	 * @param array  $guids  Product GUIDs.
+	 * @param string $reason Reason.
+	 * @return bool
+	 */
+	public static function request_full_snapshots( $guids, $reason ) {
+		$guids  = array_values( array_filter( array_map( 'sanitize_text_field', array_map( 'strval', (array) $guids ) ) ) );
+		$reason = sanitize_key( (string) $reason );
+		if ( empty( $guids ) ) {
+			return true;
+		}
+		return self::mutate_option(
+			self::REQUESTS_OPTION,
+			function ( $requests ) use ( $guids, $reason ) {
+				$now = time();
+				foreach ( $guids as $guid ) {
+					$requests[ $guid ] = self::merge_request( isset( $requests[ $guid ] ) ? $requests[ $guid ] : null, $reason, 0, $now );
+				}
+				if ( count( $requests ) > self::MAX_REQUESTS ) {
+					$requests = self::prune_requests( $requests, $now, self::MAX_REQUESTS );
+				}
+				return $requests;
+			}
+		);
+	}
+
+	/**
 	 * Pure: new or updated request row.
 	 *
 	 * @param array|null $row Existing row.
@@ -247,13 +296,27 @@ final class Mobo_Core_Revision_Recovery {
 	 * @param int        $now Now.
 	 * @return array
 	 */
-	public static function merge_request( $row, $reason, $revision, $now ) {
+	public static function merge_request( $row, $reason, $revision, $now, $renew = false ) {
 		if ( is_array( $row ) && self::request_is_reportable( $row, $now ) ) {
 			$row['reason']   = $reason;
 			$row['revision'] = max( absint( isset( $row['revision'] ) ? $row['revision'] : 0 ), absint( $revision ) );
+			/* #20: the Backend dedupes on (product, at). A re-ask (R1 timeout, failed
+			 * authoritative answer) needs a NEW `at`; at most every RENEW_AFTER. */
+			if ( $renew && absint( $now ) - absint( $row['at'] ) >= self::RENEW_AFTER ) {
+				$history        = isset( $row['history'] ) && is_array( $row['history'] ) ? $row['history'] : array();
+				$history[]      = absint( $row['at'] );
+				$row['history'] = array_slice( $history, -5 );
+				$row['at']      = absint( $now );
+			}
 			return $row;
 		}
-		return array( 'at' => absint( $now ), 'reason' => $reason, 'revision' => absint( $revision ) );
+		$fresh = array( 'at' => absint( $now ), 'reason' => $reason, 'revision' => absint( $revision ) );
+		if ( is_array( $row ) && absint( isset( $row['at'] ) ? $row['at'] : 0 ) > 0 ) {
+			$history          = isset( $row['history'] ) && is_array( $row['history'] ) ? $row['history'] : array();
+			$history[]        = absint( $row['at'] );
+			$fresh['history'] = array_slice( $history, -5 );
+		}
+		return $fresh;
 	}
 
 	/**
@@ -422,7 +485,8 @@ final class Mobo_Core_Revision_Recovery {
 			},
 			'staleSkipped'
 		);
-		self::request_full_snapshot( $guid, $product_id, 'stale_' . sanitize_key( (string) $scope ), absint( $incoming ) );
+		/* H3: the answer must reach the newest revision already seen here. */
+		self::request_full_snapshot( $guid, $product_id, 'stale_' . sanitize_key( (string) $scope ), max( absint( $incoming ), absint( $watermark ) ) );
 	}
 
 	/**
@@ -523,7 +587,7 @@ final class Mobo_Core_Revision_Recovery {
 		);
 		/* A product that keeps failing must not trigger an endless resend loop. */
 		if ( self::terminal_request_allowed( $count ) ) {
-			self::request_full_snapshot( $guid, 0, $reason );
+			self::request_full_snapshot( $guid, 0, $reason, 0, true ); /* #20: re-ask after a failed answer */
 		}
 	}
 
@@ -1161,6 +1225,23 @@ final class Mobo_Core_Revision_Recovery {
 	 *
 	 * @return array Timed-out rows.
 	 */
+	/**
+	 * #20 (pure): R1 timeout handling for one product.
+	 * 'transition' = first timeout (ask + count + report), 'reask' = still stuck
+	 * and the last ask is 30+ minutes old (ask again, new `at`), 'none' otherwise.
+	 *
+	 * @param array|null $request Existing request row.
+	 * @param int        $now     Unix time.
+	 * @return string
+	 */
+	public static function awaiting_reask_decision( $request, $now ) {
+		$open = is_array( $request ) && self::request_is_reportable( $request, $now );
+		if ( ! $open || 'awaiting_variants_timeout' !== (string) ( isset( $request['reason'] ) ? $request['reason'] : '' ) ) {
+			return 'transition';
+		}
+		return ( $now - absint( $request['at'] ) ) >= self::AWAITING_TIMEOUT ? 'reask' : 'none';
+	}
+
 	public static function sweep_awaiting_variants() {
 		$timed_out = self::timed_out_awaiting( self::awaiting_variant_products(), time() );
 		$requests  = self::requests();
@@ -1169,11 +1250,16 @@ final class Mobo_Core_Revision_Recovery {
 			if ( '' === $guid ) {
 				continue;
 			}
-			/* Re-ask at most every 30 minutes while it is still stuck. */
-			$open = isset( $requests[ $guid ] ) && is_array( $requests[ $guid ] ) && self::request_is_reportable( $requests[ $guid ], time() )
-				&& ( time() - absint( $requests[ $guid ]['at'] ) ) < self::AWAITING_TIMEOUT;
-			if ( ! $open ) {
-				self::request_full_snapshot( $guid, absint( $row['productId'] ), 'awaiting_variants_timeout' );
+			$existing = isset( $requests[ $guid ] ) && is_array( $requests[ $guid ] ) ? $requests[ $guid ] : null;
+			$decision = self::awaiting_reask_decision( $existing, time() );
+			if ( 'none' === $decision ) {
+				continue;
+			}
+			/* Re-ask at most every 30 minutes while it is still stuck, each time with
+			 * a new `at` (#20) so the Backend does not dedupe it away. */
+			self::request_full_snapshot( $guid, absint( $row['productId'] ), 'awaiting_variants_timeout', 0, true );
+			if ( 'transition' === $decision ) {
+				/* #20: counter and problem report once per timeout transition. */
 				if ( class_exists( 'Mobo_Core_Problem_Wiring' ) ) {
 					Mobo_Core_Problem_Wiring::awaiting_timeout( $guid, absint( $row['productId'] ) );
 				}
@@ -1253,7 +1339,16 @@ final class Mobo_Core_Revision_Recovery {
 			return 0;
 		}
 		$table = Mobo_Core_Storage_Schema::table_name( 'products' );
-		return $table ? absint( $wpdb->get_var( $wpdb->prepare( "SELECT woo_product_id FROM {$table} WHERE BINARY product_guid = BINARY %s LIMIT 1", $guid ) ) ) : 0;
+		if ( ! $table ) {
+			return 0;
+		}
+		/* H2: indexable equality (a literal takes the column collation) + BINARY as
+		 * an exact filter, scoped to the effective connection (unique key prefix). */
+		$cid = class_exists( 'Mobo_Core_Connection_Context' ) && method_exists( 'Mobo_Core_Connection_Context', 'get_effective_connection_id' ) ? absint( Mobo_Core_Connection_Context::get_effective_connection_id() ) : 0;
+		if ( $cid > 0 ) {
+			return absint( $wpdb->get_var( $wpdb->prepare( "SELECT woo_product_id FROM {$table} WHERE connection_id = %d AND product_guid = %s AND BINARY product_guid = BINARY %s LIMIT 1", $cid, $guid, $guid ) ) );
+		}
+		return absint( $wpdb->get_var( $wpdb->prepare( "SELECT woo_product_id FROM {$table} WHERE product_guid = %s AND BINARY product_guid = BINARY %s LIMIT 1", $guid, $guid ) ) );
 	}
 
 	/** @return string */

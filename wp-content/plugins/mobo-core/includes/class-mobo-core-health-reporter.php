@@ -469,11 +469,17 @@ class Mobo_Core_Health_Reporter {
 				array( 'Mobo_Core_Migration_Quarantine', 'is_marked' )
 			);
 			if ( ! empty( $split['released'] ) ) {
-				foreach ( $split['released'] as $guid => $row ) {
-					$requests[ $guid ] = array( 'at' => time(), 'reason' => 'quarantine_released' );
+				/* #13: through the revision-recovery API (locked merge, up to 5000 rows);
+				 * never rewrite or truncate the shared request map here. */
+				$released = array_keys( $split['released'] );
+				$stored   = class_exists( 'Mobo_Core_Revision_Recovery' ) && method_exists( 'Mobo_Core_Revision_Recovery', 'request_full_snapshots' )
+					? Mobo_Core_Revision_Recovery::request_full_snapshots( $released, 'quarantine_released' )
+					: false;
+				if ( $stored ) {
+					Mobo_Core_Settings::update( Mobo_Core_Product_Delta::QUARANTINED_SKIPS_OPTION, $split['remaining'], false );
+					$requests = Mobo_Core_Settings::get( 'mobo_core_delta_full_snapshot_requests', array() );
+					$requests = is_array( $requests ) ? $requests : array();
 				}
-				Mobo_Core_Settings::update( 'mobo_core_delta_full_snapshot_requests', array_slice( $requests, -200, null, true ), false );
-				Mobo_Core_Settings::update( Mobo_Core_Product_Delta::QUARANTINED_SKIPS_OPTION, $split['remaining'], false );
 			}
 		}
 		if ( class_exists( 'Mobo_Core_Revision_Recovery' ) ) {

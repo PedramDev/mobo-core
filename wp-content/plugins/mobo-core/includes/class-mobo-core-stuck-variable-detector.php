@@ -71,14 +71,26 @@ final class Mobo_Core_Stuck_Variable_Detector {
 
 	/** @return int Cached count (1 h). */
 	public static function cached_count() {
-		$count = get_transient( self::COUNT_TRANSIENT );
-		if ( false === $count ) {
-			$found = self::find( 1000 );
-			$count = count( $found );
-			set_transient( self::COUNT_TRANSIENT, $count, HOUR_IN_SECONDS );
-			self::report( $found );
+		$cached = self::cached();
+		return absint( $cached['count'] );
+	}
+
+	/**
+	 * L7: count and the first 10 IDs, cached together for 1 h, so the admin
+	 * notice never runs the detector query on every wp-admin page.
+	 *
+	 * @return array{count:int,ids:int[]}
+	 */
+	public static function cached() {
+		$value = get_transient( self::COUNT_TRANSIENT );
+		if ( is_array( $value ) && isset( $value['count'], $value['ids'] ) ) {
+			return array( 'count' => absint( $value['count'] ), 'ids' => array_map( 'absint', (array) $value['ids'] ) );
 		}
-		return absint( $count );
+		$found = self::find( 1000 );
+		$value = array( 'count' => count( $found ), 'ids' => array_slice( $found, 0, 10 ) );
+		set_transient( self::COUNT_TRANSIENT, $value, HOUR_IN_SECONDS );
+		self::report( $found );
+		return $value;
 	}
 
 	/**
@@ -156,11 +168,12 @@ final class Mobo_Core_Stuck_Variable_Detector {
 		if ( isset( $_GET['mobo_stuck_variable_requeued'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- display only.
 			echo '<div class="notice notice-success"><p>' . esc_html( sprintf( '%d محصول برای دریافت دوباره کامل از منبع در صف قرار گرفت.', absint( $_GET['mobo_stuck_variable_requeued'] ) ) ) . '</p></div>'; // phpcs:ignore WordPress.Security.NonceVerification.Recommended
 		}
-		$count = self::cached_count();
+		$cached = self::cached();
+		$count  = absint( $cached['count'] );
 		if ( $count <= 0 ) {
 			return;
 		}
-		$ids   = array_slice( self::find( 10 ), 0, 10 );
+		$ids   = array_slice( $cached['ids'], 0, 10 );
 		$links = array();
 		foreach ( $ids as $id ) {
 			$links[] = '<a href="' . esc_url( get_edit_post_link( $id ) ) . '">#' . absint( $id ) . '</a>';
