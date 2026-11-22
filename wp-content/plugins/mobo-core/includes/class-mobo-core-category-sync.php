@@ -14,6 +14,15 @@ class Mobo_Core_Category_Sync {
 	/** Product meta: product carries a temporary category until its Source category resolves. */
 	const FALLBACK_PENDING_META = 'mobo_category_fallback_pending';
 
+	/** E3: product meta, product_cat IDs Mobo assigned last (ownership record). */
+	const META_ASSIGNED_TERMS = '_mobo_assigned_category_ids';
+
+	/** E3: product meta, first time an authoritative empty category list was seen. */
+	const META_EMPTY_SEEN_AT = '_mobo_category_empty_seen_at';
+
+	/** E3: a second empty snapshot this much later confirms "no categories". */
+	const EMPTY_CONFIRM_SECONDS = 600;
+
 	/** Option: unresolved Source category GUIDs asking for an early category refresh. */
 	const SYNC_REQUEST_OPTION = 'mobo_core_category_sync_request';
 
@@ -378,7 +387,7 @@ class Mobo_Core_Category_Sync {
 
 			if ( ! empty( $term_ids ) ) {
 				$assignment_error = '';
-				$changed = $this->set_product_categories_if_changed( $product_id, $term_ids, $assignment_error );
+				$changed = $this->set_product_categories_if_changed( $product_id, $term_ids, $assignment_error, ! empty( $manual_result['missing_guids'] ) );
 				if ( '' === $assignment_error ) {
 					$this->update_post_meta_if_changed( $product_id, 'mobo_category_assign_source', 'manual-mapping' );
 				}
@@ -449,6 +458,15 @@ class Mobo_Core_Category_Sync {
 		 * not be confused with a partial payload that omitted the field entirely.
 		 */
 		if ( $authoritative_state_present && empty( $category_refs ) ) {
+			if ( $this->hold_explicit_empty_categories( $product_id ) ) {
+				return array(
+					'assigned'     => 0,
+					'source'       => 'api-explicit-empty-held',
+					'changed'      => false,
+					'missingGuids' => array(),
+					'error'        => '',
+				);
+			}
 			$this->store_missing_category_guids_if_changed( $product_id, array() );
 			$this->apply_category_pending_state( $product_id, array(), array( 'pending' => false, 'request_category_sync' => false ) );
 			$assignment_error = '';
@@ -464,6 +482,11 @@ class Mobo_Core_Category_Sync {
 				'missingGuids' => array(),
 				'error'        => $assignment_error,
 			);
+		}
+
+		/* A non-empty snapshot cancels a pending (unconfirmed) empty list. */
+		if ( ! empty( $category_refs ) && '' !== (string) get_post_meta( $product_id, self::META_EMPTY_SEEN_AT, true ) ) {
+			delete_post_meta( $product_id, self::META_EMPTY_SEEN_AT );
 		}
 
 		$term_ids       = array();
@@ -535,7 +558,7 @@ class Mobo_Core_Category_Sync {
 				$this->category_fallback_decision( $product_id, $is_new_product, $policy, count( $term_ids ), $missing_guids )
 			);
 			$assignment_error = '';
-			$changed = $this->set_product_categories_if_changed( $product_id, $term_ids, $assignment_error );
+			$changed = $this->set_product_categories_if_changed( $product_id, $term_ids, $assignment_error, ! empty( $missing_guids ) );
 			if ( '' === $assignment_error ) {
 				$this->update_post_meta_if_changed( $product_id, 'mobo_category_assign_source', implode( ',', $sources ) );
 			}
@@ -1325,18 +1348,26 @@ class Mobo_Core_Category_Sync {
 	 * @param string $error Assignment error message, if any.
 	 * @return bool True only when WordPress taxonomy state changed.
 	 */
-	private function set_product_categories_if_changed( $product_id, $term_ids, &$error = '' ) {
+	private function set_product_categories_if_changed( $product_id, $term_ids, &$error = '', $keep_current_mobo = false ) {
 		$error = '';
 		$product_id = absint( $product_id );
-		$desired    = array_values( array_unique( array_filter( array_map( 'absint', is_array( $term_ids ) ? $term_ids : array() ) ) ) );
-		sort( $desired, SORT_NUMERIC );
+		$mobo_terms = array_values( array_unique( array_filter( array_map( 'absint', is_array( $term_ids ) ? $term_ids : array() ) ) ) );
+		sort( $mobo_terms, SORT_NUMERIC );
 
 		if ( $product_id <= 0 ) {
 			return false;
 		}
 
 		$current = $this->get_product_category_ids( $product_id );
+		/* E3: only Mobo-owned terms are ever replaced. Terms the merchant added stay;
+		 * while some Source GUIDs are unresolved the current Mobo terms stay too. */
+		$owned   = $this->mobo_owned_category_ids( $product_id, $current );
+		$kept    = $keep_current_mobo ? array_values( array_intersect( $current, $owned ) ) : array();
+		$desired = self::merge_category_terms( $mobo_terms, $current, $owned, $kept, absint( get_option( 'default_product_cat', 0 ) ) );
+		$assigned_record = array_values( array_unique( array_merge( $mobo_terms, $kept ) ) );
+		sort( $assigned_record, SORT_NUMERIC );
 		if ( $current === $desired ) {
+			$this->update_post_meta_if_changed( $product_id, self::META_ASSIGNED_TERMS, $assigned_record );
 			return false;
 		}
 
@@ -1365,8 +1396,100 @@ class Mobo_Core_Category_Sync {
 			$error = 'Product category assignment did not persist the requested term set.';
 			return false;
 		}
+		$this->update_post_meta_if_changed( $product_id, self::META_ASSIGNED_TERMS, $assigned_record );
 
 		return true;
+	}
+
+	/**
+	 * E3 (pure): final product_cat set = Mobo terms + merchant terms (+ kept Mobo
+	 * terms). WooCommerce's bootstrap default category is dropped once anything else
+	 * is assigned, unless Mobo itself asks for it.
+	 *
+	 * @param int[] $mobo_terms Terms Mobo wants now.
+	 * @param int[] $current Current product terms.
+	 * @param int[] $owned Current terms Mobo owns.
+	 * @param int[] $kept Current Mobo terms to keep (unresolved GUIDs).
+	 * @param int   $woo_default default_product_cat.
+	 * @return int[] Sorted term IDs.
+	 */
+	public static function merge_category_terms( $mobo_terms, $current, $owned, $kept, $woo_default ) {
+		$mobo_terms = array_map( 'absint', (array) $mobo_terms );
+		$merchant   = array_diff( array_map( 'absint', (array) $current ), array_map( 'absint', (array) $owned ) );
+		$final      = array_values( array_unique( array_filter( array_merge( $mobo_terms, $merchant, array_map( 'absint', (array) $kept ) ) ) ) );
+		$woo_default = absint( $woo_default );
+		if ( $woo_default > 0 && count( $final ) > 1 && ! in_array( $woo_default, $mobo_terms, true ) ) {
+			$final = array_values( array_diff( $final, array( $woo_default ) ) );
+		}
+		sort( $final, SORT_NUMERIC );
+		return $final;
+	}
+
+	/**
+	 * E3: current product terms that Mobo owns: the set Mobo assigned last time,
+	 * terms carrying a Source category GUID, Category Map targets, the configured
+	 * fallback/Uncategorized terms and WooCommerce's bootstrap default. Anything
+	 * else was added by the merchant and is never removed by Sync.
+	 *
+	 * @param int   $product_id Product ID.
+	 * @param int[] $current Current term IDs.
+	 * @return int[]
+	 */
+	private function mobo_owned_category_ids( $product_id, $current ) {
+		$current = array_values( array_unique( array_filter( array_map( 'absint', (array) $current ) ) ) );
+		if ( empty( $current ) ) {
+			return array();
+		}
+		$owned = array();
+		$recorded = get_post_meta( absint( $product_id ), self::META_ASSIGNED_TERMS, true );
+		foreach ( is_array( $recorded ) ? $recorded : array() as $term_id ) {
+			$owned[] = absint( $term_id );
+		}
+		foreach ( $current as $term_id ) {
+			if ( '' !== (string) get_term_meta( $term_id, 'category_guid', true ) ) {
+				$owned[] = $term_id;
+			}
+		}
+		$owned[] = absint( get_option( 'default_product_cat', 0 ) );
+		if ( class_exists( 'Mobo_Core_Category_Assignment_Policy' ) ) {
+			$owned[] = absint( Mobo_Core_Category_Assignment_Policy::default_term_id() );
+			$owned[] = absint( Mobo_Core_Category_Assignment_Policy::uncategorized_term_id() );
+		}
+		if ( class_exists( 'Mobo_Core_Category_Map' ) && Mobo_Core_Category_Map::table_exists() ) {
+			global $wpdb;
+			$table = Mobo_Core_Category_Map::table_name();
+			$in    = implode( ',', array_map( 'absint', $current ) );
+			$rows  = $wpdb->get_results( "SELECT manual_term_id, synced_term_id FROM {$table} WHERE manual_term_id IN ({$in}) OR synced_term_id IN ({$in})", ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- integer IDs only.
+			foreach ( is_array( $rows ) ? $rows : array() as $row ) {
+				$owned[] = absint( $row['manual_term_id'] );
+				$owned[] = absint( $row['synced_term_id'] );
+			}
+		}
+		return array_values( array_intersect( $current, array_unique( array_filter( $owned ) ) ) );
+	}
+
+	/**
+	 * E3: an authoritative empty category list is held until a second empty
+	 * snapshot confirms it after the confirmation window. A transient/partial
+	 * Source answer must not strip a product of its categories.
+	 *
+	 * @param int $product_id Product ID.
+	 * @return bool True while the empty list must be held (no change applied).
+	 */
+	private function hold_explicit_empty_categories( $product_id ) {
+		$product_id = absint( $product_id );
+		$now        = time();
+		$seen_at    = absint( get_post_meta( $product_id, self::META_EMPTY_SEEN_AT, true ) );
+		$window     = absint( apply_filters( 'mobo_core_empty_category_confirm_seconds', self::EMPTY_CONFIRM_SECONDS ) );
+		if ( $seen_at <= 0 || $seen_at > $now ) {
+			update_post_meta( $product_id, self::META_EMPTY_SEEN_AT, $now );
+			return true;
+		}
+		if ( $now - $seen_at < $window ) {
+			return true;
+		}
+		delete_post_meta( $product_id, self::META_EMPTY_SEEN_AT );
+		return false;
 	}
 
 	/**
