@@ -172,7 +172,7 @@ final class Mobo_Core_Quarantine_Sale_Guard {
 			/* A live copy whose recorded owner is only a trashed/draft duplicate is the
 			 * real product: never take it off sale; a re-probe hands it the identity
 			 * (then the registry path below restores it and requests fresh data). */
-			if ( $owner > 0 && class_exists( 'Mobo_Core_Live_Owner_Policy' ) && Mobo_Core_Live_Owner_Policy::owner_yields_to( $owner, $post_id ) ) {
+			if ( $owner > 0 && class_exists( 'Mobo_Core_Canonical_Product_Policy' ) && Mobo_Core_Canonical_Product_Policy::takes_over( $post_id, $owner ) ) {
 				/* At most hourly, so an unresolvable case cannot defeat the re-probe backoff. */
 				if ( empty( $reprobe_requested ) && time() - absint( get_option( 'mobo_core_dormant_owner_reprobe_at', 0 ) ) >= HOUR_IN_SECONDS ) {
 					update_option( 'mobo_core_dormant_owner_reprobe_at', time(), false );

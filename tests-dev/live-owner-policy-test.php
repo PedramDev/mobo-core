@@ -46,6 +46,7 @@ class Mobo_Core_Migration_Quarantine {
 
 $inc = __DIR__ . '/../wp-content/plugins/mobo-core/includes/';
 require $inc . 'class-mobo-core-live-owner-policy.php';
+require $inc . 'class-mobo-core-canonical-product-policy.php';
 require $inc . 'class-mobo-core-quarantine-sale-guard.php';
 
 $failures = 0;
@@ -77,6 +78,9 @@ check( ! $P::owner_yields_to( 999, 11 ), 'missing owner is not "dormant" (M12 ha
 $set( 50, 'publish' ); $set( 51, 'publish', 'product_variation', 10 ); $set( 52, 'publish', 'product_variation', 11 );
 check( $P::owner_yields_to( 51, 52 ), 'variation under a trashed parent yields to one under the live parent' );
 
+/* Both live with equal rank keys: the canonical ranking keeps the owner. */
+Mobo_Core_Canonical_Product_Policy::prime_rank_key( 30, array( 'published' => 2, 'row' => 1 ) );
+Mobo_Core_Canonical_Product_Policy::prime_rank_key( 31, array( 'published' => 2 ) );
 // Sale guard: live copy owned by a trashed original is not taken off sale; a re-probe is requested.
 $GLOBALS['t_quar'] = array(
 	11 => array( 'w' => 'identity', 'r' => 'identity_owned_by_other_object', 'd' => '#10', 'parent' => 0 ),
@@ -90,10 +94,10 @@ Mobo_Core_Quarantine_Sale_Guard::reconcile( 10 );
 check( 1 === $GLOBALS['t_reprobe'], 're-probe request is throttled (hourly)' );
 
 $ret = (string) file_get_contents( $inc . 'class-mobo-core-storage-identity-meta-retirement.php' );
-check( 3 === substr_count( $ret, 'Mobo_Core_Live_Owner_Policy::owner_yields_to(' ), 'identity proof ignores dormant owners (Custom row + Product Map + map re-point guard)' );
+check( 3 === substr_count( $ret, 'Mobo_Core_Canonical_Product_Policy::takes_over( $post_id,' ), 'identity proof ignores dormant owners via takes_over (Custom row + Product Map + map re-point guard)' );
 check( 5 === substr_count( $ret, 'repoint_map_from_dormant_owner(' ), 'map re-pointed after takeover (proof + re-probe, product + variation)' );
 $repo = (string) file_get_contents( $inc . 'class-mobo-core-product-state-repository.php' );
-check( false !== strpos( $repo, 'Mobo_Core_Live_Owner_Policy::owner_yields_to( $stale_owner, $woo_product_id )' ), 'terminal bind (re-probe) may take a GUID over from a dormant owner' );
+check( false !== strpos( $repo, 'Mobo_Core_Canonical_Product_Policy::takes_over( $woo_product_id, $stale_owner )' ), 'terminal bind (re-probe) may take a GUID over from a dormant owner' );
 
 echo "{$checks} checks, {$failures} failure(s)\n";
 exit( $failures > 0 ? 1 : 0 );
