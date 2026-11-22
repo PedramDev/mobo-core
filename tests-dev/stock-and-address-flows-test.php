@@ -311,7 +311,9 @@ $blocked = Mobo_Core_Checkout_Preflight::evaluate( true, function () use ( $pend
 check( is_wp_error( $blocked ) && 'mobo_core_checkout_address_unresolvable' === $blocked->get_error_code(), 'B6: pending => blocked with Persian message' );
 $called = false;
 $ship = Mobo_Core_Checkout_Preflight::evaluate( new WP_Error( 'mobo_core_shipping_method_mapping_missing', 'x' ), function () use ( &$called ) { $called = true; return array(); } );
-check( is_wp_error( $ship ) && ! $called, 'B6: unmapped shipping blocks without a network call' );
+check( true === $ship && $called, 'owner decision 2026-11-22 (sell and hold): unmapped shipping no longer blocks checkout; the address check still runs' );
+$ship_pending = Mobo_Core_Checkout_Preflight::evaluate( new WP_Error( 'mobo_core_shipping_method_mapping_missing', 'x' ), function () use ( $pending ) { return $pending; } );
+check( is_wp_error( $ship_pending ) && 'mobo_core_checkout_address_unresolvable' === $ship_pending->get_error_code(), '...the explicit address "pending" answer still blocks' );
 check( empty( $GLOBALS['t_filters']['http_request_args'] ), 'B6: temporary resolver timeout cap removed afterwards' );
 $values = Mobo_Core_Checkout_Preflight::checkout_destination_values( array( 'billing_city' => 'A', 'shipping_city' => 'B', 'ship_to_different_address' => 1 ) );
 check( 'B' === $values['city'], 'B6: ship to different address uses shipping fields' );

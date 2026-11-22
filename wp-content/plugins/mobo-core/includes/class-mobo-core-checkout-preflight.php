@@ -79,10 +79,12 @@ final class Mobo_Core_Checkout_Preflight {
 	 * @return true|WP_Error
 	 */
 	public static function evaluate( $shipping_mapping, $resolver ) {
-		$message = self::shipping_error_message( $shipping_mapping );
-		if ( '' !== $message ) {
-			return new WP_Error( 'mobo_core_checkout_shipping_unmapped', $message );
-		}
+		/* Owner decision 2026-11-22 ("never block sales"): a WooCommerce shipping method
+		 * without a Source mapping no longer blocks checkout. The order is placed and
+		 * held for review at submission (shipping_mapping_missing problem report),
+		 * then re-queued automatically once the mapping exists. Only the explicit
+		 * address "pending" answer still blocks. */
+		unset( $shipping_mapping );
 		$result  = self::call_resolver_fail_open( $resolver );
 		$message = self::address_error_message( $result );
 		if ( '' !== $message ) {

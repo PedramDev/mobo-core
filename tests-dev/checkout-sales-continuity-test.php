@@ -724,5 +724,55 @@ check( array( 'mobo_core_order_submission_deferred', 'mobo_core_order_submission
 check( 'failed' === $ro->get_meta( '_mobo_order_submit_status' ) && 'checkout_failed' === $ro->get_meta( '_mobo_order_last_error_code' ), '...final state is the old terminal failure' );
 check( 2 === substr_count( $src, 'return $this->defer_or_fail_rejected_checkout( $order, ' ) && false === strpos( $src, "fail_mobo_order_submission( \$order, 'checkout_failed'" ), 'both Checkout rejection paths (HTTP 4xx, success=false) use it' );
 
+
+/* ------------------------------------------------------------------ */
+echo "\n[16] live money-path findings (2): reconciliation read past the circuit; re-check while queued\n";
+$flag = new ReflectionProperty( 'Mobo_Core_Checkout_Validator', 'reconcile_read_bypass' );
+$flag->setAccessible( true );
+$seen = null;
+$ret = call( $cv, 'positive_reconcile_read', function () use ( $flag, $cv, &$seen ) { $seen = $flag->getValue( $cv ); return 'read'; } );
+check( 'read' === $ret && true === $seen && false === $flag->getValue( $cv ), 'positive_reconcile_read: bypass only during the read, restored afterwards' );
+try { call( $cv, 'positive_reconcile_read', function () { throw new RuntimeException( 'x' ); } ); } catch ( RuntimeException $e ) { /* expected */ }
+check( false === $flag->getValue( $cv ), '...also restored when the read throws' );
+check( false !== strpos( $src, "( \$this->reconcile_read_bypass && 'GET' === strtoupper( (string) \$method ) )" ), 'bypass applies to GET reads only (never to Checkout/Shipping/Wallet POSTs)' );
+check( false !== strpos( $src, "? \$this->positive_reconcile_read( function () use ( \$order, \$token ) { return \$this->get_mobo_order_details( \$order, \$token ); } )" ) && 3 === substr_count( $src, '$reconcile = $this->positive_reconcile_read( function () use ( $order, $token, $pre_payment_mobo_order_id )' ), 'used for the Details read after an ambiguous Checkout and the reads after an ambiguous Wallet answer' );
+$p_remote = strpos( $src, "if ( in_array( \$attempt_state, array( 'running_stale', 'uncertain' ), true ) && \$pending_remote_order_id > 0 ) {" );
+$p_queued = strpos( $src, "if ( \$currently_queued ) {\n\t\t\t\$state['label']   = 'در صف ارسال';" );
+check( false !== $p_remote && false !== $p_queued && $p_remote < $p_queued, 'order box: "re-check payment / cancelled on the Source" shown even while the reconciliation row exists' );
+check( false !== strpos( $src, "if ( 'running_recent' === \$attempt_state || ( \$currently_queued && ! \$recheck_only ) ) {" ), 'retry handler: read-only re-check of a known remote order allowed while queued (new purchases still refused)' );
+
+/* ------------------------------------------------------------------ */
+echo "\n[17] sell and hold: unmapped shipping method (owner decision 2026-11-22)\n";
+eval( 'final class Mobo_Core_Remote_Shipping_Methods { public function order_shipping_mapping_status( $o ) { return $GLOBALS["ship_map"]; } }' );
+$GLOBALS['ship_map'] = new WP_Error( 'mobo_core_shipping_method_mapping_missing', 'برای روش ارسال ووکامرس «ارسال رایگان» در منطقه ارسال #1 هیچ روش ارسال موبویی نگاشت نشده است.' );
+$GLOBALS['opts'] = array();
+Mobo_Core_Problem_Report::$log = array();
+$so = new WC_Order( 6401, array( mobo_item( 80, 81, 1, 981 ) ), array( '_mobo_order_submit_status' => 'queued', '_mobo_order_submit_queued' => 'yes' ) );
+$GLOBALS['orders'][6401] = $so;
+$r = call( $cv, 'hold_if_shipping_method_unmapped', $so );
+$rec = Mobo_Core_Problem_Report::records( 'shipping_mapping_missing' );
+check( is_wp_error( $r ) && 'mobo_core_order_submission_shipping_hold' === $r->get_error_code() && 'held_shipping_mapping' === $so->get_meta( '_mobo_order_submit_status' ) && 'yes' === $so->get_meta( '_mobo_order_requires_review' ) && '' === $so->get_meta( '_mobo_order_submit_queued' ), 'unmapped shipping method at submission -> held for review (not failed), queue marker removed' );
+check( 1 === count( $so->notes ) && false !== strpos( $so->notes[0], 'ارسال رایگان' ) && 'shipping_mapping_missing' === $so->get_meta( '_mobo_order_last_error_code' ), 'Persian order note names the shipping method' );
+check( 1 === count( $rec ) && 'shipping_method' === $rec[0][2]['object_type'] && 'unknown:0' === $rec[0][2]['object_id'] && array( 6401 ) === $rec[0][2]['data']['orderIds'], 'shipping_mapping_missing reported per method (order ids only)' );
+check( isset( $GLOBALS['opts'][ Mobo_Core_Checkout_Validator::SHIPPING_HOLD_INDEX_OPTION ][6401] ), 'listed for the admin notice and the automatic re-check' );
+call( $cv, 'hold_if_shipping_method_unmapped', $so );
+check( 1 === count( $so->notes ), 'a second pass does not repeat the note' );
+$GLOBALS['ship_map'] = true;
+check( true === call( $cv, 'hold_if_shipping_method_unmapped', new WC_Order( 6402, array( mobo_item( 80, 81, 1, 981 ) ) ) ), 'mapped method -> no hold' );
+
+/* the mapping is added: the throttled re-check releases the hold and resolves the problem */
+Mobo_Core_Problem_Report::$log = array();
+$GLOBALS['opts']['mobo_core_shipping_hold_recheck_at'] = time() - 120;
+call( $cv, 'recheck_shipping_mapping_holds' );
+check( ! isset( $GLOBALS['opts'][ Mobo_Core_Checkout_Validator::SHIPPING_HOLD_INDEX_OPTION ][6401] ) && 'held_shipping_mapping' !== $so->get_meta( '_mobo_order_submit_status' ) && '' === $so->get_meta( '_mobo_order_requires_review' ), 'mapping added -> hold released and re-queued through the normal guarded path' );
+check( in_array( 'shipping_mapping_missing', Mobo_Core_Problem_Report::resolved( 'unknown:0' ), true ), '...problem resolved once no order of that method is held' );
+$GLOBALS['opts'][ Mobo_Core_Checkout_Validator::SHIPPING_HOLD_INDEX_OPTION ] = array( 6401 => 'unknown:0' );
+$GLOBALS['opts']['mobo_core_shipping_hold_recheck_at'] = time();
+Mobo_Core_Problem_Report::$log = array();
+call( $cv, 'recheck_shipping_mapping_holds' );
+check( empty( Mobo_Core_Problem_Report::$log ), 're-check throttled to once a minute' );
+check( strpos( $src, '$shipping_hold = $this->hold_if_shipping_method_unmapped( $order );' ) < strpos( $src, "\$lock = \$this->acquire_mobo_cart_lock( 'order_submission_' . \$order_id );" ), 'hold decided before the cart lock / any Source call (no remote order can exist)' );
+check( false !== strpos( $src, "if ( self::SHIPPING_HOLD_STATUS === \$durable_submit_status ) {" ) && false !== strpos( $src, "\$this->recheck_shipping_mapping_holds();" ), 'queue rows never revive a held order; the queue pass re-checks the holds' );
+
 echo PHP_EOL . ( $failures ? "FAILED: $failures of $checks" : "ALL $checks CHECKS PASSED" ) . PHP_EOL;
 exit( $failures ? 1 : 0 );
