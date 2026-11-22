@@ -31,6 +31,7 @@ function get_attached_file( $id ) { return $GLOBALS['t_file']; }
 function wp_get_image_mime( $f ) { return 'image/jpeg'; }
 function get_post_mime_type( $id ) { return 'image/jpeg'; }
 function wc_delete_product_transients( $id ) {}
+function apply_filters( $tag, $value ) { return $value; }
 function clean_post_cache( $id ) {}
 
 class WC_Product {
@@ -45,6 +46,7 @@ $GLOBALS['t_product'] = new WC_Product();
 function wc_get_product( $id ) { return 50 === (int) $id ? $GLOBALS['t_product'] : false; }
 
 class Mobo_Core_Image_Queue {
+	public static function table_exists() { return true; }
 	public function get_ordered_rows_for_product( $product_id ) { return $GLOBALS['t_rows']; }
 	public function get_done_attachment_ids_for_product( $product_id ) { return array(); }
 }
@@ -120,6 +122,24 @@ $p->image = 101; $p->gallery = array();
 $GLOBALS['t_rows'] = array( row( 'guid-d', 0, 'done', 101 ) );
 $link->invoke( $sync, 50, $queue );
 check( '' === get_post_meta( 50, $META, true ) && in_array( 102, (array) get_post_meta( 50, '_mobo_pruned_cleanup_pending', true ), true ), 'superseded image whose GUID left the desired state is released to cleanup' );
+
+// E9: explicit empty image list is held until confirmed.
+$hold = new ReflectionMethod( $sync, 'hold_explicit_empty_images' );
+$hold->setAccessible( true );
+$EMPTY = Mobo_Core_Image_Sync::META_EMPTY_SEEN_AT;
+$GLOBALS['t_meta'][50] = array();
+$p->image = 101; $p->gallery = array( 102 );
+$GLOBALS['t_rows'] = array( row( 'guid-d', 0, 'done', 101 ) );
+check( true === $hold->invoke( $sync, 50 ), 'first explicit empty image list is held (gallery kept)' );
+check( true === $hold->invoke( $sync, 50 ), 'immediate repeat is still held' );
+update_post_meta( 50, $EMPTY, time() - Mobo_Core_Image_Sync::EMPTY_CONFIRM_SECONDS - 5 );
+check( false === $hold->invoke( $sync, 50 ) && '' === get_post_meta( 50, $EMPTY, true ), 'later confirming empty snapshot is applied' );
+$p->image = 0; $p->gallery = array();
+$GLOBALS['t_rows'] = array();
+check( false === $hold->invoke( $sync, 50 ), 'nothing linked and no queue rows: nothing to hold' );
+$isrc = (string) file_get_contents( __DIR__ . '/../wp-content/plugins/mobo-core/includes/class-mobo-core-image-sync.php' );
+$g    = strpos( $isrc, 'private function process_images_guarded' );
+check( false !== $g && strpos( $isrc, 'hold_explicit_empty_images( $product_id )', $g ) < strpos( $isrc, 'process_images_with_queue( $product_id, $images, $limit, $blocking_override )', $g ), 'hold runs before either path enqueues or prunes' );
 
 $src = (string) file_get_contents( __DIR__ . '/../wp-content/plugins/mobo-core/includes/class-mobo-core-image-queue.php' );
 check( false !== strpos( $src, "'supersededByGuid'" ), 'image queue reports source-changed attachments separately' );

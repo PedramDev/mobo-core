@@ -20,6 +20,12 @@ class Mobo_Core_Image_Sync {
 	/** E2: per-product map of image GUID => attachment shown before a source change. */
 	const META_SUPERSEDED_IMAGES = '_mobo_image_superseded_by_guid';
 
+	/** E9: product meta, first time an explicit empty image list was seen. */
+	const META_EMPTY_SEEN_AT = '_mobo_image_empty_seen_at';
+
+	/** E9: a second empty snapshot this much later confirms "no images". */
+	const EMPTY_CONFIRM_SECONDS = 600;
+
 	/**
 	 * One bounded fresh-import escape hatch for a locally incomplete attachment.
 	 *
@@ -330,11 +336,66 @@ class Mobo_Core_Image_Sync {
 			);
 		}
 
+		/* E9: an explicit empty image list would prune every queue row and detach the
+		 * whole gallery at once. Hold it until a later snapshot confirms it. */
+		if ( empty( $images ) ) {
+			if ( $this->hold_explicit_empty_images( $product_id ) ) {
+				return array(
+					'done'       => true,
+					'nextOffset' => 0,
+					'processed'  => 0,
+					'skipped'    => 0,
+					/* Pending, not converged: the empty hash is not recorded as applied. */
+					'pending'    => 1,
+					'held'       => true,
+					'heldReason' => 'explicit-empty-awaiting-confirmation',
+				);
+			}
+		} elseif ( '' !== (string) get_post_meta( $product_id, self::META_EMPTY_SEEN_AT, true ) ) {
+			delete_post_meta( $product_id, self::META_EMPTY_SEEN_AT );
+		}
+
 		if ( $this->should_use_queue() ) {
 			return $this->process_images_with_queue( $product_id, $images, $limit, $blocking_override );
 		}
 
 		return $this->process_images_direct_authoritative( $product_id, $images, $offset, $limit );
+	}
+
+	/**
+	 * E9: decide whether an explicit empty image list must be held. Nothing is held
+	 * when the product has no linked image and no desired-state row (nothing to
+	 * lose). Otherwise the first empty snapshot is recorded and held; a later one
+	 * at least the confirmation window after it is applied.
+	 *
+	 * @param int $product_id Product ID.
+	 * @return bool True while the empty list must not be applied.
+	 */
+	private function hold_explicit_empty_images( $product_id ) {
+		$product_id = absint( $product_id );
+		$product    = function_exists( 'wc_get_product' ) ? wc_get_product( $product_id ) : false;
+		$has_linked = $product instanceof WC_Product && ( absint( $product->get_image_id() ) > 0 || ! empty( $product->get_gallery_image_ids() ) );
+		$has_rows   = false;
+		if ( ! $has_linked && class_exists( 'Mobo_Core_Image_Queue' ) && Mobo_Core_Image_Queue::table_exists() ) {
+			$queue    = new Mobo_Core_Image_Queue();
+			$has_rows = ! empty( $queue->get_ordered_rows_for_product( $product_id ) );
+		}
+		if ( ! $has_linked && ! $has_rows ) {
+			delete_post_meta( $product_id, self::META_EMPTY_SEEN_AT );
+			return false;
+		}
+		$now     = time();
+		$seen_at = absint( get_post_meta( $product_id, self::META_EMPTY_SEEN_AT, true ) );
+		$window  = absint( apply_filters( 'mobo_core_empty_image_confirm_seconds', self::EMPTY_CONFIRM_SECONDS ) );
+		if ( $seen_at <= 0 || $seen_at > $now ) {
+			update_post_meta( $product_id, self::META_EMPTY_SEEN_AT, $now );
+			return true;
+		}
+		if ( $now - $seen_at < $window ) {
+			return true;
+		}
+		delete_post_meta( $product_id, self::META_EMPTY_SEEN_AT );
+		return false;
 	}
 
 	/**
