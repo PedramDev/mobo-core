@@ -296,35 +296,140 @@ final class Mobo_Core_Migration_Kick {
 			$state['error'] = sanitize_text_field( get_class( $e ) );
 		}
 		$state['workPending'] = $state['workPending'] || ! empty( $state['revisions']['behind'] );
+		$state['pendingWebhookJobs'] = absint( $state['pendingEvents'] ) + absint( $state['pendingFiles'] );
 		return $state;
+	}
+
+	const CLASSIFY_LIMIT  = 500;
+	const NOT_CREATED_AGE = 86400;
+
+	/**
+	 * Pure (audit-3): why a behind row must not keep "converged" false ('' = it counts).
+	 *
+	 * @param array $row Behind row: connection_id, product_guid, woo_id, last_received_at.
+	 * @param array $ctx enabled => array<int,bool>, quarantined => callable(int):bool,
+	 *                   terminal => array<string,bool>, now => int.
+	 * @return string connection_disabled|quarantined|terminal_failure|not_created_24h|''
+	 */
+	public static function exclusion_reason( $row, $ctx ) {
+		$cid = absint( $row['connection_id'] ?? 0 );
+		if ( ! empty( $ctx['enabled'] ) && ! isset( $ctx['enabled'][ $cid ] ) ) {
+			return 'connection_disabled';
+		}
+		$woo = absint( $row['woo_id'] ?? 0 );
+		if ( $woo > 0 && isset( $ctx['quarantined'] ) && is_callable( $ctx['quarantined'] ) && call_user_func( $ctx['quarantined'], $woo ) ) {
+			return 'quarantined';
+		}
+		$guid = (string) ( $row['product_guid'] ?? '' );
+		if ( '' !== $guid && ! empty( $ctx['terminal'][ $guid ] ) ) {
+			return 'terminal_failure';
+		}
+		if ( $woo <= 0 ) {
+			$received = strtotime( (string) ( $row['last_received_at'] ?? '' ) . ' UTC' );
+			if ( false !== $received && ( absint( $ctx['now'] ?? time() ) - $received ) > self::NOT_CREATED_AGE ) {
+				return 'not_created_24h';
+			}
+		}
+		return '';
 	}
 
 	/**
 	 * Desired vs applied Source revision over Custom Storage products/variants.
-	 * Uses the revision_due (connection_id,desired_revision,applied_revision) index.
+	 * desired_revision is raised when an event is ACCEPTED (Revision_Intake), so a
+	 * received-but-unapplied event keeps converged false. Rows that will never be
+	 * applied by the normal path (disabled Connection, quarantined object,
+	 * terminally failed product - each reported as a problem elsewhere - or a
+	 * placeholder whose Woo object was never created within 24 h) are excluded and
+	 * counted by reason instead.
 	 *
-	 * @return array{available:bool,productsBehind:int,variantsBehind:int,behind:int,maxDesiredRevision:int,maxAppliedRevision:int,converged:bool}
+	 * @return array
 	 */
 	public static function revision_convergence() {
 		global $wpdb;
-		$out = array( 'available' => false, 'productsBehind' => 0, 'variantsBehind' => 0, 'behind' => 0, 'maxDesiredRevision' => 0, 'maxAppliedRevision' => 0, 'converged' => false );
+		$out = array( 'available' => false, 'productsBehind' => 0, 'variantsBehind' => 0, 'behind' => 0, 'maxDesiredRevision' => 0, 'maxAppliedRevision' => 0, 'converged' => false, 'excludedCount' => 0, 'excludedReasons' => array(), 'classifiedLimited' => false );
 		if ( ! class_exists( 'Mobo_Core_Storage_Schema' ) || ! Mobo_Core_Storage_Schema::is_ready() || ! class_exists( 'Mobo_Core_Product_State_Repository' ) || ! class_exists( 'Mobo_Core_Variant_State_Repository' ) ) {
 			return $out;
 		}
-		foreach ( array( 'products' => Mobo_Core_Product_State_Repository::table_name(), 'variants' => Mobo_Core_Variant_State_Repository::table_name() ) as $kind => $table ) {
+		$ctx    = self::exclusion_context();
+		$tables = array(
+			'products' => array( Mobo_Core_Product_State_Repository::table_name(), 'woo_product_id' ),
+			'variants' => array( Mobo_Core_Variant_State_Repository::table_name(), 'woo_variation_id' ),
+		);
+		foreach ( $tables as $kind => $spec ) {
+			list( $table, $woo_col ) = $spec;
 			$wpdb->last_error = '';
 			$row = $wpdb->get_row( "SELECT SUM(desired_revision > applied_revision) AS behind, MAX(desired_revision) AS max_desired, MAX(applied_revision) AS max_applied FROM {$table}", ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- internal table name.
 			if ( '' !== (string) $wpdb->last_error || ! is_array( $row ) ) {
 				return $out;
 			}
-			$out[ $kind . 'Behind' ]     = absint( $row['behind'] ?? 0 );
+			$behind = absint( $row['behind'] ?? 0 );
 			$out['maxDesiredRevision'] = max( $out['maxDesiredRevision'], absint( $row['max_desired'] ?? 0 ) );
 			$out['maxAppliedRevision'] = max( $out['maxAppliedRevision'], absint( $row['max_applied'] ?? 0 ) );
+			if ( $behind > 0 ) {
+				$rows = $wpdb->get_results( $wpdb->prepare( "SELECT connection_id, product_guid, {$woo_col} AS woo_id, last_received_at FROM {$table} WHERE desired_revision > applied_revision LIMIT %d", self::CLASSIFY_LIMIT ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- internal table/column.
+				if ( '' !== (string) $wpdb->last_error || ! is_array( $rows ) ) {
+					return $out;
+				}
+				$out['classifiedLimited'] = $out['classifiedLimited'] || $behind > count( $rows );
+				foreach ( $rows as $r ) {
+					$reason = self::exclusion_reason( $r, $ctx );
+					if ( '' === $reason ) {
+						continue;
+					}
+					$behind--;
+					$out['excludedCount']++;
+					$out['excludedReasons'][ $reason ] = absint( $out['excludedReasons'][ $reason ] ?? 0 ) + 1;
+				}
+			}
+			$out[ $kind . 'Behind' ] = max( 0, $behind );
 		}
 		$out['available'] = true;
 		$out['behind']    = $out['productsBehind'] + $out['variantsBehind'];
 		$out['converged'] = 0 === $out['behind'];
 		return $out;
+	}
+
+	/** @return array Context for exclusion_reason() (one read each). */
+	private static function exclusion_context() {
+		$enabled = array();
+		if ( class_exists( 'Mobo_Core_Connection_Repository' ) && method_exists( 'Mobo_Core_Connection_Repository', 'list_enabled' ) ) {
+			foreach ( (array) Mobo_Core_Connection_Repository::list_enabled() as $c ) {
+				if ( is_array( $c ) && absint( $c['id'] ?? 0 ) > 0 ) {
+					$enabled[ absint( $c['id'] ) ] = true;
+				}
+			}
+		}
+		$terminal = array();
+		if ( class_exists( 'Mobo_Core_Revision_Recovery' ) && method_exists( 'Mobo_Core_Revision_Recovery', 'records' ) ) {
+			$records = Mobo_Core_Revision_Recovery::records();
+			foreach ( (array) ( $records['products'] ?? array() ) as $guid => $rec ) {
+				if ( is_array( $rec ) && 'failed' === (string) ( $rec['state'] ?? '' ) ) {
+					$terminal[ (string) $guid ] = true;
+				}
+			}
+		}
+		return array(
+			'enabled'     => $enabled,
+			'quarantined' => class_exists( 'Mobo_Core_Migration_Quarantine' ) ? array( 'Mobo_Core_Migration_Quarantine', 'is_marked' ) : null,
+			'terminal'    => $terminal,
+			'now'         => time(),
+		);
+	}
+
+	/**
+	 * Fresh webhook queue counts for Health (live overlay) and the kick response.
+	 *
+	 * @return array
+	 */
+	public static function live_queue_counts() {
+		$q = self::queue_state();
+		if ( empty( $q['available'] ) ) {
+			return array();
+		}
+		return array(
+			'pendingWebhookJobs' => absint( $q['pendingEvents'] ) + absint( $q['pendingFiles'] ),
+			'failedWebhookJobs'  => absint( $q['failedEvents'] ),
+		);
 	}
 
 	/** @param array $slice Runner result. @return array */

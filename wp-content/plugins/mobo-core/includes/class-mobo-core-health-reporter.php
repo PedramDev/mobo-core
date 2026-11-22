@@ -437,6 +437,10 @@ class Mobo_Core_Health_Reporter {
 		 * (cheap: two aggregate reads on the revision_due index). */
 		if ( class_exists( 'Mobo_Core_Migration_Kick' ) ) {
 			$fields['revisionConvergence'] = Mobo_Core_Migration_Kick::revision_convergence();
+			/* Audit-3: the Backend gates on these; never from a deferred snapshot. */
+			foreach ( Mobo_Core_Migration_Kick::live_queue_counts() as $key => $value ) {
+				$fields[ $key ] = $value;
+			}
 		}
 		return $fields;
 	}
