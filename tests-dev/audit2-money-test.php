@@ -13,6 +13,11 @@
  *          timeout floor 15 s.
  *  [4] G3  re-provisioned money-unit mismatch: Mobo items refused before payment.
  *  [5] old deferred meta-queue orders no longer block the ones behind them.
+ *  [6] #100 wall-clock cap / 3 min stale window / lease released on fatal.
+ *  [7] #33 unverified Source Details reported.  [8] H1 completed by hand.
+ *  [9] M1 aborted stays final.  [10] M2 token discovery needs matching lines.
+ *  [11] M3 bounded rejected-Checkout retries.  [12] L3 ledger.
+ *  [13] L4 sweep / window paging.  [14] L5 problems under the order's Connection.
  *
  * Run: php tests-dev/audit2-money-test.php   (PHP 7.4 and 8.x)
  */
@@ -201,6 +206,17 @@ final class Lock_WPDB {
 	public function get_row( $q, $o = null ) { return array( 'acquired' => '1', 'cid' => 5 ); }
 	public function get_var( $q ) { return false !== strpos( $q, 'IS_USED_LOCK' ) ? '5' : '1'; }
 }
+final class Mobo_Core_Problem_Report {
+	public static $log = array();
+	public static function record( $code, $args ) { self::$log[] = array( 'record', $code, (string) ( $args['object_id'] ?? '' ), absint( $args['connection_id'] ?? 0 ) ); return 1; }
+	public static function resolve( $code, $key, $cid = 0 ) { self::$log[] = array( 'resolve', $code, (string) $key, absint( $cid ) ); return 1; }
+}
+final class Mobo_Core_Shutdown_Guard {
+	public static $locks = array();
+	public static function track_lock( $n, $t ) { self::$locks[ $n ] = $t; }
+	public static function untrack_lock( $n ) { unset( self::$locks[ $n ] ); }
+}
+class Qty_Item extends WC_Order_Item_Product { public $qty = 2; public function get_quantity() { return $this->qty; } }
 final class Mobo_Core_Product_Identity_Policy {
 	public static function is_mobo_object_id( $id ) { return isset( $GLOBALS['owner'][ absint( $id ) ] ); }
 }
@@ -405,6 +421,170 @@ $r = $cv->process_queued_mobo_order_submissions( 1, 'test' );
 check( 'failed' === $GLOBALS['orders'][2513]->get_meta( '_mobo_order_submit_status' ), '12 deferred orders first, then a due one -> the due one is processed (was: only 2 rows read)' );
 check( 'queued' === $GLOBALS['orders'][2501]->get_meta( '_mobo_order_submit_status' ), '...deferred ones keep their backoff' );
 unset( $GLOBALS['money_status'] );
+
+
+/* ------------------------------------------------------------------ */
+echo "\n[6] #100 wall clock + stale window\n";
+$it = new ReflectionMethod( 'Mobo_Core_Checkout_Validator', 'irreversible_timeout' );
+$it->setAccessible( true );
+$GLOBALS['tl_allowed'] = true; $GLOBALS['ini'] = array();
+check( 25 === $it->invoke( null, 30, 15 ), 'set_time_limit granted: the irreversible call is still capped to 25 s wall clock' );
+$GLOBALS['ini'] = array( 'request_terminate_timeout' => 30 ); $_SERVER['REQUEST_TIME_FLOAT'] = microtime( true ) - 10;
+check( 15 === $it->invoke( null, 30, 15 ), 'readable request_terminate_timeout 30 s, 10 s used: Checkout capped to 15 s (20 s left minus 5 s margin)' );
+$_SERVER['REQUEST_TIME_FLOAT'] = microtime( true ) - 22;
+check( 15 === $it->invoke( null, 30, 15 ) && 5 === $it->invoke( null, 30, 5 ), '...late: never below the floor (Checkout 15 s, Wallet 5 s); the pre-Checkout guard defers before this' );
+$cv = new $V();
+$GLOBALS['tl_allowed'] = true;
+call( $cv, 'start_purchase_budget' );
+check( call( $cv, 'purchase_seconds_remaining' ) < 9, 'purchase budget also respects the readable wall-clock limit (min of PHP and wall clock)' );
+$GLOBALS['ini'] = array(); unset( $_SERVER['REQUEST_TIME_FLOAT'] ); $GLOBALS['tl_allowed'] = false;
+$new_attempt = new WC_Order( 1, array(), array( '_mobo_order_submit_status' => 'running', '_mobo_order_submit_attempted' => 'yes', '_mobo_order_submit_attempted_at' => time() - 200, '_mobo_order_submit_attempt_key' => 'k' ) );
+$old_attempt = new WC_Order( 2, array(), array( '_mobo_order_submit_status' => 'running', '_mobo_order_submit_attempted' => 'yes', '_mobo_order_submit_attempted_at' => time() - 200 ) );
+check( 'running_stale' === call( $cv, 'get_order_submission_attempt_state', $new_attempt ) && 'running_recent' === call( $cv, 'get_order_submission_attempt_state', $old_attempt ), 'stale window 3 min for attempts of this release (10.33.67 attempts keep 10 min)' );
+check( 180 === Mobo_Core_Checkout_Validator::STALE_ATTEMPT_SECONDS && false !== strpos( $src, "Mobo_Core_Shutdown_Guard::track_lock( \$lock_name, (string) \$lock_token );" ) && false !== strpos( $src, 'Mobo_Core_Shutdown_Guard::untrack_lock( $lock_name );' ), 'the per-order lease is released by the shutdown guard when the request dies on a fatal' );
+$q1 = substr( $src, strpos( $src, "if ( 'running_stale' === \$attempt_state ) {" ), 900 );
+check( false !== strpos( $q1, 'reconcile_uncertain_paid_order_with_cart_lock' ), 'with a checkpoint: stale -> uncertain -> immediate token/id reconciliation (no 10 min wait)' );
+
+/* ------------------------------------------------------------------ */
+echo "\n[7] #33 unverified Source Details are reported\n";
+$blk = substr( $src, strpos( $src, "if ( '' === \$post_checkout['mismatch'] && empty( \$post_checkout['linesChecked'] ) && empty( \$post_checkout['totalChecked'] ) ) {" ), 900 );
+$blk = substr( $blk, 0, strpos( $blk, "
+			}
+" ) );
+check( false !== strpos( $blk, "'payment_unverified_details'" ) && false === strpos( $blk, 'return ' ), 'no lines and no total: problem payment_unverified_details recorded, payment continues' );
+check( ! in_array( 'payment_unverified_details', Mobo_Core_Checkout_Validator::ORDER_PROBLEM_CODES, true ), '...not auto-resolved with the order dead ends (the owner sees how often it happens)' );
+$GLOBALS['opts'] = array();
+$cv = new $V();
+$chk = call( $cv, 'verify_payment_details_against_snapshot', array( 'id' => 5 ), array(), array( array( 'portalVariantId' => 981, 'quantity' => 1 ) ), 0, array() );
+check( false === $chk['linesChecked'] && false === $chk['totalChecked'] && '' === $chk['mismatch'], 'fixture: Details without lines/total -> unverified, no mismatch' );
+
+/* ------------------------------------------------------------------ */
+echo "\n[8] H1 completed by hand is never bought\n";
+$GLOBALS['opts'] = array();
+$cv = new $V();
+$p1 = order_at( 2601, 60 ); $p1->status = 'processing';
+$GLOBALS['orders'] = array( 2601 => $p1 );
+$cv->handle_payment_complete( 2601 );
+check( '' === $p1->get_meta( '_mobo_order_paid_trigger' ), 'gateway paid -> processing: no paid trigger recorded' );
+$p2 = order_at( 2602, 60 ); $p2->status = 'completed';
+$GLOBALS['orders'][2602] = $p2;
+$cv->handle_payment_complete( 2602 );
+check( 'payment_complete' === $p2->get_meta( '_mobo_order_paid_trigger' ), 'completed AT payment time (gateway/auto-complete) -> trigger, still bought' );
+$p1->status = 'completed';
+$cv->handle_order_status_changed( 2601, 'processing', 'completed', $p1 );
+check( 'payment_complete' === $p1->get_meta( '_mobo_order_paid_trigger' ), 'auto-complete later in the same payment request -> still the gateway completion' );
+$m1 = order_at( 2603, 3600, array( '_mobo_order_submit_status' => 'queued', '_mobo_order_paid_trigger' => 'payment_complete', '_mobo_order_submit_next_attempt_at' => time() + 600 ) ); $m1->status = 'completed';
+$GLOBALS['orders'][2603] = $m1;
+$GLOBALS['opts']['mobo_core_mobo_order_submission_queue'] = array( '2603' => array( 'orderId' => 2603, 'queueToken' => 't', 'queuedAt' => time(), 'gen' => 2, 'nextAttemptAt' => time() + 600, 'context' => array() ) );
+$cv->handle_order_status_changed( 2603, 'processing', 'completed', $m1 );
+check( '' === $m1->get_meta( '_mobo_order_paid_trigger' ) && 'aborted' === $m1->get_meta( '_mobo_order_submit_status' ) && 'order_completed_manually' === $m1->get_meta( '_mobo_order_last_error_code' ), 'deferred order completed by the merchant later -> trigger cleared, final for automation' );
+check( ! isset( q_rows()['2603'] ) && false === call( $cv, 'order_status_allows_submission', $m1 ), '...queue row retired; the queue and the pre-Wallet check no longer accept it' );
+check( false !== strpos( implode( ' ', $m1->notes ), 'ارسال مجدد' ), '...note tells the admin to use Retry if it was not bought by hand' );
+$r1 = new WC_Order( 2604, array( mobo_item( 80, 81, 1, 981 ) ), array( '_mobo_order_submit_status' => 'running', '_mobo_order_submit_attempted' => 'yes', '_mobo_order_submit_attempted_at' => time(), '_mobo_order_paid_trigger' => 'payment_complete' ) ); $r1->status = 'completed';
+$GLOBALS['orders'][2604] = $r1;
+$cv->handle_order_status_changed( 2604, 'processing', 'completed', $r1 );
+check( 'running' === $r1->get_meta( '_mobo_order_submit_status' ) && '' === $r1->get_meta( '_mobo_order_paid_trigger' ), 'a running attempt is not rewritten; its pre-Wallet status check now refuses the completed order' );
+
+/* ------------------------------------------------------------------ */
+echo "\n[9] M1 aborted stays final when the order returns to processing\n";
+Mobo_Core_Problem_Report::$log = array();
+$GLOBALS['opts'] = array();
+$a1 = new WC_Order( 2701, array( mobo_item( 80, 81, 1, 981 ) ), array( '_mobo_order_submit_status' => 'aborted', '_mobo_order_last_error_code' => 'order_not_processing' ) );
+$GLOBALS['orders'] = array( 2701 => $a1 );
+$cv = new $V();
+$cv->handle_order_status_changed( 2701, 'on-hold', 'processing', $a1 );
+check( 'aborted' === $a1->get_meta( '_mobo_order_submit_status' ) && 'yes' === $a1->get_meta( '_mobo_order_requires_review' ) && empty( q_rows() ), 'on-hold -> processing: still aborted, not queued, flagged for review' );
+check( 1 === count( $a1->notes ) && in_array( array( 'record', 'order_aborted_returned', '2701', 1 ), Mobo_Core_Problem_Report::$log, true ), '...one note and one problem (order_aborted_returned, resolved with the order dead ends)' );
+$cv->handle_order_status_changed( 2701, 'on-hold', 'processing', $a1 );
+check( 1 === count( $a1->notes ), '...no note spam on repeated transitions' );
+
+/* ------------------------------------------------------------------ */
+echo "\n[10] M2 a lost Checkout answer is adopted only when the lines match\n";
+$it2 = new Qty_Item( 80, 81, 'Item 80', mobo_item( 80, 81, 1, 981 )->meta );
+$mo2 = new WC_Order( 2801, array( 7 => $it2 ) );
+$cv = new $V();
+$ok_details = array( 'id' => 900, 'items' => array( array( 'variant_id' => 981, 'quantity' => 2 ) ) );
+check( true === call( $cv, 'remote_details_match_order_items', $mo2, $ok_details ), "same variant and quantity -> this order's remote order" );
+check( false === call( $cv, 'remote_details_match_order_items', $mo2, array( 'id' => 901, 'items' => array( array( 'variant_id' => 555, 'quantity' => 2 ) ) ) ), "another site's order (other variant) -> rejected" );
+check( false === call( $cv, 'remote_details_match_order_items', $mo2, array( 'id' => 902, 'items' => array( array( 'variant_id' => 981, 'quantity' => 1 ) ) ) ), 'different quantity -> rejected' );
+check( false === call( $cv, 'remote_details_match_order_items', $mo2, array( 'id' => 903 ) ), 'no readable lines -> not proven (stays uncertain for the admin)' );
+check( true === call( $cv, 'remote_details_match_order_items', $mo2, array( 'data' => $ok_details ) ), 'lines under data{} are read too' );
+check( false !== strpos( $src, "if ( ! \$this->remote_details_match_order_items( \$order, \$state['details'] ?? array() ) ) {" ), 'discovery from the token alone requires the match before persisting the remote id' );
+
+/* ------------------------------------------------------------------ */
+echo "\n[11] M3 rejected-Checkout retries are bounded whatever reasons alternate\n";
+$GLOBALS['opts'] = array();
+$cv = new $V();
+$m3 = new WC_Order( 2901, array( mobo_item( 80, 81, 1, 981 ) ), array() );
+$GLOBALS['orders'] = array( 2901 => $m3 );
+$codes = array();
+foreach ( array( 'checkout_failed', 'checkout_not_success', 'checkout_failed', 'checkout_not_success' ) as $c ) {
+	$res = call( $cv, 'defer_or_fail_rejected_checkout', $m3, $c, 'rejected' );
+	$codes[] = $res->get_error_code();
+	if ( 'checkout_failed' === $c ) { call( $cv, 'defer_mobo_order_submission', $m3, 'cart_lock_busy', 'busy' ); }
+}
+check( 'mobo_core_order_submission_deferred' === $codes[0] && 'mobo_core_order_submission_deferred' === $codes[1] && 'mobo_core_order_submission_deferred' === $codes[2] && 'mobo_core_order_submission_deferred' !== $codes[3], '3 automatic retries, the 4th rejection goes to the admin, despite alternating reasons and a busy lock in between' );
+check( 'failed' === $m3->get_meta( '_mobo_order_submit_status' ), '...order is failed (admin Retry starts a fresh count)' );
+
+/* ------------------------------------------------------------------ */
+echo "\n[12] L3 purchase ledger\n";
+$GLOBALS['upload_base'] = sys_get_temp_dir() . '/mobo-audit2-ledger-' . getmypid();
+$GLOBALS['opts'] = array();
+$cv = new $V();
+$lo = order_at( 3001, 60 );
+call( $cv, 'record_submission_in_ledger', 3001, 7001, $lo );
+$file = json_decode( (string) file_get_contents( call( $cv, 'submission_ledger_path' ) ), true );
+check( 7001 === call( $cv, 'ledger_mobo_order_id', 3001, $lo ) && $file['seq'] === absint( get_option( Mobo_Core_Checkout_Validator::LEDGER_SEQ_OPTION ) ) && false === call( $cv, 'restore_hold_active' ), 'entry written; database sequence equals the file (no false restore hold)' );
+$reused = order_at( 3001, 10 );
+check( 0 === call( $cv, 'ledger_mobo_order_id', 3001, $reused ), 'after a real restore a REUSED order id (other creation time) is not "already bought"' );
+check( 7001 === call( $cv, 'ledger_mobo_order_id', 3001 ), 'without the order (legacy callers) the id alone still answers' );
+call( $cv, 'record_submission_in_ledger', 3002, 7002, order_at( 3002, 60 ) );
+check( 7001 === call( $cv, 'ledger_mobo_order_id', 3001, $lo ) && 7002 === call( $cv, 'ledger_mobo_order_id', 3002 ), 'a second success keeps the first entry' );
+$ls = substr( $src, strpos( $src, 'private function record_submission_in_ledger(' ), 2600 );
+check( strpos( $ls, 'update_option( self::LEDGER_SEQ_OPTION, $seq, false );' ) < strpos( $ls, '@rename( $tmp, $path )' ) && false !== strpos( $ls, "Mobo_Core_Lock::acquire( 'submission_ledger', 30 )" ), 'writers serialized by a lock; database sequence moves before the file' );
+foreach ( glob( $GLOBALS['upload_base'] . '/mobo-core/order-payment-guards/*' ) ?: array() as $f ) { @unlink( $f ); }
+@rmdir( $GLOBALS['upload_base'] . '/mobo-core/order-payment-guards' ); @rmdir( $GLOBALS['upload_base'] . '/mobo-core' ); @rmdir( $GLOBALS['upload_base'] );
+$GLOBALS['upload_base'] = '';
+
+/* ------------------------------------------------------------------ */
+echo "\n[13] L4 recovery sweep and window paging\n";
+$GLOBALS['opts'] = array();
+$GLOBALS['orders'] = array();
+for ( $i = 3101; $i <= 3112; $i++ ) {
+	$GLOBALS['orders'][ $i ] = new WC_Order( $i, array( mobo_item( 80, 81, 1, 981 ) ), array( '_mobo_order_submit_status' => 'failed', '_mobo_order_last_error_code' => 'cart_add_failed' ) );
+}
+$GLOBALS['orders'][3113] = new WC_Order( 3113, array( mobo_item( 80, 81, 1, 981 ) ), array( '_mobo_order_submit_status' => 'failed', '_mobo_order_last_error_code' => 'cart_compare_failed' ) );
+$cv = new $V();
+$s1 = call( $cv, 'maybe_run_held_order_recovery_sweep' );
+unset( $GLOBALS['opts']['mobo_core_order_recovery_sweep_at_1'] );
+$s2 = call( $cv, 'maybe_run_held_order_recovery_sweep' );
+check( 0 === $s1['checked'] && 1 === $s2['checked'], '10 unrecoverable failed orders no longer starve the recoverable 13th (next pass pages on)' );
+check( 0 === ( get_option( 'mobo_core_order_recovery_sweep_cursor_1' )['failed'] ?? -1 ), '...cursor wraps at the end' );
+$GLOBALS['money_ok'] = true;
+$GLOBALS['opts'] = array( 'mobo_core_db_version' => '10.34.77', 'mobo_core_migration_order_window' => array( 'since' => time() - 3 * $H, 'until' => time() - 60, 'legacyAutoOrder' => true, 'settingsPending' => true ) );
+$GLOBALS['orders'] = array();
+for ( $i = 3201; $i <= 3225; $i++ ) {
+	$GLOBALS['orders'][ $i ] = new WC_Order( $i, array( mobo_item( 80, 81, 3201 === $i ? 2 : 1, 981 ) ) );
+	$GLOBALS['orders'][ $i ]->paid = time() - $H;
+}
+$cv = new $V();
+for ( $pass = 0; $pass < 6 && false !== get_option( 'mobo_core_migration_order_window', false ) && empty( $GLOBALS['opts']['mobo_core_migration_order_window']['conn'][1]['done'] ); $pass++ ) {
+	call( $cv, 'catch_up_migration_window_orders', 1 );
+}
+$w = get_option( 'mobo_core_migration_order_window', false );
+check( is_array( $w ) && ! empty( $w['conn'][1]['done'] ) && ! empty( $w['owners'][2] ) && 'yes' === $GLOBALS['orders'][3225]->get_meta( '_mobo_order_window_checked' ), "Connection 1 pages through all 25 window orders despite Connection 2's order on page 1 (no reset to page 1)" );
+check( '' === $GLOBALS['orders'][3201]->get_meta( '_mobo_order_window_checked' ), "...Connection 2's order is left to its own pass; the window stays open for it" );
+
+/* ------------------------------------------------------------------ */
+echo "\n[14] L5 order problems under the order's Connection\n";
+Mobo_Core_Problem_Report::$log = array();
+$c2 = new WC_Order( 3301, array( mobo_item( 80, 81, 2, 981 ) ) );
+$GLOBALS['orders'] = array( 3301 => $c2 );
+$cv = new $V();
+call( $cv, 'report_order_problem', $c2, 'order_failed', 'error', 't' );
+call( $cv, 'resolve_order_problems', 3301 );
+$cids = array_unique( array_map( function ( $e ) { return $e[3]; }, Mobo_Core_Problem_Report::$log ) );
+check( array( 2 ) === array_values( $cids ), 'recorded and resolved under Connection 2 (not the effective Default)' );
 
 echo PHP_EOL . ( $failures ? "FAILED: $failures of $checks" : "ALL $checks CHECKS PASSED" ) . PHP_EOL;
 exit( $failures ? 1 : 0 );
