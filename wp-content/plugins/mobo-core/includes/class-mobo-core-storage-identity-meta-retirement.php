@@ -909,6 +909,24 @@ final class Mobo_Core_Storage_Identity_Meta_Retirement {
 		$type = get_post_type( $post_id );
 		if ( ! in_array( $type, array( 'product', 'product_variation' ), true ) ) { return 'clear'; }
 		if ( self::object_has_malformed_identity( $post_id ) ) { return 'keep'; }
+		/* merge-1122: residue of an object whose cleanup was interrupted by the U4
+		 * check (its own or its parent's rows partly deleted). Every remaining legacy
+		 * value agrees with Custom Storage, so the rows are redundant: release. A
+		 * variation waits while its parent is still quarantined. */
+		if ( ! self::cleanup_identity_conflicts( $post_id, $type ) ) {
+			$parent_id = 'product_variation' === $type ? absint( wp_get_post_parent_id( $post_id ) ) : 0;
+			if ( $parent_id <= 0 || ! class_exists( 'Mobo_Core_Migration_Quarantine' ) || ! Mobo_Core_Migration_Quarantine::is_marked( $parent_id ) ) {
+				$expected = self::cleanup_expected_identity( $post_id, $type );
+				if ( is_array( $expected ) ) {
+					if ( 'product' === $type ) {
+						self::repoint_map_from_dormant_owner( 'product', $expected['product_guid'], $post_id );
+					} else {
+						self::repoint_map_from_dormant_owner( 'variation', $expected['variant_guid'], $post_id, $expected['product_guid'] );
+					}
+				}
+				return self::delete_legacy_identity_rows( $post_id ) ? 'clear' : 'error';
+			}
+		}
 		$identity = self::resolve_proof_identity( $post_id, $type );
 		$status = sanitize_key( (string) ( $identity['status'] ?? '' ) );
 		if ( 'error' === $status ) { return 'error'; }
@@ -1006,12 +1024,83 @@ final class Mobo_Core_Storage_Identity_Meta_Retirement {
 		$skip = array(); $marked = 0;
 		foreach ( $types as $type_row ) {
 			$post_id = absint( $type_row['ID'] ?? 0 );
-			if ( $post_id <= 0 || self::object_matches_custom( $post_id, sanitize_key( (string) ( $type_row['post_type'] ?? '' ) ) ) ) { continue; }
+			if ( $post_id <= 0 || ! self::cleanup_identity_conflicts( $post_id, sanitize_key( (string) ( $type_row['post_type'] ?? '' ) ) ) ) { continue; }
 			$skip[ $post_id ] = true;
 			self::proof_mark( $post_id, 'cleanup_identity_mismatch', 'legacy identity differs from Custom Storage at cleanup', $marked );
 		}
 		self::reset_proof_batch_cache();
 		return $skip;
+	}
+
+	/**
+	 * merge-1122: U4 cleanup check that tolerates the cleanup's own progress.
+	 * Physical cleanup deletes legacy rows in meta_id batches, so when a batch is
+	 * checked an object's own other identity rows, or its parent's product_guid,
+	 * may already be gone. Comparing against that partial legacy state (as the
+	 * proof-time object_matches_custom() does) quarantined almost every
+	 * variation of a store. Here only a legacy value that is PRESENT and differs
+	 * from Custom Storage is a conflict; a missing Custom row, a Custom row bound
+	 * to another parent, or an unreadable state still is (fail closed: rows kept).
+	 *
+	 * @param int    $post_id Woo object id.
+	 * @param string $type    product|product_variation.
+	 * @return bool true = conflict (keep the rows, quarantine).
+	 */
+	private static function cleanup_identity_conflicts( $post_id, $type ) {
+		$post_id = absint( $post_id );
+		$expected = self::cleanup_expected_identity( $post_id, $type );
+		if ( null === $expected ) { return true; }
+		if ( false === $expected ) { return false; }
+		$rows = self::legacy_rows_for_post( $post_id );
+		if ( null === $rows ) { return true; }
+		$map = self::managed_keys();
+		foreach ( $rows as $row ) {
+			$field = $map[ (string) ( $row['meta_key'] ?? '' ) ] ?? '';
+			if ( '' === $field ) { continue; }
+			$value = $row['meta_value'] ?? '';
+			$value = is_scalar( $value ) ? trim( sanitize_text_field( (string) maybe_unserialize( $value ) ) ) : '#non-scalar';
+			if ( '' === $value ) { continue; }
+			$want = (string) ( $expected[ $field ] ?? '' );
+			if ( 'portal_product_id' === $field || 'portal_variant_id' === $field ) {
+				if ( ! preg_match( '/^[0-9]+$/', $value ) ) { return true; }
+				if ( 0 === absint( $value ) ) { continue; }
+				if ( (string) absint( $value ) !== $want ) { return true; }
+				continue;
+			}
+			if ( $value !== $want ) { return true; }
+		}
+		return false;
+	}
+
+	/**
+	 * Custom Storage identity a legacy row of this object must agree with.
+	 * Null = no usable Custom row (conflict); false = not a product object.
+	 *
+	 * @return array<string,string>|null|false
+	 */
+	private static function cleanup_expected_identity( $post_id, $type ) {
+		if ( 'product' === $type ) {
+			$row = self::proof_product_state_row( $post_id );
+			if ( ! is_array( $row ) || ! Mobo_Core_Remote_Identity_Policy::is_valid( (string) ( $row['product_guid'] ?? '' ) ) ) { return null; }
+			return array(
+				'product_guid'      => (string) $row['product_guid'],
+				'variant_guid'      => (string) ( $row['simple_variant_guid'] ?? '' ),
+				'portal_product_id' => (string) absint( $row['portal_product_id'] ?? 0 ),
+				'portal_variant_id' => (string) absint( $row['simple_portal_variant_id'] ?? 0 ),
+			);
+		}
+		if ( 'product_variation' !== $type ) { return false; }
+		$row = self::proof_variant_state_row( $post_id );
+		if ( ! is_array( $row ) || ! Mobo_Core_Remote_Identity_Policy::is_valid( (string) ( $row['variant_guid'] ?? '' ) ) || ! Mobo_Core_Remote_Identity_Policy::is_valid( (string) ( $row['product_guid'] ?? '' ) ) ) { return null; }
+		$parent = absint( wp_get_post_parent_id( $post_id ) );
+		if ( $parent <= 0 || absint( $row['woo_product_id'] ?? 0 ) !== $parent ) { return null; }
+		$prow = self::proof_product_state_row( $parent );
+		return array(
+			'product_guid'      => (string) $row['product_guid'],
+			'variant_guid'      => (string) $row['variant_guid'],
+			'portal_variant_id' => (string) absint( $row['portal_variant_id'] ?? 0 ),
+			'portal_product_id' => is_array( $prow ) ? (string) absint( $prow['portal_product_id'] ?? 0 ) : '0',
+		);
 	}
 
 	/** Fast boolean residue probe used by prerequisite/complete gates. @return bool|null */

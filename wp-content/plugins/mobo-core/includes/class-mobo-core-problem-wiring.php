@@ -13,6 +13,7 @@
  * Swept conditions (throttled; record while true, resolve when false):
  *   product_sync_incomplete     product left incomplete (Product Map) > 1 h, no Sync/Repair owning it
  *   migration_blocked           migration stopped with an error / quarantine overflow
+ *   migration_objects_quarantined_many more than QUARANTINE_ITEM_CAP objects quarantined (one site item with the count)
  *   data_health_unrepaired      data-health findings that need an admin or are report-only
  *   money_pricing_stopped       money contract incompatible and no conversion bridge: prices not written
  *   store_currency_reprice_pending store currency changed after sync, Reprice not finished
@@ -34,6 +35,8 @@ final class Mobo_Core_Problem_Wiring {
 	const INCOMPLETE_AFTER    = 3600;
 	const OWNER_PENDING_AFTER = 86400;
 	const SWEEP_LIMIT         = 200;
+	/** Per-object quarantine items stop here; beyond it one site item carries the count (registry keeps 500 rows). */
+	const QUARANTINE_ITEM_CAP = 50;
 
 	/** @return bool */
 	public static function available() {
@@ -151,6 +154,22 @@ final class Mobo_Core_Problem_Wiring {
 	}
 
 	public static function quarantine_marked( $post_id, $reason, $detail ) {
+		/* A mass quarantine must not flood the bounded registry (and evict other
+		 * findings): per-object items up to QUARANTINE_ITEM_CAP, then the sweep's
+		 * site item migration_objects_quarantined_many carries the total. */
+		static $quarantined = null;
+		if ( null === $quarantined ) {
+			try {
+				$quarantined = class_exists( 'Mobo_Core_Migration_Quarantine' ) ? (int) Mobo_Core_Migration_Quarantine::count() : 0;
+			} catch ( Throwable $e ) {
+				$quarantined = 0;
+			}
+		} else {
+			$quarantined++;
+		}
+		if ( $quarantined > self::QUARANTINE_ITEM_CAP ) {
+			return;
+		}
 		self::record(
 			'migration_object_quarantined',
 			array(
@@ -228,6 +247,8 @@ final class Mobo_Core_Problem_Wiring {
 		$overflow     = class_exists( 'Mobo_Core_Migration_Quarantine' ) ? Mobo_Core_Migration_Quarantine::overflow_status() : array();
 		$unstamped    = defined( 'MOBO_CORE_VERSION' ) && MOBO_CORE_VERSION !== trim( (string) get_option( 'mobo_core_db_version', '' ) );
 		$blocked      = ( $unstamped && '' !== $schema_error ) || ! empty( $overflow );
+		$quarantined = class_exists( 'Mobo_Core_Migration_Quarantine' ) ? (int) Mobo_Core_Migration_Quarantine::count() : 0;
+		self::site_condition( 'migration_objects_quarantined_many', $quarantined > self::QUARANTINE_ITEM_CAP, array( 'scope' => 'migration', 'severity' => 'error', 'title' => 'تعداد زیادی محصول/تنوع در مهاجرت پایگاه داده قرنطینه شده‌اند؛ فروش و همگام‌سازی آن‌ها متوقف است', 'detail' => 'Migration quarantine holds ' . $quarantined . ' objects (per-object items are reported only for the first ' . self::QUARANTINE_ITEM_CAP . ').', 'data' => array( 'count' => $quarantined ) ) );
 		self::site_condition( 'migration_blocked', $blocked, array( 'scope' => 'migration', 'severity' => 'error', 'title' => 'مهاجرت پایگاه داده متوقف شده و نیاز به بررسی دارد', 'detail' => '' !== $schema_error ? $schema_error : 'quarantine overflow', 'data' => array( 'overflow' => ! empty( $overflow ) ) ) );
 	}
 
