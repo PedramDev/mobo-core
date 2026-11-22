@@ -428,13 +428,17 @@ class Mobo_Core_Health_Reporter {
 	 * @return array
 	 */
 	public static function live_recovery_fields() {
-		if ( ! class_exists( 'Mobo_Core_Revision_Recovery' ) ) {
-			return array();
+		$fields = array();
+		if ( class_exists( 'Mobo_Core_Revision_Recovery' ) ) {
+			$fields['needFullSnapshotProducts'] = self::full_snapshot_requests();
+			$fields['revisionRecovery']         = self::revision_recovery();
 		}
-		return array(
-			'needFullSnapshotProducts' => self::full_snapshot_requests(),
-			'revisionRecovery'         => self::revision_recovery(),
-		);
+		/* Audit-2 G10: converged vs queued must be live, not from a deferred snapshot
+		 * (cheap: two aggregate reads on the revision_due index). */
+		if ( class_exists( 'Mobo_Core_Migration_Kick' ) ) {
+			$fields['revisionConvergence'] = Mobo_Core_Migration_Kick::revision_convergence();
+		}
+		return $fields;
 	}
 
 	/** @return array */

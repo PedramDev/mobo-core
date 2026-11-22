@@ -133,6 +133,8 @@ mobo_assert( 'runner' === $K::decide_pass( false, true, true ), 'kick: stamped, 
 mobo_assert( 'none' === $K::decide_pass( false, true, false ), 'kick: nothing pending -> no work (complete)' );
 $health = (string) file_get_contents( $inc . 'class-mobo-core-health-reporter.php' );
 mobo_assert( false !== strpos( $health, "'revisionConvergence'   => class_exists( 'Mobo_Core_Migration_Kick' ) ? Mobo_Core_Migration_Kick::revision_convergence()" ), 'health reports desired/applied revision convergence' );
+$live = substr( $health, strpos( $health, 'public static function live_recovery_fields()' ), 900 );
+mobo_assert( false !== strpos( $live, "\$fields['revisionConvergence'] = Mobo_Core_Migration_Kick::revision_convergence();" ), '  ... live on cached /health snapshots too (overlay), not only on a full refresh' );
 
 echo "\n" . $GLOBALS['t_pass'] . ' assertions passed, ' . $GLOBALS['t_fail'] . " failed\n";
 exit( $GLOBALS['t_fail'] > 0 ? 1 : 0 );
