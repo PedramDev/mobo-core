@@ -3377,8 +3377,7 @@ class Mobo_Core_Product_Sync {
 	 * @return array|null Previous context (restore with leave_revision_recovery()).
 	 */
 	private function enter_revision_recovery( $payload, $guid, $product_id, $scope, $incoming = null ) {
-		$previous                  = $this->revision_recovery;
-		$this->price_held_in_apply = false;
+		$previous = $this->revision_recovery;
 		if ( ! class_exists( 'Mobo_Core_Revision_Recovery' ) ) {
 			$this->revision_recovery = null;
 			return $previous;
@@ -3493,9 +3492,8 @@ class Mobo_Core_Product_Sync {
 		if ( $answer && Mobo_Core_Revision_Recovery::snapshot_has_gap( (string) $state['guid'], $sync_id ) ) {
 			$answer = false;
 		}
-		if ( $this->price_held_in_apply ) {
-			$answer = false; /* G3: a held price is not applied state */
-		}
+		/* Audit4: a held price does NOT keep the snapshot request open: the hold is
+		 * tracked (and decided) on its own, so re-asking could never change it. */
 		/* A held / unconfirmed result applied nothing: it never answers a request. */
 		if ( ! empty( $data['needFullSnapshot'] ) || ! empty( $data['absenceUnconfirmed'] ) ) {
 			return;
@@ -10643,8 +10641,6 @@ class Mobo_Core_Product_Sync {
 	const PRICE_FLEET_WINDOW = 900;
 	const PRICE_FLEET_OPTION = 'mobo_core_price_jump_window';
 
-	/** @var bool G3: a price of the current apply was held (the apply never answers a snapshot request). */
-	private $price_held_in_apply = false;
 	/** @var bool G3: admin approval re-applies the held price. */
 	private $price_hold_bypass = false;
 
@@ -10775,6 +10771,22 @@ class Mobo_Core_Product_Sync {
 		return $recent;
 	}
 
+	/**
+	 * Audit4 (pure): a hold needs a snapshot request + problem report only when
+	 * it is new or the held price changed, or (not kept) when it newly blocks sales.
+	 *
+	 * @param array|null $hold     Previous hold.
+	 * @param float      $incoming Incoming Source price.
+	 * @param bool       $block    The hold now blocks sales.
+	 * @return bool
+	 */
+	public static function price_hold_needs_notice( $hold, $incoming, $block ) {
+		if ( ! is_array( $hold ) || ! isset( $hold['price'] ) || ! self::price_same( $incoming, $hold['price'] ) ) {
+			return true;
+		}
+		return empty( $hold['kept'] ) && $block && empty( $hold['block'] );
+	}
+
 	/** G3 (pure): keeping the old sell price sells below the new cost. */
 	public static function price_hold_below_cost( $current_sell, $new_cost ) {
 		return (float) $current_sell > 0 && (float) $new_cost > 0 && (float) $current_sell < (float) $new_cost;
@@ -10817,7 +10829,12 @@ class Mobo_Core_Product_Sync {
 		}
 		$cost  = isset( $pair['money_store_price'] ) ? (float) $pair['money_store_price'] : $incoming;
 		$block = self::price_hold_below_cost( (float) $product->get_price( 'edit' ), $cost );
-		$keep  = null !== $hold && self::price_same( $incoming, $hold['price'] ) ? absint( $hold['at'] ) : $now;
+		/* Audit4: a re-read of the same held price changes nothing. Since a re-read
+		 * can no longer release a hold, it must not ask for another snapshot or
+		 * re-record the problem either (that looped a snapshot request per product
+		 * every 30 min until an admin decided). A NEW different price re-evaluates. */
+		$same_hold = null !== $hold && self::price_same( $incoming, $hold['price'] );
+		$keep      = $same_hold ? absint( $hold['at'] ) : $now;
 		update_post_meta(
 			$object_id,
 			self::PRICE_HOLD_META,
@@ -10831,13 +10848,16 @@ class Mobo_Core_Product_Sync {
 					'block'    => $block,
 					'context'  => 'variation' === sanitize_key( (string) $context ) ? 'variation' : 'product',
 					'approved' => is_array( $hold ) && isset( $hold['approved'] ) ? (string) $hold['approved'] : '',
-					'kept'     => is_array( $hold ) && ! empty( $hold['kept'] ) && self::price_same( $incoming, $hold['price'] ) ? absint( $hold['kept'] ) : 0,
+					'kept'     => $same_hold && ! empty( $hold['kept'] ) ? absint( $hold['kept'] ) : 0,
+					'requested'=> $same_hold ? absint( isset( $hold['requested'] ) ? $hold['requested'] : $hold['at'] ) : $now,
 				)
 			)
 		);
-		$this->price_held_in_apply = true;
+		if ( ! self::price_hold_needs_notice( $hold, $incoming, $block ) ) {
+			return true; /* same held price (kept or not): no snapshot, no new report */
+		}
 		if ( '' !== $guid && class_exists( 'Mobo_Core_Revision_Recovery' ) ) {
-			/* Ask for the next read that confirms or corrects the jump. */
+			/* Audit4: ONE confirming snapshot per hold (per held price). */
 			Mobo_Core_Revision_Recovery::request_full_snapshot( $guid, $parent_id > 0 ? $parent_id : $object_id, 'price_ratio_hold' );
 		}
 		if ( class_exists( 'Mobo_Core_Problem_Report' ) ) {
@@ -10906,6 +10926,11 @@ class Mobo_Core_Product_Sync {
 		}
 		$hold['kept'] = time();
 		update_post_meta( $object_id, self::PRICE_HOLD_META, wp_json_encode( $hold ) );
+		/* Audit4: the admin decided; the problem is resolved. The hold stays (old
+		 * price) and a NEW different Source price is evaluated again. */
+		if ( class_exists( 'Mobo_Core_Problem_Report' ) ) {
+			Mobo_Core_Problem_Report::resolve( self::PRICE_HOLD_PROBLEM, (string) $object_id );
+		}
 		return true;
 	}
 

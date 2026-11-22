@@ -20,7 +20,7 @@ foreach ( array( 'const PRICE_RATIO_LIMIT', 'const PRICE_CONFIRM_AFTER', 'const 
 	$s = strpos( $src, $const );
 	$body .= substr( $src, $s, strpos( $src, ";\n", $s ) - $s + 1 ) . "\n";
 }
-foreach ( array( 'price_same', 'price_jump_bucket', 'price_fleet_update', 'price_ratio_decision', 'price_hold_below_cost', 'price_contract_state' ) as $fn ) {
+foreach ( array( 'price_same', 'price_jump_bucket', 'price_fleet_update', 'price_ratio_decision', 'price_hold_below_cost', 'price_contract_state', 'price_hold_needs_notice' ) as $fn ) {
 	$s = strpos( $src, 'public static function ' . $fn . '(' );
 	$e = strpos( $src, "\n\t}\n", $s );
 	$body .= substr( $src, $s, $e - $s ) . "\n\t}\n";
@@ -88,7 +88,21 @@ $sv = (string) file_get_contents( $inc . 'class-mobo-core-source-visibility.php'
 $mc = (string) file_get_contents( $inc . '../mobo-core.php' );
 check( false !== strpos( $src, '$this->price_ratio_hold( $product, $object_id, $raw_price, $raw_compare_price, $pair, $context )' ) && strpos( $src, '$this->price_ratio_hold( $product' ) < strpos( $src, "\$source_changed = \$this->update_product_meta_if_changed( \$product, 'mobo_api_price'" ), 'guard runs before the Source price meta (baseline) moves' );
 check( false !== strpos( $src, "const PRICE_HOLD_PROBLEM = 'price_ratio_hold';" ) && false !== strpos( $src, "request_full_snapshot( \$guid, \$parent_id > 0 ? \$parent_id : \$object_id, 'price_ratio_hold' )" ), 'problem price_ratio_hold raised and the next read requested' );
-check( false !== strpos( $src, 'if ( $this->price_held_in_apply ) {' ), 'a held price never answers a snapshot request' );
+check( false === strpos( $src, 'price_held_in_apply' ), 'audit4: a held price no longer keeps the snapshot request open (the hold is tracked on its own)' );
+
+// Audit4: a held product read 20 times -> 1 snapshot request and 1 problem record.
+$hold = null; $notices = 0;
+for ( $read = 0; $read < 20; $read++ ) {
+	if ( 'hold' !== $P::price_ratio_decision( 100000, 10000, $hold, $now + $read * 1800 ) ) { break; }
+	if ( $P::price_hold_needs_notice( $hold, 10000, false ) ) { $notices++; }
+	$hold = array( 'price' => '10000', 'at' => is_array( $hold ) ? $hold['at'] : $now, 'block' => false, 'kept' => 0 );
+}
+check( 20 === $read && 1 === $notices, 'audit4: 20 re-reads of a held price -> 1 snapshot request + 1 problem (' . $notices . ')' );
+check( $P::price_hold_needs_notice( array( 'price' => '10000', 'block' => false ), 20000, false ), 'audit4: a NEW different held price is evaluated and notified again' );
+check( ! $P::price_hold_needs_notice( array( 'price' => '10000', 'block' => false, 'kept' => 123 ), 10000, true ), 'audit4: a kept hold with the same price stays quiet (no snapshot, no report)' );
+check( $P::price_hold_needs_notice( array( 'price' => '10000', 'block' => false ), 10000, true ), 'audit4: a hold that newly blocks sales is reported once' );
+check( false !== strpos( $src, "if ( ! self::price_hold_needs_notice( \$hold, \$incoming, \$block ) ) {" ), 'audit4: snapshot request + problem record only on a notice' );
+check( false !== strpos( $src, "Mobo_Core_Problem_Report::resolve( self::PRICE_HOLD_PROBLEM, (string) \$object_id );\n\t\t}\n\t\treturn true;\n\t}\n\n\t/**\n\t * Audit3 #1 admin: open price holds" ), 'audit4: keep resolves the problem' );
 check( false !== strpos( $src, 'return false; /* G3: a held price is decided on the full path (price guard) */' ), 'held objects skip the no-op fast path (so a consistent read reaches the guard)' );
 check( false !== strpos( $sv, 'Mobo_Core_Product_Sync::price_hold_blocks(' ), 'below-cost hold is not purchasable' );
 check( false !== strpos( $mc, "'mobo_core_approve_price_hold'" ), 'admin approval action registered' );
