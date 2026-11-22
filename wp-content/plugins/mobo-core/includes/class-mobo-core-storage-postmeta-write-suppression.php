@@ -587,6 +587,17 @@ final class Mobo_Core_Storage_Postmeta_Write_Suppression {
 		return null;
 	}
 
+	/**
+	 * An authoritative snapshot (Backend authoritative resend, admin Manual Sync /
+	 * Repair / product resync, Backend-reset recovery) may move a watermark down.
+	 * Everything else keeps the strict monotonic fence.
+	 *
+	 * @return bool
+	 */
+	private static function revision_regression_allowed() {
+		return class_exists( 'Mobo_Core_Revision_Recovery' ) && Mobo_Core_Revision_Recovery::regression_allowed();
+	}
+
 	/** @return array{status:string,reason:string} */
 	private static function apply_revision_mutation( $object_id, $meta_key, $revision ) {
 		$type = get_post_type( $object_id );
@@ -614,7 +625,7 @@ final class Mobo_Core_Storage_Postmeta_Write_Suppression {
 			if ( ! class_exists( 'Mobo_Core_Remote_Identity_Policy' ) || ! Mobo_Core_Remote_Identity_Policy::is_valid( (string) ( isset($row['product_guid'])?$row['product_guid']:'' ) ) ) { return array( 'status'=>'conflict', 'reason'=>'product_custom_identity_invalid' ); }
 			$current = absint( isset( $row[$field] ) ? $row[$field] : 0 );
 			$current_present = 1 === absint( isset( $row[$presence] ) ? $row[$presence] : 0 );
-			if ( $revision < $current ) { return array( 'status'=>'conflict', 'reason'=>'revision_regression' ); }
+			if ( $revision < $current && ! self::revision_regression_allowed() ) { return array( 'status'=>'conflict', 'reason'=>'revision_regression' ); }
 			if ( $revision === $current && $current_present ) { return array( 'status'=>'noop', 'reason'=>'' ); }
 
 			$ps=absint($row['product_seen_revision']??0); $pa=absint($row['product_applied_revision']??0); $vs=absint($row['variant_seen_revision']??0); $va=absint($row['variant_applied_revision']??0);
@@ -658,7 +669,7 @@ final class Mobo_Core_Storage_Postmeta_Write_Suppression {
 			if(!class_exists('Mobo_Core_Remote_Identity_Policy')||!Mobo_Core_Remote_Identity_Policy::is_valid((string)($row['variant_guid']??''))||!Mobo_Core_Remote_Identity_Policy::is_valid((string)($row['product_guid']??''))){return array('status'=>'conflict','reason'=>'variant_custom_identity_invalid');}
 			$parent=absint(wp_get_post_parent_id($variation_id)); if($parent<=0||$parent!==absint($row['woo_product_id']??0)){return array('status'=>'conflict','reason'=>'variant_parent_mismatch');}
 			$current=absint($row[$field]??0); $current_present=1===absint($row[$presence]??0);
-			if($revision<$current){return array('status'=>'conflict','reason'=>'revision_regression');}
+			if($revision<$current&&!self::revision_regression_allowed()){return array('status'=>'conflict','reason'=>'revision_regression');}
 			if($revision===$current&&$current_present){return array('status'=>'noop','reason'=>'');}
 			$vs=absint($row['variant_seen_revision']??0); $va=absint($row['variant_applied_revision']??0); if('variant_seen_revision'===$field){$vs=$revision;}else{$va=$revision;}
 			$sync_incomplete=1===absint($row['sync_incomplete']??0); $desired=max($vs,$va); $applied=$va; $status=($sync_incomplete||$desired>$applied)?'pending':'applied';

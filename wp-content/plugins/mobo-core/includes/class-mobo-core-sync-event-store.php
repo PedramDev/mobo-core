@@ -608,6 +608,13 @@ class Mobo_Core_Sync_Event_Store {
 			return 0;
 		}
 
+		/* Batch A: an authoritative delivery (Backend flag, or a full snapshot this
+		 * site asked for) must reach the processor even when its version is older
+		 * than / equal to a retained row; it only supersedes older pending rows. */
+		$new_payload   = json_decode( $new_payload_json, true );
+		$product_guid  = 'product' === $entity_type ? $entity_guid : ( is_array( $new_payload ) ? sanitize_text_field( (string) $this->get_value( $new_payload, 'productId', '' ) ) : '' );
+		$authoritative = class_exists( 'Mobo_Core_Revision_Recovery' ) && is_array( $new_payload ) && Mobo_Core_Revision_Recovery::is_authoritative( $new_payload, $product_guid );
+
 		$ids_to_supersede = array();
 		foreach ( $candidates as $candidate ) {
 			$old_id      = absint( isset( $candidate['id'] ) ? $candidate['id'] : 0 );
@@ -616,7 +623,24 @@ class Mobo_Core_Sync_Event_Store {
 			$old_payload_json = (string) ( isset( $candidate['payload_json'] ) ? $candidate['payload_json'] : '' );
 			$comparison  = $this->compare_event_versions( $new_version, $old_version );
 
+			if ( $authoritative && null !== $comparison && $comparison <= 0 ) {
+				if ( $old_id > 0 && 'pending' === $old_status ) {
+					$ids_to_supersede[] = $old_id;
+				}
+				continue;
+			}
+
+			/* A revision far below a retained row is a Backend reset, not a late event:
+			 * let the processor apply and report it (see Mobo_Core_Revision_Recovery). */
+			if ( null !== $comparison && $comparison < 0 && class_exists( 'Mobo_Core_Revision_Recovery' ) && ctype_digit( $new_version ) && ctype_digit( $old_version )
+				&& Mobo_Core_Revision_Recovery::is_full_snapshot( $new_payload ) && Mobo_Core_Revision_Recovery::looks_like_backend_reset( (int) $new_version, (int) $old_version ) ) {
+				continue;
+			}
+
 			if ( null !== $comparison && $comparison < 0 ) {
+				if ( class_exists( 'Mobo_Core_Revision_Recovery' ) && '' !== $product_guid ) {
+					Mobo_Core_Revision_Recovery::record_stale_skip( $product_guid, 0, 'enqueue', ctype_digit( $new_version ) ? (int) $new_version : 0, ctype_digit( $old_version ) ? (int) $old_version : 0, 'older_event_version' );
+				}
 				/* The just-arrived row is stale. Retire it, preserving the newer pending row. */
 				$progress = wp_json_encode(
 					array(
@@ -660,6 +684,10 @@ class Mobo_Core_Sync_Event_Store {
 						),
 						JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES
 					);
+					/* Batch A: never a silent freeze; the answer is applied as authoritative. */
+					if ( class_exists( 'Mobo_Core_Revision_Recovery' ) && '' !== $product_guid ) {
+						Mobo_Core_Revision_Recovery::request_full_snapshot( $product_guid, 0, 'equal_version_conflict' );
+					}
 					$wpdb->update(
 						$table,
 						array(
@@ -1101,6 +1129,7 @@ class Mobo_Core_Sync_Event_Store {
 		if ( is_array( $stale ) && absint( isset( $stale['id'] ) ? $stale['id'] : 0 ) > 0 ) {
 			$reclaims = self::reclaim_count( isset( $stale['last_error'] ) ? $stale['last_error'] : '' ) + 1;
 			if ( $reclaims > self::CRASH_RECLAIM_LIMIT ) {
+				$this->request_snapshot_after_terminal_failure( absint( $stale['id'] ), self::CRASH_FAILED_MESSAGE );
 				$wpdb->query(
 					$wpdb->prepare(
 						"UPDATE {$table}
@@ -1496,6 +1525,9 @@ class Mobo_Core_Sync_Event_Store {
 		$policy = self::failure_policy( $try_count, self::max_try(), $final_failed, $message, $id );
 		$status = $policy['final'] ? 'failed' : 'pending';
 		$delay  = $policy['final'] ? null : $policy['delay'];
+		if ( $policy['final'] ) {
+			$this->request_snapshot_after_terminal_failure( $id, $message );
+		}
 
 		return $this->update_status(
 			$id,
@@ -1510,6 +1542,46 @@ class Mobo_Core_Sync_Event_Store {
 			),
 			$claim_token
 		);
+	}
+
+	/**
+	 * Batch A (1b): the plugin answered 200 when the event was queued, so the
+	 * Backend counts it delivered. A terminal failure of a ProductUpdated or
+	 * UpdateVariant would freeze the product until the next Source change; ask the
+	 * Backend for one authoritative full snapshot of that product instead.
+	 *
+	 * @param int    $id Row ID.
+	 * @param string $message Failure message.
+	 * @return void
+	 */
+	private function request_snapshot_after_terminal_failure( $id, $message = '' ) {
+		global $wpdb;
+		$id = absint( $id );
+		if ( $id <= 0 || ! class_exists( 'Mobo_Core_Revision_Recovery' ) || ! self::table_exists() ) {
+			return;
+		}
+		$table = self::table_name();
+		$row   = $wpdb->get_row( $wpdb->prepare( "SELECT event_type, entity_type, entity_guid, payload_json FROM {$table} WHERE id = %d LIMIT 1", $id ), ARRAY_A );
+		if ( ! is_array( $row ) ) {
+			return;
+		}
+		$event_type = (string) ( isset( $row['event_type'] ) ? $row['event_type'] : '' );
+		if ( ! in_array( $event_type, array( 'ProductUpdated', 'UpdateVariant' ), true ) ) {
+			return;
+		}
+		$guid = 'product' === (string) ( isset( $row['entity_type'] ) ? $row['entity_type'] : '' ) ? (string) $row['entity_guid'] : '';
+		if ( '' === $guid ) {
+			$payload = json_decode( (string) ( isset( $row['payload_json'] ) ? $row['payload_json'] : '' ), true );
+			$guid    = is_array( $payload ) ? sanitize_text_field( (string) $this->get_value( $payload, 'productId', '' ) ) : '';
+			if ( '' === $guid && is_array( $payload ) ) {
+				$items = $this->get_value( $payload, 'data', array() );
+				$first = is_array( $items ) && isset( $items[0] ) && is_array( $items[0] ) ? $items[0] : array();
+				$guid  = sanitize_text_field( (string) $this->get_value( $first, 'productId', '' ) );
+			}
+		}
+		if ( '' !== $guid ) {
+			Mobo_Core_Revision_Recovery::record_terminal_failure( $guid, $event_type, $message );
+		}
 	}
 
 	/**
@@ -1529,6 +1601,9 @@ class Mobo_Core_Sync_Event_Store {
 		 * afterwards the same exponential/transient policy as mark_failure(). */
 		$policy = self::failure_policy( $try_count, self::max_try(), $final_failed, $message, $id );
 		$delay  = ( $policy['final'] || absint( $try_count ) <= 2 ) ? 0 : $policy['delay'];
+		if ( $policy['final'] ) {
+			$this->request_snapshot_after_terminal_failure( $id, $message );
+		}
 		return $this->update_status(
 			$id,
 			$policy['final'] ? 'failed' : 'pending',
@@ -2317,6 +2392,12 @@ class Mobo_Core_Sync_Event_Store {
 
 		if ( '' === $event_type ) {
 			$event_type = $this->detect_event( $payload );
+		}
+
+		/* Batch A: the Backend marks answers to needFullSnapshot / money-contract
+		 * resends / admin resyncs as authoritative on the envelope. Keep it. */
+		if ( is_array( $payload ) && class_exists( 'Mobo_Core_Revision_Recovery' ) && Mobo_Core_Revision_Recovery::payload_flagged_authoritative( $raw ) ) {
+			$payload['authoritative'] = true;
 		}
 
 		$sync_id = $this->first_non_empty(

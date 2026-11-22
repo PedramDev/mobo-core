@@ -56,6 +56,8 @@ final class Mobo_Core_Source_Visibility {
 	 * creates in that state; released by release_awaiting_variants(). Existing
 	 * products are never flagged. */
 	const META_AWAITING_VARIANTS = '_mobo_awaiting_variants';
+	/** Batch A: when the product started waiting (local time; the post date is the Source publish date). */
+	const META_AWAITING_VARIANTS_SINCE = '_mobo_awaiting_variants_since';
 
 	/** @var bool */
 	private static $initialized = false;
@@ -399,6 +401,7 @@ final class Mobo_Core_Source_Visibility {
 			return false;
 		}
 		$product->update_meta_data( self::META_AWAITING_VARIANTS, '1' );
+		$product->update_meta_data( self::META_AWAITING_VARIANTS_SINCE, (string) time() );
 		return true;
 	}
 
@@ -422,6 +425,7 @@ final class Mobo_Core_Source_Visibility {
 			return false;
 		}
 		delete_post_meta( $post_id, self::META_AWAITING_VARIANTS );
+		delete_post_meta( $post_id, self::META_AWAITING_VARIANTS_SINCE );
 		$product = function_exists( 'wc_get_product' ) ? wc_get_product( $post_id ) : null;
 		if ( ! $product instanceof WC_Product ) {
 			return true;
@@ -429,6 +433,9 @@ final class Mobo_Core_Source_Visibility {
 		/* The object may have been loaded with the flag still in its meta cache. */
 		if ( '' !== (string) $product->get_meta( self::META_AWAITING_VARIANTS, true, 'edit' ) ) {
 			$product->delete_meta_data( self::META_AWAITING_VARIANTS );
+		}
+		if ( '' !== (string) $product->get_meta( self::META_AWAITING_VARIANTS_SINCE, true, 'edit' ) ) {
+			$product->delete_meta_data( self::META_AWAITING_VARIANTS_SINCE );
 		}
 		$variable    = method_exists( $product, 'is_type' ) && $product->is_type( 'variable' );
 		$purchasable = $variable

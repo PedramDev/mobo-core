@@ -1656,7 +1656,7 @@ global $wpdb;
 			}
 		}
 		if ( $existing_revision > 0 ) {
-			if ( $revision > 0 && $revision < $existing_revision ) {
+			if ( $revision > 0 && $revision < $existing_revision && ! ( class_exists( 'Mobo_Core_Revision_Recovery' ) && Mobo_Core_Revision_Recovery::regression_allowed() ) ) {
 				return true;
 			}
 			if ( 0 === $revision && '' === $version && in_array( $status, array( 'behind', 'repairing', 'failed' ), true ) && ! $local_incomplete_non_success ) {

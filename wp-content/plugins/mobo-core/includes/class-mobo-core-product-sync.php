@@ -245,6 +245,8 @@ class Mobo_Core_Product_Sync {
 
 	/** Request-local checkpoint coalescing used only by the real cron runner. */
 	private $checkpoint_coalescing = false;
+	/** @var array|null Revision recovery context of the ProductUpdated/UpdateVariant being applied. */
+	private $revision_recovery = null;
 	private $checkpoint_state = null;
 	private $checkpoint_pending_steps = 0;
 	private $checkpoint_last_flush_at = 0.0;
@@ -1131,7 +1133,23 @@ class Mobo_Core_Product_Sync {
 	 *
 	 * @return array
 	 */
+	/**
+	 * Batch A: Manual Sync and Repair pull the current state from the Backend and are
+	 * authoritative: they apply even below the durable watermark and reset it.
+	 */
 	private function run_manual_sync_step_guarded() {
+		if ( ! class_exists( 'Mobo_Core_Revision_Recovery' ) ) {
+			return $this->run_manual_sync_step_authoritative();
+		}
+		Mobo_Core_Revision_Recovery::begin_admin_scope();
+		try {
+			return $this->run_manual_sync_step_authoritative();
+		} finally {
+			Mobo_Core_Revision_Recovery::end_admin_scope();
+		}
+	}
+
+	private function run_manual_sync_step_authoritative() {
 		if ( class_exists( 'Mobo_Core_Upgrade_Coordinator' ) && Mobo_Core_Upgrade_Coordinator::is_active() ) {
 			return $this->result( true, 'Sync در نقطه امن برای آپدیت افزونه Pause شده است.', array_merge( $this->get_manual_sync_status(), array( 'pausedForUpgrade' => true, 'upgradeBarrier' => Mobo_Core_Upgrade_Coordinator::get_status() ) ) );
 		}
@@ -1683,6 +1701,7 @@ class Mobo_Core_Product_Sync {
 				 * been fetched. The terminal authoritative variant page removes stale
 				 * children only after the replacement set is proven complete.
 				 */
+				$watermark_before = $existing_product_id > 0 ? absint( get_post_meta( $existing_product_id, '_mobo_product_seen_revision', true ) ) : 0;
 				$product_id = $this->upsert_parent_product( $product_data, true );
 				$product_source_version  = $this->extract_source_version( $product_data, $product_data );
 				$product_source_revision = $this->extract_source_revision( $product_data, $product_data );
@@ -1694,6 +1713,9 @@ class Mobo_Core_Product_Sync {
 					$state['lastMessage'] = 'محصول اعمال شد اما checkpoint ترتیب آن ذخیره نشد؛ همان محصول در اجرای بعد idempotent تکرار می‌شود.';
 					$this->save_manual_sync_state( $state );
 					return $this->result( false, $state['lastMessage'], $this->get_manual_sync_status() );
+				}
+				if ( $product_id > 0 && '' !== $product_guid && class_exists( 'Mobo_Core_Revision_Recovery' ) ) {
+					Mobo_Core_Revision_Recovery::record_authoritative_applied( $product_guid, $product_id, $product_source_revision, $product_source_revision > 0 && $watermark_before > $product_source_revision );
 				}
 				if ( $attribute_structure_changed && $product_id > 0 ) {
 					update_post_meta( $product_id, '_mobo_desired_state_rebuild_pending', '1' );
@@ -2599,6 +2621,10 @@ class Mobo_Core_Product_Sync {
 		}
 		$seen_revision = absint( get_post_meta( $product_id, '_mobo_product_seen_revision', true ) );
 		if ( $seen_revision > $revision ) {
+			/* Batch A: never silent. Recorded + one authoritative full snapshot asked. */
+			if ( class_exists( 'Mobo_Core_Revision_Recovery' ) ) {
+				Mobo_Core_Revision_Recovery::record_stale_skip( $guid, $product_id, 'delta', $revision, $seen_revision );
+			}
 			return $this->result( true, 'Stale product delta revision skipped.', array( 'deleteFile' => true, 'productGuid' => $guid, 'productId' => $product_id, 'sourceRevision' => $revision, 'staleSkipped' => true ) );
 		}
 
@@ -2741,9 +2767,17 @@ class Mobo_Core_Product_Sync {
 				'productId'       => $product_id,
 				'sourceRevision'  => $revision,
 				'appliedVariants' => $applied_variants,
-				'staleVariants'   => $stale_variants,
+				'staleVariants'   => $this->record_stale_delta_variants( $guid, $product_id, $revision, $stale_variants ),
 			)
 		);
+	}
+
+	/** Batch A: stale variants inside an applied delta are recorded too. @return int */
+	private function record_stale_delta_variants( $guid, $product_id, $revision, $stale_variants ) {
+		if ( $stale_variants > 0 && class_exists( 'Mobo_Core_Revision_Recovery' ) ) {
+			Mobo_Core_Revision_Recovery::record_stale_skip( $guid, $product_id, 'delta_variant', $revision, 0 );
+		}
+		return $stale_variants;
 	}
 
 	/**
@@ -2798,6 +2832,9 @@ class Mobo_Core_Product_Sync {
 	}
 
 	private function record_delta_full_snapshot_request( $guid, $product_id, $reason ) {
+		if ( class_exists( 'Mobo_Core_Revision_Recovery' ) ) {
+			return Mobo_Core_Revision_Recovery::request_full_snapshot( $guid, $product_id, $reason );
+		}
 		$guid = sanitize_text_field( (string) $guid );
 		if ( '' === $guid ) {
 			return false;
@@ -2913,19 +2950,136 @@ class Mobo_Core_Product_Sync {
 		if ( class_exists( 'Mobo_Core_Product_Delta' ) && Mobo_Core_Product_Delta::is_delta( $payload ) ) {
 			return $this->apply_product_delta( $payload );
 		}
-		$context = $this->extract_product_updated_result_context( $payload );
-		if ( class_exists( 'Mobo_Core_Cache_Mutation_Guard' ) ) {
-			$result = Mobo_Core_Cache_Mutation_Guard::run(
-				function () use ( &$payload ) {
-					return $this->process_product_updated_payload_guarded( $payload );
-				},
-				$this->is_repair_mode() ? 'repair-product' : 'webhook-product'
-			);
-		} else {
-			$result = $this->process_product_updated_payload_guarded( $payload );
+		$context  = $this->extract_product_updated_result_context( $payload );
+		$previous = $this->enter_revision_recovery( $payload, $context['productGuid'], absint( $context['productId'] ), 'product' );
+		try {
+			if ( class_exists( 'Mobo_Core_Cache_Mutation_Guard' ) ) {
+				$result = Mobo_Core_Cache_Mutation_Guard::run(
+					function () use ( &$payload ) {
+						return $this->process_product_updated_payload_guarded( $payload );
+					},
+					$this->is_repair_mode() ? 'repair-product' : 'webhook-product'
+				);
+			} else {
+				$result = $this->process_product_updated_payload_guarded( $payload );
+			}
+		} finally {
+			$recovery = $this->leave_revision_recovery( $previous );
 		}
+		$this->finish_revision_recovery( $recovery, $result, absint( $context['sourceRevision'] ) );
 
 		return $this->attach_result_sync_context( $result, $context );
+	}
+
+	/**
+	 * Batch A: open the revision-recovery context of one ProductUpdated/UpdateVariant.
+	 * An authoritative delivery may move the durable watermarks down.
+	 *
+	 * @return array|null Previous context (restore with leave_revision_recovery()).
+	 */
+	private function enter_revision_recovery( $payload, $guid, $product_id, $scope ) {
+		$previous = $this->revision_recovery;
+		if ( ! class_exists( 'Mobo_Core_Revision_Recovery' ) ) {
+			$this->revision_recovery = null;
+			return $previous;
+		}
+		$product_id    = absint( $product_id );
+		$guid          = sanitize_text_field( (string) $guid );
+		$authoritative = Mobo_Core_Revision_Recovery::is_authoritative( $payload, $guid );
+		$key           = 'variant' === $scope ? '_mobo_variant_seen_revision' : '_mobo_product_seen_revision';
+		$this->revision_recovery = array(
+			'authoritative' => $authoritative,
+			'reset'         => false,
+			'regression'    => false,
+			'guid'          => $guid,
+			'productId'     => $product_id,
+			'scope'         => 'variant' === $scope ? 'variant' : 'product',
+			'watermark'     => $product_id > 0 ? absint( get_post_meta( $product_id, $key, true ) ) : 0,
+			'full'          => Mobo_Core_Revision_Recovery::is_full_snapshot( $payload ),
+		);
+		if ( $authoritative ) {
+			Mobo_Core_Revision_Recovery::allow_regression();
+			$this->revision_recovery['regression'] = true;
+		}
+		return $previous;
+	}
+
+	/** @return array|null The context that was active (final state). */
+	private function leave_revision_recovery( $previous ) {
+		$current = $this->revision_recovery;
+		if ( is_array( $current ) && ! empty( $current['regression'] ) && class_exists( 'Mobo_Core_Revision_Recovery' ) ) {
+			Mobo_Core_Revision_Recovery::end_regression();
+		}
+		$this->revision_recovery = $previous;
+		return $current;
+	}
+
+	/**
+	 * Batch A: an ordering fence found the incoming event older than the durable
+	 * watermark. Authoritative deliveries apply anyway (watermark reset); a full
+	 * snapshot far below the watermark is a Backend reset (applied + reported);
+	 * anything else is skipped, recorded for the health report and answered by one
+	 * authoritative full snapshot from the Backend.
+	 *
+	 * @param string|int $incoming Incoming revision/version.
+	 * @param string|int $watermark Durable watermark.
+	 * @param string     $scope product|variant|variation.
+	 * @param int        $product_id Local product ID.
+	 * @param string     $guid Product GUID.
+	 * @return string apply|stale
+	 */
+	private function revision_recovery_gate( $incoming, $watermark, $scope, $product_id, $guid ) {
+		if ( ! class_exists( 'Mobo_Core_Revision_Recovery' ) ) {
+			return 'stale';
+		}
+		$ctx = $this->revision_recovery;
+		if ( ! is_array( $ctx ) ) {
+			return Mobo_Core_Revision_Recovery::in_admin_scope() ? 'apply' : 'stale';
+		}
+		if ( ! empty( $ctx['authoritative'] ) ) {
+			return 'apply';
+		}
+		$incoming  = trim( (string) $incoming );
+		$watermark = trim( (string) $watermark );
+		$numeric   = '' !== $incoming && '' !== $watermark && ctype_digit( $incoming ) && ctype_digit( $watermark );
+		if ( $numeric && ! empty( $ctx['full'] ) && Mobo_Core_Revision_Recovery::looks_like_backend_reset( (int) $incoming, (int) $watermark ) ) {
+			Mobo_Core_Revision_Recovery::record_backend_reset( $guid, $product_id, (int) $incoming, (int) $watermark );
+			$this->revision_recovery['authoritative'] = true;
+			$this->revision_recovery['reset']         = true;
+			if ( empty( $this->revision_recovery['regression'] ) ) {
+				Mobo_Core_Revision_Recovery::allow_regression();
+				$this->revision_recovery['regression'] = true;
+			}
+			return 'apply';
+		}
+		Mobo_Core_Revision_Recovery::record_stale_skip( $guid, $product_id, $scope, $numeric ? (int) $incoming : 0, $numeric ? (int) $watermark : 0 );
+		return 'stale';
+	}
+
+	/** Whether the delivery being applied is authoritative (see Mobo_Core_Revision_Recovery). */
+	private function revision_recovery_authoritative() {
+		if ( is_array( $this->revision_recovery ) ) {
+			return ! empty( $this->revision_recovery['authoritative'] );
+		}
+		return class_exists( 'Mobo_Core_Revision_Recovery' ) && Mobo_Core_Revision_Recovery::in_admin_scope();
+	}
+
+	/** Batch A: an authoritative apply answers the open full-snapshot request. */
+	private function finish_revision_recovery( $state, $result, $revision ) {
+		if ( ! is_array( $state ) || empty( $state['authoritative'] ) || ! class_exists( 'Mobo_Core_Revision_Recovery' ) ) {
+			return;
+		}
+		if ( ! is_array( $result ) || empty( $result['success'] ) ) {
+			return;
+		}
+		$data = isset( $result['data'] ) && is_array( $result['data'] ) ? $result['data'] : array();
+		if ( isset( $data['staleSkipped'] ) && true === $data['staleSkipped'] ) {
+			return;
+		}
+		$guid       = '' !== (string) $state['guid'] ? (string) $state['guid'] : sanitize_text_field( (string) ( isset( $data['productGuid'] ) ? $data['productGuid'] : '' ) );
+		$product_id = absint( isset( $data['productId'] ) ? $data['productId'] : $state['productId'] );
+		$revision   = absint( $revision );
+		Mobo_Core_Revision_Recovery::record_authoritative_applied( $guid, $product_id, $revision, $revision > 0 && absint( $state['watermark'] ) > $revision );
 	}
 
 	/** Build durable identity/revision context for the ProductUpdated item about to run. */
@@ -3203,11 +3357,17 @@ class Mobo_Core_Product_Sync {
 				$incoming_source_hash = $this->build_product_source_hash( $product_data, $product_guid );
 				$stored_source_hash   = sanitize_text_field( (string) get_post_meta( $existing_product_id, '_mobo_product_source_hash', true ) );
 				$applied_version      = sanitize_text_field( (string) get_post_meta( $existing_product_id, '_mobo_product_applied_event_version', true ) );
-				if ( '' !== $incoming_source_hash && '' !== $stored_source_hash && $applied_version === $source_version && ! hash_equals( $stored_source_hash, $incoming_source_hash ) ) {
-					return $this->result( false, 'Equal-version ProductUpdated payload conflicts with the durable applied source hash; mutation was blocked.', array( 'deleteFile' => false, 'productGuid' => $product_guid, 'productId' => $existing_product_id, 'sourceVersion' => $source_version, 'orderingConflict' => true, 'nonRetryable' => true ) );
+				if ( '' !== $incoming_source_hash && '' !== $stored_source_hash && $applied_version === $source_version && ! hash_equals( $stored_source_hash, $incoming_source_hash ) && ! $this->revision_recovery_authoritative() ) {
+					/* Batch A: same revision, different content (Backend resend after a
+					 * money-contract change, changed merchant rules, ...). Never freeze:
+					 * ask for one authoritative full snapshot, which is applied as is. */
+					if ( class_exists( 'Mobo_Core_Revision_Recovery' ) ) {
+						Mobo_Core_Revision_Recovery::request_full_snapshot( $product_guid, $existing_product_id, 'equal_version_conflict' );
+					}
+					return $this->result( false, 'Equal-version ProductUpdated payload conflicts with the durable applied source hash; mutation was blocked and a full snapshot was requested.', array( 'deleteFile' => false, 'productGuid' => $product_guid, 'productId' => $existing_product_id, 'sourceVersion' => $source_version, 'orderingConflict' => true, 'nonRetryable' => true, 'needFullSnapshot' => true ) );
 				}
 			}
-			if ( -1 === $version_cmp ) {
+			if ( -1 === $version_cmp && 'stale' === $this->revision_recovery_gate( $source_version, $seen_version, 'product', $existing_product_id, $product_guid ) ) {
 				$product_index++;
 				$payload['_moboProductIndex'] = $product_index;
 				$payload['_moboImageOffset']  = 0;
@@ -3223,7 +3383,7 @@ class Mobo_Core_Product_Sync {
 		}
 		if ( $existing_product_id > 0 && $source_revision > 0 ) {
 			$seen_revision = absint( get_post_meta( $existing_product_id, '_mobo_product_seen_revision', true ) );
-			if ( $seen_revision > $source_revision ) {
+			if ( $seen_revision > $source_revision && 'stale' === $this->revision_recovery_gate( $source_revision, $seen_revision, 'product', $existing_product_id, $product_guid ) ) {
 				$product_index++;
 				$payload['_moboProductIndex'] = $product_index;
 				$payload['_moboImageOffset']  = 0;
@@ -3487,16 +3647,26 @@ class Mobo_Core_Product_Sync {
 	}
 
 	public function process_update_variant_payload( $payload, $from_manual_sync = false ) {
-		if ( class_exists( 'Mobo_Core_Cache_Mutation_Guard' ) ) {
-			return Mobo_Core_Cache_Mutation_Guard::run(
-				function () use ( $payload, $from_manual_sync ) {
-					return $this->process_update_variant_payload_guarded( $payload, $from_manual_sync );
-				},
-				( $from_manual_sync || $this->is_repair_mode() ) ? 'repair-variant' : 'webhook-variant'
-			);
+		$guid       = $this->extract_product_guid_from_update_variant_payload( $payload );
+		$product_id = '' !== $guid ? $this->find_product_id_by_guid( $guid ) : 0;
+		$previous   = $this->enter_revision_recovery( $payload, $guid, $product_id, 'variant' );
+		$result     = null;
+		try {
+			if ( class_exists( 'Mobo_Core_Cache_Mutation_Guard' ) ) {
+				$result = Mobo_Core_Cache_Mutation_Guard::run(
+					function () use ( $payload, $from_manual_sync ) {
+						return $this->process_update_variant_payload_guarded( $payload, $from_manual_sync );
+					},
+					( $from_manual_sync || $this->is_repair_mode() ) ? 'repair-variant' : 'webhook-variant'
+				);
+			} else {
+				$result = $this->process_update_variant_payload_guarded( $payload, $from_manual_sync );
+			}
+		} finally {
+			$recovery = $this->leave_revision_recovery( $previous );
 		}
-
-		return $this->process_update_variant_payload_guarded( $payload, $from_manual_sync );
+		$this->finish_revision_recovery( $recovery, $result, $this->extract_source_revision( is_array( $payload ) ? $payload : array(), is_array( $payload ) ? $payload : array() ) );
+		return $result;
 	}
 
 	/**
@@ -3717,10 +3887,10 @@ class Mobo_Core_Product_Sync {
 			if ( '' !== $source_version && '' !== $seen_event_version && null === $version_cmp && $source_version !== $seen_event_version ) {
 				return $this->result( false, 'Authoritative UpdateVariant ordering watermark is not comparable with the durable variant watermark; topology mutation was blocked.', array( 'deleteFile' => false, 'productGuid' => $product_guid, 'productId' => $product_id, 'sourceVersion' => $source_version, 'orderingConflict' => true, 'nonRetryable' => true ) );
 			}
-			if ( '' !== $source_version && -1 === $version_cmp ) {
+			if ( '' !== $source_version && -1 === $version_cmp && 'stale' === $this->revision_recovery_gate( $source_version, $seen_event_version, 'variant', $product_id, $product_guid ) ) {
 				return $this->result( true, 'Stale authoritative UpdateVariant event version skipped.', array( 'deleteFile' => true, 'productGuid' => $product_guid, 'productId' => $product_id, 'sourceRevision' => $source_revision, 'sourceVersion' => $source_version, 'staleSkipped' => true ) );
 			}
-			if ( $source_revision > 0 && $seen_revision > $source_revision ) {
+			if ( $source_revision > 0 && $seen_revision > $source_revision && 'stale' === $this->revision_recovery_gate( $source_revision, $seen_revision, 'variant', $product_id, $product_guid ) ) {
 				return $this->result( true, 'Stale authoritative UpdateVariant revision skipped.', array( 'deleteFile' => true, 'productGuid' => $product_guid, 'productId' => $product_id, 'sourceRevision' => $source_revision, 'staleSkipped' => true ) );
 			}
 			if ( '' !== $source_version && ( null !== $version_cmp || '' === $seen_event_version ) && ! $this->persist_post_meta_verified( $product_id, '_mobo_variant_seen_event_version', $source_version ) ) {
@@ -3791,10 +3961,10 @@ class Mobo_Core_Product_Sync {
 				if ( '' !== $source_version && '' !== $simple_seen_version && null === $simple_version_cmp && $source_version !== $simple_seen_version ) {
 					return $this->result( false, 'Simple UpdateVariant ordering watermark is not comparable with the durable variant watermark; mutation was blocked.', array( 'deleteFile' => false, 'productGuid' => $product_guid, 'productId' => $product_id, 'sourceVersion' => $source_version, 'orderingConflict' => true, 'nonRetryable' => true ) );
 				}
-				if ( '' !== $source_version && -1 === $simple_version_cmp ) {
+				if ( '' !== $source_version && -1 === $simple_version_cmp && 'stale' === $this->revision_recovery_gate( $source_version, $simple_seen_version, 'variant', $product_id, $product_guid ) ) {
 					return $this->result( true, 'Stale simple UpdateVariant event version skipped.', array( 'deleteFile' => true, 'productGuid' => $product_guid, 'productId' => $product_id, 'sourceRevision' => $source_revision, 'sourceVersion' => $source_version, 'staleSkipped' => true ) );
 				}
-				if ( $source_revision > 0 && $simple_seen_revision > $source_revision ) {
+				if ( $source_revision > 0 && $simple_seen_revision > $source_revision && 'stale' === $this->revision_recovery_gate( $source_revision, $simple_seen_revision, 'variant', $product_id, $product_guid ) ) {
 					return $this->result( true, 'Stale simple UpdateVariant revision skipped.', array( 'deleteFile' => true, 'productGuid' => $product_guid, 'productId' => $product_id, 'sourceRevision' => $source_revision, 'staleSkipped' => true ) );
 				}
 				if ( '' !== $source_version && ( null !== $simple_version_cmp || '' === $simple_seen_version ) && ! $this->persist_post_meta_verified( $product_id, '_mobo_variant_seen_event_version', $source_version ) ) {
@@ -3875,7 +4045,10 @@ class Mobo_Core_Product_Sync {
 		 * Prove that the entire page is stale before touching parent topology;
 		 * otherwise an old delta could convert a newer simple parent back to
 		 * variable even though every child mutation is subsequently skipped. */
-		if ( ! $variant_list_authoritative && $this->delta_variant_payload_is_fully_stale( $product_id, $variants, $source_version, $source_revision ) ) {
+		if ( ! $variant_list_authoritative && ! $this->revision_recovery_authoritative() && $this->delta_variant_payload_is_fully_stale( $product_id, $variants, $source_version, $source_revision ) ) {
+			if ( class_exists( 'Mobo_Core_Revision_Recovery' ) ) {
+				Mobo_Core_Revision_Recovery::record_stale_skip( $product_guid, $product_id, 'variation', $source_revision, 0 );
+			}
 			return $this->result(
 				true,
 				'Stale UpdateVariant delta skipped before parent mutation.',
@@ -3971,7 +4144,7 @@ class Mobo_Core_Product_Sync {
 					if ( '' !== $source_version && '' !== $variation_seen_version && null === $variation_version_cmp && $source_version !== $variation_seen_version ) {
 						return $this->result( false, 'Variation ordering watermark is not comparable with the durable variation watermark; mutation was blocked.', array( 'deleteFile' => false, 'productGuid' => $product_guid, 'productId' => $product_id, 'sourceVersion' => $source_version, 'orderingConflict' => true, 'nonRetryable' => true ) );
 					}
-					if ( ( '' !== $source_version && -1 === $variation_version_cmp ) || ( $source_revision > 0 && $variation_seen_revision > $source_revision ) ) {
+					if ( ( ( '' !== $source_version && -1 === $variation_version_cmp ) || ( $source_revision > 0 && $variation_seen_revision > $source_revision ) ) && ! $this->revision_recovery_authoritative() ) {
 						$stale_skipped++;
 						$unchanged++;
 						continue;
@@ -4180,6 +4353,10 @@ class Mobo_Core_Product_Sync {
 				return $this->result( false, 'ثبت نهایی completion marker پس از Variant Sync ناموفق بود.', array( 'deleteFile' => false, 'productGuid' => $product_guid, 'retryable' => true ) );
 			}
 			$this->release_awaiting_variants( $product_id );
+		}
+
+		if ( $stale_skipped > 0 && class_exists( 'Mobo_Core_Revision_Recovery' ) ) {
+			Mobo_Core_Revision_Recovery::record_stale_skip( $product_guid, $product_id, 'variation', $source_revision, 0 );
 		}
 
 		$message = sprintf(
