@@ -337,5 +337,25 @@ check( false !== strpos( $html, 'post=501' ), 'B7: admin notice links the order'
 $A::clear( 501 );
 check( empty( $A::get_list() ), 'B7: cleared after the order leaves the deferral path' );
 
+/* ---------------- Backend bbf2381: manual state map + state code ---------------- */
+$MA = 'Mobo_Core_Address_Mapping';
+check( '' === $MA::manual_state_id_from_bucket( array(), 'IR', 'KRD', 'KRD' ), 'manual map: empty bucket -> no hint' );
+check( '27' === $MA::manual_state_id_from_bucket( array( 'IR|KRD' => 27 ), 'IR', 'KRD', 'Kurdistan / کردستان)' ), 'manual map: state code key wins' );
+check( '31' === $MA::manual_state_id_from_bucket( array( 'IR|کهگیلوییه و بویراحمد' => 31 ), 'IR', 'KBD', 'کهگیلوییه و بویراحمد' ), 'manual map: older label-keyed row as fallback' );
+check( '' === $MA::manual_state_id_from_bucket( array( 'IR|KRD' => 0 ), 'IR', 'KRD' ) && '' === $MA::manual_state_id_from_bucket( array( 'AF|KRD' => 9 ), 'IR', 'KRD' ), 'manual map: zero id / other country -> no hint' );
+check( '27' === $MA::manual_state_id_from_bucket( array( 'IR|KRD' => '27' ), '', 'KRD' ), 'manual map: empty country defaults to IR (as the admin UI)' );
+/* End-to-end payload with a Settings stub (per-Connection setting read). */
+if ( true ) {
+	class Mobo_Core_Settings { public static function get( $k, $d = null ) { return array_key_exists( $k, $GLOBALS['t_settings'] ) ? $GLOBALS['t_settings'][ $k ] : $d; } }
+}
+$GLOBALS['t_settings'] = array();
+$GLOBALS['t_api_next'] = array( 'success' => true, 'status' => 'resolved', 'location' => array( 'countryExternalId' => '1', 'stateExternalId' => '27', 'cityExternalId' => '900' ) );
+$GLOBALS['t_api'] = array();
+$m->resolve_values_via_backend( array( 'country' => 'IR', 'state' => 'THR', 'city' => 'ورامین' ) );
+check( 'THR' === $GLOBALS['t_api'][0]['stateCode'] && ! array_key_exists( 'manualStateExternalId', $GLOBALS['t_api'][0] ), 'payload: no manual map -> stateCode only (Backend resolves by ISO code)' );
+$GLOBALS['t_settings']['mobo_core_address_manual_mapping'] = array( 'states' => array( 'IR|THR' => 8 ) );
+$GLOBALS['t_api'] = array();
+$m->resolve_values_via_backend( array( 'country' => 'IR', 'state' => 'THR', 'city' => 'ورامین' ) );
+check( 'THR' === $GLOBALS['t_api'][0]['stateCode'] && '8' === ( $GLOBALS['t_api'][0]['manualStateExternalId'] ?? '' ), 'payload: manual map -> manualStateExternalId sent with stateCode' );
 echo PHP_EOL . $checks . ' checks, ' . $failures . ' failure(s) on PHP ' . PHP_VERSION . PHP_EOL;
 exit( 0 === $failures ? 0 : 1 );

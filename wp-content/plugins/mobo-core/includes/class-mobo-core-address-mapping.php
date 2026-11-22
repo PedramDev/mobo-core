@@ -762,15 +762,23 @@ class Mobo_Core_Address_Mapping {
 		$country_name = isset( $countries[ $country_code ] ) ? sanitize_text_field( (string) $countries[ $country_code ] ) : sanitize_text_field( (string) $values['country'] );
 		$state_name   = isset( $states[ $state_code ] ) ? sanitize_text_field( (string) $states[ $state_code ] ) : sanitize_text_field( (string) $values['state'] );
 
-		$api = new Mobo_Core_API_Client();
-		$result = $api->resolve_location( array(
+		$request = array(
 			'countryCode' => sanitize_text_field( (string) $country_code ),
 			'countryName' => Mobo_Core_Address_Normalizer::text( $country_name ),
 			'stateCode'   => sanitize_text_field( (string) $state_code ),
 			'stateName'   => Mobo_Core_Address_Normalizer::text( $state_name ),
 			'cityCode'    => sanitize_text_field( Mobo_Core_Address_Normalizer::digits( $values['city'] ) ),
 			'cityName'    => sanitize_text_field( Mobo_Core_Address_Normalizer::text( $city_name ) ),
-		) );
+		);
+		/* Backend bbf2381: the store's 10.33-era manual state mapping (state code ->
+		 * Source state id) is used first when it names an active Source state.
+		 * Read per Connection (legacy wp_options fallback during the upgrade gap). */
+		$manual_state = $this->manual_state_external_id( $country_code, $state_code, $values['state'] );
+		if ( '' !== $manual_state ) {
+			$request['manualStateExternalId'] = $manual_state;
+		}
+		$api = new Mobo_Core_API_Client();
+		$result = $api->resolve_location( $request );
 		if ( is_wp_error( $result ) ) {
 			return $result;
 		}
@@ -804,6 +812,57 @@ class Mobo_Core_Address_Mapping {
 			return new WP_Error( 'mobo_core_location_resolution_invalid', 'Central location resolver returned an incomplete provider identity.', array( 'action' => 'defer' ) );
 		}
 		return $resolved;
+	}
+
+	/**
+	 * Pure: Source state id for a state from the manual mapping's "states" bucket
+	 * (keys "COUNTRY|STATE"). The resolved WooCommerce state code wins; the raw
+	 * stored value (older rows saved by label) is the fallback. '' = none.
+	 *
+	 * @param array  $states_bucket Manual mapping "states" bucket.
+	 * @param string $country_code  Resolved country code (IR default).
+	 * @param string $state_code    Resolved WooCommerce state code.
+	 * @param string $raw_state     Raw order/checkout state value.
+	 * @return string
+	 */
+	public static function manual_state_id_from_bucket( $states_bucket, $country_code, $state_code, $raw_state = '' ) {
+		if ( ! is_array( $states_bucket ) || empty( $states_bucket ) ) {
+			return '';
+		}
+		$country = strtoupper( trim( (string) $country_code ) );
+		$country = '' !== $country ? $country : 'IR';
+		foreach ( array( (string) $state_code, (string) $raw_state ) as $candidate ) {
+			$candidate = trim( $candidate );
+			if ( '' === $candidate ) {
+				continue;
+			}
+			$key = $country . '|' . $candidate;
+			if ( isset( $states_bucket[ $key ] ) && absint( $states_bucket[ $key ] ) > 0 ) {
+				return (string) absint( $states_bucket[ $key ] );
+			}
+		}
+		return '';
+	}
+
+	/**
+	 * Manual Source state id for the resolver request (per Connection settings).
+	 *
+	 * @param string $country_code Country code.
+	 * @param string $state_code   WooCommerce state code.
+	 * @param string $raw_state    Raw state value.
+	 * @return string
+	 */
+	public function manual_state_external_id( $country_code, $state_code, $raw_state = '' ) {
+		/* Optional hint: a settings read problem must never block resolution. */
+		if ( ! class_exists( 'Mobo_Core_Settings' ) ) {
+			return '';
+		}
+		try {
+			$manual = $this->get_manual_mapping();
+		} catch ( Throwable $e ) {
+			return '';
+		}
+		return self::manual_state_id_from_bucket( isset( $manual['states'] ) ? $manual['states'] : array(), $country_code, $state_code, $raw_state );
 	}
 
 	/**
