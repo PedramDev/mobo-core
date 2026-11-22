@@ -1,6 +1,6 @@
 <?php
 /**
- * fix-audit3-money-1122: round-3 money review (tests [R1]-[R4]).
+ * fix-audit3-money-1122: round-3/4 money review (tests [R1]-[R8]).
  *
  *  [1] G1  one decision per old/gap order: legacy (10.33.67) queue rows and
  *          upgrade-gap orders older than 24 h are held AND dequeued; the
@@ -273,7 +273,7 @@ $GLOBALS['orders'][4202] = $mo;
 $GLOBALS['opts']['mobo_core_mobo_order_submission_queue']['4202'] = array( 'orderId' => 4202, 'queueToken' => 't2', 'queuedAt' => time(), 'gen' => 2, 'context' => array() );
 $cv->handle_order_status_changed( 4202, 'processing', 'completed', $mo );
 check( 'aborted' === $mo->get_meta( '_mobo_order_submit_status' ) && 'order_completed_manually' === $mo->get_meta( '_mobo_order_last_error_code' ) && ! isset( q_rows()['4202'] ), 'shop manager completes a just-paid order (status still empty) -> aborted, row retired (was: silently left)' );
-check( in_array( array( 'record', 'order_completed_manually', '4202', 1 ), Mobo_Core_Problem_Report::$log, true ), '...and reported (order_completed_manually)' );
+check( ! in_array( array( 'record', 'order_completed_manually', '4202', 1 ), Mobo_Core_Problem_Report::$log, true ) && 1 === count( $mo->notes ), '...noted, but no open problem for a completed order (round 4: it would never resolve)' );
 /* the processor meets a completed order without trigger and an empty status */
 $GLOBALS['logged_in'] = false;
 Mobo_Core_Problem_Report::$log = array();
@@ -329,17 +329,93 @@ $GLOBALS['tl_allowed'] = false; $GLOBALS['ini'] = array( 'max_execution_time' =>
 $_SERVER['REQUEST_TIME_FLOAT'] = microtime( true ) - 25;
 call( $cv, 'start_purchase_budget' );
 $rem = call( $cv, 'purchase_seconds_remaining' );
-check( $rem > 29 && $rem <= 30.5, 'set_time_limit disabled, 25 s of the request already used by the webhook pass -> still ~30 s from the purchase start' );
+check( $rem > 4 && $rem <= 5.5, 'round 4: order stage NOT first (after a webhook pass) -> request-start deadline (~5 s left of 30)' );
+Mobo_Core_Checkout_Validator::set_order_stage_first( true );
+call( $cv, 'start_purchase_budget' );
+$rem = call( $cv, 'purchase_seconds_remaining' );
+check( $rem > 29 && $rem <= 30.5, 'order stage ran first in the request -> counted from the purchase start (~30 s)' );
 $it = new ReflectionMethod( 'Mobo_Core_Checkout_Validator', 'irreversible_timeout' );
 $it->setAccessible( true );
 check( in_array( $it->invoke( null, 30, 15 ), array( 19, 20 ), true ), '...the Checkout timeout counts from the purchase start too (30 - 10 s margin, capped)' );
+Mobo_Core_Checkout_Validator::set_order_stage_first( false );
 $GLOBALS['ini'] = array(); unset( $_SERVER['REQUEST_TIME_FLOAT'] );
 $bg = substr( $src, strpos( $src, '$purchase_remaining < self::PRE_CHECKOUT_MIN_SECONDS' ), 1400 );
 check( false !== strpos( $bg, '$budget_defers + 1 === self::BUDGET_STARVED_REPORT_AFTER' ) && false !== strpos( $bg, "'order_purchase_budget_starved'" ), 'reported once after 3 consecutive budget deferrals' );
 $cr = file_get_contents( $inc . 'class-mobo-core-cron-runner.php' );
 $round = substr( $cr, strpos( $cr, 'private function run_one_round(' ), 3000 );
 check( false !== strpos( $round, '$orders_first = $this->paid_orders_due_now();' ) && strpos( $round, '$orders_first = $this->paid_orders_due_now();' ) < strpos( $round, '/* Webhook queue. */' ), 'runner: a due paid order runs before the webhook pass' );
-check( 2 === substr_count( $cr, 'run_order_submission_stage( $source, $deadline, $config, $lock_token, $lock_renewals, $round, $disabled_stages )' ) && false !== strpos( $cr, 'if ( ! $orders_first && ! $this->run_order_submission_stage(' ), '...and only once per round (the usual slot is skipped then)' );
+check( 2 === substr_count( $cr, 'run_order_submission_stage( $source, $deadline, $config, $lock_token, $lock_renewals, $round, $disabled_stages' ) && false !== strpos( $cr, 'if ( ! $orders_first && ! $this->run_order_submission_stage(' ), '...and only once per round (the usual slot is skipped then)' );
+check( false !== strpos( $cr, "\$disabled_stages, 1 === absint( \$round_number ) ) ) {" ) && false !== strpos( $cr, 'Mobo_Core_Checkout_Validator::set_order_stage_first( $first );' ), 'round 4: "first" only when the order stage opens round 1 (flag reset afterwards)' );
+
+/* ------------------------------------------------------------------ */
+echo "\n[R5] round 4 item 1: only a front-end completion right after payment is the gateway's\n";
+function wp_doing_cron() { return ! empty( $GLOBALS['doing_cron'] ); }
+function is_admin() { return ! empty( $GLOBALS['is_admin'] ); }
+$GLOBALS['logged_in'] = false;
+$GLOBALS['opts'] = array();
+$cv = new $V();
+$g1 = order_at( 4501, 600 );
+check( true === call( $cv, 'completion_is_gateways', $g1 ), 'front-end request, paid 10 min ago, nothing decided -> gateway completion' );
+check( false === call( $cv, 'completion_is_gateways', order_at( 4502, 7200 ) ), 'paid 2 h ago ("auto-complete after N days" plugin) -> not the gateway' );
+$GLOBALS['doing_cron'] = true;
+check( false === call( $cv, 'completion_is_gateways', $g1 ), 'cron / Action Scheduler -> not the gateway' );
+$GLOBALS['doing_cron'] = false; $GLOBALS['is_admin'] = true;
+check( false === call( $cv, 'completion_is_gateways', $g1 ), 'wp-admin request -> not the gateway' );
+$GLOBALS['is_admin'] = false;
+check( false === call( $cv, 'completion_is_gateways', order_at( 4503, 600, array( '_mobo_order_submit_status' => 'failed' ) ) ), 'already decided (failed / deferred states) -> not the gateway' );
+$GLOBALS['logged_in'] = true;
+check( false === call( $cv, 'completion_is_gateways', $g1 ), 'shop manager -> not the gateway' );
+$GLOBALS['logged_in'] = false;
+check( false !== strpos( $src, "( defined( 'WP_CLI' ) && WP_CLI ) || ( defined( 'REST_REQUEST' ) && REST_REQUEST )" ), 'WP-CLI and REST requests are excluded too' );
+/* a courier plugin completes a deferred order 2 h after payment from cron */
+$GLOBALS['doing_cron'] = true;
+$co = order_at( 4504, 7200, array( '_mobo_order_submit_status' => 'queued' ) ); $co->status = 'completed';
+$GLOBALS['orders'] = array( 4504 => $co );
+$GLOBALS['opts']['mobo_core_mobo_order_submission_queue'] = array( '4504' => array( 'orderId' => 4504, 'queueToken' => 't', 'queuedAt' => time(), 'gen' => 2, 'context' => array() ) );
+$cv->handle_order_status_changed( 4504, 'processing', 'completed', $co );
+check( '' === $co->get_meta( '_mobo_order_paid_trigger' ) && 'aborted' === $co->get_meta( '_mobo_order_submit_status' ) && ! isset( q_rows()['4504'] ), 'cron completion of a deferred order -> H1 abort, never bought again' );
+$GLOBALS['doing_cron'] = false;
+
+/* ------------------------------------------------------------------ */
+echo "\n[R6] round 4 item 2: abort only when an automatic purchase could still happen\n";
+$GLOBALS['logged_in'] = true;
+$GLOBALS['auto_off'] = true;
+$GLOBALS['opts'] = array();
+$off = order_at( 4601, 600 ); $off->status = 'completed';
+$GLOBALS['orders'] = array( 4601 => $off );
+$cv = new $V();
+$cv->handle_order_status_changed( 4601, 'processing', 'completed', $off );
+check( '' === $off->get_meta( '_mobo_order_submit_status' ) && empty( $off->notes ), 'auto-order off, no queue row -> nothing aborted, no note, no problem' );
+unset( $GLOBALS['auto_off'] );
+$GLOBALS['opts']['mobo_core_order_auto_submit_enabled'] = '1';
+$on = order_at( 4602, 600 ); $on->status = 'completed';
+$GLOBALS['orders'][4602] = $on;
+$GLOBALS['opts']['mobo_core_mobo_order_submission_queue'] = array( '4602' => array( 'orderId' => 4602, 'queueToken' => 't', 'queuedAt' => time(), 'gen' => 2, 'context' => array() ) );
+$cv->handle_order_status_changed( 4602, 'processing', 'completed', $on );
+check( 'aborted' === $on->get_meta( '_mobo_order_submit_status' ) && 1 === count( $on->notes ), 'a pending queue row -> aborted + note (shop manager completion)' );
+$mix = new WC_Order( 4603, array( mobo_item( 80, 81, 1, 981 ), new WC_Order_Item_Product( 40, 0, 'Local', array( Mobo_Core_Checkout_Validator::ITEM_META_IDENTITY_CAPTURED => 'yes', Mobo_Core_Checkout_Validator::ITEM_META_IS_MOBO => 'no' ) ) ) ); $mix->status = 'completed';
+$GLOBALS['orders'][4603] = $mix;
+$cv->handle_order_status_changed( 4603, 'processing', 'completed', $mix );
+check( '' === $mix->get_meta( '_mobo_order_submit_status' ) && empty( $mix->notes ), 'mixed (unsubmittable) order without a queue row -> untouched' );
+check( false === strpos( substr( $src, strpos( $src, 'private function handle_manual_completion(' ), 4000 ), "report_order_problem( \$order, 'order_completed_manually'" ), 'no never-resolving order_completed_manually problem any more' );
+
+/* ------------------------------------------------------------------ */
+echo "\n[R7] round 4 item 3: hold recheck uses the purchase status rule\n";
+$GLOBALS['logged_in'] = false;
+$GLOBALS['ship_map'] = true;
+$gw = order_at( 4701, 600, array( '_mobo_order_submit_status' => 'held_shipping_mapping', '_mobo_order_paid_trigger' => 'payment_complete' ) ); $gw->status = 'completed';
+$mh = order_at( 4702, 600, array( '_mobo_order_submit_status' => 'held_shipping_mapping' ) ); $mh->status = 'completed';
+$GLOBALS['orders'] = array( 4701 => $gw, 4702 => $mh );
+$GLOBALS['opts'] = array( Mobo_Core_Checkout_Validator::SHIPPING_HOLD_INDEX_OPTION => array( 4701 => 'm:1', 4702 => 'm:1' ) );
+$cv = new $V();
+call( $cv, 'recheck_shipping_mapping_holds' );
+check( 'held_stale' === $gw->get_meta( '_mobo_order_submit_status' ), 'gateway-completed paid order (trigger) stays in the workflow -> ready to send' );
+check( 'held_shipping_mapping' === $mh->get_meta( '_mobo_order_submit_status' ) && ! isset( get_option( Mobo_Core_Checkout_Validator::SHIPPING_HOLD_INDEX_OPTION )[4702] ), 'completed without trigger (by hand) -> leaves the workflow' );
+
+/* ------------------------------------------------------------------ */
+echo "\n[R8] round 4 item 5: docblocks sit on their functions\n";
+check( false !== strpos( $src, " * @return bool\n\t */\n\tprivate function completion_by_shop_manager() {" ) && false !== strpos( $src, " * @return void\n\t */\n\tprivate function handle_manual_completion( \$order_id ) {" ), 'validator: completion_by_shop_manager / handle_manual_completion docblocks restored' );
+check( false !== strpos( $cr, " * @return bool False when the round must stop (prepare_stage refused).\n\t */\n\tprivate function run_order_submission_stage(" ) && false !== strpos( $cr, " * @return array\n\t */\n\tprivate function run_one_round(" ) && false === strpos( $cr, "\t */\n\t/**\n\t * Customer order submission stage" ), 'runner: run_one_round / run_order_submission_stage docblocks restored' );
 
 echo PHP_EOL . ( $failures ? "FAILED: $failures of $checks" : "ALL $checks CHECKS PASSED" ) . PHP_EOL;
 exit( $failures ? 1 : 0 );

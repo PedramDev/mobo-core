@@ -383,7 +383,7 @@ $GLOBALS['tl_allowed'] = false; $GLOBALS['ini'] = array( 'max_execution_time' =>
 $_SERVER['REQUEST_TIME_FLOAT'] = microtime( true ) - 15;
 call( $cv, 'start_purchase_budget' );
 $rem = call( $cv, 'purchase_seconds_remaining' );
-check( $rem > 29 && $rem <= 30.5, 'refused, 30 s limit: counted from the purchase start (round 3), not from the request start' );
+check( $rem > 14 && $rem <= 15.5 && $rem < Mobo_Core_Checkout_Validator::PRE_CHECKOUT_MIN_SECONDS, 'refused, 30 s limit, 15 s used, order stage not first -> request-start deadline (~15 s, round 4), below the 20 s needed before Checkout' );
 $GLOBALS['ini'] = array( 'max_execution_time' => 0 );
 call( $cv, 'start_purchase_budget' );
 check( call( $cv, 'purchase_seconds_remaining' ) > 1e6, 'no PHP limit -> unlimited' );
