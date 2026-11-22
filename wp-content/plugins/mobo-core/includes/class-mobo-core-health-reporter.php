@@ -253,6 +253,8 @@ class Mobo_Core_Health_Reporter {
 			'pendingWebhookJobs'    => $queue_stats['pending'],
 			'failedWebhookJobs'     => $queue_stats['failed'],
 			'oldestWebhookPendingAt'=> isset( $queue_stats['oldestPendingAt'] ) ? (string) $queue_stats['oldestPendingAt'] : '',
+			/* Audit-2 G10: desired vs applied Source revision (converged vs queued). */
+			'revisionConvergence'   => class_exists( 'Mobo_Core_Migration_Kick' ) ? Mobo_Core_Migration_Kick::revision_convergence() : array( 'available' => false ),
 			'pendingImageJobs'      => $image_stats['pending'],
 			'attachingImageJobs'    => isset( $image_stats['attaching'] ) ? absint( $image_stats['attaching'] ) : 0,
 			'failedImageJobs'       => $image_stats['failed'],
