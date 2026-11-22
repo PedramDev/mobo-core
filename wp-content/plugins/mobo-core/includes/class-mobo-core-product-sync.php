@@ -580,6 +580,91 @@ class Mobo_Core_Product_Sync {
 		return '' !== $version && defined( 'MOBO_CORE_VERSION' ) && MOBO_CORE_VERSION === $version;
 	}
 
+	/**
+	 * G12 (pure): an inherited run expires once this build's migration stamped the
+	 * database (mobo_core_db_version = this version) and the run was started by
+	 * another build. Terminal states are left alone.
+	 *
+	 * @param array  $raw        Raw stored state.
+	 * @param string $db_version Stored mobo_core_db_version.
+	 * @param string $version    Running plugin version.
+	 * @return bool
+	 */
+	public static function inherited_run_should_expire( $raw, $db_version, $version ) {
+		if ( ! is_array( $raw ) || '' === (string) $version || (string) $db_version !== (string) $version ) {
+			return false;
+		}
+		$status = sanitize_key( (string) ( isset( $raw['status'] ) ? $raw['status'] : '' ) );
+		if ( ! in_array( $status, array( 'running', 'waiting_for_portal', 'needs_attention' ), true ) ) {
+			return false;
+		}
+		$started = isset( $raw['startedPluginVersion'] ) ? (string) $raw['startedPluginVersion'] : '';
+		return $started !== (string) $version;
+	}
+
+	/**
+	 * Expire a Sync/Repair inherited from the build before the upgrade (e.g. a
+	 * frozen 10.33.67 Repair). Nothing of it is lost: its frozen product and the
+	 * products still queued after the cursor are marked incomplete (targeted
+	 * convergence + checkout fence) and get a durable full-snapshot request, so
+	 * they are re-pulled. Raises inherited_run_frozen per product and, when the
+	 * run had stopped on an error, sync_run_stopped.
+	 *
+	 * @param array $current_state Merged current state.
+	 * @return array|false Diagnosis for the next state, false when not saved.
+	 */
+	private function expire_inherited_run( $current_state ) {
+		$frozen = $this->preserve_inherited_run_products( $current_state );
+		$error  = (string) ( $current_state['lastError'] ?? '' );
+		/* PROBLEM-REPORT (#97): inherited_run_frozen per product; resolved when the product is re-pulled. */
+		if ( class_exists( 'Mobo_Core_Problem_Wiring' ) ) {
+			Mobo_Core_Problem_Wiring::inherited_run_frozen( $frozen, $error );
+		}
+		/* G12: the stopped inherited run itself is reported too; the next
+		 * Sync/Repair start resolves it (start_manual_sync_unlocked). */
+		if ( '' !== trim( $error ) && class_exists( 'Mobo_Core_Problem_Report' ) ) {
+			Mobo_Core_Problem_Report::record(
+				self::RUN_STOP_PROBLEM,
+				array(
+					'severity'    => 'warn',
+					'scope'       => 'queue',
+					'object_type' => 'sync',
+					'title'       => 'همگام‌سازی/Repair به‌جامانده از نسخه قبل از آپدیت با خطا متوقف بود و منقضی شد',
+					'detail'      => $error,
+					'data'        => array(
+						'inherited'            => true,
+						'status'               => sanitize_key( (string) ( $current_state['status'] ?? '' ) ),
+						'syncId'               => sanitize_text_field( (string) ( $current_state['syncId'] ?? '' ) ),
+						'repairMode'           => ! empty( $current_state['repairMode'] ),
+						'startedPluginVersion' => sanitize_text_field( (string) ( $current_state['startedPluginVersion'] ?? '' ) ),
+						'frozenProducts'       => count( $frozen ),
+					),
+				)
+			);
+		}
+		$now                                      = time();
+		$current_state['inheritedLastError']      = $error;
+		$current_state['inheritedFrozenProducts'] = $frozen;
+		$current_state['inheritedExpiredAt']      = $now;
+		$current_state['status']                  = 'cancelled';
+		$current_state['completedAt']             = $now;
+		$current_state['updatedAt']               = $now;
+		$current_state['nextRetryAt']             = 0;
+		$current_state['lastMessage']             = sprintf( 'Sync/Repair به‌جامانده از نسخه قبل از آپدیت به‌صورت خودکار منقضی شد تا همگام‌سازی پس از آپدیت شروع شود؛ %d محصول آن برای همگام‌سازی دوباره علامت خورد.', count( $frozen ) );
+		unset( $current_state['runStopReported'] );
+		if ( ! $this->save_manual_sync_state( $current_state ) ) {
+			return false;
+		}
+		$inherited = array(
+			'inheritedLastError'      => $error,
+			'inheritedFrozenProducts' => $frozen,
+			'inheritedExpiredAt'      => $now,
+			'inheritedSyncId'         => sanitize_text_field( (string) ( $current_state['syncId'] ?? '' ) ),
+		);
+		update_option( 'mobo_core_inherited_run_expired', $inherited, false );
+		return $inherited;
+	}
+
 	public function start_targeted_convergence_recovery( $source = 'post-upgrade-convergence' ) {
 		if ( class_exists( 'Mobo_Core_Upgrade_Coordinator' ) && Mobo_Core_Upgrade_Coordinator::is_active() ) {
 			return $this->result( false, 'Targeted convergence recovery is deferred until the upgrade barrier is released.', array_merge( $this->get_manual_sync_status(), array( 'pausedForUpgrade' => true ) ) );
@@ -601,35 +686,10 @@ class Mobo_Core_Product_Sync {
 				 * (e.g. a "running" 10.33.67 run) must not hold off the post-upgrade
 				 * convergence until someone cancels it by hand: it expires here. */
 				if ( ! self::sync_state_started_by_current_build( $this->load_durable_sync_state() ) ) {
-					/* Nothing of the inherited run is lost: its frozen product and the
-					 * products still queued after the cursor are marked incomplete
-					 * (targeted convergence + checkout fence) and get a durable
-					 * full-snapshot request, so they are re-pulled. */
-					$frozen = $this->preserve_inherited_run_products( $current_state );
-					/* PROBLEM-REPORT (#97): inherited_run_frozen per product; resolved when the product is re-pulled. */
-					if ( class_exists( 'Mobo_Core_Problem_Wiring' ) ) {
-						Mobo_Core_Problem_Wiring::inherited_run_frozen( $frozen, (string) ( $current_state['lastError'] ?? '' ) );
-					}
-					$now                                     = time();
-					$current_state['inheritedLastError']     = (string) ( $current_state['lastError'] ?? '' );
-					$current_state['inheritedFrozenProducts'] = $frozen;
-					$current_state['inheritedExpiredAt']     = $now;
-					$current_state['status']                 = 'cancelled';
-					$current_state['completedAt']            = $now;
-					$current_state['updatedAt']              = $now;
-					$current_state['nextRetryAt']            = 0;
-					$current_state['lastMessage']            = sprintf( 'Sync/Repair به‌جامانده از نسخه قبل از آپدیت به‌صورت خودکار منقضی شد تا همگام‌سازی پس از آپدیت شروع شود؛ %d محصول آن برای همگام‌سازی دوباره علامت خورد.', count( $frozen ) );
-					if ( ! $this->save_manual_sync_state( $current_state ) ) {
+					$inherited = $this->expire_inherited_run( $current_state );
+					if ( false === $inherited ) {
 						return $this->result( false, 'The inherited pre-upgrade Sync/Repair could not be expired durably.', $this->get_manual_sync_status() );
 					}
-					/* The targeted run below replaces the state: keep the diagnosis. */
-					$inherited = array(
-						'inheritedLastError'      => $current_state['inheritedLastError'],
-						'inheritedFrozenProducts' => $frozen,
-						'inheritedExpiredAt'      => $now,
-						'inheritedSyncId'         => sanitize_text_field( (string) ( $current_state['syncId'] ?? '' ) ),
-					);
-					update_option( 'mobo_core_inherited_run_expired', $inherited, false );
 				} else {
 					return $this->result( false, 'Another Sync/Repair generation already owns Product Sync.', $this->get_manual_sync_status() );
 				}
@@ -1380,6 +1440,16 @@ class Mobo_Core_Product_Sync {
 
 		if ( 'done' === $state['status'] ) {
 			return $this->result( true, 'همگام‌سازی قبلاً کامل شده است.', $this->get_manual_sync_status() );
+		}
+		/* G12: a Sync/Repair inherited from the build before the upgrade (a frozen
+		 * 10.33.67 Repair) expires on the first runner pass after this build's
+		 * migration stamp instead of holding Product Sync until someone cancels it. */
+		if ( defined( 'MOBO_CORE_VERSION' ) && self::inherited_run_should_expire( $this->load_durable_sync_state(), (string) get_option( 'mobo_core_db_version', '' ), MOBO_CORE_VERSION ) ) {
+			$inherited = $this->expire_inherited_run( $state );
+			if ( false === $inherited ) {
+				return $this->result( false, 'The inherited pre-upgrade Sync/Repair could not be expired durably.', $this->get_manual_sync_status() );
+			}
+			return $this->result( true, 'Sync/Repair به‌جامانده از نسخه قبل از آپدیت منقضی شد؛ محصولات آن دوباره دریافت می‌شوند.', array_merge( $this->get_manual_sync_status(), array( 'inheritedRunExpired' => true, 'frozenProducts' => count( $inherited['inheritedFrozenProducts'] ) ) ) );
 		}
 		if ( 'needs_attention' === $state['status'] ) {
 			return $this->result( false, 'Repair با تعارض هویت والد Variant متوقف شده است؛ برای این نسل تأیید تکمیل ممنوع است.', $this->get_manual_sync_status() );

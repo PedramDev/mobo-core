@@ -250,8 +250,9 @@ final class Mobo_Core_Problem_Wiring {
 		/* A running Sync/Repair owns incomplete products; do not report them meanwhile. */
 		if ( class_exists( 'Mobo_Core_State_Store' ) ) {
 			$state = Mobo_Core_State_Store::get( 'sync_state', array() );
-			if ( is_array( $state ) && in_array( (string) ( $state['status'] ?? '' ), array( 'running', 'waiting_for_portal' ), true ) ) {
-				return;
+			if ( is_array( $state ) && in_array( (string) ( $state['status'] ?? '' ), array( 'running', 'waiting_for_portal' ), true )
+				&& ( ! class_exists( 'Mobo_Core_Product_Sync' ) || Mobo_Core_Product_Sync::sync_state_started_by_current_build( $state ) ) ) {
+				return; /* G12: a run inherited from an older build owns nothing */
 			}
 		}
 		$table = Mobo_Core_Storage_Schema::table_name( 'products' );
