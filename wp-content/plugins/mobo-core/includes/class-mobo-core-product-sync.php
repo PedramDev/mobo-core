@@ -4194,7 +4194,7 @@ class Mobo_Core_Product_Sync {
 		 * topology changes, the product is marked behind and a full snapshot asked. */
 		$a21_total = max( count( $variants ), absint( $this->get_value( $payload, 'totalCount', count( $variants ) ) ) );
 		if ( $variant_list_authoritative && 0 === $a21_total && empty( $variants ) && class_exists( 'Mobo_Core_Revision_Recovery' ) ) {
-			if ( array() !== $this->get_live_variation_children( $product_id ) && ! Mobo_Core_Revision_Recovery::absence_confirmed( $product_guid, 'variants' ) ) {
+			if ( array() !== $this->get_live_variation_children( $product_id ) && ! Mobo_Core_Revision_Recovery::absence_confirmed( $product_guid, 'variants', $sync_id ) ) {
 				Mobo_Core_Revision_Recovery::request_full_snapshot( $product_guid, $product_id, 'variant_absence_unconfirmed' );
 				update_post_meta( $product_id, '_mobo_missing_variants_finalize_skipped_at', gmdate( 'c' ) );
 				update_post_meta( $product_id, '_mobo_missing_variants_finalize_reason', 'empty_snapshot_unconfirmed' );
@@ -4234,6 +4234,21 @@ class Mobo_Core_Product_Sync {
 		}
 
 		$parent_mutated = false;
+
+		/* G4: same hold as ProductUpdated (A2-11). An explicit empty attribute set
+		 * on a variable product with live variations would orphan them. Hold it
+		 * until a separate delivery at least 1 hour later confirms; meanwhile only
+		 * variation data is applied (no topology change). */
+		if ( $topology_authoritative && array() === $desired_attributes && ! empty( $variants ) && $product instanceof WC_Product && $product->is_type( 'variable' )
+			&& array() !== $this->get_live_variation_children( $product_id ) && class_exists( 'Mobo_Core_Revision_Recovery' )
+			&& ! Mobo_Core_Revision_Recovery::absence_confirmed( $product_guid, 'attributes', $sync_id ) ) {
+			Mobo_Core_Revision_Recovery::request_full_snapshot( $product_guid, $product_id, 'empty_attributes_unconfirmed' );
+			update_post_meta( $product_id, '_mobo_missing_variants_finalize_reason', 'empty_attributes_unconfirmed' );
+			$topology_authoritative = false;
+			$retirement_held_attr   = true;
+		} elseif ( $topology_authoritative && array() !== $desired_attributes && class_exists( 'Mobo_Core_Revision_Recovery' ) ) {
+			Mobo_Core_Revision_Recovery::clear_absence( $product_guid, 'attributes' );
+		}
 
 		if ( $topology_authoritative ) {
 			$structure_changed = $this->product_attribute_structure_changed( $product, $desired_attributes );
@@ -4519,6 +4534,7 @@ class Mobo_Core_Product_Sync {
 		}
 
 		$deleted_missing_variants          = 0;
+		$retirement_held                   = '';
 		$authoritative_snapshot_incomplete = false;
 
 		if ( $topology_authoritative ) {
@@ -4535,7 +4551,7 @@ class Mobo_Core_Product_Sync {
 			 * at least 10 minutes later; until then the product is marked behind. */
 			if ( $snapshot_complete && class_exists( 'Mobo_Core_Revision_Recovery' ) ) {
 				if ( 0 === $expected_variant_total && $seen_variant_count <= 0 && array() !== $this->get_live_variation_children( $product_id )
-					&& ! Mobo_Core_Revision_Recovery::absence_confirmed( $product_guid, 'variants' ) ) {
+					&& ! Mobo_Core_Revision_Recovery::absence_confirmed( $product_guid, 'variants', $sync_id ) ) {
 					Mobo_Core_Revision_Recovery::request_full_snapshot( $product_guid, $product_id, 'variant_absence_unconfirmed' );
 					$snapshot_complete = false;
 				} elseif ( $expected_variant_total > 0 ) {
@@ -4545,6 +4561,20 @@ class Mobo_Core_Product_Sync {
 
 			if ( $snapshot_complete ) {
 				$finalize_result = $this->finalize_missing_variants( $product, $product_guid, $sync_id );
+				$finalize_code   = is_wp_error( $finalize_result ) ? (string) $finalize_result->get_error_code() : '';
+				if ( in_array( $finalize_code, array( 'mobo_core_missing_variants_held', 'mobo_core_missing_variants_daily_capped' ), true ) ) {
+					/* G4: nothing retired. The delivery is otherwise applied and finished;
+					 * a separate later delivery must confirm. Never answers the request. */
+					$retirement_held = $finalize_code;
+					update_post_meta( $product_id, '_mobo_missing_variants_finalize_skipped_at', gmdate( 'c' ) );
+					update_post_meta( $product_id, '_mobo_missing_variants_finalize_reason', 'mobo_core_missing_variants_held' === $finalize_code ? 'partial_removal_unconfirmed' : 'daily_retire_cap' );
+					$this->clear_seen_variants( $product_guid, $sync_id );
+					$finalize_result = 0;
+				} elseif ( 'mobo_core_missing_variants_capped' === $finalize_code ) {
+					/* G4: per-run cap. Progress, not a failed attempt; resume later. */
+					update_post_meta( $product_id, '_mobo_missing_variants_finalize_reason', 'per_run_cap' );
+					return $this->result( true, $finalize_result->get_error_message(), array( 'deleteFile' => false, 'deferSeconds' => 300, 'productGuid' => $product_guid, 'productId' => $product_id, 'retirementCapped' => true ) );
+				}
 				if ( is_wp_error( $finalize_result ) ) {
 					update_post_meta( $product_id, '_mobo_missing_variants_finalize_skipped_at', gmdate( 'c' ) );
 					update_post_meta( $product_id, '_mobo_missing_variants_finalize_reason', 'local_variation_delete_failed' );
@@ -4707,6 +4737,9 @@ class Mobo_Core_Product_Sync {
 				'parentSyncPerformed'  => $parent_sync_performed,
 				'parentSyncDeferred'   => $parent_sync_deferred || ( ! $is_last_page && ( $parent_mutated || $updated > 0 ) ),
 				'deletedMissingVariants' => absint( $deleted_missing_variants ),
+				/* G4: a held/capped retirement applied only part of the snapshot. */
+				'needFullSnapshot'     => '' !== $retirement_held || ! empty( $retirement_held_attr ),
+				'retirementHeld'       => $retirement_held,
 			)
 		);
 	}
@@ -6716,6 +6749,17 @@ class Mobo_Core_Product_Sync {
 					'changed'       => false,
 					'skipped_trash' => true,
 				);
+			}
+		}
+		/* G4: a variant that returns after the plugin retired it gets its old
+		 * variation back (same ID), so queued orders referencing it keep working. */
+		if ( $variation_id <= 0 && class_exists( 'Mobo_Core_Variation_Lifecycle_Policy' ) && method_exists( 'Mobo_Core_Variation_Lifecycle_Policy', 'find_retired' ) ) {
+			$retired_id = Mobo_Core_Variation_Lifecycle_Policy::find_retired( $parent_id, $variant_guid );
+			if ( $retired_id > 0 && Mobo_Core_Variation_Lifecycle_Policy::restore_retired( $retired_id ) ) {
+				$variation_id = $retired_id;
+				if ( class_exists( 'Mobo_Core_Logger' ) ) {
+					Mobo_Core_Logger::warning( 'Returning variant restored onto its previously retired variation.', array( 'variationId' => $retired_id, 'parentId' => $parent_id, 'variantGuid' => $variant_guid ) );
+				}
 			}
 		}
 		$matched_by_portal_id    = false;
@@ -10817,6 +10861,13 @@ class Mobo_Core_Product_Sync {
 		$cap       = (int) apply_filters( 'mobo_core_missing_variants_quarantine_cap', 25 );
 		$cap       = max( 1, min( 500, $cap ) );
 		$remaining = 0;
+
+		/* G4: classify first, retire later. A partial list must never retire every
+		 * absent variation on the first read. */
+		$missing_ids   = array();
+		$missing_guids = array();
+		$live_owned    = 0;
+		$live_set      = array_flip( $this->get_live_variation_children( $parent_id ) );
 		foreach ( $children as $variation_id ) {
 			$identity = class_exists( 'Mobo_Core_Variation_Lifecycle_Policy' ) ? Mobo_Core_Variation_Lifecycle_Policy::inspect_identity( $variation_id ) : new WP_Error( 'mobo_core_variation_lifecycle_missing', 'Variation lifecycle policy is unavailable.' );
 			if ( is_wp_error( $identity ) ) {
@@ -10826,10 +10877,32 @@ class Mobo_Core_Product_Sync {
 			if ( empty( $identity['owned'] ) ) {
 				continue;
 			}
+			if ( isset( $live_set[ $variation_id ] ) ) {
+				$live_owned++;
+			}
 			$variant_guid = sanitize_text_field( (string) $identity['variantGuid'] );
 			if ( '' !== $variant_guid && isset( $seen[ $variant_guid ] ) ) {
 				continue;
 			}
+			$missing_ids[]   = $variation_id;
+			$missing_guids[] = '' !== $variant_guid ? $variant_guid : '#' . $variation_id;
+		}
+		if ( ! empty( $missing_ids ) && class_exists( 'Mobo_Core_Revision_Recovery' ) ) {
+			sort( $missing_guids );
+			if ( Mobo_Core_Revision_Recovery::partial_removal_needs_confirmation( $live_owned, count( $missing_ids ) )
+				&& ! Mobo_Core_Revision_Recovery::absence_confirmed( $product_guid, 'variants_partial', $sync_id, md5( implode( ',', $missing_guids ) ) ) ) {
+				Mobo_Core_Revision_Recovery::request_full_snapshot( $product_guid, $parent_id, 'variant_partial_removal_unconfirmed' );
+				return new WP_Error( 'mobo_core_missing_variants_held', sprintf( '%d of %d variations missing from one read; retirement held until a separate delivery at least 1 hour later confirms it.', count( $missing_ids ), $live_owned ), array( 'held' => true, 'missing' => count( $missing_ids ), 'live' => $live_owned ) );
+			}
+			$budget = Mobo_Core_Revision_Recovery::retire_budget( $parent_id );
+			if ( $budget <= 0 ) {
+				Mobo_Core_Revision_Recovery::request_full_snapshot( $product_guid, $parent_id, 'variant_retire_daily_cap' );
+				return new WP_Error( 'mobo_core_missing_variants_daily_capped', 'Daily variation-retirement cap reached for this product; the rest is retired on a later delivery.', array( 'held' => true, 'remaining' => count( $missing_ids ) ) );
+			}
+			$cap = min( $cap, $budget );
+		}
+
+		foreach ( $missing_ids as $variation_id ) {
 			if ( $quarantined >= $cap ) {
 				$remaining++;
 				continue;
@@ -10845,6 +10918,10 @@ class Mobo_Core_Product_Sync {
 			} else {
 				$quarantined++;
 			}
+		}
+
+		if ( $quarantined > 0 && class_exists( 'Mobo_Core_Revision_Recovery' ) ) {
+			Mobo_Core_Revision_Recovery::record_retired( $parent_id, $quarantined );
 		}
 
 		if ( $remaining > 0 ) {

@@ -38,8 +38,14 @@ final class Mobo_Core_Revision_Recovery {
 	const MAX_REQUESTS = 5000;
 	/** At most this many open requests per health report (Backend list limit). */
 	const MAX_REPORTED_REQUESTS = 1000;
-	/** Absence (empty Variant probe) needs a confirming read at least this much later. */
-	const ABSENCE_CONFIRM_AFTER = 600;
+	/** Absence (empty Variant probe) needs a confirming read at least this much later.
+	 * G4: one hour, from a separate delivery: the plugin's own snapshot request is
+	 * answered within minutes and must not confirm its own trigger. */
+	const ABSENCE_CONFIRM_AFTER = 3600;
+	/** G4: more than this share of a product's live variations missing in one read is held. */
+	const PARTIAL_REMOVAL_RATIO = 0.30;
+	/** G4: at most this many variations retired per product per day (cumulative). */
+	const DAILY_RETIRE_CAP = 25;
 	const ABSENCE_OPTION = 'mobo_core_absence_confirmations';
 	/** A request stays "open" for the follow-up pages of the answer this long. */
 	const ANSWER_GRACE = 1800;
@@ -208,12 +214,18 @@ final class Mobo_Core_Revision_Recovery {
 		if ( '' === $guid ) {
 			return false;
 		}
-		$requests = self::requests();
-		$requests[ $guid ] = self::merge_request( isset( $requests[ $guid ] ) ? $requests[ $guid ] : null, sanitize_key( (string) $reason ), absint( $revision ), time() );
-		if ( count( $requests ) > self::MAX_REQUESTS ) {
-			$requests = self::prune_requests( $requests, time(), self::MAX_REQUESTS );
-		}
-		$stored = self::store( self::REQUESTS_OPTION, $requests );
+		$reason   = sanitize_key( (string) $reason );
+		$revision = absint( $revision );
+		$stored   = self::mutate_option(
+			self::REQUESTS_OPTION,
+			function ( $requests ) use ( $guid, $reason, $revision ) {
+				$requests[ $guid ] = self::merge_request( isset( $requests[ $guid ] ) ? $requests[ $guid ] : null, $reason, $revision, time() );
+				if ( count( $requests ) > self::MAX_REQUESTS ) {
+					$requests = self::prune_requests( $requests, time(), self::MAX_REQUESTS );
+				}
+				return $requests;
+			}
+		);
 		if ( ! $stored ) {
 			$current = self::requests();
 			$stored  = isset( $current[ $guid ] );
@@ -301,8 +313,7 @@ final class Mobo_Core_Revision_Recovery {
 		if ( $wanted <= 0 || absint( $revision ) < $wanted ) {
 			return false;
 		}
-		$requests[ $guid ]['answeredAt'] = time();
-		self::store( self::REQUESTS_OPTION, $requests );
+		self::mark_answered( $guid );
 		if ( class_exists( 'Mobo_Core_Problem_Wiring' ) ) {
 			Mobo_Core_Problem_Wiring::product_recovered( $guid, self::product_id_by_guid( $guid ) );
 		}
@@ -356,6 +367,19 @@ final class Mobo_Core_Revision_Recovery {
 		$at       = absint( is_array( $row ) && isset( $row['at'] ) ? $row['at'] : 0 );
 		$answered = absint( is_array( $row ) && isset( $row['answeredAt'] ) ? $row['answeredAt'] : 0 );
 		return $at > 0 && $at >= $now - self::REQUEST_TTL && $answered < $at;
+	}
+
+	/** Lower: mark one request answered under the option lock. @return void */
+	private static function mark_answered( $guid ) {
+		self::mutate_option(
+			self::REQUESTS_OPTION,
+			function ( $requests ) use ( $guid ) {
+				if ( isset( $requests[ $guid ] ) && is_array( $requests[ $guid ] ) ) {
+					$requests[ $guid ]['answeredAt'] = time();
+				}
+				return $requests;
+			}
+		);
 	}
 
 	/** @return array */
@@ -438,8 +462,7 @@ final class Mobo_Core_Revision_Recovery {
 		}
 		$requests = self::requests();
 		if ( $answer && isset( $requests[ $guid ] ) && is_array( $requests[ $guid ] ) && self::request_covered( $requests[ $guid ], $revision ) ) {
-			$requests[ $guid ]['answeredAt'] = time();
-			self::store( self::REQUESTS_OPTION, $requests );
+			self::mark_answered( $guid );
 		}
 		if ( $answer && class_exists( 'Mobo_Core_Problem_Wiring' ) ) {
 			Mobo_Core_Problem_Wiring::product_recovered( $guid, $product_id );
@@ -524,7 +547,12 @@ final class Mobo_Core_Revision_Recovery {
 		$all      = self::requests();
 		$requests = self::prune_requests( $all, $now, self::MAX_REQUESTS );
 		if ( count( $requests ) !== count( $all ) ) {
-			self::store( self::REQUESTS_OPTION, $requests );
+			self::mutate_option(
+				self::REQUESTS_OPTION,
+				function ( $current ) use ( $now ) {
+					return self::prune_requests( $current, $now, self::MAX_REQUESTS );
+				}
+			);
 		}
 		$out = array();
 		foreach ( $requests as $guid => $row ) {
@@ -571,17 +599,36 @@ final class Mobo_Core_Revision_Recovery {
 	 * @param string $kind Absence kind (simple_variant, variants, attributes).
 	 * @return bool Confirmed.
 	 */
-	public static function absence_confirmed( $guid, $kind ) {
+	public static function absence_confirmed( $guid, $kind, $delivery = '', $signature = '' ) {
 		$guid = sanitize_text_field( (string) $guid );
 		if ( '' === $guid ) {
 			return false;
 		}
-		$key  = sanitize_key( (string) $kind ) . ':' . $guid;
-		$rows = get_option( self::ABSENCE_OPTION, array() );
-		$rows = is_array( $rows ) ? $rows : array();
-		$now  = time();
-		$decision = self::absence_decision( isset( $rows[ $key ] ) ? $rows[ $key ] : null, $now );
-		if ( 'confirmed' === $decision ) {
+		$key       = sanitize_key( (string) $kind ) . ':' . $guid;
+		$delivery  = sanitize_text_field( (string) $delivery );
+		$signature = sanitize_text_field( (string) $signature );
+		$confirmed = false;
+		$decision  = 'first';
+		self::mutate_option(
+			self::ABSENCE_OPTION,
+			function ( $rows ) use ( $key, $delivery, $signature, &$confirmed, &$decision ) {
+				$now      = time();
+				$row      = isset( $rows[ $key ] ) ? $rows[ $key ] : null;
+				$decision = self::absence_decision( $row, $now, $delivery, $signature );
+				if ( 'confirmed' === $decision ) {
+					$confirmed = true;
+					return $rows;
+				}
+				$rows[ $key ] = 'first' === $decision
+					? array( 'first' => $now, 'last' => $now, 'delivery' => $delivery, 'sig' => $signature )
+					: array_merge( $row, array( 'last' => $now ) );
+				if ( count( $rows ) > 2000 ) {
+					$rows = array_slice( $rows, -2000, null, true );
+				}
+				return $rows;
+			}
+		);
+		if ( $confirmed ) {
 			/* Confirmed: the caller now applies the absence; it is no longer a hold. */
 			if ( class_exists( 'Mobo_Core_Problem_Wiring' ) ) {
 				Mobo_Core_Problem_Wiring::absence_cleared( $guid );
@@ -591,11 +638,6 @@ final class Mobo_Core_Revision_Recovery {
 		if ( class_exists( 'Mobo_Core_Problem_Wiring' ) ) {
 			Mobo_Core_Problem_Wiring::absence_held( $guid, $kind );
 		}
-		$rows[ $key ] = 'first' === $decision ? array( 'first' => $now, 'last' => $now ) : array( 'first' => absint( $rows[ $key ]['first'] ), 'last' => $now );
-		if ( count( $rows ) > 2000 ) {
-			$rows = array_slice( $rows, -2000, null, true );
-		}
-		update_option( self::ABSENCE_OPTION, $rows, false );
 		return false;
 	}
 
@@ -606,7 +648,7 @@ final class Mobo_Core_Revision_Recovery {
 	 * @param int        $now Now.
 	 * @return string
 	 */
-	public static function absence_decision( $row, $now ) {
+	public static function absence_decision( $row, $now, $delivery = '', $signature = '' ) {
 		if ( ! is_array( $row ) || empty( $row['first'] ) ) {
 			return 'first';
 		}
@@ -615,7 +657,108 @@ final class Mobo_Core_Revision_Recovery {
 		if ( $now - $last > self::REQUEST_TTL ) {
 			return 'first';
 		}
-		return ( $now - $first ) >= self::ABSENCE_CONFIRM_AFTER ? 'confirmed' : 'waiting';
+		/* G4: a different missing set is a new observation, not a confirmation. */
+		$stored_sig = isset( $row['sig'] ) ? (string) $row['sig'] : '';
+		if ( '' !== (string) $signature && $stored_sig !== (string) $signature ) {
+			return 'first';
+		}
+		if ( ( $now - $first ) < self::ABSENCE_CONFIRM_AFTER ) {
+			return 'waiting';
+		}
+		/* G4: the confirming read must be a separate delivery. */
+		$first_delivery = isset( $row['delivery'] ) ? (string) $row['delivery'] : '';
+		if ( '' !== (string) $delivery && '' !== $first_delivery && $first_delivery === (string) $delivery ) {
+			return 'waiting';
+		}
+		return 'confirmed';
+	}
+
+	/**
+	 * G4 (pure): whether a read that misses $missing of $live owned variations must
+	 * be held for confirmation instead of retiring them.
+	 *
+	 * @param int   $live Owned live variations.
+	 * @param int   $missing Owned variations absent from the snapshot.
+	 * @param float $ratio Threshold.
+	 * @return bool
+	 */
+	public static function partial_removal_needs_confirmation( $live, $missing, $ratio = self::PARTIAL_REMOVAL_RATIO ) {
+		$live    = absint( $live );
+		$missing = absint( $missing );
+		if ( $missing <= 0 || $live <= 0 ) {
+			return false;
+		}
+		return ( $missing / $live ) > (float) $ratio;
+	}
+
+	/**
+	 * G4 (pure): retirements still allowed today for one product.
+	 *
+	 * @param mixed  $stored Stored '{day}:{count}' value.
+	 * @param string $today Y-m-d.
+	 * @param int    $cap Daily cap.
+	 * @return int
+	 */
+	public static function daily_retire_remaining( $stored, $today, $cap = self::DAILY_RETIRE_CAP ) {
+		$parts = explode( ':', (string) $stored );
+		$used  = ( 2 === count( $parts ) && $parts[0] === (string) $today ) ? absint( $parts[1] ) : 0;
+		return max( 0, absint( $cap ) - $used );
+	}
+
+	/** G4: remaining daily retire budget of a product. @return int */
+	public static function retire_budget( $product_id ) {
+		$cap = (int) ( function_exists( 'apply_filters' ) ? apply_filters( 'mobo_core_missing_variants_daily_cap', self::DAILY_RETIRE_CAP ) : self::DAILY_RETIRE_CAP );
+		return self::daily_retire_remaining( get_post_meta( absint( $product_id ), '_mobo_variants_retired_day', true ), gmdate( 'Y-m-d' ), max( 1, $cap ) );
+	}
+
+	/** G4: count retirements against the daily cap. @return void */
+	public static function record_retired( $product_id, $count ) {
+		$count = absint( $count );
+		if ( $count <= 0 ) {
+			return;
+		}
+		$today = gmdate( 'Y-m-d' );
+		$parts = explode( ':', (string) get_post_meta( absint( $product_id ), '_mobo_variants_retired_day', true ) );
+		$used  = ( 2 === count( $parts ) && $parts[0] === $today ) ? absint( $parts[1] ) : 0;
+		update_post_meta( absint( $product_id ), '_mobo_variants_retired_day', $today . ':' . ( $used + $count ) );
+	}
+
+	/**
+	 * Lower: whole-option read-modify-write under a short lock so two workers
+	 * cannot lose each other's request/absence/record rows. Falls back to a plain
+	 * write only when locking is unavailable.
+	 *
+	 * @param string   $option Option name.
+	 * @param callable $mutate fn(array $rows): array.
+	 * @return bool
+	 */
+	public static function mutate_option( $option, $mutate ) {
+		$token = false;
+		if ( class_exists( 'Mobo_Core_Lock' ) ) {
+			for ( $i = 0; $i < 20 && false === $token; $i++ ) {
+				$token = Mobo_Core_Lock::acquire( 'revrec_' . md5( (string) $option ), 10 );
+				if ( false === $token ) {
+					usleep( 50000 );
+				}
+			}
+		}
+		try {
+			if ( function_exists( 'wp_cache_delete' ) ) {
+				wp_cache_delete( $option, 'options' );
+				wp_cache_delete( 'alloptions', 'options' );
+			}
+			$rows = self::ABSENCE_OPTION === $option ? get_option( $option, array() ) : ( class_exists( 'Mobo_Core_Settings' ) ? Mobo_Core_Settings::get( $option, array() ) : get_option( $option, array() ) );
+			$rows = is_array( $rows ) ? $rows : array();
+			$new  = call_user_func( $mutate, $rows );
+			if ( ! is_array( $new ) || $new === $rows ) {
+				return true;
+			}
+			return self::ABSENCE_OPTION === $option ? (bool) update_option( $option, $new, false ) : self::store( $option, $new );
+		} finally {
+			if ( false !== $token && class_exists( 'Mobo_Core_Lock' ) ) {
+				Mobo_Core_Lock::release( 'revrec_' . md5( (string) $option ), $token );
+			}
+		}
 	}
 
 	/** A non-empty read clears a pending absence. */
@@ -623,8 +766,13 @@ final class Mobo_Core_Revision_Recovery {
 		$key  = sanitize_key( (string) $kind ) . ':' . sanitize_text_field( (string) $guid );
 		$rows = get_option( self::ABSENCE_OPTION, array() );
 		if ( is_array( $rows ) && isset( $rows[ $key ] ) ) {
-			unset( $rows[ $key ] );
-			update_option( self::ABSENCE_OPTION, $rows, false );
+			self::mutate_option(
+				self::ABSENCE_OPTION,
+				function ( $rows ) use ( $key ) {
+					unset( $rows[ $key ] );
+					return $rows;
+				}
+			);
 			if ( class_exists( 'Mobo_Core_Problem_Wiring' ) ) {
 				Mobo_Core_Problem_Wiring::absence_cleared( $guid );
 			}
@@ -745,25 +893,36 @@ final class Mobo_Core_Revision_Recovery {
 		if ( '' === $guid ) {
 			return;
 		}
-		$records = self::records();
-		$row     = isset( $records['products'][ $guid ] ) && is_array( $records['products'][ $guid ] ) ? $records['products'][ $guid ] : array( 'firstAt' => time() );
-		$row     = call_user_func( $mutate, $row );
-		$row['lastAt'] = time();
-		unset( $records['products'][ $guid ] );
-		$records['products'][ $guid ] = $row;
-		if ( count( $records['products'] ) > self::MAX_ROWS ) {
-			$records['products'] = array_slice( $records['products'], -self::MAX_ROWS, null, true );
-		}
-		if ( '' !== $total_key ) {
-			$records['totals'][ $total_key ] = absint( isset( $records['totals'][ $total_key ] ) ? $records['totals'][ $total_key ] : 0 ) + 1;
-		}
-		self::store( self::RECORDS_OPTION, $records );
+		self::mutate_option(
+			self::RECORDS_OPTION,
+			function ( $records ) use ( $guid, $mutate, $total_key ) {
+				$records['totals']   = isset( $records['totals'] ) && is_array( $records['totals'] ) ? $records['totals'] : array();
+				$records['products'] = isset( $records['products'] ) && is_array( $records['products'] ) ? $records['products'] : array();
+				$row = isset( $records['products'][ $guid ] ) && is_array( $records['products'][ $guid ] ) ? $records['products'][ $guid ] : array( 'firstAt' => time() );
+				$row = call_user_func( $mutate, $row );
+				$row['lastAt'] = time();
+				unset( $records['products'][ $guid ] );
+				$records['products'][ $guid ] = $row;
+				if ( count( $records['products'] ) > self::MAX_ROWS ) {
+					$records['products'] = array_slice( $records['products'], -self::MAX_ROWS, null, true );
+				}
+				if ( '' !== $total_key ) {
+					$records['totals'][ $total_key ] = absint( isset( $records['totals'][ $total_key ] ) ? $records['totals'][ $total_key ] : 0 ) + 1;
+				}
+				return $records;
+			}
+		);
 	}
 
 	private static function bump_total( $key ) {
-		$records = self::records();
-		$records['totals'][ $key ] = absint( isset( $records['totals'][ $key ] ) ? $records['totals'][ $key ] : 0 ) + 1;
-		self::store( self::RECORDS_OPTION, $records );
+		self::mutate_option(
+			self::RECORDS_OPTION,
+			function ( $records ) use ( $key ) {
+				$records['totals'] = isset( $records['totals'] ) && is_array( $records['totals'] ) ? $records['totals'] : array();
+				$records['totals'][ $key ] = absint( isset( $records['totals'][ $key ] ) ? $records['totals'][ $key ] : 0 ) + 1;
+				return $records;
+			}
+		);
 	}
 
 	/* ------------------------------------------------------------ R1 timeout */

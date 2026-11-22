@@ -214,12 +214,12 @@ check( $R::open_request_count() >= 1, 'health: open requests counted (not conver
 
 // --- 13. absence confirmation (A2-1 / A2-11)
 check( 'first' === $R::absence_decision( null, $now ), 'absence: first empty read' );
-check( 'waiting' === $R::absence_decision( array( 'first' => $now - 300, 'last' => $now - 300 ), $now ), 'absence: a second read within 10 minutes does not confirm' );
-check( 'confirmed' === $R::absence_decision( array( 'first' => $now - 601, 'last' => $now - 60 ), $now ), 'absence: confirmed by a read at least 10 minutes later' );
+check( 'waiting' === $R::absence_decision( array( 'first' => $now - 3000, 'last' => $now - 300 ), $now ), 'absence: a second read within 1 hour does not confirm (G4)' );
+check( 'confirmed' === $R::absence_decision( array( 'first' => $now - 3601, 'last' => $now - 60 ), $now ), 'absence: confirmed by a read at least 1 hour later (G4)' );
 check( 'first' === $R::absence_decision( array( 'first' => $now - 9 * DAY_IN_SECONDS, 'last' => $now - 8 * DAY_IN_SECONDS ), $now ), 'absence: a very old first read starts over' );
 check( false === $R::absence_confirmed( $G4, 'variants' ) && false === $R::absence_confirmed( $G4, 'variants' ), 'absence: two immediate empty reads never confirm' );
-$GLOBALS['t_options'][ $R::ABSENCE_OPTION ][ 'variants:' . $G4 ]['first'] = time() - 700;
-check( true === $R::absence_confirmed( $G4, 'variants' ), 'absence: confirmed after 10 minutes' );
+$GLOBALS['t_options'][ $R::ABSENCE_OPTION ][ 'variants:' . $G4 ]['first'] = time() - 3700;
+check( true === $R::absence_confirmed( $G4, 'variants' ), 'absence: confirmed after 1 hour (G4)' );
 $R::clear_absence( $G4, 'variants' );
 check( false === $R::absence_confirmed( $G4, 'variants' ), 'absence: a non-empty read clears it' );
 
@@ -228,7 +228,7 @@ $sv = file_get_contents( $inc . 'class-mobo-core-source-visibility.php' );
 $tp = file_get_contents( $inc . 'class-mobo-core-product-type-policy.php' );
 $sh = file_get_contents( $inc . 'class-mobo-core-sync-health.php' );
 check( false !== strpos( $ps, "absence_confirmed( \$product_guid, 'simple_variant' )" ) && false !== strpos( $ps, "'unconfirmed' === \$mode" ) && false !== strpos( $ps, "array_key_exists( 'productFound', \$response )" ), 'A2-1: empty / unknown simple probe never zeroes or clears identity unconfirmed' );
-check( false !== strpos( $ps, "absence_confirmed( \$product_guid, 'variants' )" ), 'A2-1: an empty variable snapshot never retires all variations unconfirmed' );
+check( false !== strpos( $ps, "absence_confirmed( \$product_guid, 'variants', \$sync_id )" ), 'A2-1: an empty variable snapshot never retires all variations unconfirmed (G4: per delivery)' );
 check( false !== strpos( $ps, "apply_filters( 'mobo_core_missing_variants_quarantine_cap', 25 )" ) && false !== strpos( $ps, "'mobo_core_missing_variants_capped'" ), 'A2-2: per-run quarantine cap' );
 check( false !== strpos( $sv, 'public static function make_variable_parent_unmanaged(' ) && false !== strpos( $tp, 'make_variable_parent_unmanaged( $typed )' ) && false !== strpos( $ps, 'make_variable_parent_unmanaged( $product );' ), 'A2-4: variable parents never stock-managed (apply, delta, conversion, overlay)' );
 check( false !== strpos( $ps, 'Mobo_Core_Quarantine_Sale_Guard::is_copy_entry( $entry )' ), 'A2-5: commerce deltas reach live quarantined owners; copies stay skipped' );
