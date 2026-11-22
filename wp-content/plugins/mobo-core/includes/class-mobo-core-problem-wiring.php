@@ -1,0 +1,352 @@
+<?php
+/**
+ * Problem-report wiring (#97, merge-1122): every place where the plugin gives up
+ * records a Mobo_Core_Problem_Report item, and the same item is resolved as soon
+ * as its condition clears. All codes live here; call sites stay one-liners.
+ *
+ * Direct points (called where the give-up happens):
+ *   webhook_event_terminal      terminal ProductUpdated/UpdateVariant (expired, final, crash reclaim)
+ *   awaiting_variants_timeout   R1: product still waiting for its Variants after 30 min
+ *   variant_absence_unconfirmed empty / unknown Variant probe held (A2-1/A2-11)
+ *   inherited_run_frozen        products of an expired pre-upgrade Sync/Repair
+ *   migration_object_quarantined object marked by the migration quarantine
+ * Swept conditions (throttled; record while true, resolve when false):
+ *   product_sync_incomplete     product left incomplete (Product Map) > 1 h, no Sync/Repair owning it
+ *   migration_blocked           migration stopped with an error / quarantine overflow
+ *   data_health_unrepaired      data-health findings that need an admin or are report-only
+ *   money_pricing_stopped       money contract incompatible and no conversion bridge: prices not written
+ *   store_currency_reprice_pending store currency changed after sync, Reprice not finished
+ *   image_failed_permanently    product images that failed permanently
+ *   site_clone_blocked          clone/staging copy: Source purchases blocked
+ *   order_owner_pending_stale   order still waiting for its owner proof after 24 h
+ *
+ * Never throws; without the registry every call is a no-op. PHP 7.4 compatible.
+ */
+
+if ( ! defined( 'ABSPATH' ) ) {
+	exit;
+}
+
+final class Mobo_Core_Problem_Wiring {
+
+	const SWEEP_OPTION        = 'mobo_core_problem_wiring_swept_at';
+	const SWEEP_INTERVAL      = 600;
+	const INCOMPLETE_AFTER    = 3600;
+	const OWNER_PENDING_AFTER = 86400;
+	const SWEEP_LIMIT         = 200;
+
+	/** @return bool */
+	public static function available() {
+		return class_exists( 'Mobo_Core_Problem_Report' );
+	}
+
+	private static function record( $code, $args ) {
+		if ( self::available() ) {
+			try {
+				Mobo_Core_Problem_Report::record( $code, $args );
+			} catch ( Throwable $e ) {
+				unset( $e );
+			}
+		}
+	}
+
+	private static function resolve( $code, $key ) {
+		if ( self::available() && '' !== (string) $key ) {
+			try {
+				Mobo_Core_Problem_Report::resolve( $code, (string) $key );
+			} catch ( Throwable $e ) {
+				unset( $e );
+			}
+		}
+	}
+
+	/* ------------------------------------------------------------ direct */
+
+	public static function terminal_webhook( $guid, $product_id, $event_type, $message ) {
+		self::record(
+			'webhook_event_terminal',
+			array(
+				'severity'    => 'warn',
+				'scope'       => 'queue',
+				'object_type' => 'product',
+				'object_id'   => absint( $product_id ) > 0 ? (string) absint( $product_id ) : '',
+				'remote_guid' => (string) $guid,
+				'title'       => 'رویداد همگام‌سازی محصول به‌صورت نهایی شکست خورد؛ Snapshot کامل درخواست شد',
+				'detail'      => sanitize_text_field( (string) $event_type ) . ': ' . (string) $message,
+				'data'        => array( 'eventType' => sanitize_key( (string) $event_type ) ),
+			)
+		);
+	}
+
+	public static function awaiting_timeout( $guid, $product_id ) {
+		self::record(
+			'awaiting_variants_timeout',
+			array(
+				'severity'    => 'warn',
+				'scope'       => 'product',
+				'object_type' => 'product',
+				'object_id'   => (string) absint( $product_id ),
+				'remote_guid' => (string) $guid,
+				'title'       => 'محصول جدید بیش از ۳۰ دقیقه منتظر تنوع‌ها مانده و فروش آن بسته است',
+				'detail'      => 'R1 awaiting-Variants timeout; full snapshot requested.',
+			)
+		);
+	}
+
+	public static function awaiting_released( $product_id ) {
+		self::resolve( 'awaiting_variants_timeout', (string) absint( $product_id ) );
+	}
+
+	public static function absence_held( $guid, $kind ) {
+		self::record(
+			'variant_absence_unconfirmed',
+			array(
+				'severity'    => 'info',
+				'scope'       => 'product',
+				'object_type' => 'product',
+				'remote_guid' => (string) $guid,
+				'title'       => 'Variant خالی/نامشخص از منبع رسید؛ تا تأیید با خواندن دوباره چیزی حذف یا صفر نشد',
+				'detail'      => 'Absence hold: ' . sanitize_key( (string) $kind ),
+				'data'        => array( 'kind' => sanitize_key( (string) $kind ) ),
+			)
+		);
+	}
+
+	public static function absence_cleared( $guid ) {
+		self::resolve( 'variant_absence_unconfirmed', (string) $guid );
+	}
+
+	/**
+	 * @param array  $frozen Products of the inherited run (guid, productId).
+	 * @param string $last_error The run's last error.
+	 */
+	public static function inherited_run_frozen( $frozen, $last_error ) {
+		foreach ( (array) $frozen as $ref ) {
+			if ( ! is_array( $ref ) ) {
+				continue;
+			}
+			self::record(
+				'inherited_run_frozen',
+				array(
+					'severity'    => 'warn',
+					'scope'       => 'product',
+					'object_type' => 'product',
+					'object_id'   => absint( $ref['productId'] ?? 0 ) > 0 ? (string) absint( $ref['productId'] ) : '',
+					'remote_guid' => (string) ( $ref['guid'] ?? '' ),
+					'title'       => 'همگام‌سازی به‌جامانده از قبل از آپدیت روی این محصول متوقف شده بود؛ دوباره دریافت می‌شود',
+					'detail'      => 'Inherited pre-upgrade Sync/Repair expired. Last error: ' . (string) $last_error,
+				)
+			);
+		}
+	}
+
+	/** A complete (authoritative or covering) full snapshot was applied. */
+	public static function product_recovered( $guid, $product_id = 0 ) {
+		foreach ( array( 'webhook_event_terminal', 'inherited_run_frozen', 'variant_absence_unconfirmed' ) as $code ) {
+			self::resolve( $code, (string) $guid );
+			if ( absint( $product_id ) > 0 ) {
+				self::resolve( $code, (string) absint( $product_id ) );
+			}
+		}
+	}
+
+	public static function quarantine_marked( $post_id, $reason, $detail ) {
+		self::record(
+			'migration_object_quarantined',
+			array(
+				'severity'    => 'warn',
+				'scope'       => 'migration',
+				'object_type' => function_exists( 'get_post_type' ) && 'product_variation' === get_post_type( absint( $post_id ) ) ? 'variation' : 'product',
+				'object_id'   => (string) absint( $post_id ),
+				'title'       => 'شیء در مهاجرت پایگاه داده قرنطینه شد و بررسی می‌شود',
+				'detail'      => sanitize_key( (string) $reason ) . ( '' !== (string) $detail ? ' ' . sanitize_text_field( (string) $detail ) : '' ),
+				'data'        => array( 'reason' => sanitize_key( (string) $reason ) ),
+			)
+		);
+	}
+
+	public static function quarantine_released( $post_id ) {
+		self::resolve( 'migration_object_quarantined', (string) absint( $post_id ) );
+	}
+
+	/* ------------------------------------------------------------- sweep */
+
+	/**
+	 * Throttled sweep of the swept conditions (health report / cron).
+	 *
+	 * @param bool $force Ignore the throttle.
+	 * @return bool Ran.
+	 */
+	public static function sweep( $force = false ) {
+		if ( ! self::available() ) {
+			return false;
+		}
+		$last = absint( get_option( self::SWEEP_OPTION, 0 ) );
+		if ( ! $force && $last > 0 && ( time() - $last ) < self::SWEEP_INTERVAL ) {
+			return false;
+		}
+		update_option( self::SWEEP_OPTION, time(), false );
+		foreach ( array( 'sweep_site_conditions', 'sweep_incomplete_products', 'sweep_data_health', 'sweep_images', 'sweep_owner_pending_orders' ) as $step ) {
+			try {
+				self::$step();
+			} catch ( Throwable $e ) {
+				unset( $e );
+			}
+		}
+		return true;
+	}
+
+	/** Pure: record/resolve decision for one site-level condition. */
+	public static function site_condition( $code, $active, $args ) {
+		if ( $active ) {
+			self::record( $code, array_merge( array( 'scope' => 'config', 'object_type' => 'site', 'object_id' => 'site' ), $args ) );
+		} else {
+			self::resolve( $code, 'site' );
+		}
+	}
+
+	private static function sweep_site_conditions() {
+		/* Money: incompatible contract without a conversion bridge = prices are not written. */
+		$money_stop = false;
+		$money_code = '';
+		if ( class_exists( 'Mobo_Core_Money_Policy' ) ) {
+			$compat = Mobo_Core_Money_Policy::assert_compatible();
+			if ( is_wp_error( $compat ) ) {
+				$money_code = sanitize_key( (string) $compat->get_error_code() );
+				$money_stop = 'mobo_core_money_unit_mismatch' !== $money_code || is_wp_error( Mobo_Core_Money_Policy::pricing_conversion_context() );
+			}
+		}
+		self::site_condition( 'money_pricing_stopped', $money_stop, array( 'severity' => 'error', 'title' => 'واحد پول منبع با فروشگاه سازگار نیست و قیمت محصولات نوشته نمی‌شود', 'detail' => $money_code ) );
+
+		$currency = class_exists( 'Mobo_Core_Store_Currency_Guard' ) ? Mobo_Core_Store_Currency_Guard::current_event() : null;
+		self::site_condition( 'store_currency_reprice_pending', null !== $currency, array( 'severity' => 'warn', 'title' => 'ارز فروشگاه بعد از همگام‌سازی عوض شد؛ قیمت‌ها تا اجرای Reprice درست نیستند', 'detail' => is_array( $currency ) ? sanitize_text_field( (string) ( $currency['from'] ?? '' ) . ' -> ' . (string) ( $currency['to'] ?? '' ) ) : '' ) );
+
+		$clone = class_exists( 'Mobo_Core_Clone_Guard' ) && Mobo_Core_Clone_Guard::is_clone_suspected();
+		self::site_condition( 'site_clone_blocked', $clone, array( 'severity' => 'error', 'title' => 'سایت کپی/استیجینگ تشخیص داده شد؛ خرید از منبع و پرداخت کیف پول مسدود است' ) );
+
+		$schema_error = trim( (string) get_option( 'mobo_core_schema_last_error', '' ) );
+		$overflow     = class_exists( 'Mobo_Core_Migration_Quarantine' ) ? Mobo_Core_Migration_Quarantine::overflow_status() : array();
+		$unstamped    = defined( 'MOBO_CORE_VERSION' ) && MOBO_CORE_VERSION !== trim( (string) get_option( 'mobo_core_db_version', '' ) );
+		$blocked      = ( $unstamped && '' !== $schema_error ) || ! empty( $overflow );
+		self::site_condition( 'migration_blocked', $blocked, array( 'scope' => 'migration', 'severity' => 'error', 'title' => 'مهاجرت پایگاه داده متوقف شده و نیاز به بررسی دارد', 'detail' => '' !== $schema_error ? $schema_error : 'quarantine overflow', 'data' => array( 'overflow' => ! empty( $overflow ) ) ) );
+	}
+
+	/** Open problem items of one code (for swept resolution). */
+	private static function open_items_of( $code ) {
+		$out = array();
+		foreach ( (array) Mobo_Core_Problem_Report::open_items( 500 ) as $item ) {
+			if ( is_array( $item ) && $code === (string) ( $item['code'] ?? '' ) ) {
+				$out[] = $item;
+			}
+		}
+		return $out;
+	}
+
+	private static function sweep_incomplete_products() {
+		global $wpdb;
+		if ( ! class_exists( 'Mobo_Core_Storage_Schema' ) ) {
+			return;
+		}
+		/* A running Sync/Repair owns incomplete products; do not report them meanwhile. */
+		if ( class_exists( 'Mobo_Core_State_Store' ) ) {
+			$state = Mobo_Core_State_Store::get( 'sync_state', array() );
+			if ( is_array( $state ) && in_array( (string) ( $state['status'] ?? '' ), array( 'running', 'waiting_for_portal' ), true ) ) {
+				return;
+			}
+		}
+		$table = Mobo_Core_Storage_Schema::table_name( 'products' );
+		$prev  = $wpdb->suppress_errors( true );
+		$rows  = $wpdb->get_results( $wpdb->prepare( "SELECT woo_product_id id, product_guid g FROM {$table} WHERE sync_incomplete = 1 AND updated_at < %s ORDER BY updated_at ASC LIMIT %d", gmdate( 'Y-m-d H:i:s', time() - self::INCOMPLETE_AFTER ), self::SWEEP_LIMIT ), ARRAY_A );
+		$wpdb->suppress_errors( $prev );
+		$open = array();
+		foreach ( (array) $rows as $row ) {
+			$open[ (string) absint( $row['id'] ) ] = true;
+			self::record( 'product_sync_incomplete', array( 'severity' => 'warn', 'scope' => 'product', 'object_type' => 'product', 'object_id' => (string) absint( $row['id'] ), 'remote_guid' => (string) $row['g'], 'title' => 'محصول بیش از یک ساعت ناقص مانده است (همگام‌سازی کامل نشد)', 'detail' => 'Product Map sync_incomplete=1' ) );
+		}
+		foreach ( self::open_items_of( 'product_sync_incomplete' ) as $item ) {
+			$id = (string) ( $item['objectId'] ?? '' );
+			if ( '' !== $id && ! isset( $open[ $id ] ) ) {
+				$still = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$table} WHERE woo_product_id = %d AND sync_incomplete = 1", absint( $id ) ) );
+				if ( 0 === $still ) {
+					self::resolve( 'product_sync_incomplete', $id );
+				}
+			}
+		}
+	}
+
+	private static function sweep_data_health() {
+		if ( ! class_exists( 'Mobo_Core_Data_Health' ) ) {
+			return;
+		}
+		$state = Mobo_Core_Data_Health::get_state();
+		if ( ! is_array( $state ) || 'complete' !== (string) ( $state['status'] ?? '' ) ) {
+			return; /* only a complete scan decides */
+		}
+		foreach ( (array) ( $state['detectors'] ?? array() ) as $id => $d ) {
+			if ( ! is_array( $d ) ) {
+				continue;
+			}
+			$manual = absint( $d['byClass']['b'] ?? 0 ) + absint( $d['byClass']['c'] ?? 0 );
+			$key    = sanitize_key( (string) $id );
+			if ( $manual > 0 ) {
+				self::record( 'data_health_unrepaired', array( 'severity' => 'warn', 'scope' => 'storage', 'object_type' => 'detector', 'object_id' => $key, 'title' => 'سلامت داده: مواردی که خودکار ترمیم نمی‌شوند و نیاز به تأیید/بررسی دارند', 'detail' => $key, 'data' => array( 'adminConfirm' => absint( $d['byClass']['b'] ?? 0 ), 'reportOnly' => absint( $d['byClass']['c'] ?? 0 ) ) ) );
+			} else {
+				self::resolve( 'data_health_unrepaired', $key );
+			}
+		}
+	}
+
+	private static function sweep_images() {
+		global $wpdb;
+		if ( ! class_exists( 'Mobo_Core_Image_Queue' ) || ! method_exists( 'Mobo_Core_Image_Queue', 'table_name' ) ) {
+			return;
+		}
+		$table = Mobo_Core_Image_Queue::table_name();
+		$prev  = $wpdb->suppress_errors( true );
+		$rows  = $wpdb->get_results( $wpdb->prepare( "SELECT q.product_id id, COUNT(*) n FROM {$table} q INNER JOIN {$wpdb->posts} p ON p.ID = q.product_id AND p.post_type = 'product' AND p.post_status NOT IN ('trash','auto-draft') WHERE q.status = 'failed' AND q.last_error LIKE %s GROUP BY q.product_id ORDER BY q.product_id LIMIT %d", $wpdb->esc_like( 'Permanent:' ) . '%', self::SWEEP_LIMIT ), ARRAY_A );
+		$wpdb->suppress_errors( $prev );
+		if ( ! is_array( $rows ) ) {
+			return; /* table missing / query error: decide nothing */
+		}
+		$open = array();
+		foreach ( $rows as $row ) {
+			$open[ (string) absint( $row['id'] ) ] = true;
+			self::record( 'image_failed_permanently', array( 'severity' => 'info', 'scope' => 'product', 'object_type' => 'product', 'object_id' => (string) absint( $row['id'] ), 'title' => 'تصویر محصول به‌صورت دائمی دریافت نشد', 'detail' => absint( $row['n'] ) . ' image(s) failed permanently', 'data' => array( 'images' => absint( $row['n'] ) ) ) );
+		}
+		foreach ( self::open_items_of( 'image_failed_permanently' ) as $item ) {
+			$id = (string) ( $item['objectId'] ?? '' );
+			if ( '' !== $id && ! isset( $open[ $id ] ) && count( $rows ) < self::SWEEP_LIMIT ) {
+				self::resolve( 'image_failed_permanently', $id );
+			}
+		}
+	}
+
+	private static function sweep_owner_pending_orders() {
+		if ( ! function_exists( 'wc_get_orders' ) ) {
+			return;
+		}
+		$orders = wc_get_orders( array( 'limit' => self::SWEEP_LIMIT, 'return' => 'ids', 'meta_key' => '_mobo_order_submit_status', 'meta_value' => 'blocked_owner_pending' ) );
+		$open   = array();
+		foreach ( (array) $orders as $order_id ) {
+			$order = wc_get_order( $order_id );
+			if ( ! $order ) {
+				continue;
+			}
+			$since = absint( $order->get_meta( '_mobo_order_owner_pending_since', true ) );
+			if ( $since > 0 && ( time() - $since ) >= self::OWNER_PENDING_AFTER ) {
+				$open[ (string) absint( $order_id ) ] = true;
+				self::record( 'order_owner_pending_stale', array( 'severity' => 'warn', 'scope' => 'order', 'object_type' => 'order', 'object_id' => (string) absint( $order_id ), 'title' => 'سفارش بیش از ۲۴ ساعت منتظر تأیید مالکیت اقلام موبو مانده است', 'detail' => 'owner_pending since ' . gmdate( 'c', $since ) ) );
+			}
+		}
+		foreach ( self::open_items_of( 'order_owner_pending_stale' ) as $item ) {
+			$id = (string) ( $item['objectId'] ?? '' );
+			if ( '' === $id || isset( $open[ $id ] ) ) {
+				continue;
+			}
+			$order = wc_get_order( absint( $id ) );
+			if ( ! $order || 'blocked_owner_pending' !== (string) $order->get_meta( '_mobo_order_submit_status', true ) ) {
+				self::resolve( 'order_owner_pending_stale', $id );
+			}
+		}
+	}
+}

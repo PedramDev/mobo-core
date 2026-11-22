@@ -502,7 +502,7 @@ global $wpdb;
 			? ", h.id AS health_id, h.wp_product_id AS health_wp_product_id, h.portal_revision, h.portal_version, h.portal_hash, h.sync_status, h.last_error, h.updated_at AS health_updated_at"
 			: ", 0 AS health_id, 0 AS health_wp_product_id, 0 AS portal_revision, '' AS portal_version, '' AS portal_hash, '' AS sync_status, NULL AS last_error, NULL AS health_updated_at";
 		$health_join = '' !== $health_table
-			? " LEFT JOIN `{$health_table}` h ON h.connection_id = m.connection_id AND h.product_guid = m.remote_guid"
+			? " LEFT JOIN `{$health_table}` h ON h.connection_id = m.connection_id AND BINARY h.product_guid = BINARY m.remote_guid"
 			: '';
 
 		$wpdb->last_error = '';
@@ -1039,7 +1039,7 @@ global $wpdb;
 			? ", h.id AS health_id, h.wp_product_id AS health_wp_product_id, h.portal_revision, h.portal_version, h.portal_hash, h.sync_status, h.last_error, h.updated_at AS health_updated_at"
 			: ", 0 AS health_id, 0 AS health_wp_product_id, 0 AS portal_revision, '' AS portal_version, '' AS portal_hash, '' AS sync_status, NULL AS last_error, NULL AS health_updated_at";
 		$health_join = '' !== $health_table
-			? " LEFT JOIN `{$health_table}` h ON h.connection_id = m.connection_id AND h.product_guid = m.remote_guid"
+			? " LEFT JOIN `{$health_table}` h ON h.connection_id = m.connection_id AND BINARY h.product_guid = BINARY m.remote_guid"
 			: '';
 
 		$operational = $state['operational'];

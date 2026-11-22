@@ -649,7 +649,67 @@ class Mobo_Core_Checkout_Validator {
 			}
 		}
 		if ( $variation_owner_id > 0 && $product_owner_id > 0 && $variation_owner_id !== $product_owner_id ) { return 0; }
-		return $variation_owner_id > 0 ? $variation_owner_id : $product_owner_id;
+		$owner = $variation_owner_id > 0 ? $variation_owner_id : $product_owner_id;
+		if ( $owner <= 0 ) {
+			/* #65: in the pre-migration gap there are no Custom Storage owner rows
+			 * yet (the retirement backfill writes them), so a Mobo item would pass
+			 * checkout without Mobo stock/price validation. Before the stamp only,
+			 * fall back to the legacy Product Map. */
+			$owner = self::pre_stamp_legacy_owner( $product_id, $variation_id );
+		}
+		return $owner;
+	}
+
+	/**
+	 * #65: owner Connection of a Mobo item from the legacy Product Map, only while
+	 * the database is not stamped yet (pre-migration gap). Its connection_id column
+	 * is added by the migration; without it (a 10.33.x table, single Connection)
+	 * the Default Connection owns every mapped object. 0 = not Mobo / unknown.
+	 *
+	 * @param int $product_id Product ID.
+	 * @param int $variation_id Variation ID.
+	 * @return int
+	 */
+	private static function pre_stamp_legacy_owner( $product_id, $variation_id ) {
+		global $wpdb;
+		if ( ! defined( 'MOBO_CORE_VERSION' ) || MOBO_CORE_VERSION === trim( (string) get_option( 'mobo_core_db_version', '' ) ) ) {
+			return 0;
+		}
+		if ( ! class_exists( 'Mobo_Core_Product_Map' ) || ! method_exists( 'Mobo_Core_Product_Map', 'table_name' ) ) {
+			return 0;
+		}
+		$table = Mobo_Core_Product_Map::table_name();
+		$prev  = $wpdb->suppress_errors( true );
+		try {
+			if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) ) !== $table ) {
+				return 0;
+			}
+			$ids = array_values( array_filter( array( absint( $variation_id ), absint( $product_id ) ) ) );
+			if ( empty( $ids ) ) {
+				return 0;
+			}
+			$in          = implode( ',', array_map( 'absint', $ids ) );
+			$has_column  = (bool) $wpdb->get_var( "SHOW COLUMNS FROM {$table} LIKE 'connection_id'" );
+			if ( $has_column ) {
+				$owners = array_values( array_unique( array_filter( array_map( 'absint', (array) $wpdb->get_col( "SELECT DISTINCT connection_id FROM {$table} WHERE wp_post_id IN ({$in})" ) ) ) ) );
+				if ( 1 === count( $owners ) ) {
+					return $owners[0];
+				}
+				if ( count( $owners ) > 1 ) {
+					return 0; /* ambiguous: never guess */
+				}
+			}
+			$mapped = absint( $wpdb->get_var( "SELECT COUNT(*) FROM {$table} WHERE wp_post_id IN ({$in})" ) );
+			if ( $mapped <= 0 || ! class_exists( 'Mobo_Core_Connection_Repository' ) ) {
+				return 0;
+			}
+			$default = Mobo_Core_Connection_Repository::get_default();
+			return is_array( $default ) ? absint( $default['id'] ?? 0 ) : 0;
+		} catch ( Throwable $e ) {
+			return 0;
+		} finally {
+			$wpdb->suppress_errors( $prev );
+		}
 	}
 
 	/**

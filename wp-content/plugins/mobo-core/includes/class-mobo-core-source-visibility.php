@@ -426,6 +426,9 @@ final class Mobo_Core_Source_Visibility {
 		}
 		delete_post_meta( $post_id, self::META_AWAITING_VARIANTS );
 		delete_post_meta( $post_id, self::META_AWAITING_VARIANTS_SINCE );
+		if ( class_exists( 'Mobo_Core_Problem_Wiring' ) ) {
+			Mobo_Core_Problem_Wiring::awaiting_released( $post_id );
+		}
 		$product = function_exists( 'wc_get_product' ) ? wc_get_product( $post_id ) : null;
 		if ( ! $product instanceof WC_Product ) {
 			return true;

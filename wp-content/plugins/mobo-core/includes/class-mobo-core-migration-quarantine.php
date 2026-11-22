@@ -166,6 +166,9 @@ final class Mobo_Core_Migration_Quarantine {
 		);
 		if ( ! self::persist_items( $items ) ) { return false; }
 		self::clear_failure( $post_id );
+		if ( class_exists( 'Mobo_Core_Problem_Wiring' ) ) {
+			Mobo_Core_Problem_Wiring::quarantine_marked( $post_id, $reason, $detail );
+		}
 		return true;
 	}
 
@@ -175,7 +178,11 @@ final class Mobo_Core_Migration_Quarantine {
 		$items = self::all();
 		if ( ! isset( $items[ $post_id ] ) ) { return true; }
 		unset( $items[ $post_id ] );
-		return self::persist_items( $items );
+		$ok = self::persist_items( $items );
+		if ( $ok && class_exists( 'Mobo_Core_Problem_Wiring' ) ) {
+			Mobo_Core_Problem_Wiring::quarantine_released( $post_id );
+		}
+		return $ok;
 	}
 
 	/** @return bool */

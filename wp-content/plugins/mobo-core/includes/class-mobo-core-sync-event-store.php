@@ -1226,7 +1226,7 @@ class Mobo_Core_Sync_Event_Store {
 		if ( is_array( $stale ) && absint( isset( $stale['id'] ) ? $stale['id'] : 0 ) > 0 ) {
 			$reclaims = self::reclaim_count( isset( $stale['last_error'] ) ? $stale['last_error'] : '' ) + 1;
 			if ( $reclaims > self::CRASH_RECLAIM_LIMIT ) {
-				$wpdb->query(
+				$crash_failed = $wpdb->query(
 					$wpdb->prepare(
 						"UPDATE {$table}
 						SET status = 'failed', locked_until = NULL, claim_token = '', next_retry_at = NULL, last_error = %s, progress_json = '{}', updated_at = %s
@@ -1241,6 +1241,16 @@ class Mobo_Core_Sync_Event_Store {
 					)
 				);
 				self::invalidate_summary_cache();
+				/* #4: a crash-reclaimed row that just ended terminally is handled like
+				 * every other terminal failure (supersede older rows, convergence,
+				 * full-snapshot request, problem report). */
+				if ( false !== $crash_failed && absint( $crash_failed ) > 0 && class_exists( 'Mobo_Core_Revision_Recovery' ) ) {
+					try {
+						Mobo_Core_Revision_Recovery::after_queue_failure( absint( $stale['id'] ) );
+					} catch ( Throwable $e ) {
+						unset( $e );
+					}
+				}
 			} else {
 				$ids           = array( absint( $stale['id'] ) );
 				$reclaim_error = self::reclaim_message( $reclaims );

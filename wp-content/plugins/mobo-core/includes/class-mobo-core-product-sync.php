@@ -606,7 +606,10 @@ class Mobo_Core_Product_Sync {
 					 * (targeted convergence + checkout fence) and get a durable
 					 * full-snapshot request, so they are re-pulled. */
 					$frozen = $this->preserve_inherited_run_products( $current_state );
-					// PROBLEM-REPORT: inherited_run_frozen / product_isolated (batch H wires Mobo_Core_Problem_Report::record here at merge; $frozen lists the products, $current_state['lastError'] the frozen error).
+					/* PROBLEM-REPORT (#97): inherited_run_frozen per product; resolved when the product is re-pulled. */
+					if ( class_exists( 'Mobo_Core_Problem_Wiring' ) ) {
+						Mobo_Core_Problem_Wiring::inherited_run_frozen( $frozen, (string) ( $current_state['lastError'] ?? '' ) );
+					}
 					$now                                     = time();
 					$current_state['inheritedLastError']     = (string) ( $current_state['lastError'] ?? '' );
 					$current_state['inheritedFrozenProducts'] = $frozen;

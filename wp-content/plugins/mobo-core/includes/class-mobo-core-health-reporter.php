@@ -484,6 +484,10 @@ class Mobo_Core_Health_Reporter {
 			} catch ( Throwable $e ) {
 				unset( $e );
 			}
+			/* #97: give-up conditions -> problem reports (throttled, resolves cleared ones). */
+			if ( class_exists( 'Mobo_Core_Problem_Wiring' ) ) {
+				Mobo_Core_Problem_Wiring::sweep();
+			}
 			return Mobo_Core_Revision_Recovery::requests_for_report( time() );
 		}
 		$cutoff = time() - DAY_IN_SECONDS;

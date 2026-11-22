@@ -303,6 +303,9 @@ final class Mobo_Core_Revision_Recovery {
 		}
 		$requests[ $guid ]['answeredAt'] = time();
 		self::store( self::REQUESTS_OPTION, $requests );
+		if ( class_exists( 'Mobo_Core_Problem_Wiring' ) ) {
+			Mobo_Core_Problem_Wiring::product_recovered( $guid, self::product_id_by_guid( $guid ) );
+		}
 		return true;
 	}
 
@@ -437,6 +440,9 @@ final class Mobo_Core_Revision_Recovery {
 		if ( $answer && isset( $requests[ $guid ] ) && is_array( $requests[ $guid ] ) && self::request_covered( $requests[ $guid ], $revision ) ) {
 			$requests[ $guid ]['answeredAt'] = time();
 			self::store( self::REQUESTS_OPTION, $requests );
+		}
+		if ( $answer && class_exists( 'Mobo_Core_Problem_Wiring' ) ) {
+			Mobo_Core_Problem_Wiring::product_recovered( $guid, $product_id );
 		}
 		$records = self::records();
 		if ( ! $watermark_moved_down && ! isset( $records['products'][ $guid ] ) ) {
@@ -576,7 +582,14 @@ final class Mobo_Core_Revision_Recovery {
 		$now  = time();
 		$decision = self::absence_decision( isset( $rows[ $key ] ) ? $rows[ $key ] : null, $now );
 		if ( 'confirmed' === $decision ) {
+			/* Confirmed: the caller now applies the absence; it is no longer a hold. */
+			if ( class_exists( 'Mobo_Core_Problem_Wiring' ) ) {
+				Mobo_Core_Problem_Wiring::absence_cleared( $guid );
+			}
 			return true;
+		}
+		if ( class_exists( 'Mobo_Core_Problem_Wiring' ) ) {
+			Mobo_Core_Problem_Wiring::absence_held( $guid, $kind );
 		}
 		$rows[ $key ] = 'first' === $decision ? array( 'first' => $now, 'last' => $now ) : array( 'first' => absint( $rows[ $key ]['first'] ), 'last' => $now );
 		if ( count( $rows ) > 2000 ) {
@@ -612,6 +625,9 @@ final class Mobo_Core_Revision_Recovery {
 		if ( is_array( $rows ) && isset( $rows[ $key ] ) ) {
 			unset( $rows[ $key ] );
 			update_option( self::ABSENCE_OPTION, $rows, false );
+			if ( class_exists( 'Mobo_Core_Problem_Wiring' ) ) {
+				Mobo_Core_Problem_Wiring::absence_cleared( $guid );
+			}
 		}
 	}
 
@@ -684,6 +700,9 @@ final class Mobo_Core_Revision_Recovery {
 			}
 		}
 		self::record_terminal_failure( $guid, (string) $row['event_type'], (string) $row['last_error'] );
+		if ( class_exists( 'Mobo_Core_Problem_Wiring' ) ) {
+			Mobo_Core_Problem_Wiring::terminal_webhook( $guid, $product_id, (string) $row['event_type'], (string) $row['last_error'] );
+		}
 	}
 
 	/** @return string Product GUID of a queue row. */
@@ -857,6 +876,9 @@ final class Mobo_Core_Revision_Recovery {
 				&& ( time() - absint( $requests[ $guid ]['at'] ) ) < self::AWAITING_TIMEOUT;
 			if ( ! $open ) {
 				self::request_full_snapshot( $guid, absint( $row['productId'] ), 'awaiting_variants_timeout' );
+				if ( class_exists( 'Mobo_Core_Problem_Wiring' ) ) {
+					Mobo_Core_Problem_Wiring::awaiting_timeout( $guid, absint( $row['productId'] ) );
+				}
 				self::bump_total( 'awaitingTimeouts' );
 			}
 		}
