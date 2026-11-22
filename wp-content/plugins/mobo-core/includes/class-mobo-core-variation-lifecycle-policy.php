@@ -110,16 +110,19 @@ final class Mobo_Core_Variation_Lifecycle_Policy {
 		if ( $parent_id <= 0 || '' === $variant_guid ) {
 			return 0;
 		}
+		/* Managed _mobo_ meta may live in Custom Storage after the entity-meta
+		 * retirement, so never join wp_postmeta: take the trashed children of the
+		 * parent (wp_posts) and read their markers through get_post_meta(). */
 		$ids = $wpdb->get_col( $wpdb->prepare(
 			"SELECT p.ID FROM {$wpdb->posts} p
-			 INNER JOIN {$wpdb->postmeta} r ON r.post_id=p.ID AND r.meta_key='_mobo_variation_quarantine_reason' AND r.meta_value='authoritative-variant-removed'
-			 INNER JOIN {$wpdb->postmeta} i ON i.post_id=p.ID AND i.meta_key='_mobo_variation_previous_identity' AND i.meta_value LIKE %s
 			 WHERE p.post_parent=%d AND p.post_type='product_variation' AND p.post_status='trash'
-			 ORDER BY p.ID DESC LIMIT 5",
-			'%' . $wpdb->esc_like( $variant_guid ) . '%',
+			 ORDER BY p.ID DESC LIMIT 200",
 			$parent_id
 		) );
 		foreach ( is_array( $ids ) ? $ids : array() as $id ) {
+			if ( 'authoritative-variant-removed' !== (string) get_post_meta( absint( $id ), '_mobo_variation_quarantine_reason', true ) ) {
+				continue;
+			}
 			$snapshot = json_decode( (string) get_post_meta( absint( $id ), '_mobo_variation_previous_identity', true ), true );
 			foreach ( is_array( $snapshot ) ? $snapshot : array() as $values ) {
 				foreach ( is_array( $values ) ? $values : array() as $value ) {
