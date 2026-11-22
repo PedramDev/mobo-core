@@ -10186,6 +10186,7 @@ class Mobo_Core_Checkout_Validator {
 		$order->update_meta_data( '_mobo_order_requires_review', 'yes' );
 		$order->update_meta_data( '_mobo_order_last_error_code', 'shipping_mapping_missing' );
 		$order->update_meta_data( '_mobo_order_last_error', sanitize_text_field( $status->get_error_message() ) );
+		$order->update_meta_data( '_mobo_order_shipping_hold_reason', sanitize_key( (string) $status->get_error_code() ) );
 		$order->save();
 		$first = '' === (string) $order->get_meta( '_mobo_order_shipping_hold_noted', true );
 		if ( $first ) {
@@ -10264,14 +10265,22 @@ class Mobo_Core_Checkout_Validator {
 			return 0;
 		}
 		update_option( 'mobo_core_shipping_hold_recheck_at', time(), false );
-		$requeued = 0;
-		$cleared  = array();
+		$requeued  = 0;
+		$cleared   = array();
+		$refreshed = false;
 		foreach ( array_slice( $index, 0, 50, true ) as $order_id => $method ) {
 			$order = wc_get_order( absint( $order_id ) );
 			if ( ! $order instanceof WC_Order || self::SHIPPING_HOLD_STATUS !== sanitize_key( (string) $order->get_meta( '_mobo_order_submit_status', true ) ) ) {
 				unset( $index[ $order_id ] );
 				$cleared[ (string) $method ] = true;
 				continue;
+			}
+			if ( ! $refreshed && 'mobo_core_shipping_config_not_available' === sanitize_key( (string) $order->get_meta( '_mobo_order_shipping_hold_reason', true ) ) ) {
+				/* Held only because the mapped id is missing from the CACHED Source
+				 * list: a stale cache must not hold paid orders until the next
+				 * scheduled refresh (up to 168 h). One forced refresh, 10 min apart. */
+				$refreshed = true;
+				$this->refresh_shipping_cache_for_holds();
 			}
 			if ( is_wp_error( $this->order_shipping_mapping_status_safe( $order ) ) ) {
 				continue;
@@ -10300,6 +10309,21 @@ class Mobo_Core_Checkout_Validator {
 			}
 		}
 		return $requeued;
+	}
+
+	/** Bounded forced refresh of the cached Source shipping list (once per 10 minutes). @return bool Whether it ran. */
+	private function refresh_shipping_cache_for_holds() {
+		$last = absint( get_option( 'mobo_core_shipping_hold_cache_refresh_at', 0 ) );
+		if ( ( $last > 0 && time() - $last < 600 ) || ! class_exists( 'Mobo_Core_Remote_Shipping_Methods' ) ) {
+			return false;
+		}
+		update_option( 'mobo_core_shipping_hold_cache_refresh_at', time(), false );
+		try {
+			( new Mobo_Core_Remote_Shipping_Methods() )->sync_now( 'shipping_hold_recheck', true );
+		} catch ( Throwable $e ) {
+			return false;
+		}
+		return true;
 	}
 
 	/** wp-admin notice: paid orders held because a shipping method has no Source mapping (manage_woocommerce). */

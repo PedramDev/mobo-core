@@ -20,6 +20,7 @@
  *  [13] L4 sweep / window paging.  [14] L5 problems under the order's Connection.
  *  [15]-[19] mapping audit: variant guard, resolver deferral, shipping before
  *  Checkout, location problems, shipping cleanup.
+ *  [20] a stale shipping cache forces one bounded refresh for held orders.
  *
  * Run: php tests-dev/audit2-money-test.php   (PHP 7.4 and 8.x)
  */
@@ -680,6 +681,30 @@ $ad_src = file_get_contents( $inc . 'class-mobo-core-admin.php' );
 check( 2 === substr_count( $ad_src, '$manager->adopt_legacy_scenario_mapping( $zone_id, $method_id, $instance_id );' ), 'admin form and readiness report adopt the same way as runtime (they agree)' );
 $ri_src = file_get_contents( $inc . 'class-mobo-core-repair-integrity.php' );
 check( false !== strpos( $ri_src, 'Mobo_Core_Connection_Settings::delete( absint( $row[\'connection_id\'] ?? 0 ), $name )' ), 'repair prunes stale instance mappings in the per-Connection settings, not only the wp_options mirror' );
+
+/* ------------------------------------------------------------------ */
+echo "\n[20] a stale shipping cache does not hold paid orders for days\n";
+if ( ! class_exists( 'Mobo_Core_API_Client' ) ) {
+	final class Mobo_Core_API_Client {
+		public static $calls = 0;
+		public function get_mobo_shipping_methods() { self::$calls++; return $GLOBALS['api_shippings']; }
+	}
+}
+$GLOBALS['opts'] = array( Mobo_Core_Remote_Shipping_Methods::OPTION_SNAPSHOT => array( 'shippings' => array( array( 'id' => 45, 'title' => 'B' ) ) ) );
+$ho = new Ship_Order( 3601, array( mobo_item( 80, 81, 1, 981 ) ) ); $ho->ship = array( new T_Ship( 'mobo_core_shipping', 0, 44 ) );
+$GLOBALS['orders'] = array( 3601 => $ho );
+$cv = new $V();
+$held = call( $cv, 'hold_if_shipping_method_unmapped', $ho );
+check( is_wp_error( $held ) && 'held_shipping_mapping' === $ho->get_meta( '_mobo_order_submit_status' ) && 'mobo_core_shipping_config_not_available' === $ho->get_meta( '_mobo_order_shipping_hold_reason' ), 'mapped id missing from the cached list -> held, reason remembered' );
+$GLOBALS['api_shippings'] = array( 'shippings' => array( array( 'id' => 44, 'title' => 'A' ), array( 'id' => 45, 'title' => 'B' ) ) );
+Mobo_Core_API_Client::$calls = 0;
+call( $cv, 'recheck_shipping_mapping_holds' );
+check( 1 === Mobo_Core_API_Client::$calls && 'held_shipping_mapping' !== $ho->get_meta( '_mobo_order_submit_status' ), 'the recheck forces one cache refresh; the Source still offers the id -> hold released, order re-queued' );
+$ho->meta['_mobo_order_submit_status'] = 'held_shipping_mapping';
+$GLOBALS['opts'][ Mobo_Core_Checkout_Validator::SHIPPING_HOLD_INDEX_OPTION ] = array( 3601 => 'mobo_core_shipping:0' );
+unset( $GLOBALS['opts']['mobo_core_shipping_hold_recheck_at'] );
+call( $cv, 'recheck_shipping_mapping_holds' );
+check( 1 === Mobo_Core_API_Client::$calls, '...at most one forced refresh per 10 minutes' );
 
 echo PHP_EOL . ( $failures ? "FAILED: $failures of $checks" : "ALL $checks CHECKS PASSED" ) . PHP_EOL;
 exit( $failures ? 1 : 0 );
