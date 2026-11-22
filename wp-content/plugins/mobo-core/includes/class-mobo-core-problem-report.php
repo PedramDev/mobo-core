@@ -332,6 +332,36 @@ final class Mobo_Core_Problem_Report {
 		}
 	}
 
+	const CREATE_FAILED_OPTION = 'mobo_core_problem_report_create_failed_at';
+	const CREATE_RETRY_SECONDS = 21600;
+
+	/** @var bool M4: a CREATE already failed in this request. */
+	private static $create_failed = false;
+
+	/**
+	 * Pure: whether a CREATE may be retried now (M4: never on every record()).
+	 *
+	 * @param int $failed_at Last persistent failure (0 = none).
+	 * @param int $now       Now.
+	 * @return bool
+	 */
+	public static function create_retry_allowed( $failed_at, $now ) {
+		$failed_at = absint( $failed_at );
+		return $failed_at <= 0 || ( absint( $now ) - $failed_at ) >= self::CREATE_RETRY_SECONDS;
+	}
+
+	/**
+	 * Pure (M4): byte length of the code_object index for a key-length limit check.
+	 * utf8mb4 = 4 bytes per character; bigint = 8 bytes.
+	 *
+	 * @param int $code_chars   Indexed characters of code.
+	 * @param int $object_chars Indexed characters of object_key.
+	 * @return int
+	 */
+	public static function code_object_index_bytes( $code_chars = 48, $object_chars = 100 ) {
+		return 4 * absint( $code_chars ) + 8 + 4 * absint( $object_chars );
+	}
+
 	/** Create the table once (best effort). @return bool */
 	private static function ensure_table() {
 		if ( self::table_exists_cached() ) {
@@ -339,6 +369,11 @@ final class Mobo_Core_Problem_Report {
 		}
 		global $wpdb;
 		if ( ! isset( $wpdb ) || ! is_object( $wpdb ) ) {
+			return false;
+		}
+		/* M4: a failed CREATE (key too long on MyISAM/old InnoDB, no privilege) is
+		 * not retried on every record(); per request, then every 6 h. */
+		if ( self::$create_failed || ( function_exists( 'get_option' ) && ! self::create_retry_allowed( absint( get_option( self::CREATE_FAILED_OPTION, 0 ) ), time() ) ) ) {
 			return false;
 		}
 		try {
@@ -365,13 +400,21 @@ final class Mobo_Core_Problem_Report {
 					resolved_at datetime NULL,
 					PRIMARY KEY  (id),
 					KEY status_seen (status, last_seen_at),
-					KEY code_object (code, connection_id, object_key)
+					KEY code_object (code(48), connection_id, object_key(100))
 				) {$collate}"
 			);
 			self::$table_ready = null;
 			$ready = self::table_exists_cached();
 			if ( $ready && function_exists( 'update_option' ) ) {
 				update_option( self::TABLE_OPTION, self::TABLE_VERSION, false );
+				if ( function_exists( 'delete_option' ) ) {
+					delete_option( self::CREATE_FAILED_OPTION );
+				}
+			} elseif ( ! $ready ) {
+				self::$create_failed = true;
+				if ( function_exists( 'update_option' ) ) {
+					update_option( self::CREATE_FAILED_OPTION, time(), false );
+				}
 			}
 			return $ready;
 		} catch ( Throwable $e ) {

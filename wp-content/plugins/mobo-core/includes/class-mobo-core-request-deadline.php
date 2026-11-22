@@ -288,6 +288,30 @@ final class Mobo_Core_Request_Deadline {
 	 * @param string $rest_route  ?rest_route= value.
 	 * @return bool
 	 */
+	/**
+	 * Pure (audit L1): may this request build the Connection foundation before the
+	 * first cron? Only plugin (Backend) routes or requests carrying X-SEC, never
+	 * shopper Store API / other REST traffic.
+	 *
+	 * @param string $request_uri REQUEST_URI.
+	 * @param string $rest_route  ?rest_route= value.
+	 * @param bool   $has_xsec    An X-SEC header is present.
+	 * @return bool
+	 */
+	public static function is_backend_foundation_route( $request_uri, $rest_route = '', $has_xsec = false ) {
+		if ( $has_xsec ) {
+			return true;
+		}
+		$path = (string) parse_url( (string) $request_uri, PHP_URL_PATH ); // phpcs:ignore WordPress.WP.AlternativeFunctions.parse_url_parse_url -- pure helper.
+		foreach ( array( (string) $rest_route, $path ) as $candidate ) {
+			$candidate = '/' . trim( strtolower( $candidate ), '/' );
+			if ( false !== strpos( $candidate, '/mobo-core/v1/' ) || '/mobo-core/v1' === substr( $candidate, -13 ) ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
 	public static function is_budgeted_worker_route( $request_uri, $rest_route = '' ) {
 		$path = (string) parse_url( (string) $request_uri, PHP_URL_PATH ); // phpcs:ignore WordPress.WP.AlternativeFunctions.parse_url_parse_url -- pure helper, no WP dependency.
 		foreach ( array( (string) $rest_route, $path ) as $candidate ) {

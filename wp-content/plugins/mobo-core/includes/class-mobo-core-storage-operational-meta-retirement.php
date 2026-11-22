@@ -330,6 +330,12 @@ final class Mobo_Core_Storage_Operational_Meta_Retirement {
 				self::persist_state( $state );
 				return false;
 			}
+			/* Audit #85: re-check objects modified since the proof started. */
+			$mod_state = self::load_state();
+			if ( ! empty( $mod_state['__stateLoadError'] ) ) { return false; }
+			$mod_done = self::reprobe_modified_since_proof( $mod_state );
+			self::persist_state( $mod_state );
+			if ( true !== $mod_done ) { return false; }
 			/* Batch G U4: prove rows written after the last proof page before the fence. */
 			$final_proof = self::advance_exact_proof( self::load_state() );
 			if ( empty( $final_proof['complete'] ) ) { return false; }
@@ -425,6 +431,7 @@ final class Mobo_Core_Storage_Operational_Meta_Retirement {
 	private static function advance_exact_proof( $state ) {
 		global $wpdb;
 		$cursor = absint( isset( $state['proofCursor'] ) ? $state['proofCursor'] : 0 );
+		if ( 0 === $cursor && empty( $state['proofStartedAt'] ) ) { $state['proofStartedAt'] = time(); }
 		$table = Mobo_Core_Product_Map::table_name();
 		$connection_id = class_exists( 'Mobo_Core_Connection_Context' ) ? absint( Mobo_Core_Connection_Context::get_effective_connection_id() ) : 0;
 		if ( $connection_id <= 0 ) { self::record_state_error( $state, 'connection_owner_missing', 'proof-blocked' ); return array( 'complete'=>false ); }
@@ -937,7 +944,102 @@ final class Mobo_Core_Storage_Operational_Meta_Retirement {
 	private static function cleanup_one_batch( $cursor ) {
 		global $wpdb;$cursor=absint($cursor);$keys=array_keys(self::managed_keys());$ph=implode(',',array_fill(0,count($keys),'%s'));$args=array_merge(array($cursor),$keys,array(self::cleanup_batch_size()));
 		$excl=self::retirement_exclusion_sql();$wpdb->last_error='';$rows=$wpdb->get_results($wpdb->prepare("SELECT pm.meta_id,pm.post_id FROM {$wpdb->postmeta} pm INNER JOIN {$wpdb->posts} p ON p.ID=pm.post_id WHERE pm.meta_id>%d AND p.post_type IN ('product','product_variation') AND pm.meta_key IN ({$ph}){$excl} ORDER BY pm.meta_id ASC LIMIT %d",$args),ARRAY_A);if(''!==(string)$wpdb->last_error){return false;}if(empty($rows)){return array('deleted'=>0,'cursor'=>$cursor);}
-		$ids=array();$posts=array();$next=$cursor;foreach($rows as $row){$id=absint($row['meta_id']??0);if($id>0){$ids[]=$id;$next=max($next,$id);}$post_id=absint($row['post_id']??0);if($post_id>0){$posts[$post_id]=true;}}$ids=array_values(array_filter($ids));if(empty($ids)){return false;}$idph=implode(',',array_fill(0,count($ids),'%d'));$wpdb->last_error='';$deleted=$wpdb->query($wpdb->prepare("DELETE FROM {$wpdb->postmeta} WHERE meta_id IN ({$idph})",$ids));if(false===$deleted||''!==(string)$wpdb->last_error){return false;}foreach(array_keys($posts) as $post_id){wp_cache_delete($post_id,'post_meta');}return array('deleted'=>absint($deleted),'cursor'=>$next);
+		$ids=array();$posts=array();$next=$cursor;$skip=self::cleanup_mismatched_posts($rows);if(null===$skip){return false;}foreach($rows as $row){$id=absint($row['meta_id']??0);$post_id=absint($row['post_id']??0);if($id>0){$next=max($next,$id);}if($post_id>0&&isset($skip[$post_id])){continue;}if($id>0){$ids[]=$id;}if($post_id>0){$posts[$post_id]=true;}}$ids=array_values(array_filter($ids));if(empty($ids)){return array('deleted'=>0,'cursor'=>$next,'skipped'=>count($skip));}$idph=implode(',',array_fill(0,count($ids),'%d'));$wpdb->last_error='';$deleted=$wpdb->query($wpdb->prepare("DELETE FROM {$wpdb->postmeta} WHERE meta_id IN ({$idph})",$ids));if(false===$deleted||''!==(string)$wpdb->last_error){return false;}foreach(array_keys($posts) as $post_id){wp_cache_delete($post_id,'post_meta');}return array('deleted'=>absint($deleted),'cursor'=>$next);
+	}
+
+	const MOD_REPROBE_BATCH = 200;
+
+	/**
+	 * Audit #85: does one object's legacy operational state still equal its Custom
+	 * row? Objects without a Product Map row are not this worker's (true).
+	 *
+	 * @param int $post_id Woo object.
+	 * @return bool|null Null on a read error.
+	 */
+	private static function operational_object_matches( $post_id ) {
+		global $wpdb;
+		$post_id = absint( $post_id );
+		$connection_id = class_exists( 'Mobo_Core_Connection_Context' ) ? absint( Mobo_Core_Connection_Context::get_effective_connection_id() ) : 0;
+		if ( $post_id <= 0 || $connection_id <= 0 || ! class_exists( 'Mobo_Core_Product_Map' ) ) { return true; }
+		$table = Mobo_Core_Product_Map::table_name();
+		$wpdb->last_error = '';
+		$row = $wpdb->get_row( $wpdb->prepare( "SELECT remote_guid,object_type,parent_remote_guid,sync_incomplete FROM {$table} WHERE connection_id=%d AND wp_post_id=%d AND object_type IN (%s,%s) LIMIT 1", $connection_id, $post_id, Mobo_Core_Product_Map::TYPE_PRODUCT, Mobo_Core_Product_Map::TYPE_VARIATION ), ARRAY_A );
+		if ( '' !== (string) $wpdb->last_error ) { return null; }
+		if ( ! is_array( $row ) ) { return true; }
+		$guid = sanitize_text_field( (string) $row['remote_guid'] );
+		$incomplete = ! empty( $row['sync_incomplete'] );
+		$scope = class_exists( 'Mobo_Core_Storage_Bridge' ) && method_exists( 'Mobo_Core_Storage_Bridge', 'begin_migration_pre_fence_legacy_reads' );
+		if ( $scope ) { Mobo_Core_Storage_Bridge::begin_migration_pre_fence_legacy_reads(); }
+		try {
+			if ( Mobo_Core_Product_Map::TYPE_PRODUCT === (string) $row['object_type'] ) {
+				$snapshot = Mobo_Core_Storage_Bridge::legacy_product_snapshot( $guid, $post_id, $incomplete );
+				return is_array( $snapshot ) && self::product_snapshot_matches_custom( $snapshot );
+			}
+			$snapshot = Mobo_Core_Storage_Bridge::legacy_variant_snapshot( $guid, $post_id, sanitize_text_field( (string) $row['parent_remote_guid'] ), $incomplete );
+			return is_array( $snapshot ) && self::variant_snapshot_matches_custom( $snapshot );
+		} finally {
+			if ( $scope ) { Mobo_Core_Storage_Bridge::end_migration_pre_fence_legacy_reads(); }
+		}
+	}
+
+	/**
+	 * Audit #85: objects in a cleanup batch whose legacy operational state no
+	 * longer matches Custom Storage keep their rows and are marked for the
+	 * post-fence re-probe. Null on a read error (fail closed: no delete).
+	 *
+	 * @param array $rows meta_id/post_id rows.
+	 * @return array<int,bool>|null
+	 */
+	private static function cleanup_mismatched_posts( $rows ) {
+		$skip = array();
+		$seen = array();
+		foreach ( (array) $rows as $row ) {
+			$post_id = absint( $row['post_id'] ?? 0 );
+			if ( $post_id <= 0 || isset( $seen[ $post_id ] ) ) { continue; }
+			$seen[ $post_id ] = true;
+			$match = self::operational_object_matches( $post_id );
+			if ( null === $match ) { return null; }
+			if ( $match ) { continue; }
+			$skip[ $post_id ] = true;
+			if ( class_exists( 'Mobo_Core_Migration_Quarantine' ) ) {
+				Mobo_Core_Migration_Quarantine::mark( $post_id, 'operational', 'cleanup_operational_mismatch', 'legacy operational state differs from Custom Storage at cleanup' );
+			}
+		}
+		return $skip;
+	}
+
+	/**
+	 * Audit #85: re-check objects modified since the proof started.
+	 *
+	 * @param array $state Worker state (cursor fields updated in place).
+	 * @return bool|null
+	 */
+	private static function reprobe_modified_since_proof( &$state ) {
+		global $wpdb;
+		$since = absint( $state['proofStartedAt'] ?? 0 );
+		if ( $since <= 0 ) { $since = time() - 7 * DAY_IN_SECONDS; } /* proof started before this build recorded it */
+		$after_mod = (string) ( $state['modReprobeAt'] ?? gmdate( 'Y-m-d H:i:s', $since - 1 ) );
+		$after_id  = absint( $state['modReprobeId'] ?? 0 );
+		$wpdb->last_error = '';
+		$rows = $wpdb->get_results( $wpdb->prepare(
+			"SELECT ID, post_type, post_modified_gmt FROM {$wpdb->posts} WHERE post_type IN ('product','product_variation') AND ( post_modified_gmt > %s OR ( post_modified_gmt = %s AND ID > %d ) ) ORDER BY post_modified_gmt ASC, ID ASC LIMIT %d",
+			$after_mod, $after_mod, $after_id, self::MOD_REPROBE_BATCH
+		), ARRAY_A );
+		if ( '' !== (string) $wpdb->last_error || ! is_array( $rows ) ) { return null; }
+		if ( empty( $rows ) ) { return true; }
+		$marked = 0;
+		foreach ( $rows as $row ) {
+			$post_id = absint( $row['ID'] );
+			$state['modReprobeAt'] = (string) $row['post_modified_gmt'];
+			$state['modReprobeId'] = $post_id;
+			if ( class_exists( 'Mobo_Core_Migration_Quarantine' ) && Mobo_Core_Migration_Quarantine::is_marked( $post_id ) ) { continue; }
+			$match = self::operational_object_matches( $post_id );
+			if ( null === $match ) { return null; }
+			if ( $match ) { continue; }
+			if ( class_exists( 'Mobo_Core_Migration_Quarantine' ) && Mobo_Core_Migration_Quarantine::mark( $post_id, 'operational', 'modified_after_proof', 'legacy operational state changed after the proof page' ) ) { $marked++; }
+		}
+		$state['modifiedReprobeMarked'] = absint( $state['modifiedReprobeMarked'] ?? 0 ) + $marked;
+		return count( $rows ) < self::MOD_REPROBE_BATCH;
 	}
 
 	/** Fast boolean residue probe used by prerequisite/complete gates. @return bool|null */

@@ -33,6 +33,7 @@ final class Mobo_Core_Post_Upgrade_Catchup {
 	const AUTO_WINDOW    = 86400;   // 24 h: still eligible for automatic submission.
 	const REVIEW_WINDOW  = 2592000; // 30 days: older processing orders are ignored.
 	const SCAN_LIMIT     = 200;
+	const GAP_MARGIN     = 300;     // seconds: orders just before the recorded gap start go to review only.
 	const OPTION_GAP_STARTED = 'mobo_core_upgrade_gap_started_at';
 	const IDENTITY_META_KEYS = array(
 		'_mobo_identity_captured',
@@ -71,14 +72,21 @@ final class Mobo_Core_Post_Upgrade_Catchup {
 	 * @param bool $has_status   _mobo_order_submit_status already present.
 	 * @return string queue|review|skip
 	 */
-	public static function classify( $created_at, $now, $has_mobo, $has_status ) {
-		$created_at = absint( $created_at );
-		$now        = absint( $now );
+	public static function classify( $created_at, $now, $has_mobo, $has_status, $gap_started = 0 ) {
+		$created_at  = absint( $created_at );
+		$now         = absint( $now );
+		$gap_started = absint( $gap_started );
 		if ( ! $has_mobo || $has_status || $created_at <= 0 || $created_at > $now + 300 ) {
 			return 'skip';
 		}
+		/* Audit H4: only the update gap. No recorded gap = nothing to catch up;
+		 * orders from before it were 10.33.67's (or the merchant's) to handle. */
+		if ( $gap_started <= 0 || $created_at < $gap_started - self::GAP_MARGIN ) {
+			return 'skip';
+		}
 		$age = $now - $created_at;
-		if ( $age <= self::AUTO_WINDOW ) {
+		/* Never auto-buy an order created before the gap started (margin = review). */
+		if ( $created_at >= $gap_started && $age <= self::AUTO_WINDOW ) {
 			return 'queue';
 		}
 		return $age <= self::REVIEW_WINDOW ? 'review' : 'skip';
@@ -103,7 +111,17 @@ final class Mobo_Core_Post_Upgrade_Catchup {
 		if ( ! self::due() ) {
 			return $result;
 		}
-		$now = time();
+		$now         = time();
+		$gap_started = absint( get_option( self::OPTION_GAP_STARTED, 0 ) );
+		/* Audit H4: no recorded gap, or automatic ordering off for every Connection:
+		 * nothing to queue and no "placed during the update" notes. */
+		$auto_order = class_exists( 'Mobo_Core_Order_Submission_Policy' ) && Mobo_Core_Order_Submission_Policy::is_enabled_for_any_connection();
+		if ( $gap_started <= 0 || ! $auto_order ) {
+			$result['status'] = $gap_started <= 0 ? 'no-gap' : 'auto-order-off';
+			update_option( self::OPTION_RESULT, $result, false );
+			update_option( self::OPTION_DONE, $now, false );
+			return $result;
+		}
 		/* meta_key + meta_compare shortcut: honoured by both HPOS (OrdersTableQuery
 		 * remap) and the CPT store (WP_Query); a nested meta_query is not (CPT). */
 		$ids = wc_get_orders(
@@ -113,7 +131,7 @@ final class Mobo_Core_Post_Upgrade_Catchup {
 				'return'       => 'ids',
 				'orderby'      => 'ID',
 				'order'        => 'DESC',
-				'date_created' => '>' . ( $now - self::REVIEW_WINDOW ),
+				'date_created' => '>' . max( $now - self::REVIEW_WINDOW, $gap_started - self::GAP_MARGIN ),
 				'meta_key'     => '_mobo_order_submit_status', // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- one-time bounded catch-up.
 				'meta_compare' => 'NOT EXISTS',
 			)
@@ -136,8 +154,12 @@ final class Mobo_Core_Post_Upgrade_Catchup {
 					continue;
 				}
 			}
+			/* One decision per order: anything the validator already decided (queued,
+			 * held_stale by the legacy queued-order hold, review) is never touched. */
+			$decided = '' !== (string) $order->get_meta( '_mobo_order_submit_status', true )
+				|| 'yes' === (string) $order->get_meta( '_mobo_order_requires_review', true );
 			$created  = $order->get_date_created();
-			$class    = self::classify( $created ? $created->getTimestamp() : 0, $now, self::order_has_mobo_items( $order ), '' !== (string) $order->get_meta( '_mobo_order_submit_status', true ) );
+			$class    = self::classify( $created ? $created->getTimestamp() : 0, $now, self::order_has_mobo_items( $order ), $decided, $gap_started );
 			if ( 'queue' === $class && $validator && method_exists( $validator, 'handle_scheduled_order_queue' ) ) {
 				$validator->handle_scheduled_order_queue( $order_id, array( 'source' => 'post-upgrade-catchup' ) );
 				$result['queued'][] = $order_id;

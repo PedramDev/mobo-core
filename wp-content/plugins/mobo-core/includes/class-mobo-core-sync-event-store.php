@@ -731,6 +731,10 @@ class Mobo_Core_Sync_Event_Store {
 					if ( class_exists( 'Mobo_Core_Revision_Recovery' ) && '' !== $product_guid ) {
 						Mobo_Core_Revision_Recovery::request_full_snapshot( $product_guid, 0, 'equal_version_conflict' );
 					}
+					/* #97c: reported, not only recovered. */
+					if ( class_exists( 'Mobo_Core_Problem_Wiring' ) ) {
+						Mobo_Core_Problem_Wiring::equal_version_conflict( $product_guid, (string) ( isset( $candidate['event_uuid'] ) ? $candidate['event_uuid'] : '' ) );
+					}
 					$wpdb->update(
 						$table,
 						array(

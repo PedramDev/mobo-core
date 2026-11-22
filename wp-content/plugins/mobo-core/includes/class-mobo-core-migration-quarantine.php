@@ -709,7 +709,23 @@ final class Mobo_Core_Migration_Quarantine {
 			'markedListTruncated'=> count( $items ) > count( $list ),
 			'markedOverflow'     => self::overflow_status(),
 			'nextReprobeAt'      => absint( get_option( self::REPROBE_OPTION, 0 ) ),
-		);
+		) + self::upgrade_gate_fields();
+	}
+
+	/**
+	 * #82: the Backend coordinator gates pushes on Health databaseMigration.upgradeAllowed.
+	 *
+	 * @return array
+	 */
+	private static function upgrade_gate_fields() {
+		if ( ! class_exists( 'Mobo_Core_Remote_Updater' ) || ! method_exists( 'Mobo_Core_Remote_Updater', 'upgrade_readiness' ) ) {
+			return array( 'upgradeAllowed' => false, 'upgradeBlockReason' => 'updater_unavailable' );
+		}
+		try {
+			return Mobo_Core_Remote_Updater::upgrade_readiness();
+		} catch ( Throwable $e ) {
+			return array( 'upgradeAllowed' => false, 'upgradeBlockReason' => 'readiness_error' );
+		}
 	}
 
 	/**

@@ -651,6 +651,13 @@ final class Mobo_Core_Revision_Recovery {
 		}
 		$table = Mobo_Core_Sync_Event_Store::table_name();
 		$row   = $wpdb->get_row( $wpdb->prepare( "SELECT id, connection_id, status, event_type, entity_type, entity_guid, last_error, payload_json FROM {$table} WHERE id = %d LIMIT 1", $event_id ), ARRAY_A );
+		if ( is_array( $row ) && 'failed' === (string) $row['status'] && ! in_array( (string) $row['event_type'], array( 'ProductUpdated', 'UpdateVariant' ), true ) ) {
+			/* #97a: other event types give up silently no more. */
+			if ( class_exists( 'Mobo_Core_Problem_Wiring' ) ) {
+				Mobo_Core_Problem_Wiring::event_failed( (string) $row['event_type'], (string) $row['entity_guid'], $event_id, (string) $row['last_error'] );
+			}
+			return;
+		}
 		if ( ! is_array( $row ) || 'failed' !== (string) $row['status'] || ! in_array( (string) $row['event_type'], array( 'ProductUpdated', 'UpdateVariant' ), true ) ) {
 			return;
 		}
@@ -720,6 +727,29 @@ final class Mobo_Core_Revision_Recovery {
 		$items = isset( $payload['data'] ) && is_array( $payload['data'] ) ? $payload['data'] : array();
 		$first = isset( $items[0] ) && is_array( $items[0] ) ? $items[0] : array();
 		return ! empty( $first['productId'] ) && is_scalar( $first['productId'] ) ? sanitize_text_field( (string) $first['productId'] ) : '';
+	}
+
+	/**
+	 * Pure: product GUID of a webhook payload (ProductUpdated snapshot page,
+	 * UpdateVariant page or a flat body). '' when unknown.
+	 *
+	 * @param mixed $payload Decoded payload.
+	 * @return string
+	 */
+	public static function payload_product_guid( $payload ) {
+		if ( ! is_array( $payload ) ) {
+			return '';
+		}
+		foreach ( array( $payload, isset( $payload['data'] ) && is_array( $payload['data'] ) ? $payload['data'] : array() ) as $level ) {
+			if ( ! empty( $level['productId'] ) && is_scalar( $level['productId'] ) ) {
+				return sanitize_text_field( (string) $level['productId'] );
+			}
+			$items = isset( $level['data'] ) && is_array( $level['data'] ) ? $level['data'] : array();
+			if ( isset( $items[0] ) && is_array( $items[0] ) && ! empty( $items[0]['productId'] ) && is_scalar( $items[0]['productId'] ) ) {
+				return sanitize_text_field( (string) $items[0]['productId'] );
+			}
+		}
+		return '';
 	}
 
 	/** Pure: an open, unanswered request is reported. */

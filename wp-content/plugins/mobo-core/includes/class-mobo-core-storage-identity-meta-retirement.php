@@ -252,7 +252,15 @@ final class Mobo_Core_Storage_Identity_Meta_Retirement {
 				$canon = self::canonicalize_duplicate_groups();
 				$state = self::load_state();
 				if ( ! empty( $state['__stateLoadError'] ) ) { return false; }
-				$state['canonicalized'] = true; $state['canonicalGroups'] = absint( $canon['groups'] ); $state['canonicalRepointed'] = absint( $canon['repointed'] );
+				$state['canonicalGroups'] = absint( $state['canonicalGroups'] ?? 0 ) + absint( $canon['groups'] ); $state['canonicalRepointed'] = absint( $state['canonicalRepointed'] ?? 0 ) + absint( $canon['repointed'] );
+				/* Audit L2: bounded passes with a GUID cursor; done only after the last page. */
+				if ( empty( $canon['complete'] ) ) {
+					$state['status'] = 'canonicalizing'; $state['lastError'] = '';
+					self::persist_state( $state );
+					return false;
+				}
+				delete_option( self::CANONICAL_CURSOR_OPTION );
+				$state['canonicalized'] = true;
 				$state['status'] = 'canonicalized'; $state['lastError'] = '';
 				self::persist_state( $state );
 				return false;
@@ -273,6 +281,13 @@ final class Mobo_Core_Storage_Identity_Meta_Retirement {
 			if ( ! empty( $blockers ) ) {
 				$state = self::load_state(); $state['status'] = 'blocked'; $state['blockers'] = $blockers; $state['lastError'] = sanitize_key( (string) key( $blockers ) ); self::persist_state( $state ); return false;
 			}
+			/* Audit #85: objects modified since the proof started (behind the cursor)
+			 * are re-checked; a mismatch is marked, never deleted unproven. */
+			$mod_state = self::load_state();
+			if ( ! empty( $mod_state['__stateLoadError'] ) ) { return false; }
+			$mod_done = self::reprobe_modified_since_proof( $mod_state );
+			self::persist_state( $mod_state );
+			if ( true !== $mod_done ) { return false; }
 			/* Batch G U4: rows written after the last proof page (normalization can take
 			 * several requests) are proven before the fence, not deleted unproven. */
 			$final_proof = self::advance_exact_proof( self::load_state() );
@@ -398,7 +413,7 @@ final class Mobo_Core_Storage_Identity_Meta_Retirement {
 	 * @return array{complete:bool}
 	 */
 	private static function advance_exact_proof( $state ) {
-		global $wpdb;$cursor=absint($state['proofCursor']??0);$keys=array_keys(self::managed_keys());$ph=implode(',',array_fill(0,count($keys),'%s'));$args=array_merge(array($cursor),$keys,array(self::proof_batch_size()));
+		global $wpdb;$cursor=absint($state['proofCursor']??0);if(0===$cursor&&empty($state['proofStartedAt'])){$state['proofStartedAt']=time();}$keys=array_keys(self::managed_keys());$ph=implode(',',array_fill(0,count($keys),'%s'));$args=array_merge(array($cursor),$keys,array(self::proof_batch_size()));
 		/* Objects owned by another Connection are never adopted into the Default Connection. */
 		$excl=class_exists('Mobo_Core_Migration_Quarantine')?Mobo_Core_Migration_Quarantine::foreign_exclusion_sql('pm.post_id'):'';
 		$rows=$wpdb->get_col($wpdb->prepare("SELECT DISTINCT pm.post_id FROM {$wpdb->postmeta} pm INNER JOIN {$wpdb->posts} p ON p.ID=pm.post_id WHERE pm.post_id>%d AND p.post_type IN ('product','product_variation') AND pm.meta_key IN ({$ph}){$excl} ORDER BY pm.post_id ASC LIMIT %d",$args));
@@ -593,24 +608,39 @@ final class Mobo_Core_Storage_Identity_Meta_Retirement {
 	 *
 	 * @return array{groups:int,repointed:int}
 	 */
+	const CANONICAL_CURSOR_OPTION = 'mobo_core_identity_canonical_cursor';
+	const CANONICAL_PAGE          = 100;
+	const CANONICAL_BUDGET        = 5.0;
+
 	private static function canonicalize_duplicate_groups() {
 		global $wpdb;
-		$out = array( 'groups' => 0, 'repointed' => 0 );
+		$out = array( 'groups' => 0, 'repointed' => 0, 'complete' => true );
 		$cid = self::default_connection_id();
 		if ( $cid <= 0 || ! class_exists( 'Mobo_Core_Canonical_Product_Policy' ) || ! class_exists( 'Mobo_Core_Storage_Schema' ) || ! Mobo_Core_Storage_Schema::is_ready() ) { return $out; }
-		$groups = $wpdb->get_results(
+		/* Audit L2: one bounded page per pass (GUID cursor) under a wall-clock budget. */
+		$started = microtime( true );
+		$after   = (string) get_option( self::CANONICAL_CURSOR_OPTION, '' );
+		$wpdb->last_error = '';
+		$groups = $wpdb->get_results( $wpdb->prepare(
 			"SELECT pm.meta_value AS guid, GROUP_CONCAT(DISTINCT p.ID ORDER BY p.ID) AS ids FROM {$wpdb->postmeta} pm INNER JOIN {$wpdb->posts} p ON p.ID=pm.post_id
-			 WHERE pm.meta_key='product_guid' AND pm.meta_value<>'' AND p.post_type='product' AND p.post_status<>'auto-draft'
-			 GROUP BY pm.meta_value HAVING COUNT(DISTINCT p.ID)>1 LIMIT 2000",
-			ARRAY_A
-		);
+			 WHERE pm.meta_key='product_guid' AND pm.meta_value<>'' AND pm.meta_value>%s AND p.post_type='product' AND p.post_status<>'auto-draft'
+			 GROUP BY pm.meta_value HAVING COUNT(DISTINCT p.ID)>1 ORDER BY pm.meta_value ASC LIMIT %d",
+			$after, self::CANONICAL_PAGE
+		), ARRAY_A );
+		if ( '' !== (string) $wpdb->last_error ) { $out['complete'] = false; return $out; }
 		if ( ! is_array( $groups ) || empty( $groups ) ) { return $out; }
+		$out['complete'] = count( $groups ) < self::CANONICAL_PAGE;
 		$cp  = Mobo_Core_Storage_Schema::table_name( 'products' );
 		$cv  = Mobo_Core_Storage_Schema::table_name( 'variants' );
 		$map = class_exists( 'Mobo_Core_Product_Map' ) && Mobo_Core_Product_Map::table_exists() ? Mobo_Core_Product_Map::table_name() : '';
 		$now = current_time( 'mysql', true );
 		foreach ( $groups as $group ) {
 			$guid = sanitize_text_field( (string) $group['guid'] );
+			if ( ( microtime( true ) - $started ) > self::CANONICAL_BUDGET || ( class_exists( 'Mobo_Core_Request_Deadline' ) && Mobo_Core_Request_Deadline::remaining() < 3.0 ) ) {
+				$out['complete'] = false; /* resume after the last finished GUID */
+				break;
+			}
+			update_option( self::CANONICAL_CURSOR_OPTION, (string) $group['guid'], false );
 			if ( ! Mobo_Core_Remote_Identity_Policy::is_valid( $guid ) ) { continue; }
 			$ids       = array_values( array_filter( array_map( 'absint', explode( ',', (string) $group['ids'] ) ) ) );
 			$canonical = Mobo_Core_Canonical_Product_Policy::best( $ids );
@@ -1012,6 +1042,49 @@ final class Mobo_Core_Storage_Identity_Meta_Retirement {
 		}
 		self::reset_proof_batch_cache();
 		return $skip;
+	}
+
+	const MOD_REPROBE_BATCH = 200;
+
+	/**
+	 * Audit #85: re-check objects whose post was modified since the proof started
+	 * (the cursor-based final proof only sees rows after the cursor). Bounded, with
+	 * a (post_modified_gmt, ID) cursor kept in the state. Mismatches are marked.
+	 *
+	 * @param array $state Worker state (cursor fields updated in place).
+	 * @return bool|null True when no modified object is left, false to continue, null on error.
+	 */
+	private static function reprobe_modified_since_proof( &$state ) {
+		global $wpdb;
+		$since = absint( $state['proofStartedAt'] ?? 0 );
+		if ( $since <= 0 ) { $since = time() - 7 * DAY_IN_SECONDS; } /* proof started before this build recorded it */
+		$after_mod = (string) ( $state['modReprobeAt'] ?? gmdate( 'Y-m-d H:i:s', $since - 1 ) );
+		$after_id  = absint( $state['modReprobeId'] ?? 0 );
+		/* Objects owned by another Connection are not this worker's. */
+		$excl = class_exists( 'Mobo_Core_Migration_Quarantine' ) ? Mobo_Core_Migration_Quarantine::foreign_exclusion_sql( 'ID' ) : '';
+		$wpdb->last_error = '';
+		$rows = $wpdb->get_results( $wpdb->prepare(
+			"SELECT ID, post_type, post_modified_gmt FROM {$wpdb->posts} WHERE post_type IN ('product','product_variation') AND ( post_modified_gmt > %s OR ( post_modified_gmt = %s AND ID > %d ) ){$excl} ORDER BY post_modified_gmt ASC, ID ASC LIMIT %d",
+			$after_mod, $after_mod, $after_id, self::MOD_REPROBE_BATCH
+		), ARRAY_A );
+		if ( '' !== (string) $wpdb->last_error || ! is_array( $rows ) ) { return null; }
+		if ( empty( $rows ) ) { return true; }
+		$ids = array_map( 'absint', wp_list_pluck( $rows, 'ID' ) );
+		self::prime_proof_batch_cache( $ids );
+		$marked = 0;
+		foreach ( $rows as $row ) {
+			$post_id = absint( $row['ID'] );
+			$state['modReprobeAt'] = (string) $row['post_modified_gmt'];
+			$state['modReprobeId'] = $post_id;
+			if ( class_exists( 'Mobo_Core_Migration_Quarantine' ) && Mobo_Core_Migration_Quarantine::is_marked( $post_id ) ) { continue; }
+			/* Store-owned products (no Mobo identity) have no Custom row by design. */
+			if ( ! class_exists( 'Mobo_Core_Product_Identity_Policy' ) || ! Mobo_Core_Product_Identity_Policy::is_mobo_object_id( $post_id ) ) { continue; }
+			if ( self::object_matches_custom( $post_id, sanitize_key( (string) $row['post_type'] ) ) ) { continue; }
+			self::proof_mark( $post_id, 'modified_after_proof', 'legacy identity changed after the proof page and differs from Custom Storage', $marked );
+		}
+		self::reset_proof_batch_cache();
+		$state['modifiedReprobeMarked'] = absint( $state['modifiedReprobeMarked'] ?? 0 ) + $marked;
+		return count( $rows ) < self::MOD_REPROBE_BATCH;
 	}
 
 	/** Fast boolean residue probe used by prerequisite/complete gates. @return bool|null */

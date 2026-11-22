@@ -944,7 +944,15 @@ add_action(
 				/* Batch G2: admin and REST requests (Backend webhooks/health, Store API
 				 * checkout) build the Connection foundation right away, bounded and
 				 * under the migration mutex; storefront page views only nudge. */
-				if ( ( is_admin() || mobo_core_is_rest_request_early() ) && method_exists( 'Mobo_Core_Migration', 'ensure_runtime_foundation_bounded' ) ) {
+				/* Audit L1: wp-admin pages and Backend (plugin / X-SEC) REST routes only;
+				 * shopper Store API, other REST and admin-ajax traffic only nudge. */
+				$mobo_backend_rest = mobo_core_is_rest_request_early() && Mobo_Core_Request_Deadline::is_backend_foundation_route(
+					isset( $_SERVER['REQUEST_URI'] ) ? (string) wp_unslash( $_SERVER['REQUEST_URI'] ) : '', // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- routing only.
+					isset( $_GET['rest_route'] ) ? sanitize_text_field( wp_unslash( (string) $_GET['rest_route'] ) ) : '', // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- routing only.
+					! empty( $_SERVER['HTTP_X_SEC'] )
+				);
+				$mobo_admin_page = is_admin() && ! ( defined( 'DOING_AJAX' ) && DOING_AJAX );
+				if ( ( $mobo_admin_page || $mobo_backend_rest ) && method_exists( 'Mobo_Core_Migration', 'ensure_runtime_foundation_bounded' ) ) {
 					Mobo_Core_Migration::ensure_runtime_foundation_bounded();
 				}
 				mobo_core_nudge_background_migration();
