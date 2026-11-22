@@ -50,6 +50,14 @@ class Mobo_Core_Checkout_Validator {
 	const DEFAULT_MAX_AUTO_AGE_HOURS  = 48;
 	/** One-time hold at upgrade: legacy "queued" orders older than this (seconds). */
 	const LEGACY_QUEUED_HOLD_AGE      = 86400;
+	/** G1: order-queue rows written by this release carry gen=2; rows without it were written by 10.33.67. */
+	const ORDER_QUEUE_ROW_GEN         = 2;
+	/** G11: bounded deferrals of a shared-Source-cart race (extra/missing rows) before cart_compare_failed. */
+	const SHARED_CART_RACE_MAX_DEFERS = 4;
+	/** G13: PHP time limit requested at purchase start, minimum time left before Checkout, Checkout timeout floor. */
+	const PURCHASE_TIME_LIMIT_SECONDS = 120;
+	const PRE_CHECKOUT_MIN_SECONDS    = 20;
+	const CHECKOUT_TIMEOUT_FLOOR      = 15;
 	const STALE_HOLD_DONE_OPTION      = 'mobo_core_legacy_stale_queue_hold_v1';
 	const STALE_INDEX_OPTION          = 'mobo_core_stale_held_orders';
 	/** B2-5: purchase ledger kept OUTSIDE the database (restore detector). */
@@ -1376,7 +1384,40 @@ class Mobo_Core_Checkout_Validator {
 	private function validate_auto_order_cart_scope_pre_payment() {
 		$scope = $this->get_current_cart_order_scope();
 		if ( ! $this->auto_order_enabled_for_connection_ids( $scope['connectionIds'] ?? array() ) ) { return true; }
-		return $this->auto_order_scope_pre_payment_error( $scope );
+		$error = $this->auto_order_scope_pre_payment_error( $scope );
+		return true === $error ? $this->auto_order_money_pre_payment_error( $scope ) : $error;
+	}
+
+	/**
+	 * G3: a Mobo-only cart of an auto-ordering Connection whose re-provisioned
+	 * Source money unit no longer matches the store is refused BEFORE payment:
+	 * submission would fail money_contract_incompatible after the shopper paid.
+	 * Only an actual unit mismatch blocks (never a missing/pending contract, never
+	 * the 10.33.67 pass-through, never our own evaluation failure).
+	 *
+	 * @param array $scope Cart/order scope.
+	 * @return true|WP_Error
+	 */
+	private function auto_order_money_pre_payment_error( $scope ) {
+		try {
+			$connection_id = absint( is_array( $scope ) ? ( $scope['connectionId'] ?? 0 ) : 0 );
+			if ( 'all_mobo' !== ( is_array( $scope ) ? ( $scope['status'] ?? '' ) : '' ) || $connection_id <= 0 || ! class_exists( 'Mobo_Core_Money_Policy' ) ) {
+				return true;
+			}
+			if ( ! apply_filters( 'mobo_core_block_checkout_on_money_unit_mismatch', true, $connection_id ) ) {
+				return true;
+			}
+			$status = Mobo_Core_Money_Policy::compatibility_status( $connection_id, false );
+			if ( ! empty( $status['compatible'] ) || ! in_array( (string) ( $status['code'] ?? '' ), array( 'money_unit_mismatch', 'store_money_unit_unknown' ), true ) ) {
+				return true;
+			}
+			if ( class_exists( 'Mobo_Core_Error_Log' ) && method_exists( 'Mobo_Core_Error_Log', 'capture' ) ) {
+				Mobo_Core_Error_Log::capture( 'warning', 'checkout.money_unit_mismatch_blocked', 'Mobo items refused before payment: Source money unit differs from the store.', array( 'connectionId' => $connection_id, 'code' => (string) $status['code'] ) );
+			}
+			return new WP_Error( 'mobo_core_checkout_money_unit_mismatch', 'خرید کالاهای این سبد در حال حاضر امکان‌پذیر نیست، چون واحد پول تأمین‌کننده با واحد پول فروشگاه هماهنگ نیست. لطفاً کمی بعد دوباره تلاش کنید یا با فروشگاه تماس بگیرید.' );
+		} catch ( Throwable $e ) {
+			return true;
+		}
 	}
 
 	/**
@@ -1418,7 +1459,8 @@ class Mobo_Core_Checkout_Validator {
 	private function validate_auto_order_order_scope_pre_payment( $order ) {
 		$scope = $this->get_order_mobo_item_scope( $order );
 		if ( ! $this->auto_order_enabled_for_connection_ids( $scope['connectionIds'] ?? array() ) ) { return true; }
-		return $this->auto_order_scope_pre_payment_error( $scope );
+		$error = $this->auto_order_scope_pre_payment_error( $scope );
+		return true === $error ? $this->auto_order_money_pre_payment_error( $scope ) : $error;
 	}
 
 	/**
@@ -1815,6 +1857,13 @@ class Mobo_Core_Checkout_Validator {
 				} else {
 					$compare_errors = $this->compare_mobo_snapshot_with_items( $snapshot, $items );
 
+					if ( ! empty( $compare_errors ) && $this->last_compare_is_shared_cart_race() ) {
+						/* G11: another site on the same Source account changed the shared
+						 * cart between our rebuild and the snapshot. Not the shopper's
+						 * problem: never block the sale; the paid order rebuilds the cart. */
+						$this->shared_mobo_cart_rebuild_ready = false;
+						return $this->mobo_cart_validation_failed_open( 'shared_cart_race', implode( ',', array_unique( $this->last_compare_kinds ) ) );
+					}
 					if ( ! empty( $compare_errors ) ) {
 						$errors = array_merge( $errors, $compare_errors );
 					} else {
@@ -2501,6 +2550,7 @@ class Mobo_Core_Checkout_Validator {
 	 */
 	private function compare_mobo_snapshot_with_items( $snapshot, $items ) {
 		$errors   = array();
+		$this->last_compare_kinds = array();
 		$remote   = array();
 		$parsed   = $this->parse_mobo_snapshot_items( $snapshot );
 		$expected = array();
@@ -2526,11 +2576,13 @@ class Mobo_Core_Checkout_Validator {
 			$variant_id = isset( $row['portalVariantId'] ) ? absint( $row['portalVariantId'] ) : 0;
 			$cart_id    = isset( $row['cartItemId'] ) ? absint( $row['cartItemId'] ) : 0;
 			if ( empty( $row['schemaValid'] ) || $variant_id <= 0 || $cart_id <= 0 ) {
+				$this->last_compare_kinds[] = 'schema';
 				$errors[] = 'سبد موبو یک آیتم ناشناخته یا ناقص دارد؛ خرید برای جلوگیری از ارسال آیتم اشتباه متوقف شد.';
 				continue;
 			}
 			$key = (string) $variant_id;
 			if ( ! isset( $expected[ $key ] ) ) {
+				$this->last_compare_kinds[] = 'extra';
 				$errors[] = 'سبد موبو حاوی آیتمی است که در سبد WooCommerce این سفارش وجود ندارد (Variant #' . $variant_id . ').';
 				continue;
 			}
@@ -2540,6 +2592,7 @@ class Mobo_Core_Checkout_Validator {
 			 * aggregation. */
 			$row_status = isset( $row['status'] ) && is_array( $row['status'] ) ? $row['status'] : array();
 			if ( ! empty( $row_status ) && ! in_array( 'approved', $row_status, true ) ) {
+				$this->last_compare_kinds[] = 'status';
 				$errors[] = 'یکی از ردیف‌های Variant #' . $variant_id . ' در سبد موبو وضعیت قابل تأیید ندارد.';
 			}
 
@@ -2569,25 +2622,30 @@ class Mobo_Core_Checkout_Validator {
 		foreach ( $expected as $key => $expected_qty ) {
 			$name = isset( $names[ $key ] ) ? $names[ $key ] : 'محصول';
 			if ( ! isset( $remote[ $key ] ) ) {
+				$this->last_compare_kinds[] = 'missing';
 				$errors[] = sprintf( 'محصول «%s» بعد از آماده‌سازی در سبد موبو پیدا نشد.', $name );
 				continue;
 			}
 
 			$remote_qty = isset( $remote[ $key ]['quantity'] ) ? (float) $remote[ $key ]['quantity'] : 0.0;
 			if ( abs( $remote_qty - (float) $expected_qty ) > 0.0001 ) {
+				$this->last_compare_kinds[] = $remote_qty > (float) $expected_qty ? 'quantity_extra' : 'quantity_short';
 				$errors[] = sprintf( 'تعداد محصول «%s» در سبد موبو با سبد سایت برابر نیست. تعداد درخواستی: %s، تعداد موبو: %s', $name, wc_format_decimal( $expected_qty ), wc_format_decimal( $remote_qty ) );
 			}
 
 			$status = isset( $remote[ $key ]['status'] ) && is_array( $remote[ $key ]['status'] ) ? $remote[ $key ]['status'] : array();
 			if ( ! empty( $status ) && ! in_array( 'approved', $status, true ) ) {
+				$this->last_compare_kinds[] = 'status';
 				$errors[] = sprintf( 'محصول «%s» در موبو وضعیت قابل تایید ندارد.', $name );
 			}
 			$minimum = isset( $remote[ $key ]['min'] ) && null !== $remote[ $key ]['min'] ? (float) $remote[ $key ]['min'] : null;
 			$maximum = isset( $remote[ $key ]['max'] ) && null !== $remote[ $key ]['max'] ? (float) $remote[ $key ]['max'] : null;
 			if ( null !== $minimum && $minimum > 0 && (float) $expected_qty < $minimum ) {
+				$this->last_compare_kinds[] = 'bounds';
 				$errors[] = sprintf( 'حداقل تعداد قابل خرید محصول «%s» در موبو %s است.', $name, wc_format_decimal( $minimum ) );
 			}
 			if ( null !== $maximum && $maximum > 0 && (float) $expected_qty > $maximum ) {
+				$this->last_compare_kinds[] = 'bounds';
 				$errors[] = sprintf( 'حداکثر تعداد قابل خرید محصول «%s» در موبو %s است.', $name, wc_format_decimal( $maximum ) );
 			}
 		}
@@ -3439,7 +3497,7 @@ class Mobo_Core_Checkout_Validator {
 		if ( ! $this->irreversible_request ) {
 			return $timeout;
 		}
-		return self::irreversible_timeout( max( $timeout, 30 ) );
+		return self::irreversible_timeout( max( $timeout, 30 ), 'cart_checkout' === $this->irreversible_step ? self::CHECKOUT_TIMEOUT_FLOOR : 5 );
 	}
 
 	/**
@@ -3454,8 +3512,9 @@ class Mobo_Core_Checkout_Validator {
 	 * @param int $want Desired timeout seconds.
 	 * @return int
 	 */
-	private static function irreversible_timeout( $want ) {
-		$want = max( 5, absint( $want ) );
+	private static function irreversible_timeout( $want, $floor = 5 ) {
+		$floor = max( 1, absint( $floor ) );
+		$want  = max( $floor, absint( $want ) );
 		if ( class_exists( 'Mobo_Core_Environment' ) && Mobo_Core_Environment::try_set_time_limit( $want + 90 ) ) {
 			return $want;
 		}
@@ -3465,7 +3524,7 @@ class Mobo_Core_Checkout_Validator {
 		}
 		$started   = isset( $_SERVER['REQUEST_TIME_FLOAT'] ) ? (float) $_SERVER['REQUEST_TIME_FLOAT'] : microtime( true ); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput -- numeric server timestamp.
 		$remaining = ( $started + $limit ) - microtime( true ) - 10.0;
-		return max( 5, min( $want, (int) floor( $remaining ) ) );
+		return max( $floor, min( $want, (int) floor( $remaining ) ) );
 	}
 
 	/**
@@ -3493,6 +3552,12 @@ class Mobo_Core_Checkout_Validator {
 
 	/** @var bool B2-6: the current Source request is Checkout or Wallet payment. */
 	private $irreversible_request = false;
+	/** Step of the irreversible request in flight (cart_checkout|cart_payment_wallet). */
+	private $irreversible_step = '';
+	/** G13: absolute microtime by which this purchase must be done (0 = no PHP limit). */
+	private $purchase_deadline = 0.0;
+	/** G11: kinds of the last cart comparison mismatches (extra|missing|quantity_extra|quantity_short|status|bounds|schema). */
+	private $last_compare_kinds = array();
 
 	/**
 	 * Get the shared Mobo cookie jar.
@@ -4321,6 +4386,7 @@ class Mobo_Core_Checkout_Validator {
 					'orderId'    => $order_id,
 					'queueToken' => $token,
 					'queuedAt'   => time(),
+					'gen'        => self::ORDER_QUEUE_ROW_GEN,
 					'context'    => $this->sanitize_order_log_value( is_array( $context ) ? $context : array() ),
 				);
 				if ( $next_attempt_at > 0 ) {
@@ -4404,6 +4470,7 @@ class Mobo_Core_Checkout_Validator {
 			'orderId'    => $order_id,
 			'queueToken' => $token,
 			'queuedAt'   => time(),
+			'gen'        => self::ORDER_QUEUE_ROW_GEN,
 			'context'    => $this->sanitize_order_log_value( is_array( $context ) ? $context : array() ),
 		);
 		if ( absint( $next_attempt_at ) > 0 ) {
@@ -4445,6 +4512,8 @@ class Mobo_Core_Checkout_Validator {
 					'recoveryKey' => substr( (string) $name, strlen( self::ORDER_RECOVERY_OPTION_PREFIX ) ),
 					'orderId' => $order_id,
 					'context' => isset( $item['context'] ) && is_array( $item['context'] ) ? $item['context'] : array(),
+					'legacyRow' => $this->order_queue_row_is_legacy( $item ),
+					'queuedAt'  => isset( $item['queuedAt'] ) ? absint( $item['queuedAt'] ) : 0,
 				);
 			}
 			return $out;
@@ -4486,6 +4555,8 @@ class Mobo_Core_Checkout_Validator {
 				'recoveryHash'   => (string) $row['payload_hash'],
 				'orderId'        => $order_id,
 				'context'        => isset( $item['context'] ) && is_array( $item['context'] ) ? $item['context'] : array(),
+				'legacyRow'      => $this->order_queue_row_is_legacy( $item ),
+				'queuedAt'       => isset( $item['queuedAt'] ) ? absint( $item['queuedAt'] ) : 0,
 			);
 		}
 		return $out;
@@ -4914,6 +4985,13 @@ class Mobo_Core_Checkout_Validator {
 				$out['held']++;
 				continue;
 			}
+			/* G1: a migration that ran longer than 24 h must not buy orders the
+			 * post-upgrade catch-up reports as "no automatic purchase". */
+			if ( $this->upgrade_order_exceeds_auto_window( $order, $since ) ) {
+				$this->hold_upgrade_order_locked( absint( $order->get_id() ), 'upgrade_gap', 'migration_window_catchup' );
+				$out['held']++;
+				continue;
+			}
 			$queued = $this->queue_mobo_order_submission( $order, array( 'trigger' => 'migration_window_catchup', 'connectionId' => absint( $connection_id ) ) );
 			if ( true === $queued ) {
 				$this->queue_mobo_order_id_for_later( absint( $order->get_id() ), array( 'trigger' => 'migration_window_catchup', 'connectionId' => absint( $connection_id ) ) );
@@ -5008,7 +5086,9 @@ class Mobo_Core_Checkout_Validator {
 		$order->add_order_note(
 			( 'legacy_queued' === $reason
 				? 'این سفارش از نسخه قبلی افزونه بیش از ۲۴ ساعت در صف ارسال به موبو مانده بود.'
-				: 'این سفارش از حد مجاز سن برای خرید خودکار (' . absint( $this->max_auto_submit_age_seconds() / 3600 ) . ' ساعت) قدیمی‌تر است.' )
+				: ( 'upgrade_gap' === $reason
+					? 'این سفارش در فاصله به‌روزرسانی افزونه ثبت شد و تا پایان به‌روزرسانی بیش از ۲۴ ساعت از پرداخت آن گذشته بود.'
+					: 'این سفارش از حد مجاز سن برای خرید خودکار (' . absint( $this->max_auto_submit_age_seconds() / 3600 ) . ' ساعت) قدیمی‌تر است.' ) )
 			. ' برای جلوگیری از خرید دوباره (اگر قبلاً دستی در موبو ثبت شده باشد) خرید خودکار انجام نشد. از اعلان بالای پیشخوان یا دکمه ارسال مجدد همین سفارش، «ارسال» یا «رد» را انتخاب کنید.'
 		);
 		$this->append_order_log( $order, 'order_held_stale', array( 'reason' => $reason, 'source' => sanitize_key( (string) $source ), 'ageReference' => $this->order_age_reference( $order ) ) );
@@ -5028,6 +5108,134 @@ class Mobo_Core_Checkout_Validator {
 			$index = array_slice( $index, -100, null, true );
 		}
 		update_option( self::STALE_INDEX_OPTION, $index, false );
+	}
+
+	/**
+	 * G1: whether a queue row was written by 10.33.67 (no generation marker).
+	 *
+	 * @param mixed $item Queue payload.
+	 * @return bool
+	 */
+	private function order_queue_row_is_legacy( $item ) {
+		return is_array( $item ) && absint( $item['gen'] ?? 0 ) < self::ORDER_QUEUE_ROW_GEN;
+	}
+
+	/**
+	 * G1: the one upgrade rule shared by every path (legacy queue row, one-time
+	 * hold, post-upgrade catch-up, migration-window catch-up): an order paid more
+	 * than 24 h ago (payment time, else creation time, else the queue time) is not
+	 * bought automatically. Unknown age counts as too old. An administrator's
+	 * explicit release wins.
+	 *
+	 * @param WC_Order $order Order.
+	 * @param int      $queued_at Queue time fallback.
+	 * @return bool
+	 */
+	private function upgrade_order_exceeds_auto_window( $order, $queued_at = 0 ) {
+		if ( ! $order instanceof WC_Order ) {
+			return true;
+		}
+		$override = $order->get_meta( '_mobo_order_stale_override', true );
+		if ( is_array( $override ) && ! empty( $override['at'] ) ) {
+			return false;
+		}
+		$reference = $this->order_age_reference( $order );
+		$reference = $reference > 0 ? $reference : absint( $queued_at );
+		return $reference <= 0 || ( time() - $reference ) > self::LEGACY_QUEUED_HOLD_AGE;
+	}
+
+	/**
+	 * G1: remove every primary/option queue row of one order (any token). Used
+	 * only once the order is held: a held order must not stay queued. Recovery
+	 * markers are retired by the queue processor (held_stale is terminal there).
+	 *
+	 * @param int $order_id Order.
+	 * @return bool
+	 */
+	private function remove_order_queue_rows_for_order( $order_id ) {
+		global $wpdb;
+		$key = (string) absint( $order_id );
+		if ( '0' === $key || ! is_object( $wpdb ) ) {
+			return false;
+		}
+		$result = $this->with_order_queue_state_lock(
+			function () use ( $key ) {
+				if ( class_exists( 'Mobo_Core_Work_Queue_Store' ) && Mobo_Core_Work_Queue_Store::is_available() ) {
+					if ( ! $this->primary_order_row_store_ready() ) { return false; }
+					$read = Mobo_Core_Work_Queue_Store::read_one_checked( self::ORDER_QUEUE_TYPE, $key );
+					if ( 'missing' === $read['status'] ) { return true; }
+					if ( 'ok' !== $read['status'] || ! $this->order_queue_lock_still_owned() ) { return false; }
+					return Mobo_Core_Work_Queue_Store::delete_key_if_hash( self::ORDER_QUEUE_TYPE, $key, (string) $read['row']['payload_hash'] );
+				}
+				$queue = $this->get_option_backed_order_queue();
+				if ( ! array_key_exists( $key, $queue ) ) { return true; }
+				unset( $queue[ $key ] );
+				if ( ! $this->order_queue_lock_still_owned() ) { return false; }
+				return $this->save_option_backed_order_queue( $queue );
+			}
+		);
+		return true === $result;
+	}
+
+	/**
+	 * G1: hold one order for the administrator AND remove its queue rows, under
+	 * the per-order submission lease (never races a live purchase attempt).
+	 *
+	 * @param int    $order_id Order.
+	 * @param string $reason legacy_queued|upgrade_gap.
+	 * @param string $source Caller.
+	 * @return bool|string True when held (or already held), 'busy'/'skip' otherwise.
+	 */
+	private function hold_upgrade_order_locked( $order_id, $reason, $source ) {
+		$order_id = absint( $order_id );
+		if ( $order_id <= 0 || ! function_exists( 'wc_get_order' ) ) {
+			return 'skip';
+		}
+		$lock_name = 'order_submission_' . $order_id;
+		$token     = class_exists( 'Mobo_Core_Lock' ) ? Mobo_Core_Lock::acquire( $lock_name, 60 ) : false;
+		if ( false === $token ) {
+			return 'busy';
+		}
+		try {
+			$order = wc_get_order( $order_id );
+			if ( ! $order instanceof WC_Order || $this->order_was_already_sent_to_mobo( $order ) || 'none' !== $this->get_order_submission_attempt_state( $order ) ) {
+				return 'skip'; // Remote evidence or gone: reconciliation, never a hold-then-buy.
+			}
+			$status = sanitize_key( (string) $order->get_meta( '_mobo_order_submit_status', true ) );
+			if ( 'held_stale' !== $status && ! in_array( $status, array( 'dismissed_stale', 'stale_released' ), true ) ) {
+				$this->hold_stale_order( $order, $reason, $source );
+			}
+			if ( 'stale_released' === $status ) {
+				return 'skip'; // The administrator already decided to send it.
+			}
+			$this->remove_order_queue_rows_for_order( $order_id );
+			return true;
+		} finally {
+			Mobo_Core_Lock::release( $lock_name, $token );
+		}
+	}
+
+	/**
+	 * G1 (post-upgrade catch-up): hold an order the catch-up reports as "no
+	 * automatic purchase", inside its owning Connection, and remove its queue row
+	 * so the note is true. Remote evidence is never held (reconciliation path).
+	 *
+	 * @param int    $order_id Order.
+	 * @param string $source Caller.
+	 * @return bool True when the order is held.
+	 */
+	public function hold_order_for_upgrade_review( $order_id, $source = 'post_upgrade_catchup' ) {
+		$order = function_exists( 'wc_get_order' ) ? wc_get_order( absint( $order_id ) ) : null;
+		if ( ! $order instanceof WC_Order ) {
+			return false;
+		}
+		$scope         = $this->get_order_mobo_item_scope( $order );
+		$connection_id = absint( $scope['connectionId'] ?? 0 );
+		$run           = function () use ( $order_id, $source ) {
+			return $this->hold_upgrade_order_locked( absint( $order_id ), 'upgrade_gap', sanitize_key( (string) $source ) );
+		};
+		$held = $connection_id > 0 && class_exists( 'Mobo_Core_Connection_Context' ) ? Mobo_Core_Connection_Context::run( $connection_id, $run ) : $run();
+		return true === $held;
 	}
 
 	/**
@@ -5069,8 +5277,11 @@ class Mobo_Core_Checkout_Validator {
 			if ( $this->order_was_already_sent_to_mobo( $order ) || 'none' !== $this->get_order_submission_attempt_state( $order ) ) {
 				continue; // Remote evidence: reconciliation path, never a new purchase.
 			}
-			$this->hold_stale_order( $order, 'legacy_queued', 'upgrade_one_time_hold' );
-			$out['held']++;
+			if ( true === $this->hold_upgrade_order_locked( absint( $order_id ), 'legacy_queued', 'upgrade_one_time_hold' ) ) {
+				$out['held']++;
+			} else {
+				$seen++; // Busy: keep the one-time pass open, decide again later.
+			}
 		}
 		/* All remaining "queued" orders are recent (or none left): done. */
 		if ( count( $ids ) < 50 || $seen + $out['held'] === 0 || $seen === count( $ids ) ) {
@@ -5217,6 +5428,11 @@ class Mobo_Core_Checkout_Validator {
 				return '';
 			}
 			return is_wp_error( Mobo_Core_Money_Policy::assert_compatible( $connection_id, true ) ) ? '' : 'money_contract_provisioned';
+		}
+		if ( 'failed' === $status && 'cart_compare_failed' === $code ) {
+			/* G11: failed before Checkout (no remote order can exist); a later
+			 * attempt rebuilds the shared cart from scratch. */
+			return 'cart_compare_retry';
 		}
 		if ( 'failed' === $status && self::IDENTITY_INCOMPLETE_CODE === $code ) {
 			return $this->refresh_incomplete_item_identity( $order ) ? 'identity_completed' : '';
@@ -5493,6 +5709,8 @@ class Mobo_Core_Checkout_Validator {
 				'recoveryOption' => '',
 				'orderId'        => $order_id,
 				'context'        => is_array( $item ) && isset( $item['context'] ) && is_array( $item['context'] ) ? $item['context'] : array(),
+				'legacyRow'      => $this->order_queue_row_is_legacy( $item ),
+				'queuedAt'       => is_array( $item ) && isset( $item['queuedAt'] ) ? absint( $item['queuedAt'] ) : 0,
 			);
 		}
 		if ( $primary_page_full ) { $result['remaining'] = true; }
@@ -5545,22 +5763,26 @@ class Mobo_Core_Checkout_Validator {
 		}
 
 		if ( empty( $queue_items ) && ! $primary_page_full && function_exists( 'wc_get_orders' ) ) {
-			$legacy_orders = wc_get_orders(
-				array(
-					'limit'      => $limit + 1,
-					'status'     => array( 'processing' ),
-					'meta_key'   => '_mobo_order_submit_status', // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- Legacy bounded fallback queue lookup.
-					'meta_value' => 'queued', // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_value -- Legacy bounded fallback queue lookup.
-					'orderby'    => 'date',
-					'order'      => 'ASC',
-					'return'     => 'ids',
-				)
-			);
-
-			if ( is_array( $legacy_orders ) && ! empty( $legacy_orders ) ) {
-				if ( count( $legacy_orders ) > $limit ) {
-					$result['remaining'] = true;
-					$legacy_orders = array_slice( $legacy_orders, 0, $limit );
+			/* Item 5: deferred orders keep meta status "queued" with a future
+			 * next-attempt time. Page past them (bounded) so they cannot block the
+			 * due orders behind them. */
+			$legacy_page_size = max( 10, $limit + 1 );
+			$legacy_offset    = 0;
+			for ( $legacy_page = 0; $legacy_page < 5; $legacy_page++ ) {
+				$legacy_orders = wc_get_orders(
+					array(
+						'limit'      => $legacy_page_size,
+						'offset'     => $legacy_offset,
+						'status'     => array( 'processing' ),
+						'meta_key'   => '_mobo_order_submit_status', // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- Legacy bounded fallback queue lookup.
+						'meta_value' => 'queued', // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_value -- Legacy bounded fallback queue lookup.
+						'orderby'    => 'date',
+						'order'      => 'ASC',
+						'return'     => 'ids',
+					)
+				);
+				if ( ! is_array( $legacy_orders ) || empty( $legacy_orders ) ) {
+					break;
 				}
 				foreach ( $legacy_orders as $legacy_order_id ) {
 					/* A deferred order keeps meta status "queued". Never let this legacy
@@ -5575,6 +5797,10 @@ class Mobo_Core_Checkout_Validator {
 							continue;
 						}
 					}
+					if ( count( $queue_items ) >= $limit ) {
+						$result['remaining'] = true;
+						break 2;
+					}
 					$queue_items[] = array(
 						'queueKey'       => null,
 						'queueToken'     => '',
@@ -5582,6 +5808,13 @@ class Mobo_Core_Checkout_Validator {
 						'orderId'        => absint( $legacy_order_id ),
 						'context'        => array( 'legacyMetaQueue' => true ),
 					);
+				}
+				if ( count( $legacy_orders ) < $legacy_page_size ) {
+					break;
+				}
+				$legacy_offset += $legacy_page_size;
+				if ( 4 === $legacy_page ) {
+					$result['remaining'] = true; // More pages than one pass may read.
 				}
 			}
 		}
@@ -5711,6 +5944,12 @@ class Mobo_Core_Checkout_Validator {
 				}
 				continue;
 			}
+			if ( 'uncertain' === $attempt_state && 'deferred' === $this->requeue_interrupted_uncertain_attempt( $order_id ) ) {
+				/* G13: an "uncertain" order that provably never reached Checkout. */
+				$result['skipped']++;
+				$result['remaining'] = true;
+				continue;
+			}
 			if ( 'uncertain' === $attempt_state ) {
 				$reconciled = $this->reconcile_uncertain_paid_order_with_cart_lock( $order );
 				if ( true === $reconciled ) { $result['success']++; } else { $result['skipped']++; }
@@ -5749,6 +5988,21 @@ class Mobo_Core_Checkout_Validator {
 				 * evidence is left intact for the owning Connection to consume. */
 				$result['skipped']++;
 				$result['remaining'] = true;
+				continue;
+			}
+
+			/* G1: a row queued by 10.33.67 (no order meta, no gen marker) older than
+			 * 24 h is never bought automatically: held for the administrator with its
+			 * queue row removed - the same single decision the post-upgrade catch-up
+			 * and the one-time hold make for the same order. */
+			if ( ! empty( $queue_item['legacyRow'] ) && $this->upgrade_order_exceeds_auto_window( $order, absint( $queue_item['queuedAt'] ?? 0 ) ) ) {
+				$held = $this->hold_upgrade_order_locked( $order_id, 'legacy_queued', 'queue_processor_legacy_row' );
+				$result['skipped']++;
+				if ( true === $held ) {
+					$this->cleanup_order_queue_item( $queue_item );
+				} else {
+					$result['remaining'] = true; // Busy/changed: decide again later, never buy now.
+				}
 				continue;
 			}
 
@@ -6253,6 +6507,114 @@ class Mobo_Core_Checkout_Validator {
 	 * @return string
 	 */
 	/**
+	 * G13: proof that an attempt of THIS release never sent Checkout. The durable
+	 * checkout_prepared checkpoint is written (and verified) before the Checkout
+	 * POST, the payment fence before Wallet. 10.33.67 attempts carry no attempt key
+	 * (that release had no checkpoint) and never qualify.
+	 *
+	 * @param WC_Order $order Order.
+	 * @param bool     $allow_uncertain_fence Accept the fence written by mark_order_submission_uncertain().
+	 * @return bool
+	 */
+	private function attempt_never_reached_checkout( $order, $allow_uncertain_fence = false ) {
+		if ( ! $order instanceof WC_Order || $this->order_was_already_sent_to_mobo( $order ) ) {
+			return false;
+		}
+		if ( '' === trim( (string) $order->get_meta( '_mobo_order_submit_attempt_key', true ) ) ) {
+			return false;
+		}
+		foreach ( array( '_mobo_order_pending_stage', '_mobo_order_pending_attempt_key', '_mobo_order_pending_token', '_mobo_order_pending_token_sha256' ) as $key ) {
+			$value = $order->get_meta( $key, true );
+			if ( is_string( $value ) ? '' !== trim( $value ) : ! empty( $value ) ) {
+				return false;
+			}
+		}
+		if ( absint( $order->get_meta( '_mobo_order_pending_remote_id', true ) ) > 0 || absint( $order->get_meta( '_mobo_order_pending_shipping_id', true ) ) > 0 ) {
+			return false;
+		}
+		$order_id = absint( $order->get_id() );
+		if ( $this->ledger_mobo_order_id( $order_id ) > 0 ) {
+			return false;
+		}
+		$fence = $this->read_order_payment_guard( $order_id );
+		if ( null === $fence ) {
+			return true;
+		}
+		return $allow_uncertain_fence
+			&& 'uncertain' === sanitize_key( (string) ( $fence['state'] ?? '' ) )
+			&& 'submission_state_uncertain' === sanitize_key( (string) ( $fence['context']['code'] ?? '' ) );
+	}
+
+	/**
+	 * G13: an order already marked "uncertain" by a stale-attempt quarantine
+	 * (code submission_state_uncertain) that provably never reached Checkout is
+	 * deferred automatically instead of waiting for an administrator.
+	 *
+	 * @param int $order_id Order.
+	 * @return string deferred|busy|skip
+	 */
+	private function requeue_interrupted_uncertain_attempt( $order_id ) {
+		$order_id = absint( $order_id );
+		if ( $order_id <= 0 || ! class_exists( 'Mobo_Core_Lock' ) || ! function_exists( 'wc_get_order' ) ) {
+			return 'skip';
+		}
+		$lock_name = 'order_submission_' . $order_id;
+		$token     = Mobo_Core_Lock::acquire( $lock_name, 60 );
+		if ( false === $token ) {
+			return 'busy';
+		}
+		try {
+			$fresh = wc_get_order( $order_id );
+			if ( ! $fresh instanceof WC_Order
+				|| 'uncertain' !== sanitize_key( (string) $fresh->get_meta( '_mobo_order_submit_status', true ) )
+				|| 'submission_state_uncertain' !== sanitize_key( (string) $fresh->get_meta( '_mobo_order_last_error_code', true ) )
+				|| ! $this->attempt_never_reached_checkout( $fresh, true ) ) {
+				return 'skip';
+			}
+			if ( ! $this->clear_order_payment_guard( $order_id ) ) {
+				return 'skip';
+			}
+			$fresh->delete_meta_data( '_mobo_order_requires_review' );
+			$fresh->delete_meta_data( '_mobo_order_uncertain_at' );
+			$fresh->save();
+			$this->resolve_order_problems( $fresh );
+			$this->append_order_log( $fresh, 'uncertain_attempt_requeued_no_checkpoint', array() );
+			$this->defer_mobo_order_submission( $fresh, 'attempt_interrupted_before_checkout', 'تلاش قبلی پیش از ارسال درخواست ثبت سفارش به موبو متوقف شد؛ سفارشی در موبو ساخته نشده است و ارسال خودکار دوباره انجام می‌شود.', array( 'remoteSideEffectsStarted' => false ) );
+			return 'deferred';
+		} finally {
+			Mobo_Core_Lock::release( $lock_name, $token );
+		}
+	}
+
+	/** G13: request a PHP time limit at purchase start and remember the deadline. */
+	private function start_purchase_budget() {
+		$now = microtime( true );
+		if ( class_exists( 'Mobo_Core_Environment' ) && Mobo_Core_Environment::try_set_time_limit( self::PURCHASE_TIME_LIMIT_SECONDS ) ) {
+			$this->purchase_deadline = $now + self::PURCHASE_TIME_LIMIT_SECONDS;
+			return;
+		}
+		$limit = class_exists( 'Mobo_Core_Environment' ) ? absint( Mobo_Core_Environment::ini( 'max_execution_time', '0' ) ) : 0;
+		if ( $limit <= 0 ) {
+			$this->purchase_deadline = 0.0; // No PHP limit.
+			return;
+		}
+		$raw   = isset( $_SERVER['REQUEST_TIME_FLOAT'] ) ? $_SERVER['REQUEST_TIME_FLOAT'] : null; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput -- numeric server timestamp, validated below.
+		$start = class_exists( 'Mobo_Core_Request_Deadline' ) ? Mobo_Core_Request_Deadline::resolve_request_start( $raw, $now ) : null;
+		$this->purchase_deadline = ( null === $start ? $now : (float) $start ) + $limit;
+	}
+
+	/** @return float Seconds left for this purchase (PHP_INT_MAX when unlimited). */
+	private function purchase_seconds_remaining() {
+		return $this->purchase_deadline > 0 ? $this->purchase_deadline - microtime( true ) : (float) PHP_INT_MAX;
+	}
+
+	/** G11: whether the last cart comparison failed only on rows another site can cause. */
+	private function last_compare_is_shared_cart_race() {
+		$kinds = array_unique( $this->last_compare_kinds );
+		return ! empty( $kinds ) && array() === array_diff( $kinds, array( 'extra', 'missing', 'quantity_extra' ) );
+	}
+
+	/**
 	 * Quarantine a stale running order only after acquiring the SAME per-order
 	 * lease used by the purchasing worker. A second cron pass must never overwrite
 	 * a live Wallet success using an old WC_Order object. Unknown lock/DB state
@@ -6275,6 +6637,13 @@ class Mobo_Core_Checkout_Validator {
 			$status = $this->get_order_submission_attempt_state( $fresh );
 			if ( 'uncertain' === $status ) { return 'uncertain'; }
 			if ( 'running_stale' !== $status ) { return 'changed'; }
+			if ( $this->attempt_never_reached_checkout( $fresh ) ) {
+				/* G13: killed before Checkout (no checkpoint, no payment fence): no
+				 * remote order can exist. Retry automatically instead of "uncertain". */
+				$this->append_order_log( $fresh, 'stale_attempt_requeued_no_checkpoint', array() );
+				$this->defer_mobo_order_submission( $fresh, 'attempt_interrupted_before_checkout', 'تلاش قبلی پیش از ارسال درخواست ثبت سفارش به موبو متوقف شد؛ سفارشی در موبو ساخته نشده است و ارسال خودکار دوباره انجام می‌شود.', array( 'remoteSideEffectsStarted' => false ) );
+				return 'deferred';
+			}
 			$this->mark_order_submission_uncertain( $fresh );
 			$verified = wc_get_order( $order_id );
 			if ( ! $verified instanceof WC_Order ) { return 'persist_failed'; }
@@ -7289,6 +7658,7 @@ class Mobo_Core_Checkout_Validator {
 			return new WP_Error( 'mobo_core_order_submission_state_persist_failed', 'Order submission was not started because the durable running checkpoint could not be verified.' );
 		}
 		$order = $durable_order;
+		$this->start_purchase_budget();
 
 		$this->append_order_log( $order, 'order_submission_start', array( 'orderId' => $order_id, 'context' => $context ) );
 
@@ -7454,6 +7824,15 @@ class Mobo_Core_Checkout_Validator {
 
 			$compare_errors = $this->compare_mobo_snapshot_with_items( $snapshot, $items );
 			if ( ! empty( $compare_errors ) ) {
+				/* G11: extra/missing rows on a shared Source account are a race with
+				 * another site, not a bad order: defer (bounded) and rebuild the whole
+				 * cart (Clear -> Add All) on the next attempt. No Checkout was sent. */
+				$race_defers = 'shared_cart_race' === sanitize_key( (string) $order->get_meta( '_mobo_order_submit_defer_reason', true ) )
+					? absint( $order->get_meta( '_mobo_order_submit_defer_count', true ) ) : 0;
+				if ( $this->last_compare_is_shared_cart_race() && $race_defers < self::SHARED_CART_RACE_MAX_DEFERS ) {
+					$this->shared_mobo_cart_rebuild_ready = false;
+					return $this->defer_mobo_order_submission( $order, 'shared_cart_race', 'سبد مشترک موبو هم‌زمان تغییر کرد (احتمالاً فروشگاه دیگری روی همین حساب موبو)؛ سبد از نو ساخته و دوباره امتحان می‌شود. ' . implode( ' | ', $compare_errors ), array( 'remoteSideEffectsStarted' => true, 'kinds' => array_values( array_unique( $this->last_compare_kinds ) ) ) );
+				}
 				return $this->fail_mobo_order_submission( $order, 'cart_compare_failed', implode( ' | ', $compare_errors ) );
 			}
 			/* The final authoritative snapshot seals this Clear -> Add All rebuild. */
@@ -7475,6 +7854,13 @@ class Mobo_Core_Checkout_Validator {
 				return $this->defer_mobo_order_submission( $order, 'wallet_balance_insufficient', 'موجودی کیف پول موبو برای این سفارش کافی نیست؛ سفارشی در موبو ساخته نشد و پس از شارژ کیف پول خودکار دوباره امتحان می‌شود.' );
 			}
 
+			/* G13: never start the irreversible Checkout without time to finish it. */
+			$purchase_remaining = $this->purchase_seconds_remaining();
+			if ( $purchase_remaining < self::PRE_CHECKOUT_MIN_SECONDS ) {
+				$this->shared_mobo_cart_rebuild_ready = false;
+				return $this->defer_mobo_order_submission( $order, 'purchase_time_budget_low', sprintf( 'زمان باقی‌مانده این درخواست برای ثبت امن سفارش کافی نبود (%d ثانیه)؛ سفارشی در موبو ساخته نشد و در درخواست بعدی دوباره امتحان می‌شود.', max( 0, (int) floor( $purchase_remaining ) ) ), array( 'remoteSideEffectsStarted' => true ) );
+			}
+
 			$checkout_payload = $this->build_mobo_checkout_payload( $order, $snapshot, $contact_preflight );
 			if ( is_wp_error( $checkout_payload ) ) {
 				return $this->fail_mobo_order_submission( $order, 'checkout_payload_failed', $checkout_payload->get_error_message() );
@@ -7489,8 +7875,17 @@ class Mobo_Core_Checkout_Validator {
 				return $this->fail_mobo_order_submission( $order, 'checkout_checkpoint_persist_failed', 'Checkout was not sent because the durable remote-attempt checkpoint could not be verified.' );
 			}
 
-			$checkout = $this->order_mobo_request( $order, 'POST', $this->get_provider_endpoint( 'cart_checkout' ), $checkout_payload, 'cart_checkout' );
+			/* G11: no automatic re-login + resend for Checkout. On a shared Source
+			 * account the re-logged session may hold another site's cart. */
+			$checkout = $this->order_mobo_request( $order, 'POST', $this->get_provider_endpoint( 'cart_checkout' ), $checkout_payload, 'cart_checkout', false );
 			$checkout_needs_positive_reconcile = false;
+			if ( is_wp_error( $checkout ) && 'mobo_core_order_auth_required' === $checkout->get_error_code() ) {
+				/* The Source answered with a login prompt: Checkout was not processed
+				 * (the same reading the old auth retry relied on). Rebuild from scratch. */
+				$this->clear_order_remote_checkpoint( $order, false );
+				$this->shared_mobo_cart_rebuild_ready = false;
+				return $this->defer_mobo_order_submission( $order, 'checkout_auth_changed', 'نشست موبو هنگام ثبت سفارش منقضی یا عوض شد؛ سفارشی در موبو ساخته نشد و سبد از نو ساخته و دوباره امتحان می‌شود.', array( 'remoteSideEffectsStarted' => true ) );
+			}
 			if ( is_wp_error( $checkout ) ) {
 				if ( ! $this->order_request_error_is_ambiguous( $checkout ) ) {
 					$this->clear_order_remote_checkpoint( $order, false );
@@ -8473,10 +8868,12 @@ class Mobo_Core_Checkout_Validator {
 	private function order_mobo_request( $order, $method, $path, $payload, $step, $allow_auth_retry = true ) {
 
 		$this->irreversible_request = in_array( (string) $step, array( 'cart_checkout', 'cart_payment_wallet' ), true );
+		$this->irreversible_step    = $this->irreversible_request ? (string) $step : '';
 		try {
 			$response = $this->order_mobo_request_inner( $order, $method, $path, $payload, $step, $allow_auth_retry );
 		} finally {
 			$this->irreversible_request = false;
+			$this->irreversible_step    = '';
 		}
 		return $response;
 	}
@@ -8513,6 +8910,17 @@ class Mobo_Core_Checkout_Validator {
 			'payload'    => $this->sanitize_order_log_value( $payload ),
 			'response'   => is_wp_error( $response ) ? array( 'error' => $response->get_error_message() ) : $this->sanitize_order_response_body( wp_remote_retrieve_body( $response ) ),
 		) );
+
+		if ( ! $allow_auth_retry && $this->is_auth_error_response( $response ) ) {
+			return new WP_Error(
+				'mobo_core_order_auth_required',
+				'Mobo session requires a new login; the request was not processed.',
+				array(
+					'httpStatus'                  => absint( wp_remote_retrieve_response_code( $response ) ),
+					'requestMayHaveReachedServer' => false,
+				)
+			);
+		}
 
 		if ( is_wp_error( $response ) ) {
 			return $response;
@@ -8882,6 +9290,11 @@ class Mobo_Core_Checkout_Validator {
 			'provider_cart_strategy_unsupported'      => 'منبع از بازسازی امن سبد پشتیبانی نمی‌کند',
 			'business_snapshot_failed'                => 'ثبت تصویر قبل از خرید سفارش انجام نشد',
 			'cart_lock_busy'                          => 'سبد مشترک موبو در حال استفاده بود',
+			'shared_cart_race'                        => 'سبد مشترک موبو هم‌زمان توسط فروشگاه دیگری روی همین حساب تغییر کرد',
+			'checkout_auth_changed'                   => 'نشست موبو هنگام ثبت سفارش عوض شد',
+			'purchase_time_budget_low'                => 'زمان این درخواست برای ثبت امن سفارش کافی نبود',
+			'attempt_interrupted_before_checkout'     => 'تلاش قبلی پیش از ثبت سفارش در موبو متوقف شد',
+			'money_unit_checkout_blocked'             => 'واحد پول منبع با فروشگاه یکسان نیست',
 			'login_failed'                            => 'ورود به حساب موبو انجام نشد',
 			'cart_clear_failed'                       => 'پاک‌سازی سبد موبو انجام نشد',
 			'cart_add_transport'                      => 'افزودن کالا به سبد موبو به‌دلیل خطای ارتباط انجام نشد',

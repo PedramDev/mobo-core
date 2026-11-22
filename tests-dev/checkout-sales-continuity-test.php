@@ -516,7 +516,7 @@ check( false !== strpos( $src, "(float) \$line_item->get_quantity() + ( method_e
 check( false !== strpos( $src, "(float) \$order->get_total_refunded() > 0" ) && strpos( $src, 'get_total_refunded() > 0' ) < strpos( $src, "\$order->update_meta_data( '_mobo_order_submit_status', 'running' );" ), 'a (partly) refunded order is held for review before any purchase (automatic triggers)' );
 
 /* B2-6 .. 11 wiring */
-check( false !== strpos( $src, 'return self::irreversible_timeout( max( $timeout, 30 ) );' ), 'B2-6: Checkout/Wallet use a >= 30 s timeout' );
+check( false !== strpos( $src, 'return self::irreversible_timeout( max( $timeout, 30 ), ' ), 'B2-6: Checkout/Wallet use a >= 30 s timeout' );
 check( false !== strpos( $src, '$remote_id = $this->discover_remote_order_id_from_token( $order, $token );' ), 'B2-6: token-only uncertain orders discover the remote id (read-only)' );
 check( false !== strpos( $src, '$this->schedule_uncertain_reconciliation_retry( $order, $reconciled );' ), 'B2-6: reconciliation retried with backoff after a breaker window, bounded' );
 check( false !== strpos( $src, "if ( \$pending_remote_id <= 0 && '' !== \$pending_token && class_exists( 'Mobo_Core_Connection_Context' ) ) {" ), 'B2-6: admin "verified absent" retry looks the order up by token before any new Checkout' );

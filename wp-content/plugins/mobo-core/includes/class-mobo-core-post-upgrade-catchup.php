@@ -11,7 +11,11 @@
  *     created within the last 24 h, are handed to the normal queue path
  *     (Mobo_Core_Checkout_Validator::handle_scheduled_order_queue(), which
  *     re-checks scope, ownership and the per-Connection auto-order setting);
- *   - older ones (up to 30 days) are listed for admin review and NEVER auto-bought.
+ *   - older ones (up to 30 days) are held for the administrator (held_stale, with
+ *     Send/Dismiss) and their queue row - e.g. one inherited from 10.33.67 - is
+ *     removed, so "no automatic purchase" is true (G1: one decision per order).
+ *   Age = payment time, else creation time: the same rule the queue processor
+ *   applies to rows queued by 10.33.67.
  *
  * Before the stamp, Custom Storage owner rows do not exist yet, so a checkout in
  * the gap captured its line items as "not Mobo" (connection 0) for good. Such
@@ -136,15 +140,23 @@ final class Mobo_Core_Post_Upgrade_Catchup {
 					continue;
 				}
 			}
-			$created  = $order->get_date_created();
-			$class    = self::classify( $created ? $created->getTimestamp() : 0, $now, self::order_has_mobo_items( $order ), '' !== (string) $order->get_meta( '_mobo_order_submit_status', true ) );
+			$class = self::classify( self::order_age_reference( $order ), $now, self::order_has_mobo_items( $order ), '' !== (string) $order->get_meta( '_mobo_order_submit_status', true ) );
 			if ( 'queue' === $class && $validator && method_exists( $validator, 'handle_scheduled_order_queue' ) ) {
 				$validator->handle_scheduled_order_queue( $order_id, array( 'source' => 'post-upgrade-catchup' ) );
 				$result['queued'][] = $order_id;
-			} elseif ( 'review' === $class || ( 'queue' === $class && ! $validator ) ) {
+			} elseif ( 'review' === $class && $validator && method_exists( $validator, 'hold_order_for_upgrade_review' ) ) {
+				/* Held (Send/Dismiss notice) and dequeued; remote evidence is left to
+				 * reconciliation and gets no misleading note. */
+				if ( $validator->hold_order_for_upgrade_review( $order_id, 'post_upgrade_catchup' ) ) {
+					$result['review'][] = $order_id;
+				} else {
+					$result['notHeld'][] = $order_id;
+				}
+			} elseif ( 'review' === $class || 'queue' === $class ) {
+				/* No validator: nothing can buy it automatically in this request either. */
 				$review[ $order_id ] = $now;
 				$result['review'][]  = $order_id;
-				$order->add_order_note( 'موبو: این سفارش در فاصله به‌روزرسانی افزونه ثبت شده و برای خرید خودکار در صف قرار نگرفت. به‌دلیل گذشت بیش از ۲۴ ساعت، خرید خودکار انجام نمی‌شود؛ لطفاً سفارش را دستی بررسی کنید.' );
+				$order->add_order_note( 'موبو: این سفارش در فاصله به‌روزرسانی افزونه ثبت شده و برای خرید خودکار در صف قرار نگرفت. لطفاً سفارش را دستی بررسی کنید.' );
 			}
 		}
 		update_option( self::OPTION_REVIEW, array_slice( $review, -100, null, true ), false );
@@ -186,6 +198,24 @@ final class Mobo_Core_Post_Upgrade_Catchup {
 			$order->add_order_note( 'موبو: شناسه آیتم‌های این سفارش در فاصله به‌روزرسانی افزونه قابل تشخیص نبود؛ پس از پایان به‌روزرسانی دوباره بررسی شد.' );
 		}
 		return $reset;
+	}
+
+	/**
+	 * Payment time, else creation time (the validator's order age reference).
+	 *
+	 * @param WC_Order $order Order.
+	 * @return int
+	 */
+	private static function order_age_reference( $order ) {
+		foreach ( array( 'get_date_paid', 'get_date_created' ) as $getter ) {
+			if ( method_exists( $order, $getter ) ) {
+				$date = $order->{$getter}();
+				if ( is_object( $date ) && method_exists( $date, 'getTimestamp' ) && $date->getTimestamp() > 0 ) {
+					return (int) $date->getTimestamp();
+				}
+			}
+		}
+		return 0;
 	}
 
 	/** @param WC_Order $order Order. @return bool */
