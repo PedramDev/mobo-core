@@ -69,12 +69,18 @@ class Mobo_Core_Checkout_Validator {
 	/** Orders held because their WooCommerce shipping method has no Source mapping (order id => method key). */
 	const SHIPPING_HOLD_INDEX_OPTION  = 'mobo_core_shipping_mapping_held_orders';
 	const SHIPPING_HOLD_STATUS        = 'held_shipping_mapping';
+	/** Round 3 item 3: orders whose shipping mapping appeared; they wait for Send/Dismiss (order id => method). */
+	const SHIPPING_READY_INDEX_OPTION = 'mobo_core_shipping_mapping_ready_orders';
+	/** Round 3 item 1: backoff once the shared-cart race budget is spent (no failure, no e-mail). */
+	const CART_RACE_LONG_DELAY_SECONDS = 1800;
+	/** Round 3 item 5: report after this many consecutive purchase-time-budget deferrals. */
+	const BUDGET_STARVED_REPORT_AFTER = 3;
 	/** B2-5: purchase ledger kept OUTSIDE the database (restore detector). */
 	const LEDGER_FILE                 = 'submission-ledger.json';
 	const LEDGER_SEQ_OPTION           = 'mobo_core_submission_ledger_seq';
 	const RESTORE_HOLD_OPTION         = 'mobo_core_restore_detected_hold';
 	/** Problem-registry codes of order dead ends (resolved together when the order moves on). */
-	const ORDER_PROBLEM_CODES = array( 'order_uncertain_unpaid', 'order_failed', 'order_price_review_held', 'order_blocked_clone', 'order_held_stale', 'order_blocked_scope', 'order_aborted_returned', 'variant_attribute_mismatch', 'location_resolution_pending', 'location_numeric_city_unknown' );
+	const ORDER_PROBLEM_CODES = array( 'order_uncertain_unpaid', 'order_failed', 'order_price_review_held', 'order_blocked_clone', 'order_held_stale', 'order_blocked_scope', 'order_aborted_returned', 'variant_attribute_mismatch', 'location_resolution_pending', 'location_numeric_city_unknown', 'order_cart_race_persistent', 'order_completed_manually', 'order_dropped_not_processing', 'order_purchase_budget_starved' );
 	const LEDGER_MAX_ORDERS           = 1000;
 
 	/**
@@ -3600,7 +3606,7 @@ class Mobo_Core_Checkout_Validator {
 		if ( $limit <= 0 ) {
 			return $want;
 		}
-		$started   = isset( $_SERVER['REQUEST_TIME_FLOAT'] ) ? (float) $_SERVER['REQUEST_TIME_FLOAT'] : microtime( true ); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput -- numeric server timestamp.
+		$started   = self::$purchase_started_at > 0 ? self::$purchase_started_at : ( isset( $_SERVER['REQUEST_TIME_FLOAT'] ) ? (float) $_SERVER['REQUEST_TIME_FLOAT'] : microtime( true ) ); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput -- numeric server timestamp.
 		$remaining = ( $started + $limit ) - microtime( true ) - 10.0;
 		return max( $floor, min( $want, (int) floor( $remaining ) ) );
 	}
@@ -3644,6 +3650,16 @@ class Mobo_Core_Checkout_Validator {
 	 * @param int $order_id Order.
 	 * @return void
 	 */
+	/**
+	 * Round 3 item 2: a completion is the merchant's only when a logged-in user
+	 * who can edit shop orders makes it.
+	 *
+	 * @return bool
+	 */
+	private function completion_by_shop_manager() {
+		return function_exists( 'is_user_logged_in' ) && function_exists( 'current_user_can' ) && is_user_logged_in() && current_user_can( 'edit_shop_orders' );
+	}
+
 	private function handle_manual_completion( $order_id ) {
 		$order = function_exists( 'wc_get_order' ) ? wc_get_order( absint( $order_id ) ) : null;
 		if ( ! $order instanceof WC_Order || $this->order_was_already_sent_to_mobo( $order ) ) {
@@ -3657,7 +3673,9 @@ class Mobo_Core_Checkout_Validator {
 			return;
 		}
 		$pending = in_array( $status, array( '', 'queued', 'failed', 'price_review', 'stale_released', 'blocked_window_catchup', 'blocked_owner_pending' ), true );
-		if ( $pending && ( $had_trigger || '' !== $status ) ) {
+		/* Round 3 item 2: also a just-paid order whose status is still empty (the
+		 * status hook only queued a row) - otherwise the processor drops it silently. */
+		if ( $pending && ( $had_trigger || '' !== $status || $this->order_scope_has_mobo_items( $this->get_order_mobo_item_scope( $order ) ) ) ) {
 			$order->delete_meta_data( '_mobo_order_submit_queued' );
 			$order->delete_meta_data( '_mobo_order_submit_context' );
 			$order->update_meta_data( '_mobo_order_submit_status', 'aborted' );
@@ -3666,6 +3684,7 @@ class Mobo_Core_Checkout_Validator {
 			$order->save_meta_data();
 			$order->add_order_note( 'سفارش پس از پرداخت به‌صورت دستی «تکمیل‌شده» شد؛ برای جلوگیری از خرید دوباره (اگر دستی در موبو ثبت شده باشد) خرید خودکار از موبو انجام نمی‌شود. اگر هنوز در موبو ثبت نشده، از «ارسال مجدد» استفاده کنید.' );
 			$this->append_order_log( $order, 'order_completed_manually', array( 'previousStatus' => $status ) );
+			$this->report_order_problem( $order, 'order_completed_manually', 'warn', 'سفارش پیش از خرید از موبو دستی «تکمیل‌شده» شد؛ خرید خودکار انجام نمی‌شود', 'Order completed by a shop manager before the Mobo purchase; automation stopped.', array( 'previousStatus' => $status ) );
 			$scope         = $this->get_order_mobo_item_scope( $order );
 			$connection_id = absint( $scope['connectionId'] ?? 0 );
 			$run           = function () use ( $order_id ) {
@@ -4305,8 +4324,11 @@ class Mobo_Core_Checkout_Validator {
 			return;
 		}
 		if ( 'completed' === (string) $new_status && 'pending' !== (string) $old_status ) {
-			if ( isset( self::$paid_in_request[ absint( $order_id ) ] ) ) {
-				/* Auto-complete in the payment request: still the gateway's completion. */
+			if ( isset( self::$paid_in_request[ absint( $order_id ) ] ) || ! $this->completion_by_shop_manager() ) {
+				/* Auto-complete in the payment request, or a completion from a
+				 * front-end / non-admin request (e.g. the woocommerce_thankyou
+				 * auto-complete snippet after a redirect gateway): still the
+				 * gateway's completion - the order stays bought automatically. */
 				$paid = $order instanceof WC_Order ? $order : ( function_exists( 'wc_get_order' ) ? wc_get_order( absint( $order_id ) ) : null );
 				if ( $paid instanceof WC_Order && '' === (string) $paid->get_meta( '_mobo_order_paid_trigger', true ) ) {
 					$paid->update_meta_data( '_mobo_order_paid_trigger', 'payment_complete' );
@@ -5503,7 +5525,8 @@ class Mobo_Core_Checkout_Validator {
 		if ( ! is_array( $index ) || empty( $index ) ) {
 			return;
 		}
-		$rows = array();
+		$rows      = array();
+		$ship_rows = array();
 		foreach ( array_slice( array_keys( $index ), 0, 15 ) as $order_id ) {
 			$order = wc_get_order( absint( $order_id ) );
 			if ( ! $order instanceof WC_Order || 'held_stale' !== sanitize_key( (string) $order->get_meta( '_mobo_order_submit_status', true ) ) ) {
@@ -5516,12 +5539,16 @@ class Mobo_Core_Checkout_Validator {
 					. wp_nonce_field( $action . '_' . absint( $order_id ), '_wpnonce', true, false )
 					. '<button type="submit" class="button ' . esc_attr( $class ) . '">' . esc_html( $label ) . '</button></form>';
 			};
-			$rows[] = '<li><a href="' . esc_url( $order->get_edit_order_url() ) . '">سفارش #' . absint( $order_id ) . '</a> ('
+			$row_list = 'shipping_mapping_added' === sanitize_key( (string) $order->get_meta( '_mobo_order_stale_reason', true ) ) ? 'ship_rows' : 'rows';
+			${$row_list}[] = '<li><a href="' . esc_url( $order->get_edit_order_url() ) . '">سفارش #' . absint( $order_id ) . '</a> ('
 				. esc_html( function_exists( 'wc_format_datetime' ) && $order->get_date_created() ? wc_format_datetime( $order->get_date_created() ) : '' ) . ') '
 				. $form( 'mobo_core_stale_order_send', 'ارسال به موبو', 'button-primary', 'مطمئن هستید این سفارش قبلاً دستی در موبو ثبت نشده و اکنون باید خرید شود؟' ) . ' '
 				. $form( 'mobo_core_stale_order_dismiss', 'رد (ارسال نشود)', '', 'این سفارش هرگز خودکار به موبو ارسال نمی‌شود. ادامه می‌دهید؟' ) . '</li>';
 		}
 		update_option( self::STALE_INDEX_OPTION, $index, false );
+		if ( ! empty( $ship_rows ) ) {
+			echo '<div class="notice notice-warning"><p><strong>موبو: نگاشت اضافه شد؛ سفارش‌های نگه‌داشته‌شده را بررسی و ارسال کنید.</strong> این سفارش‌ها به‌دلیل نگاشت‌نشدن روش ارسال نگه داشته شده بودند. اگر در این فاصله آن‌ها را دستی در موبو ثبت کرده‌اید «رد» را بزنید؛ در غیر این صورت «ارسال به موبو» را بزنید. هیچ خریدی بدون تأیید شما انجام نمی‌شود.</p><ul>' . implode( '', $ship_rows ) . '</ul></div>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- rows escaped above.
+		}
 		if ( empty( $rows ) ) {
 			return;
 		}
@@ -5593,6 +5620,13 @@ class Mobo_Core_Checkout_Validator {
 			unset( $index[ $order_id ] );
 			update_option( self::STALE_INDEX_OPTION, $index, false );
 		}
+		$ready = get_option( self::SHIPPING_READY_INDEX_OPTION, array() );
+		if ( is_array( $ready ) && isset( $ready[ $order_id ] ) ) {
+			$method = (string) $ready[ $order_id ];
+			unset( $ready[ $order_id ] );
+			update_option( self::SHIPPING_READY_INDEX_OPTION, $ready, false );
+			$this->resolve_shipping_mapping_problems( array( $method ) );
+		}
 	}
 
 	/**
@@ -5631,11 +5665,9 @@ class Mobo_Core_Checkout_Validator {
 			}
 			return is_wp_error( Mobo_Core_Money_Policy::assert_compatible( $connection_id, true ) ) ? '' : 'money_contract_provisioned';
 		}
-		if ( 'failed' === $status && 'cart_compare_failed' === $code ) {
-			/* G11: failed before Checkout (no remote order can exist); a later
-			 * attempt rebuilds the shared cart from scratch. */
-			return 'cart_compare_retry';
-		}
+		/* Round 3 item 1: cart_compare_failed is NOT revived: the merchant was told
+		 * the order failed (and may have bought it by hand). Races never reach
+		 * "failed" any more; only deterministic mismatches do, and those need review. */
 		if ( 'failed' === $status && self::IDENTITY_INCOMPLETE_CODE === $code ) {
 			return $this->refresh_incomplete_item_identity( $order ) ? 'identity_completed' : '';
 		}
@@ -6097,7 +6129,8 @@ class Mobo_Core_Checkout_Validator {
 				}
 				/* A cancelled/refunded/on-hold order must not remain visually "queued" after
 				 * its durable queue marker is removed. Record a terminal pre-payment abort. */
-				if ( 'queued' === sanitize_key( (string) $order->get_meta( '_mobo_order_submit_status', true ) ) ) {
+				$drop_status = sanitize_key( (string) $order->get_meta( '_mobo_order_submit_status', true ) );
+				if ( 'queued' === $drop_status || ( '' === $drop_status && $this->order_scope_has_mobo_items( $this->get_order_mobo_item_scope( $order ) ) ) ) {
 					$order->delete_meta_data( '_mobo_order_submit_queued' );
 					$order->delete_meta_data( '_mobo_order_submit_context' );
 					$order->delete_meta_data( '_mobo_order_submit_attempted' );
@@ -6106,8 +6139,12 @@ class Mobo_Core_Checkout_Validator {
 					$order->update_meta_data( '_mobo_order_submit_status', 'aborted' );
 					$order->update_meta_data( '_mobo_order_last_error_code', 'order_not_processing' );
 					$order->update_meta_data( '_mobo_order_last_error', 'Order left processing before Mobo submission started.' );
+					$order->update_meta_data( '_mobo_order_requires_review', 'yes' );
 					$order->save();
 					$this->append_order_log( $order, 'queued_order_aborted_not_processing', array( 'status' => sanitize_key( (string) $order->get_status() ) ) );
+					/* Round 3 item 2: never a silent drop. */
+					$order->add_order_note( sprintf( 'سفارش پیش از شروع خرید از موبو از وضعیت «در حال انجام» خارج شد (وضعیت فعلی: %s)؛ خرید خودکار انجام نشد. اگر هنوز باید از موبو خریده شود، «ارسال مجدد» را بزنید.', sanitize_key( (string) $order->get_status() ) ) );
+					$this->report_order_problem( $order, 'order_dropped_not_processing', 'warn', 'سفارش پیش از خرید از موبو از «در حال انجام» خارج شد؛ خرید خودکار انجام نشد', 'Order left processing before the Mobo purchase started.', array( 'wooStatus' => sanitize_key( (string) $order->get_status() ), 'previousStatus' => $drop_status ) );
 				}
 				$result['skipped']++;
 				$this->cleanup_order_queue_item( $queue_item );
@@ -6120,7 +6157,7 @@ class Mobo_Core_Checkout_Validator {
 			 * A price-review order is terminal for automation in the same way. */
 			$durable_submit_status = sanitize_key( (string) $order->get_meta( '_mobo_order_submit_status', true ) );
 			if ( self::SHIPPING_HOLD_STATUS === $durable_submit_status ) {
-				/* Re-queued by recheck_shipping_mapping_holds() once the mapping exists. */
+				/* Becomes "ready to send" (Send/Dismiss) once the mapping exists; never re-bought automatically. */
 				$result['skipped']++;
 				$this->cleanup_order_queue_item( $queue_item );
 				continue;
@@ -6863,6 +6900,7 @@ class Mobo_Core_Checkout_Validator {
 	/** G13: request a PHP time limit at purchase start and remember the deadline. */
 	private function start_purchase_budget() {
 		$now = microtime( true );
+		self::$purchase_started_at = 0.0;
 		if ( class_exists( 'Mobo_Core_Environment' ) && Mobo_Core_Environment::try_set_time_limit( self::PURCHASE_TIME_LIMIT_SECONDS ) ) {
 			$this->purchase_deadline = $now + self::PURCHASE_TIME_LIMIT_SECONDS;
 			return;
@@ -6872,10 +6910,17 @@ class Mobo_Core_Checkout_Validator {
 			$this->purchase_deadline = 0.0; // No PHP limit.
 			return;
 		}
-		$raw   = isset( $_SERVER['REQUEST_TIME_FLOAT'] ) ? $_SERVER['REQUEST_TIME_FLOAT'] : null; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput -- numeric server timestamp, validated below.
-		$start = class_exists( 'Mobo_Core_Request_Deadline' ) ? Mobo_Core_Request_Deadline::resolve_request_start( $raw, $now ) : null;
-		$this->purchase_deadline = ( null === $start ? $now : (float) $start ) + $limit;
+		/* Round 3 item 5: counted from the purchase start, not REQUEST_TIME_FLOAT:
+		 * orders run after the webhook pass in the same runner request, and
+		 * counting from the request start starved them on hosts that disable
+		 * set_time_limit(). The wall clock (request_terminate_timeout) is still
+		 * applied separately when readable. */
+		$this->purchase_deadline = $now + $limit;
+		self::$purchase_started_at = $now;
 	}
+
+	/** @var float Round 3 item 5: start of the current purchase when set_time_limit() was refused (0 = n/a). */
+	private static $purchase_started_at = 0.0;
 
 	/** @return float Seconds left for this purchase (PHP_INT_MAX when unlimited). */
 	private function purchase_seconds_remaining() {
@@ -8391,12 +8436,23 @@ class Mobo_Core_Checkout_Validator {
 				/* G11: extra/missing rows on a shared Source account are a race with
 				 * another site, not a bad order: defer (bounded) and rebuild the whole
 				 * cart (Clear -> Add All) on the next attempt. No Checkout was sent. */
-				$race_defers = 'shared_cart_race' === sanitize_key( (string) $order->get_meta( '_mobo_order_submit_defer_reason', true ) )
-					? absint( $order->get_meta( '_mobo_order_submit_defer_count', true ) ) : 0;
-				if ( $this->last_compare_is_shared_cart_race() && $race_defers < self::SHARED_CART_RACE_MAX_DEFERS ) {
+				$race_reason = sanitize_key( (string) $order->get_meta( '_mobo_order_submit_defer_reason', true ) );
+				$race_defers = 'shared_cart_race' === $race_reason ? absint( $order->get_meta( '_mobo_order_submit_defer_count', true ) ) : 0;
+				if ( $this->last_compare_is_shared_cart_race() ) {
 					$this->shared_mobo_cart_rebuild_ready = false;
-					return $this->defer_mobo_order_submission( $order, 'shared_cart_race', 'سبد مشترک موبو هم‌زمان تغییر کرد (احتمالاً فروشگاه دیگری روی همین حساب موبو)؛ سبد از نو ساخته و دوباره امتحان می‌شود. ' . implode( ' | ', $compare_errors ), array( 'remoteSideEffectsStarted' => true, 'kinds' => array_values( array_unique( $this->last_compare_kinds ) ) ) );
+					if ( 'shared_cart_race_persistent' !== $race_reason && $race_defers < self::SHARED_CART_RACE_MAX_DEFERS ) {
+						return $this->defer_mobo_order_submission( $order, 'shared_cart_race', 'سبد مشترک موبو هم‌زمان تغییر کرد (احتمالاً فروشگاه دیگری روی همین حساب موبو)؛ سبد از نو ساخته و دوباره امتحان می‌شود. ' . implode( ' | ', $compare_errors ), array( 'remoteSideEffectsStarted' => true, 'kinds' => array_values( array_unique( $this->last_compare_kinds ) ) ) );
+					}
+					/* Round 3 item 1: the race budget is spent. Never "failed" (that tells
+					 * the merchant to act, and a later revival could buy twice): keep
+					 * deferring with a long backoff (the 48 h age limit still applies)
+					 * and report a problem once. */
+					if ( 'shared_cart_race_persistent' !== $race_reason ) {
+						$this->report_order_problem( $order, 'order_cart_race_persistent', 'warn', 'سبد مشترک موبو مدام توسط فروشگاه دیگری روی همین حساب تغییر می‌کند؛ خرید این سفارش با فاصله طولانی دوباره امتحان می‌شود', 'Shared Source cart keeps changing (race budget spent); long backoff.', array( 'kinds' => array_values( array_unique( $this->last_compare_kinds ) ) ) );
+					}
+					return $this->defer_mobo_order_submission( $order, 'shared_cart_race_persistent', 'سبد مشترک موبو مدام توسط فروشگاه دیگری روی همین حساب موبو تغییر می‌کند؛ سفارشی ساخته نشد و خرید با فاصله طولانی‌تر دوباره امتحان می‌شود.', array( 'remoteSideEffectsStarted' => true, 'minDelaySeconds' => self::CART_RACE_LONG_DELAY_SECONDS ) );
 				}
+				/* A deterministic mismatch (status, bounds, quantity short) goes to review. */
 				return $this->fail_mobo_order_submission( $order, 'cart_compare_failed', implode( ' | ', $compare_errors ) );
 			}
 			/* The final authoritative snapshot seals this Clear -> Add All rebuild. */
@@ -8422,6 +8478,11 @@ class Mobo_Core_Checkout_Validator {
 			$purchase_remaining = $this->purchase_seconds_remaining();
 			if ( $purchase_remaining < self::PRE_CHECKOUT_MIN_SECONDS ) {
 				$this->shared_mobo_cart_rebuild_ready = false;
+				$budget_defers = 'purchase_time_budget_low' === sanitize_key( (string) $order->get_meta( '_mobo_order_submit_defer_reason', true ) ) ? absint( $order->get_meta( '_mobo_order_submit_defer_count', true ) ) : 0;
+				if ( $budget_defers + 1 === self::BUDGET_STARVED_REPORT_AFTER ) {
+					/* Round 3 item 5: repeated starvation is reported once, not silent. */
+					$this->report_order_problem( $order, 'order_purchase_budget_starved', 'warn', 'زمان درخواست‌ها برای ثبت امن این سفارش در موبو چند بار پشت سر هم کافی نبود', 'Purchase deferred repeatedly: not enough request time before Checkout.', array( 'deferrals' => $budget_defers + 1, 'remainingSeconds' => max( 0, (int) floor( $purchase_remaining ) ) ) );
+				}
 				return $this->defer_mobo_order_submission( $order, 'purchase_time_budget_low', sprintf( 'زمان باقی‌مانده این درخواست برای ثبت امن سفارش کافی نبود (%d ثانیه)؛ سفارشی در موبو ساخته نشد و در درخواست بعدی دوباره امتحان می‌شود.', max( 0, (int) floor( $purchase_remaining ) ) ), array( 'remoteSideEffectsStarted' => true ) );
 			}
 
@@ -9871,6 +9932,7 @@ class Mobo_Core_Checkout_Validator {
 			'cart_lock_busy'                          => 'سبد مشترک موبو در حال استفاده بود',
 			'location_resolver_unavailable'           => 'سرویس مرکزی تطبیق آدرس پاسخ قابل استفاده نداد',
 			'variant_attribute_mismatch'              => 'تنوع قلم سفارش با انتخاب مشتری یکسان نیست',
+			'shared_cart_race_persistent'             => 'سبد مشترک موبو مدام توسط فروشگاه دیگری تغییر می‌کند',
 			'shared_cart_race'                        => 'سبد مشترک موبو هم‌زمان توسط فروشگاه دیگری روی همین حساب تغییر کرد',
 			'checkout_auth_changed'                   => 'نشست موبو هنگام ثبت سفارش عوض شد',
 			'purchase_time_budget_low'                => 'زمان این درخواست برای ثبت امن سفارش کافی نبود',
@@ -10243,7 +10305,7 @@ class Mobo_Core_Checkout_Validator {
 		$order->save();
 		$first = '' === (string) $order->get_meta( '_mobo_order_shipping_hold_noted', true );
 		if ( $first ) {
-			$order->add_order_note( sanitize_text_field( $status->get_error_message() ) . ' سفارش ثبت شد، اما تا تعیین روش ارسال موبوی معادل، خرید خودکار از موبو انجام نمی‌شود و سفارش برای بررسی نگه داشته شد. پس از افزودن این نگاشت در تنظیمات ارسال افزونه، سفارش (اگر هنوز «در حال انجام» و در محدوده سن خرید خودکار باشد) خودکار دوباره ارسال می‌شود؛ وگرنه «ارسال مجدد به موبو» را بزنید.' );
+			$order->add_order_note( sanitize_text_field( $status->get_error_message() ) . ' سفارش ثبت شد، اما تا تعیین روش ارسال موبوی معادل، خرید خودکار از موبو انجام نمی‌شود و سفارش برای بررسی نگه داشته شد. پس از افزودن این نگاشت در تنظیمات ارسال افزونه، سفارش (اگر هنوز «در حال انجام» باشد) برای تأیید شما «آماده ارسال» می‌شود و از اعلان پیشخوان «ارسال به موبو» یا «رد» را انتخاب می‌کنید؛ خرید خودکار انجام نمی‌شود.' );
 			$order->update_meta_data( '_mobo_order_shipping_hold_noted', time() );
 			$order->save_meta_data();
 		}
@@ -10313,19 +10375,41 @@ class Mobo_Core_Checkout_Validator {
 		if ( ! is_array( $index ) || empty( $index ) || ! function_exists( 'wc_get_order' ) ) {
 			return 0;
 		}
+		/* Round 3 item 3: automatic ordering switched off -> nothing to prepare. */
+		if ( ! $this->is_order_submission_enabled() ) {
+			return 0;
+		}
 		$last = absint( get_option( 'mobo_core_shipping_hold_recheck_at', 0 ) );
 		if ( $last > 0 && time() - $last < 60 ) {
 			return 0;
 		}
 		update_option( 'mobo_core_shipping_hold_recheck_at', time(), false );
-		$requeued  = 0;
-		$cleared   = array();
+		/* Round 3 item 6: rotate through the whole index, 50 per pass. */
+		$keys   = array_keys( $index );
+		$cursor = absint( get_option( 'mobo_core_shipping_hold_recheck_cursor', 0 ) );
+		if ( $cursor >= count( $keys ) ) {
+			$cursor = 0;
+		}
+		$slice = array_slice( $keys, $cursor, 50 );
+		update_option( 'mobo_core_shipping_hold_recheck_cursor', $cursor + 50 >= count( $keys ) ? 0 : $cursor + 50, false );
+		$ready_index = get_option( self::SHIPPING_READY_INDEX_OPTION, array() );
+		$ready_index = is_array( $ready_index ) ? $ready_index : array();
+		$ready     = 0;
+		$touched   = array();
 		$refreshed = false;
-		foreach ( array_slice( $index, 0, 50, true ) as $order_id => $method ) {
-			$order = wc_get_order( absint( $order_id ) );
+		foreach ( $slice as $order_id ) {
+			$method = (string) $index[ $order_id ];
+			$order  = wc_get_order( absint( $order_id ) );
 			if ( ! $order instanceof WC_Order || self::SHIPPING_HOLD_STATUS !== sanitize_key( (string) $order->get_meta( '_mobo_order_submit_status', true ) ) ) {
 				unset( $index[ $order_id ] );
-				$cleared[ (string) $method ] = true;
+				$touched[ $method ] = true;
+				continue;
+			}
+			if ( 'processing' !== sanitize_key( (string) $order->get_status() ) ) {
+				/* Completed / cancelled meanwhile (e.g. fulfilled by hand): no longer
+				 * waiting for a purchase; the order keeps its hold status and note. */
+				unset( $index[ $order_id ] );
+				$touched[ $method ] = true;
 				continue;
 			}
 			if ( ! $refreshed && 'mobo_core_shipping_config_not_available' === sanitize_key( (string) $order->get_meta( '_mobo_order_shipping_hold_reason', true ) ) ) {
@@ -10338,30 +10422,75 @@ class Mobo_Core_Checkout_Validator {
 			if ( is_wp_error( $this->order_shipping_mapping_status_safe( $order ) ) ) {
 				continue;
 			}
-			unset( $index[ $order_id ] );
-			$cleared[ (string) $method ] = true;
-			if ( ! $this->order_status_allows_submission( $order ) ) {
-				continue; /* left for the administrator (e.g. no longer processing) */
-			}
-			$order->delete_meta_data( '_mobo_order_submit_status' );
-			$order->delete_meta_data( '_mobo_order_requires_review' );
+			/* Round 3 items 3 + 4: the mapping exists now, but the order is NEVER
+			 * bought automatically - the merchant may have fulfilled it by hand while
+			 * it was held. It becomes "ready to send" (Send / Dismiss). The next state
+			 * is saved and re-read before the hold index forgets the order. */
+			$order->update_meta_data( '_mobo_order_submit_status', 'held_stale' );
+			$order->update_meta_data( '_mobo_order_stale_reason', 'shipping_mapping_added' );
+			$order->update_meta_data( '_mobo_order_requires_review', 'yes' );
+			$order->update_meta_data( '_mobo_order_last_error_code', 'shipping_mapping_ready' );
+			$order->update_meta_data( '_mobo_order_last_error', 'نگاشت روش ارسال اضافه شد؛ سفارش منتظر تأیید مدیر برای ارسال به موبو است.' );
+			$order->update_meta_data( '_mobo_order_stale_held_at', time() );
 			$order->save();
-			$order->add_order_note( 'روش ارسال این سفارش اکنون به روش ارسال موبو نگاشت شده است؛ سفارش برای ثبت خودکار در موبو دوباره در صف قرار گرفت.' );
-			$queued = $this->queue_mobo_order_submission( $order, array( 'trigger' => 'shipping_mapping_added' ) );
-			if ( true === $queued ) {
-				$this->queue_mobo_order_id_for_later( absint( $order_id ), array( 'trigger' => 'shipping_mapping_added' ) );
-				$requeued++;
+			$fresh = wc_get_order( absint( $order_id ) );
+			if ( ! $fresh instanceof WC_Order || 'held_stale' !== sanitize_key( (string) $fresh->get_meta( '_mobo_order_submit_status', true ) ) ) {
+				continue; // Not durable: stays in the hold index for the next pass.
 			}
+			$fresh->add_order_note( 'نگاشت روش ارسال این سفارش اضافه شد. چون ممکن است در این فاصله سفارش را دستی در موبو ثبت کرده باشید، خرید خودکار انجام نمی‌شود؛ از اعلان بالای پیشخوان «ارسال به موبو» یا «رد» را انتخاب کنید.' );
+			$this->append_order_log( $fresh, 'order_shipping_hold_ready_to_send', array( 'method' => $method ) );
+			$stale = get_option( self::STALE_INDEX_OPTION, array() );
+			$stale = is_array( $stale ) ? $stale : array();
+			$stale[ absint( $order_id ) ] = time();
+			if ( count( $stale ) > 100 ) {
+				asort( $stale );
+				$stale = array_slice( $stale, -100, null, true );
+			}
+			update_option( self::STALE_INDEX_OPTION, $stale, false );
+			$ready_index[ absint( $order_id ) ] = $method;
+			unset( $index[ $order_id ] );
+			$touched[ $method ] = true;
+			$ready++;
 		}
 		update_option( self::SHIPPING_HOLD_INDEX_OPTION, $index, false );
-		if ( class_exists( 'Mobo_Core_Problem_Report' ) ) {
-			foreach ( array_keys( $cleared ) as $method ) {
-				if ( ! in_array( $method, array_map( 'strval', $index ), true ) ) {
-					Mobo_Core_Problem_Report::resolve( 'shipping_mapping_missing', $method );
-				}
+		update_option( self::SHIPPING_READY_INDEX_OPTION, $ready_index, false );
+		$this->resolve_shipping_mapping_problems( array_keys( $touched ) );
+		return $ready;
+	}
+
+	/**
+	 * Round 3 item 3: shipping_mapping_missing is resolved for a method only when
+	 * no order is held for it AND none waits for Send/Dismiss.
+	 *
+	 * @param string[] $methods Methods to check.
+	 * @return void
+	 */
+	private function resolve_shipping_mapping_problems( $methods ) {
+		$held  = get_option( self::SHIPPING_HOLD_INDEX_OPTION, array() );
+		$held  = is_array( $held ) ? $held : array();
+		$ready = get_option( self::SHIPPING_READY_INDEX_OPTION, array() );
+		$ready = is_array( $ready ) ? $ready : array();
+		$changed = false;
+		foreach ( $ready as $order_id => $method ) {
+			$order = function_exists( 'wc_get_order' ) ? wc_get_order( absint( $order_id ) ) : null;
+			if ( ! $order instanceof WC_Order || 'held_stale' !== sanitize_key( (string) $order->get_meta( '_mobo_order_submit_status', true ) ) ) {
+				unset( $ready[ $order_id ] );
+				$methods[] = (string) $method;
+				$changed   = true;
 			}
 		}
-		return $requeued;
+		if ( $changed ) {
+			update_option( self::SHIPPING_READY_INDEX_OPTION, $ready, false );
+		}
+		if ( ! class_exists( 'Mobo_Core_Problem_Report' ) ) {
+			return;
+		}
+		$waiting = array_merge( array_map( 'strval', $held ), array_map( 'strval', $ready ) );
+		foreach ( array_unique( array_map( 'strval', $methods ) ) as $method ) {
+			if ( '' !== $method && ! in_array( $method, $waiting, true ) ) {
+				Mobo_Core_Problem_Report::resolve( 'shipping_mapping_missing', $method );
+			}
+		}
 	}
 
 	/** Bounded forced refresh of the cached Source shipping list (once per 10 minutes). @return bool Whether it ran. */
@@ -10395,7 +10524,7 @@ class Mobo_Core_Checkout_Validator {
 				$links[] = '<a href="' . esc_url( $order->get_edit_order_url() ) . '">#' . absint( $order_id ) . '</a>';
 			}
 		}
-		echo '<div class="notice notice-warning"><p><strong>موبو: ' . count( $index ) . ' سفارش پرداخت‌شده به‌دلیل نگاشت‌نشدن روش ارسال به موبو نگه داشته شد.</strong> روش ارسال ووکامرس این سفارش‌ها در تنظیمات ارسال افزونه به هیچ روش ارسال موبویی وصل نشده است. پس از افزودن نگاشت، سفارش‌ها خودکار دوباره ارسال می‌شوند. ' . implode( '، ', $links ) . '</p></div>';
+		echo '<div class="notice notice-warning"><p><strong>موبو: ' . count( $index ) . ' سفارش پرداخت‌شده به‌دلیل نگاشت‌نشدن روش ارسال به موبو نگه داشته شد.</strong> روش ارسال ووکامرس این سفارش‌ها در تنظیمات ارسال افزونه به هیچ روش ارسال موبویی وصل نشده است. پس از افزودن نگاشت، این سفارش‌ها برای تأیید شما «آماده ارسال» می‌شوند؛ هیچ خریدی بدون تأیید شما انجام نمی‌شود. ' . implode( '، ', $links ) . '</p></div>';
 	}
 
 	/**
@@ -10500,6 +10629,9 @@ class Mobo_Core_Checkout_Validator {
 		$previous_reason = sanitize_key( (string) $order->get_meta( '_mobo_order_submit_defer_reason', true ) );
 		$defer_count     = $previous_reason === $code ? absint( $order->get_meta( '_mobo_order_submit_defer_count', true ) ) + 1 : 1;
 		$delay           = class_exists( 'Mobo_Core_Order_Price_Review' ) ? Mobo_Core_Order_Price_Review::defer_backoff_seconds( $defer_count ) : 60;
+		if ( is_array( $context ) && ! empty( $context['minDelaySeconds'] ) ) {
+			$delay = max( $delay, absint( $context['minDelaySeconds'] ) );
+		}
 		$next_attempt_at = time() + $delay;
 
 		$order->delete_meta_data( '_mobo_order_submit_attempted' );

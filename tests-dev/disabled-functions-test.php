@@ -328,6 +328,7 @@ $suites = array(
 	'contract-audit-c-test.php'         => array(), // batch C: gated capabilities, WebHookId rebind.
 	'money-legacy-mode-test.php'        => array(), // batch C: 10.33.67 money pass-through, explicit conversion.
 	'audit2-money-test.php'             => array( 'getmypid' ), // audit 2 money path: G1 hold+dequeue, G11 race, G13 budget, G3 (temp dir named with getmypid()).
+	'audit3-money-test.php'             => array( 'getmypid' ), // round 3 money review.
 	'environment-gaps-test.php'         => array( 'exec' ), // the harness spawns the mobo-cron.php child with exec().
 	/* Data health scanner/repairs: deadline/memory guards, random ids, file probes. */
 	'data-health-test.php'              => array(),
