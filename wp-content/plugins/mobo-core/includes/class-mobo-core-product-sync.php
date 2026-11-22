@@ -4982,8 +4982,12 @@ class Mobo_Core_Product_Sync {
 					return $this->result( false, $finalize_result->get_error_message(), array( 'deleteFile' => false, 'productGuid' => $product_guid, 'retryable' => true ) );
 				}
 				$deleted_missing_variants = absint( $finalize_result );
-				delete_post_meta( $product_id, '_mobo_desired_state_rebuild_pending' );
-				$this->release_structure_rebuild( $product_id ); /* mapping audit #2 */
+				if ( '' === $retirement_held ) {
+					/* Audit3 #3: while retirement of the old variations is held, they still
+					 * exist and act as "Any": the rebuild and its sale block stay. */
+					delete_post_meta( $product_id, '_mobo_desired_state_rebuild_pending' );
+					$this->release_structure_rebuild( $product_id ); /* mapping audit #2 */
+				}
 				delete_post_meta( $product_id, '_mobo_missing_variants_finalize_reason' );
 				delete_post_meta( $product_id, '_mobo_missing_variants_seen_count' );
 				delete_post_meta( $product_id, '_mobo_missing_variants_expected_count' );
@@ -10692,11 +10696,16 @@ class Mobo_Core_Product_Sync {
 	 * @param bool       $fleet    The jump is fleet-shaped.
 	 * @return string apply | hold | release
 	 */
-	public static function price_ratio_decision( $previous, $incoming, $hold, $now, $fleet = false ) {
+	public static function price_ratio_decision( $previous, $incoming, $hold, $now, $fleet = false, $contract_changed = false ) {
 		$previous = (float) $previous;
 		$incoming = (float) $incoming;
 		$has_hold = is_array( $hold ) && isset( $hold['price'] );
 		if ( $previous <= 0 || $incoming <= 0 ) {
+			return $has_hold ? 'release' : 'apply';
+		}
+		/* Audit3 #1: a money-contract re-provision (Source unit declared again)
+		 * explains a fleet-wide unit shift: apply, and release older holds. */
+		if ( $contract_changed ) {
 			return $has_hold ? 'release' : 'apply';
 		}
 		if ( $has_hold ) {
@@ -10706,15 +10715,64 @@ class Mobo_Core_Product_Sync {
 			if ( self::price_same( $incoming, $previous ) ) {
 				return 'release'; /* the Source is back at the applied price */
 			}
-			if ( self::price_same( $incoming, $hold['price'] ) && $now - absint( isset( $hold['at'] ) ? $hold['at'] : 0 ) >= self::PRICE_CONFIRM_AFTER ) {
-				return 'release'; /* the next read confirms the jump */
+			/* Audit3 #1: a re-read of the same held price NEVER confirms it: a
+			 * fleet-shaped jump or one beyond x5 / below /5 (a Rial<->Toman slip
+			 * resends the same wrong price) needs an admin or a re-provision. */
+			if ( self::price_same( $incoming, $hold['price'] ) ) {
+				return 'hold';
+			}
+			if ( ! empty( $hold['fleet'] ) && self::price_same( $incoming / $previous, (float) $hold['price'] / $previous ) ) {
+				return 'hold';
 			}
 		}
 		$ratio = $incoming / $previous;
 		if ( $ratio > self::PRICE_RATIO_LIMIT || $ratio < 1 / self::PRICE_RATIO_LIMIT || $fleet ) {
 			return 'hold';
 		}
-		return $has_hold ? 'release' : 'apply';
+		return $has_hold ? 'release' : 'apply'; /* a different, plausible price */
+	}
+
+	/** Audit3 #1: within this window after a money-contract re-provision, unit shifts apply. */
+	const PRICE_CONTRACT_GRACE = 86400; // 24 h (literal: tests load this class without WordPress constants)
+	const PRICE_CONTRACT_OPTION = 'mobo_core_price_guard_contract';
+
+	/**
+	 * Audit3 #1 (pure): new contract record and whether a re-provision happened
+	 * within the grace window.
+	 *
+	 * @param mixed $stored  Stored {version, changedAt}.
+	 * @param int   $current Current money contract version.
+	 * @param int   $now     Unix time.
+	 * @return array{0:array,1:bool}
+	 */
+	public static function price_contract_state( $stored, $current, $now ) {
+		$stored  = is_array( $stored ) ? $stored : array();
+		$current = absint( $current );
+		if ( ! isset( $stored['version'] ) ) {
+			return array( array( 'version' => $current, 'changedAt' => 0 ), false ); /* first sight is not a change */
+		}
+		if ( absint( $stored['version'] ) !== $current ) {
+			$stored = array( 'version' => $current, 'changedAt' => absint( $now ) );
+		}
+		$changed_at = absint( isset( $stored['changedAt'] ) ? $stored['changedAt'] : 0 );
+		return array( $stored, $changed_at > 0 && ( (int) $now - $changed_at ) < self::PRICE_CONTRACT_GRACE );
+	}
+
+	/** Audit3 #1: whether the default connection's money contract was re-provisioned recently. @return bool */
+	private function price_contract_recently_changed() {
+		if ( ! class_exists( 'Mobo_Core_Connection_Repository' ) || ! method_exists( 'Mobo_Core_Connection_Repository', 'get_default' ) ) {
+			return false;
+		}
+		$row = Mobo_Core_Connection_Repository::get_default();
+		if ( ! is_array( $row ) ) {
+			return false;
+		}
+		$stored = get_option( self::PRICE_CONTRACT_OPTION, null );
+		list( $state, $recent ) = self::price_contract_state( $stored, absint( isset( $row['money_contract_version'] ) ? $row['money_contract_version'] : 0 ), time() );
+		if ( $state !== $stored ) {
+			update_option( self::PRICE_CONTRACT_OPTION, $state, false );
+		}
+		return $recent;
 	}
 
 	/** G3 (pure): keeping the old sell price sells below the new cost. */
@@ -10743,7 +10801,7 @@ class Mobo_Core_Product_Sync {
 			list( $window, $fleet ) = self::price_fleet_update( $window, $bucket, $now, (int) apply_filters( 'mobo_core_price_fleet_count', self::PRICE_FLEET_COUNT ) );
 			update_option( self::PRICE_FLEET_OPTION, $window, false );
 		}
-		$decision   = self::price_ratio_decision( $previous, $incoming, $hold, $now, $fleet );
+		$decision   = self::price_ratio_decision( $previous, $incoming, $hold, $now, $fleet, $this->price_contract_recently_changed() );
 		$parent_id  = 'variation' === sanitize_key( (string) $context ) ? absint( $product->get_parent_id( 'edit' ) ) : 0;
 		$guid_owner = $parent_id > 0 ? $parent_id : $object_id;
 		$guid       = sanitize_text_field( (string) get_post_meta( $guid_owner, 'product_guid', true ) );
@@ -10773,6 +10831,7 @@ class Mobo_Core_Product_Sync {
 					'block'    => $block,
 					'context'  => 'variation' === sanitize_key( (string) $context ) ? 'variation' : 'product',
 					'approved' => is_array( $hold ) && isset( $hold['approved'] ) ? (string) $hold['approved'] : '',
+					'kept'     => is_array( $hold ) && ! empty( $hold['kept'] ) && self::price_same( $incoming, $hold['price'] ) ? absint( $hold['kept'] ) : 0,
 				)
 			)
 		);
@@ -10790,8 +10849,8 @@ class Mobo_Core_Product_Sync {
 					'object_type' => 'product',
 					'object_id'   => (string) $object_id,
 					'remote_guid' => $guid,
-					'title'       => $block ? 'جهش غیرعادی قیمت منبع؛ قیمت قبلی نگه داشته شد و چون زیر قیمت تمام‌شده بود فروش موقتاً بسته شد' : 'جهش غیرعادی قیمت منبع؛ قیمت قبلی تا تأیید با خواندن بعدی یا مدیر نگه داشته شد',
-					'detail'      => sprintf( 'previous=%s incoming=%s%s', (string) $previous, (string) $incoming, $fleet ? ' (fleet-shaped jump)' : '' ),
+					'title'       => $block ? 'جهش غیرعادی قیمت منبع؛ قیمت قبلی نگه داشته شد و فروش تا تأیید مدیر بسته است' : 'جهش غیرعادی قیمت منبع؛ قیمت قبلی تا تأیید مدیر نگه داشته شد',
+					'detail'      => sprintf( 'previous=%s incoming=%s%s — تأیید یا نگه‌داشتن: موبو ← بازیابی Revision ← قیمت‌های نگه‌داشته‌شده', (string) $previous, (string) $incoming, $fleet ? ' (fleet-shaped jump)' : '' ),
 					'data'        => array( 'previous' => (string) $previous, 'incoming' => (string) $incoming, 'fleet' => (bool) $fleet, 'blocked' => (bool) $block, 'parentId' => $parent_id ),
 				)
 			);
@@ -10829,6 +10888,48 @@ class Mobo_Core_Product_Sync {
 			Mobo_Core_Problem_Report::resolve( self::PRICE_HOLD_PROBLEM, (string) $object_id );
 		}
 		return true;
+	}
+
+	/**
+	 * Audit3 #1 admin: keep a held price (the old price stays; the hold is marked
+	 * as reviewed and is released only when the Source returns to the old price
+	 * or sends a plausible one).
+	 *
+	 * @param int $object_id Product or variation id.
+	 * @return bool
+	 */
+	public static function keep_price_hold( $object_id ) {
+		$object_id = absint( $object_id );
+		$hold      = json_decode( (string) get_post_meta( $object_id, self::PRICE_HOLD_META, true ), true );
+		if ( ! is_array( $hold ) || ! isset( $hold['price'] ) ) {
+			return false;
+		}
+		$hold['kept'] = time();
+		update_post_meta( $object_id, self::PRICE_HOLD_META, wp_json_encode( $hold ) );
+		return true;
+	}
+
+	/**
+	 * Audit3 #1 admin: open price holds (plain postmeta), newest first.
+	 *
+	 * @param int $limit Max rows.
+	 * @return array<int,array>
+	 */
+	public static function price_holds( $limit = 500 ) {
+		global $wpdb;
+		if ( ! isset( $wpdb ) ) {
+			return array();
+		}
+		$rows = $wpdb->get_results( $wpdb->prepare( "SELECT post_id, meta_value FROM {$wpdb->postmeta} WHERE meta_key = %s ORDER BY meta_id DESC LIMIT %d", self::PRICE_HOLD_META, max( 1, min( 2000, absint( $limit ) ) ) ), ARRAY_A );
+		$out  = array();
+		foreach ( is_array( $rows ) ? $rows : array() as $row ) {
+			$hold = json_decode( (string) $row['meta_value'], true );
+			if ( is_array( $hold ) && isset( $hold['price'] ) ) {
+				$hold['objectId'] = absint( $row['post_id'] );
+				$out[]            = $hold;
+			}
+		}
+		return $out;
 	}
 
 	/** G3: storefront/checkout — a hold that would sell below cost is not purchasable. */
