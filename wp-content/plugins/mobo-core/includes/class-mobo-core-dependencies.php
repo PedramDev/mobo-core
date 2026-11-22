@@ -372,7 +372,7 @@ class Mobo_Core_Dependencies {
 		return array(
 			'/cron/run', '/cron/status', '/worker/run', '/worker/status', '/heartbeat',
 			'/webhook', '/webhook/run', '/sync/start', '/sync/run', '/sync/status', '/sync/cancel',
-			'/upgrade/status', '/upgrade/apply', '/connection/provision',
+			'/upgrade/status', '/upgrade/apply', '/connection/provision', '/migration/kick',
 		);
 	}
 

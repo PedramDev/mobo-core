@@ -48,6 +48,7 @@ class Mobo_Core_Rest_Controller {
 		'/mobo-core/v1/heartbeat'                        => 'xsec',
 		'/mobo-core/v1/upgrade/status'                   => 'xsec',
 		'/mobo-core/v1/upgrade/apply'                    => 'xsec',
+		'/mobo-core/v1/migration/kick'                   => 'kick',
 		'/mobo-core/v1/support/diagnostics'              => 'xsec',
 		'/mobo-core/v1/health/report-now'                => 'xsec',
 		'/mobo-core/v1/webhook'                          => 'xsec',
@@ -179,6 +180,11 @@ class Mobo_Core_Rest_Controller {
 			}
 			$connection = Mobo_Core_Connection_Repository::authenticate_inbound( self::request_header( 'X-Mobo-Webhook-Id' ), $provided );
 			return ! is_wp_error( $connection ) && is_array( $connection );
+		}
+		if ( 'kick' === $kind ) {
+			/* Batch G: X-SEC of the installation controller, or the legacy 10.33.67
+			 * X-SEC while the upgrade is unstamped (Mobo_Core_Migration_Kick). */
+			return class_exists( 'Mobo_Core_Migration_Kick' ) && true === Mobo_Core_Migration_Kick::authorize( self::request_header( 'X-SEC' ), self::request_header( 'X-Mobo-Webhook-Id' ) );
 		}
 		if ( 'provision' === $kind ) {
 			$timestamp = self::request_header( 'X-Mobo-Provision-Timestamp' );
@@ -323,6 +329,12 @@ class Mobo_Core_Rest_Controller {
 				'permission_callback' => array( $this, 'check_installation_security' ),
 			)
 		);
+
+		/* Batch G: Backend-authorized migration kick (X-SEC, works before the
+		 * Connection table exists; one bounded migration pass per 20 s). */
+		if ( class_exists( 'Mobo_Core_Migration_Kick' ) ) {
+			Mobo_Core_Migration_Kick::register_route();
+		}
 
 		/* Remote diagnostics bundle for support (installation-level auth only;
 		 * a Source Connection X-SEC alone is not enough). */
