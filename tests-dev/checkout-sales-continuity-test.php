@@ -89,7 +89,11 @@ final class Mobo_Core_Lock {
 	public static function is_locked( $n ) { return false; }
 	public static function get_status( $n ) { return array( "active" => false ); }
 }
-final class Mobo_Core_Environment { public static function sleep_us( $us ) {} }
+final class Mobo_Core_Environment {
+	public static function sleep_us( $us ) {}
+	public static function try_set_time_limit( $s ) { $GLOBALS['tl_calls'][] = $s; return ! empty( $GLOBALS['tl_allowed'] ); }
+	public static function ini( $k, $d = '' ) { return isset( $GLOBALS['ini'][ $k ] ) ? (string) $GLOBALS['ini'][ $k ] : (string) $d; }
+}
 final class Mobo_Core_Order_Submission_Policy { public static function is_enabled() { return true; } }
 
 class WC_Product { public $id; public function __construct( $id = 1 ) { $this->id = $id; } public function get_id() { return $this->id; } public function get_sku() { return ""; } }
@@ -512,7 +516,7 @@ check( false !== strpos( $src, "(float) \$line_item->get_quantity() + ( method_e
 check( false !== strpos( $src, "(float) \$order->get_total_refunded() > 0" ) && strpos( $src, 'get_total_refunded() > 0' ) < strpos( $src, "\$order->update_meta_data( '_mobo_order_submit_status', 'running' );" ), 'a (partly) refunded order is held for review before any purchase (automatic triggers)' );
 
 /* B2-6 .. 11 wiring */
-check( false !== strpos( $src, 'return $this->irreversible_request ? max( $timeout, 30 ) : $timeout;' ), 'B2-6: Checkout/Wallet use a >= 30 s timeout' );
+check( false !== strpos( $src, 'return self::irreversible_timeout( max( $timeout, 30 ) );' ), 'B2-6: Checkout/Wallet use a >= 30 s timeout' );
 check( false !== strpos( $src, '$remote_id = $this->discover_remote_order_id_from_token( $order, $token );' ), 'B2-6: token-only uncertain orders discover the remote id (read-only)' );
 check( false !== strpos( $src, '$this->schedule_uncertain_reconciliation_retry( $order, $reconciled );' ), 'B2-6: reconciliation retried with backoff after a breaker window, bounded' );
 check( false !== strpos( $src, "if ( \$pending_remote_id <= 0 && '' !== \$pending_token && class_exists( 'Mobo_Core_Connection_Context' ) ) {" ), 'B2-6: admin "verified absent" retry looks the order up by token before any new Checkout' );
@@ -652,7 +656,12 @@ check( false !== strpos( $src, "if ( ! empty( \$state['remoteOrderId'] ) ) {\n\t
 $bad = call( $cv, 'confirm_remote_order_cancelled', $uo, 778, 1 );
 check( is_wp_error( $bad ) && 'mobo_core_remote_id_mismatch' === $bad->get_error_code() && 777 === absint( $uo->get_meta( '_mobo_order_pending_remote_id' ) ), 'typed remote id must equal the durable one (nothing changes otherwise)' );
 Mobo_Core_Problem_Report::$log = array();
+if ( ! defined( 'ARRAY_A' ) ) { define( 'ARRAY_A', 'ARRAY_A' ); }
+$GLOBALS['wpdb'] = new Lock_WPDB();
+$GLOBALS['opts']['mobo_core_mobo_order_submission_queue'] = array( '6101' => array( 'orderId' => 6101, 'queueToken' => 'tok6101', 'queuedAt' => time(), 'context' => array() ) );
 $ok = call( $cv, 'confirm_remote_order_cancelled', $uo, 777, 1 );
+check( ! isset( get_option( 'mobo_core_mobo_order_submission_queue', array() )['6101'] ), '...its leftover queue row is retired, so the order box offers the retry at once (found live)' );
+unset( $GLOBALS['wpdb'] );
 check( true === $ok && 'failed' === $uo->get_meta( '_mobo_order_submit_status' ) && '' === $uo->get_meta( '_mobo_order_pending_remote_id' ) && '' === $uo->get_meta( '_mobo_order_pending_token' ) && 777 === $uo->get_meta( '_mobo_order_remote_cancelled' )['remoteOrderId'], 'confirmed: remote identity retired (audited), order is "failed" so the normal retry may buy it again' );
 check( 'none' === call( $cv, 'get_order_submission_attempt_state', $uo ) && in_array( 'order_uncertain_unpaid', Mobo_Core_Problem_Report::resolved( '6101' ), true ), '...attempt state cleared; the open problem is resolved' );
 $sent = new WC_Order( 6102, array(), array( '_mobo_order_submitted' => 'yes', '_mobo_order_id' => 5, '_mobo_order_pending_remote_id' => 5 ) );
@@ -685,6 +694,35 @@ check( 'mobo_core_order_submission_deferred' === $er->get_error_code() && 'runni
 unset( $GLOBALS['wpdb'] );
 check( isset( get_option( 'mobo_core_mobo_order_submission_queue', array() )['6201'] ), 'retried rows are put back in the queue with a later due time' );
 check( false !== strpos( $src, "} catch ( Throwable \$submit_error ) {\n\t\t\t\t\t\$submit = \$this->handle_order_submission_exception( \$order_id, \$queue_item, \$submit_error );" ), 'queue processor catches a Throwable per order' );
+
+
+/* ------------------------------------------------------------------ */
+echo "
+[15] live money-path findings: PHP time budget for Checkout/Wallet; rejected Checkout retried
+";
+$it = new ReflectionMethod( 'Mobo_Core_Checkout_Validator', 'irreversible_timeout' );
+$it->setAccessible( true );
+$GLOBALS['tl_allowed'] = true; $GLOBALS['tl_calls'] = array(); $GLOBALS['ini'] = array( 'max_execution_time' => 30 );
+check( 30 === $it->invoke( null, 30 ) && array( 120 ) === $GLOBALS['tl_calls'], 'set_time_limit allowed: PHP limit extended before the call (timeout 30 s, limit 120 s)' );
+$GLOBALS['tl_allowed'] = false;
+$_SERVER['REQUEST_TIME_FLOAT'] = microtime( true );
+check( in_array( $it->invoke( null, 30 ), array( 19, 20 ), true ), 'set_time_limit refused, 30 s PHP limit, request just started: Checkout timeout capped to 20 s (10 s left to reconcile)' );
+$_SERVER['REQUEST_TIME_FLOAT'] = microtime( true ) - 25;
+check( 5 === $it->invoke( null, 30 ), '...late in the request: never below 5 s' );
+$GLOBALS['ini'] = array( 'max_execution_time' => 0 );
+check( 30 === $it->invoke( null, 30 ), 'no PHP limit: unchanged 30 s' );
+
+$GLOBALS['opts'] = array();
+if ( ! defined( 'ARRAY_A' ) ) { define( 'ARRAY_A', 'ARRAY_A' ); }
+$GLOBALS['wpdb'] = new Lock_WPDB();
+$ro = new WC_Order( 6301, array( mobo_item( 80, 81, 1, 981 ) ) );
+$GLOBALS['orders'][6301] = $ro;
+$codes = array();
+for ( $i = 0; $i < 4; $i++ ) { $codes[] = call( $cv, 'defer_or_fail_rejected_checkout', $ro, 'checkout_failed', 'cart is not valid' )->get_error_code(); }
+unset( $GLOBALS['wpdb'] );
+check( array( 'mobo_core_order_submission_deferred', 'mobo_core_order_submission_deferred', 'mobo_core_order_submission_deferred', 'mobo_core_order_submission_failed' ) === $codes, 'Checkout explicitly rejected (no remote order): deferred 3 times with backoff, then failed for the administrator' );
+check( 'failed' === $ro->get_meta( '_mobo_order_submit_status' ) && 'checkout_failed' === $ro->get_meta( '_mobo_order_last_error_code' ), '...final state is the old terminal failure' );
+check( 2 === substr_count( $src, 'return $this->defer_or_fail_rejected_checkout( $order, ' ) && false === strpos( $src, "fail_mobo_order_submission( \$order, 'checkout_failed'" ), 'both Checkout rejection paths (HTTP 4xx, success=false) use it' );
 
 echo PHP_EOL . ( $failures ? "FAILED: $failures of $checks" : "ALL $checks CHECKS PASSED" ) . PHP_EOL;
 exit( $failures ? 1 : 0 );
