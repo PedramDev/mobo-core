@@ -110,7 +110,8 @@ foreach ( array( 'money_pricing_stopped', 'store_currency_reprice_pending', 'sit
 }
 check( false !== strpos( $es, 'Mobo_Core_Revision_Recovery::after_queue_failure( absint( $stale[\'id\'] ) );' ) && false !== strpos( $es, '$crash_failed = $wpdb->query(' ), '#4: crash-reclaim terminal path hands over to after_queue_failure' );
 check( false !== strpos( $cv, '$owner = self::pre_stamp_legacy_owner( $product_id, $variation_id );' ) && false !== strpos( $cv, "SHOW COLUMNS FROM {\$table} LIKE 'connection_id'" ) && false !== strpos( $cv, 'MOBO_CORE_VERSION === trim( (string) get_option( \'mobo_core_db_version\', \'\' ) )' ), '#65: pre-stamp legacy Product Map owner fallback (gap only, ambiguous never guessed)' );
-check( 2 === substr_count( $sh, 'BINARY h.product_guid = BINARY m.remote_guid' ) && false === strpos( $sh, 'AND h.product_guid = m.remote_guid' ), '#86: Sync Health GUID joins compare BINARY' );
+/* H2: still exact (BINARY filter), now also index-friendly via exact_eq(). */
+check( 2 === substr_count( $sh, 'self::guid_join_sql( $health_table )' ) && false !== strpos( $sh, "Mobo_Core_Database_Charset::exact_eq( 'h.product_guid', \$health_table, 'product_guid', 'm.remote_guid' )" ) && false === strpos( $sh, 'AND h.product_guid = m.remote_guid' ), '#86: Sync Health GUID joins compare BINARY (H2: plus an indexable equality)' );
 
 echo PHP_EOL . ( $failures ? "FAILED: {$failures}" : 'ALL PASS' ) . PHP_EOL;
 exit( $failures ? 1 : 0 );

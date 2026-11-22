@@ -671,7 +671,48 @@ final class Mobo_Core_Source_Visibility {
 
 	/** @return bool */
 	public static function filter_purchasable( $purchasable, $product = null ) {
+		if ( $purchasable && self::apply_stuck( $product ) ) {
+			return false; /* G9: its last apply died halfway and nothing completed since */
+		}
+		if ( $purchasable && is_object( $product ) && method_exists( $product, 'get_id' ) && class_exists( 'Mobo_Core_Product_Sync' )
+			&& method_exists( 'Mobo_Core_Product_Sync', 'price_hold_blocks' ) && Mobo_Core_Product_Sync::price_hold_blocks( absint( $product->get_id() ) ) ) {
+			return false; /* G3: held price would sell below the new cost */
+		}
+		if ( $purchasable && self::attribute_hold_blocks( $product ) ) {
+			return false; /* mapping audit #1-#3: attribute hold / structure rebuild */
+		}
 		return ( $purchasable && self::is_blocked( $product ) ) ? false : $purchasable;
+	}
+
+	/**
+	 * Mapping audit: the product (or the parent of a variation) is held for
+	 * colliding / unbuildable attribute values, or a variation whose parent's
+	 * attribute structure changed and whose new variants have not landed yet
+	 * (it would act as "Any" for the new attribute).
+	 *
+	 * @param mixed $product Product.
+	 * @return bool
+	 */
+	public static function attribute_hold_blocks( $product ) {
+		if ( ! is_object( $product ) || ! method_exists( $product, 'get_id' ) ) {
+			return false;
+		}
+		$id     = absint( $product->get_id() );
+		$parent = method_exists( $product, 'get_parent_id' ) ? absint( $product->get_parent_id( 'edit' ) ) : 0;
+		foreach ( array_filter( array( $id, $parent ) ) as $object_id ) {
+			if ( '' !== (string) get_post_meta( $object_id, '_mbcore_attribute_hold', true ) ) {
+				return true;
+			}
+		}
+		return $parent > 0 && '' !== (string) get_post_meta( $parent, '_mbcore_attr_structure_hold', true );
+	}
+
+	/** G9: crash marker older than the stuck threshold (product or its parent). @return bool */
+	public static function apply_stuck( $product ) {
+		if ( ! is_object( $product ) || ! method_exists( $product, 'get_id' ) || ! class_exists( 'Mobo_Core_Delta_Inflight' ) || ! method_exists( 'Mobo_Core_Delta_Inflight', 'is_stuck' ) ) {
+			return false;
+		}
+		return Mobo_Core_Delta_Inflight::is_stuck( absint( $product->get_id() ) );
 	}
 
 	/** @return bool */

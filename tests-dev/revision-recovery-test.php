@@ -84,7 +84,11 @@ check( 1 === count( $first ) && $G === $first[0]['productGuid'] && 'stale_produc
 check( 1 === count( $R::requests_for_report( $now + 60 ) ), 'report: still reported a minute later (cached health snapshots)' );
 check( 1 === count( $R::requests_for_report( $now + 31 * 60 ) ), 'report: reported until answered' );
 check( 1 === count( $R::requests_for_report( $now + DAY_IN_SECONDS + 60 ) ), 'report: an unanswered request is durable (still reported after 24 hours)' );
-check( $R::is_authoritative( array( 'data' => array( array( 'productId' => $G ) ) ), $G ), 'authoritative: a full snapshot while a request is open' );
+/* H3: unflagged answers are authoritative only at/above the applied watermark. */
+check( $R::is_authoritative( array( 'data' => array( array( 'productId' => $G ) ) ), $G, 120, 100 ), 'authoritative: a full snapshot at/above the watermark while a request is open' );
+check( ! $R::is_authoritative( array( 'data' => array( array( 'productId' => $G ) ) ), $G, 90, 100 ), 'H3: an OLDER unflagged full snapshot is never authoritative' );
+check( ! $R::is_authoritative( array( 'data' => array( array( 'productId' => $G ) ) ), $G ), 'H3: without a known revision (event store) an unflagged answer is not authoritative' );
+check( $R::is_authoritative( array( 'authoritative' => true, 'data' => array( array( 'productId' => $G ) ) ), $G, 5, 100000 ), 'H3: a Backend-flagged reset (lower revision) still applies' );
 check( ! $R::is_authoritative( array( 'delta' => true ), $G ), 'authoritative: never a delta' );
 $R::record_authoritative_applied( $G, 7, 163, true, false );
 $req = $R::requests();
@@ -184,7 +188,7 @@ check( 3 === substr_count( $wq, 'after_terminal_failure(' ) && false !== strpos(
 check( false !== strpos( $rr, 'superseded-by-terminal-newest' ) && false !== strpos( $rr, "update_post_meta( \$product_id, 'mobo_sync_incomplete', '1' )" ), '1b: older pending rows superseded, product marked for convergence' );
 check( false === strpos( $es, 'request_snapshot_after_terminal_failure' ), 'queue file: terminal-failure hooks live in the queue runner, not in the store' );
 check( false !== strpos( $es, 'private function payload_supersedes_delta(' ) && 2 === substr_count( $es, '$this->payload_supersedes_delta( $new_payload, $old_payload_json )' ), 'A2-3: a pending delta is never superseded by a payload without the full variant set' );
-check( false !== strpos( $ps, "absint( \$context['sourceRevision'] ), false );" ) && false !== strpos( $ps, '$this->update_variant_payload_is_last_page( $payload ) );' ), 'requests are answered by the last variant page, not by ProductUpdated' );
+check( false !== strpos( $ps, "absint( \$context['sourceRevision'] ), \$this->product_updated_completes_simple( \$item_l6, \$result, absint( \$context['productId'] ) ) );" ) && false !== strpos( $ps, '$this->update_variant_payload_is_last_page( $payload ) );' ), 'requests are answered by the last variant page, not by ProductUpdated (L6: except a complete Simple product)' );
 check( false !== strpos( $hr, "'revisionRecovery'" ) && false !== strpos( $hr, 'sweep_awaiting_variants()' ) && false !== strpos( file_get_contents( $inc . 'class-mobo-core-webhook-batch.php' ), "'revision-recovery-v1'" ), 'health: revisionRecovery + R1 sweep + capability (gated list in Mobo_Core_Webhook_Batch)' );
 
 $hc = file_get_contents( $inc . 'class-mobo-core-health-read-cache.php' );
@@ -214,12 +218,12 @@ check( $R::open_request_count() >= 1, 'health: open requests counted (not conver
 
 // --- 13. absence confirmation (A2-1 / A2-11)
 check( 'first' === $R::absence_decision( null, $now ), 'absence: first empty read' );
-check( 'waiting' === $R::absence_decision( array( 'first' => $now - 300, 'last' => $now - 300 ), $now ), 'absence: a second read within 10 minutes does not confirm' );
-check( 'confirmed' === $R::absence_decision( array( 'first' => $now - 601, 'last' => $now - 60 ), $now ), 'absence: confirmed by a read at least 10 minutes later' );
+check( 'waiting' === $R::absence_decision( array( 'first' => $now - 3000, 'last' => $now - 300 ), $now ), 'absence: a second read within 1 hour does not confirm (G4)' );
+check( 'confirmed' === $R::absence_decision( array( 'first' => $now - 3601, 'last' => $now - 60 ), $now ), 'absence: confirmed by a read at least 1 hour later (G4)' );
 check( 'first' === $R::absence_decision( array( 'first' => $now - 9 * DAY_IN_SECONDS, 'last' => $now - 8 * DAY_IN_SECONDS ), $now ), 'absence: a very old first read starts over' );
 check( false === $R::absence_confirmed( $G4, 'variants' ) && false === $R::absence_confirmed( $G4, 'variants' ), 'absence: two immediate empty reads never confirm' );
-$GLOBALS['t_options'][ $R::ABSENCE_OPTION ][ 'variants:' . $G4 ]['first'] = time() - 700;
-check( true === $R::absence_confirmed( $G4, 'variants' ), 'absence: confirmed after 10 minutes' );
+$GLOBALS['t_options'][ $R::ABSENCE_OPTION ][ 'variants:' . $G4 ]['first'] = time() - 3700;
+check( true === $R::absence_confirmed( $G4, 'variants' ), 'absence: confirmed after 1 hour (G4)' );
 $R::clear_absence( $G4, 'variants' );
 check( false === $R::absence_confirmed( $G4, 'variants' ), 'absence: a non-empty read clears it' );
 
@@ -228,7 +232,7 @@ $sv = file_get_contents( $inc . 'class-mobo-core-source-visibility.php' );
 $tp = file_get_contents( $inc . 'class-mobo-core-product-type-policy.php' );
 $sh = file_get_contents( $inc . 'class-mobo-core-sync-health.php' );
 check( false !== strpos( $ps, "absence_confirmed( \$product_guid, 'simple_variant' )" ) && false !== strpos( $ps, "'unconfirmed' === \$mode" ) && false !== strpos( $ps, "array_key_exists( 'productFound', \$response )" ), 'A2-1: empty / unknown simple probe never zeroes or clears identity unconfirmed' );
-check( false !== strpos( $ps, "absence_confirmed( \$product_guid, 'variants' )" ), 'A2-1: an empty variable snapshot never retires all variations unconfirmed' );
+check( false !== strpos( $ps, "absence_confirmed( \$product_guid, 'variants', \$sync_id )" ), 'A2-1: an empty variable snapshot never retires all variations unconfirmed (G4: per delivery)' );
 check( false !== strpos( $ps, "apply_filters( 'mobo_core_missing_variants_quarantine_cap', 25 )" ) && false !== strpos( $ps, "'mobo_core_missing_variants_capped'" ), 'A2-2: per-run quarantine cap' );
 check( false !== strpos( $sv, 'public static function make_variable_parent_unmanaged(' ) && false !== strpos( $tp, 'make_variable_parent_unmanaged( $typed )' ) && false !== strpos( $ps, 'make_variable_parent_unmanaged( $product );' ), 'A2-4: variable parents never stock-managed (apply, delta, conversion, overlay)' );
 check( false !== strpos( $ps, 'Mobo_Core_Quarantine_Sale_Guard::is_copy_entry( $entry )' ), 'A2-5: commerce deltas reach live quarantined owners; copies stay skipped' );
@@ -239,7 +243,7 @@ check( false !== strpos( $ps, "'product_updated_without_data'" ), 'A2-9: an empt
 check( false !== strpos( $ps, "if ( ! empty( \$data['needFullSnapshot'] ) || ! empty( \$data['absenceUnconfirmed'] ) ) {" ) && false !== strpos( $ps, "'skippedBecause' => 'variant_absence_unconfirmed'" ), 'A2-1: an empty authoritative snapshot is held before any topology change and never answers a request' );
 check( false !== strpos( $ps, '$simple_turning_multi' ), 'A2-10: a Simple product turning multi-variant is blocked until the handoff' );
 check( false !== strpos( $ps, "'empty_attributes_unconfirmed'" ), 'A2-11: [] attributes are held on a variable product with live variations' );
-check( false !== strpos( $ps, 'self::sync_state_started_by_current_build( $this->load_durable_sync_state() )' ) && 2 === substr_count( $ps, "'startedPluginVersion'         => defined( 'MOBO_CORE_VERSION' )" ), 'inherited pre-upgrade Sync/Repair expires before the post-upgrade convergence' );
+check( false !== strpos( $ps, 'self::sync_state_started_by_current_build( $durable_raw )' ) && false !== strpos( $ps, 'self::inherited_run_is_frozen( $durable_raw, time() )' ) && 2 === substr_count( $ps, "'startedPluginVersion'         => defined( 'MOBO_CORE_VERSION' )" ), 'inherited pre-upgrade Sync/Repair expires before the post-upgrade convergence' );
 
 // --- 15. inherited pre-upgrade run: products preserved before it expires
 if ( ! defined( 'MOBO_CORE_VERSION' ) ) {
@@ -255,11 +259,13 @@ check( 3 === count( $refs ) && 'g-cur' === $refs[0]['guid'] && 5 === $refs[0]['p
 check( 1 === count( $PS::inherited_run_product_refs( array( 'currentProductId' => 9 ), function () { return ''; } ) ), 'inherited run: a frozen product known only by local ID is kept' );
 check( 2 === count( $PS::inherited_run_product_refs( array( 'productQueue' => array( array( 'productId' => 'a' ), array( 'productId' => 'b' ), array( 'productId' => 'c' ) ) ), function ( $i ) { return $i['productId']; }, 2 ) ), 'inherited run: bounded' );
 check( ! $PS::sync_state_started_by_current_build( array( 'status' => 'running' ) ) && ! $PS::sync_state_started_by_current_build( array( 'startedPluginVersion' => '10.33.67' ) ) && $PS::sync_state_started_by_current_build( array( 'startedPluginVersion' => MOBO_CORE_VERSION ) ), 'inherited run: detected by a missing / other startedPluginVersion' );
-$exp = substr( $ps, strpos( $ps, 'if ( ! self::sync_state_started_by_current_build( $this->load_durable_sync_state() ) ) {' ), 2600 );
+/* G12: the expiry moved into expire_inherited_run(), shared by the runner pass
+ * and the targeted convergence start. */
+$exp = substr( $ps, strpos( $ps, 'private function expire_inherited_run( $current_state ) {' ), 4200 );
 check( false !== strpos( $exp, '$frozen = $this->preserve_inherited_run_products( $current_state );' ) && strpos( $exp, 'preserve_inherited_run_products' ) < strpos( $exp, "'cancelled'" ), 'inherited run: products preserved BEFORE the run is cancelled' );
-check( false !== strpos( $exp, "\$current_state['inheritedLastError']     = (string) ( \$current_state['lastError'] ?? '' );" ) && false === strpos( $exp, "\$current_state['lastError'] = ''" ), 'inherited run: lastError kept (inheritedLastError), never discarded' );
-check( false !== strpos( $exp, 'Mobo_Core_Problem_Wiring::inherited_run_frozen( $frozen' ) && false !== strpos( $ps, 'update_option( \'mobo_core_inherited_run_expired\', $inherited, false );' ) && false !== strpos( $ps, '\'inheritedLastError\'           => isset( $inherited )' ), 'inherited run: problem report wired; diagnosis kept in an option and in the new targeted state' );
-check( false !== strpos( $ps, "request_full_snapshot( \$guid, \$product_id, 'inherited_run_frozen' )" ) && false !== strpos( $ps, "\$this->persist_post_meta_verified( \$product_id, 'mobo_sync_incomplete', '1' );\n\t\t\t\t}\n\t\t\t\tif ( '' !== \$guid ) {\n\t\t\t\t\t\$this->upsert_product_map( \$guid, \$product_id, true );" ), 'inherited run: products marked incomplete (convergence) and requested (durable flag)' );
+check( false !== strpos( $exp, "\$error  = (string) ( \$current_state['lastError'] ?? '' );" ) && false !== strpos( $exp, "\$current_state['inheritedLastError']      = \$error;" ) && false === strpos( $exp, "\$current_state['lastError']               = ''" ), 'inherited run: lastError kept (inheritedLastError), never discarded' );
+check( false !== strpos( $exp, 'Mobo_Core_Problem_Wiring::inherited_run_frozen( $frozen' ) && false !== strpos( $exp, 'update_option( \'mobo_core_inherited_run_expired\', $inherited, false );' ) && false !== strpos( $ps, '\'inheritedLastError\'           => isset( $inherited )' ), 'inherited run: problem report wired; diagnosis kept in an option and in the new targeted state' );
+check( false !== strpos( $ps, "request_full_snapshots( \$request_guids, 'inherited_run_frozen' )" ) &&false !== strpos( $ps, "\$this->persist_post_meta_verified( \$product_id, 'mobo_sync_incomplete', '1' );\n\t\t\t\t}\n\t\t\t\tif ( '' !== \$guid ) {\n\t\t\t\t\t\$this->upsert_product_map( \$guid, \$product_id, true );" ), 'inherited run: products marked incomplete (convergence) and requested (durable flag)' );
 
 echo PHP_EOL . ( $failures ? "FAILED: {$failures}" : 'ALL PASS' ) . PHP_EOL;
 exit( $failures ? 1 : 0 );

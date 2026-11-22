@@ -400,6 +400,11 @@ class Mobo_Core_Product_Concurrency {
 
 		$canonical = self::get_canonical_product_id( $product_guid, 0 );
 
+		if ( $canonical > 0 && $canonical !== $post_id && class_exists( 'Mobo_Core_Translation_Groups' )
+			&& Mobo_Core_Translation_Groups::are_translations( $post_id, $canonical ) ) {
+			return false; /* #56: a WPML/Polylang translation is repriced/recategorized like its original */
+		}
+
 		return $canonical > 0 && $canonical !== $post_id;
 	}
 

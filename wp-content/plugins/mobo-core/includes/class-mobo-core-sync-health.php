@@ -71,6 +71,20 @@ final class Mobo_Core_Sync_Health {
 	}
 
 	/**
+	 * H2: index-friendly exact join of the health row on the map GUID (the
+	 * health unique key is (connection_id, product_guid)); BINARY alone defeated
+	 * the index and made the join quadratic.
+	 *
+	 * @param string $health_table Health table.
+	 * @return string SQL
+	 */
+	private static function guid_join_sql( $health_table ) {
+		return class_exists( 'Mobo_Core_Database_Charset' ) && method_exists( 'Mobo_Core_Database_Charset', 'exact_eq' )
+			? Mobo_Core_Database_Charset::exact_eq( 'h.product_guid', $health_table, 'product_guid', 'm.remote_guid' )
+			: 'BINARY h.product_guid = BINARY m.remote_guid';
+	}
+
+	/**
 	 * Whether the health table currently exists.
 	 *
 	 * @return bool
@@ -502,7 +516,7 @@ global $wpdb;
 			? ", h.id AS health_id, h.wp_product_id AS health_wp_product_id, h.portal_revision, h.portal_version, h.portal_hash, h.sync_status, h.last_error, h.updated_at AS health_updated_at"
 			: ", 0 AS health_id, 0 AS health_wp_product_id, 0 AS portal_revision, '' AS portal_version, '' AS portal_hash, '' AS sync_status, NULL AS last_error, NULL AS health_updated_at";
 		$health_join = '' !== $health_table
-			? " LEFT JOIN `{$health_table}` h ON h.connection_id = m.connection_id AND BINARY h.product_guid = BINARY m.remote_guid"
+			? " LEFT JOIN `{$health_table}` h ON h.connection_id = m.connection_id AND " . self::guid_join_sql( $health_table )
 			: '';
 
 		$wpdb->last_error = '';
@@ -1039,7 +1053,7 @@ global $wpdb;
 			? ", h.id AS health_id, h.wp_product_id AS health_wp_product_id, h.portal_revision, h.portal_version, h.portal_hash, h.sync_status, h.last_error, h.updated_at AS health_updated_at"
 			: ", 0 AS health_id, 0 AS health_wp_product_id, 0 AS portal_revision, '' AS portal_version, '' AS portal_hash, '' AS sync_status, NULL AS last_error, NULL AS health_updated_at";
 		$health_join = '' !== $health_table
-			? " LEFT JOIN `{$health_table}` h ON h.connection_id = m.connection_id AND BINARY h.product_guid = BINARY m.remote_guid"
+			? " LEFT JOIN `{$health_table}` h ON h.connection_id = m.connection_id AND " . self::guid_join_sql( $health_table )
 			: '';
 
 		$operational = $state['operational'];

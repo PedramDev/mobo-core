@@ -59,13 +59,32 @@ final class Mobo_Core_Product_Delta {
 		}
 		$rows = Mobo_Core_Settings::get( self::QUARANTINED_SKIPS_OPTION, array() );
 		$rows = is_array( $rows ) ? $rows : array();
+		/* L8: coalesce. The row only says "one full snapshot is due once this object
+		 * is released"; a repeat skip of the same object within an hour adds nothing,
+		 * so the (large) option is not rewritten on every skipped delta. */
+		if ( ! self::quarantined_skip_needs_write( isset( $rows[ $guid ] ) ? $rows[ $guid ] : null, absint( $product_id ), time() ) ) {
+			return;
+		}
 		unset( $rows[ $guid ] );
 		$rows[ $guid ] = array( 'at' => time(), 'productId' => absint( $product_id ), 'revision' => absint( $revision ), 'reason' => sanitize_key( (string) $reason ) );
-		/* A2-5: durable; only copies are still skipped, so the list stays small. */
-		if ( count( $rows ) > 5000 ) {
-			$rows = array_slice( $rows, -5000, null, true );
+		/* A2-5: durable; only copies are still skipped, so the list stays small.
+		 * L8: capped at 2000 rows (~240 KB). */
+		if ( count( $rows ) > self::QUARANTINED_SKIPS_MAX ) {
+			$rows = array_slice( $rows, -self::QUARANTINED_SKIPS_MAX, null, true );
 		}
 		Mobo_Core_Settings::update( self::QUARANTINED_SKIPS_OPTION, $rows, false );
+	}
+
+	/** L8: row cap of the quarantined-skips option. */
+	const QUARANTINED_SKIPS_MAX = 2000;
+
+	/** L8 (pure): a skip must be written (new object, other object id, or stale row). @return bool */
+	public static function quarantined_skip_needs_write( $row, $product_id, $now ) {
+		if ( ! is_array( $row ) ) {
+			return true;
+		}
+		return absint( isset( $row['productId'] ) ? $row['productId'] : 0 ) !== absint( $product_id )
+			|| (int) $now - absint( isset( $row['at'] ) ? $row['at'] : 0 ) >= HOUR_IN_SECONDS;
 	}
 
 	/**

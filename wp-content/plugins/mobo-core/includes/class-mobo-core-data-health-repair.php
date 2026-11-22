@@ -134,7 +134,51 @@ final class Mobo_Core_Data_Health_Repair {
 		}
 		self::after_change( $before['spec'] );
 		Mobo_Core_Data_Health_Store::backup_finish( absint( $row['id'] ), 'undone', null, '' );
+		self::request_snapshots_after_undo( $before['spec'] );
 		return array( 'result' => 'undone', 'note' => '' );
+	}
+
+	/**
+	 * #59: an undo puts back local state that may no longer match the Source; ask
+	 * the Backend for a full snapshot of every affected Mobo product.
+	 *
+	 * @param array $spec Snapshot spec.
+	 * @return void
+	 */
+	private static function request_snapshots_after_undo( array $spec ) {
+		if ( ! class_exists( 'Mobo_Core_Revision_Recovery' ) ) {
+			return;
+		}
+		$guids = array();
+		foreach ( self::undo_product_ids( $spec ) as $product_id ) {
+			$guid = sanitize_text_field( (string) get_post_meta( $product_id, 'product_guid', true ) );
+			if ( '' !== $guid ) {
+				$guids[ $guid ] = $product_id;
+			}
+		}
+		foreach ( $guids as $guid => $product_id ) {
+			Mobo_Core_Revision_Recovery::request_full_snapshot( $guid, $product_id, 'data_health_undo' );
+		}
+	}
+
+	/** #59: parent product IDs touched by a spec (variations resolve to their parent). @return int[] */
+	public static function undo_product_ids( array $spec ) {
+		$ids = array_merge(
+			isset( $spec['posts'] ) ? (array) $spec['posts'] : array(),
+			array_keys( isset( $spec['meta'] ) ? (array) $spec['meta'] : array() ),
+			isset( $spec['terms'] ) ? (array) $spec['terms'] : array(),
+			isset( $spec['lookup'] ) ? (array) $spec['lookup'] : array()
+		);
+		$out = array();
+		foreach ( $ids as $id ) {
+			$id = absint( $id );
+			if ( $id <= 0 ) {
+				continue;
+			}
+			$parent = function_exists( 'wp_get_post_parent_id' ) && function_exists( 'get_post_type' ) && 'product_variation' === get_post_type( $id ) ? absint( wp_get_post_parent_id( $id ) ) : 0;
+			$out[]  = $parent > 0 ? $parent : $id;
+		}
+		return array_values( array_unique( $out ) );
 	}
 
 	/**

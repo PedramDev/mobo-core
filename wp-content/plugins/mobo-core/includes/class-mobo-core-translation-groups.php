@@ -98,6 +98,46 @@ final class Mobo_Core_Translation_Groups {
 		return false;
 	}
 
+	/**
+	 * #56: map term IDs into the language of $post_id (WPML / Polylang). A term
+	 * without a translation in that language is kept as it is. No-op without a
+	 * multilingual plugin.
+	 *
+	 * @param int[]  $term_ids Term IDs.
+	 * @param int    $post_id  Product ID.
+	 * @param string $taxonomy Taxonomy.
+	 * @return int[]
+	 */
+	public static function map_terms_to_post_language( $term_ids, $post_id, $taxonomy ) {
+		$term_ids = array_values( array_filter( array_map( 'absint', (array) $term_ids ) ) );
+		if ( empty( $term_ids ) || ! self::plugin_active() ) {
+			return $term_ids;
+		}
+		$lang = '';
+		if ( function_exists( 'pll_get_post_language' ) ) {
+			$lang = (string) pll_get_post_language( absint( $post_id ) );
+		}
+		if ( '' === $lang && function_exists( 'apply_filters' ) ) {
+			$details = apply_filters( 'wpml_post_language_details', null, absint( $post_id ) );
+			$lang    = is_array( $details ) && isset( $details['language_code'] ) ? (string) $details['language_code'] : '';
+		}
+		if ( '' === $lang ) {
+			return $term_ids;
+		}
+		$out = array();
+		foreach ( $term_ids as $term_id ) {
+			$mapped = 0;
+			if ( function_exists( 'pll_get_term' ) ) {
+				$mapped = absint( pll_get_term( $term_id, $lang ) );
+			}
+			if ( $mapped <= 0 && function_exists( 'apply_filters' ) ) {
+				$mapped = absint( apply_filters( 'wpml_object_id', $term_id, (string) $taxonomy, false, $lang ) );
+			}
+			$out[] = $mapped > 0 ? $mapped : $term_id;
+		}
+		return array_values( array_unique( $out ) );
+	}
+
 	/** Test hook: forget the request-local cache. @return void */
 	public static function reset_cache() {
 		self::$cache = array();

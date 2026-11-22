@@ -38,14 +38,24 @@ final class Mobo_Core_Revision_Recovery {
 	const MAX_REQUESTS = 5000;
 	/** At most this many open requests per health report (Backend list limit). */
 	const MAX_REPORTED_REQUESTS = 1000;
-	/** Absence (empty Variant probe) needs a confirming read at least this much later. */
-	const ABSENCE_CONFIRM_AFTER = 600;
+	/** Absence (empty Variant probe) needs a confirming read at least this much later.
+	 * G4: one hour, from a separate delivery: the plugin's own snapshot request is
+	 * answered within minutes and must not confirm its own trigger. */
+	const ABSENCE_CONFIRM_AFTER = 3600;
+	/** G4: more than this share of a product's live variations missing in one read is held. */
+	const PARTIAL_REMOVAL_RATIO = 0.30;
+	/** G4: at most this many variations retired per product per day (cumulative). */
+	const DAILY_RETIRE_CAP = 25;
 	const ABSENCE_OPTION = 'mobo_core_absence_confirmations';
+	/** G6: pages of a snapshot that failed or did not complete, per product GUID. */
+	const GAPS_OPTION = 'mobo_core_snapshot_page_gaps';
 	/** A request stays "open" for the follow-up pages of the answer this long. */
 	const ANSWER_GRACE = 1800;
 	const REQUEST_TTL = 7 * DAY_IN_SECONDS;
 	/** R1: a new product may wait this long for its Variant topology. */
 	const AWAITING_TIMEOUT = 1800;
+	/** #20: a re-ask renews the request `at` at most this often. */
+	const RENEW_AFTER = 1800;
 	/** Backend reset: incoming * RATIO <= watermark and watermark - incoming >= MIN_GAP. */
 	const RESET_RATIO = 10;
 	const RESET_MIN_GAP = 1000;
@@ -181,11 +191,29 @@ final class Mobo_Core_Revision_Recovery {
 	 * @param string $guid Product GUID.
 	 * @return bool
 	 */
-	public static function is_authoritative( $payload, $guid = '' ) {
+	public static function is_authoritative( $payload, $guid = '', $incoming = null, $watermark = null ) {
 		if ( self::in_admin_scope() || self::payload_flagged_authoritative( $payload ) ) {
-			return true;
+			return true; /* Backend-flagged (incl. a genuine Backend reset) or admin */
 		}
-		return '' !== (string) $guid && self::is_full_snapshot( $payload ) && self::has_open_request( $guid );
+		/* H3: an unflagged full snapshot answering an open request is authoritative
+		 * only when it is not older than what this site already applied; no grace
+		 * window after the answer. Without a known revision it is not. */
+		if ( null === $incoming || '' === (string) $guid || ! self::is_full_snapshot( $payload ) || ! self::has_unanswered_request( $guid ) ) {
+			return false;
+		}
+		return self::unflagged_answer_authoritative( $incoming, $watermark );
+	}
+
+	/** H3 (pure): an unflagged answer never moves a watermark down. @return bool */
+	public static function unflagged_answer_authoritative( $incoming, $watermark ) {
+		return absint( $watermark ) <= absint( $incoming );
+	}
+
+	/** H3: an open request that was not answered yet (no grace window). @return bool */
+	public static function has_unanswered_request( $guid ) {
+		$guid     = sanitize_text_field( (string) $guid );
+		$requests = '' === $guid ? array() : self::requests();
+		return isset( $requests[ $guid ] ) && is_array( $requests[ $guid ] ) && self::request_is_reportable( $requests[ $guid ], time() );
 	}
 
 	/* -------------------------------------------------------------- requests */
@@ -203,17 +231,23 @@ final class Mobo_Core_Revision_Recovery {
 	 * @param int    $revision Revision the answer must reach (0 = any full snapshot).
 	 * @return bool
 	 */
-	public static function request_full_snapshot( $guid, $product_id = 0, $reason = '', $revision = 0 ) {
+	public static function request_full_snapshot( $guid, $product_id = 0, $reason = '', $revision = 0, $renew = false ) {
 		$guid = sanitize_text_field( (string) $guid );
 		if ( '' === $guid ) {
 			return false;
 		}
-		$requests = self::requests();
-		$requests[ $guid ] = self::merge_request( isset( $requests[ $guid ] ) ? $requests[ $guid ] : null, sanitize_key( (string) $reason ), absint( $revision ), time() );
-		if ( count( $requests ) > self::MAX_REQUESTS ) {
-			$requests = self::prune_requests( $requests, time(), self::MAX_REQUESTS );
-		}
-		$stored = self::store( self::REQUESTS_OPTION, $requests );
+		$reason   = sanitize_key( (string) $reason );
+		$revision = absint( $revision );
+		$stored   = self::mutate_option(
+			self::REQUESTS_OPTION,
+			function ( $requests ) use ( $guid, $reason, $revision, $renew ) {
+				$requests[ $guid ] = self::merge_request( isset( $requests[ $guid ] ) ? $requests[ $guid ] : null, $reason, $revision, time(), $renew );
+				if ( count( $requests ) > self::MAX_REQUESTS ) {
+					$requests = self::prune_requests( $requests, time(), self::MAX_REQUESTS );
+				}
+				return $requests;
+			}
+		);
 		if ( ! $stored ) {
 			$current = self::requests();
 			$stored  = isset( $current[ $guid ] );
@@ -225,6 +259,35 @@ final class Mobo_Core_Revision_Recovery {
 	}
 
 	/**
+	 * #13: request full snapshots for many products with ONE locked write of the
+	 * request map (never truncates it).
+	 *
+	 * @param array  $guids  Product GUIDs.
+	 * @param string $reason Reason.
+	 * @return bool
+	 */
+	public static function request_full_snapshots( $guids, $reason ) {
+		$guids  = array_values( array_filter( array_map( 'sanitize_text_field', array_map( 'strval', (array) $guids ) ) ) );
+		$reason = sanitize_key( (string) $reason );
+		if ( empty( $guids ) ) {
+			return true;
+		}
+		return self::mutate_option(
+			self::REQUESTS_OPTION,
+			function ( $requests ) use ( $guids, $reason ) {
+				$now = time();
+				foreach ( $guids as $guid ) {
+					$requests[ $guid ] = self::merge_request( isset( $requests[ $guid ] ) ? $requests[ $guid ] : null, $reason, 0, $now );
+				}
+				if ( count( $requests ) > self::MAX_REQUESTS ) {
+					$requests = self::prune_requests( $requests, $now, self::MAX_REQUESTS );
+				}
+				return $requests;
+			}
+		);
+	}
+
+	/**
 	 * Pure: new or updated request row.
 	 *
 	 * @param array|null $row Existing row.
@@ -233,13 +296,27 @@ final class Mobo_Core_Revision_Recovery {
 	 * @param int        $now Now.
 	 * @return array
 	 */
-	public static function merge_request( $row, $reason, $revision, $now ) {
+	public static function merge_request( $row, $reason, $revision, $now, $renew = false ) {
 		if ( is_array( $row ) && self::request_is_reportable( $row, $now ) ) {
 			$row['reason']   = $reason;
 			$row['revision'] = max( absint( isset( $row['revision'] ) ? $row['revision'] : 0 ), absint( $revision ) );
+			/* #20: the Backend dedupes on (product, at). A re-ask (R1 timeout, failed
+			 * authoritative answer) needs a NEW `at`; at most every RENEW_AFTER. */
+			if ( $renew && absint( $now ) - absint( $row['at'] ) >= self::RENEW_AFTER ) {
+				$history        = isset( $row['history'] ) && is_array( $row['history'] ) ? $row['history'] : array();
+				$history[]      = absint( $row['at'] );
+				$row['history'] = array_slice( $history, -5 );
+				$row['at']      = absint( $now );
+			}
 			return $row;
 		}
-		return array( 'at' => absint( $now ), 'reason' => $reason, 'revision' => absint( $revision ) );
+		$fresh = array( 'at' => absint( $now ), 'reason' => $reason, 'revision' => absint( $revision ) );
+		if ( is_array( $row ) && absint( isset( $row['at'] ) ? $row['at'] : 0 ) > 0 ) {
+			$history          = isset( $row['history'] ) && is_array( $row['history'] ) ? $row['history'] : array();
+			$history[]        = absint( $row['at'] );
+			$fresh['history'] = array_slice( $history, -5 );
+		}
+		return $fresh;
 	}
 
 	/**
@@ -301,8 +378,7 @@ final class Mobo_Core_Revision_Recovery {
 		if ( $wanted <= 0 || absint( $revision ) < $wanted ) {
 			return false;
 		}
-		$requests[ $guid ]['answeredAt'] = time();
-		self::store( self::REQUESTS_OPTION, $requests );
+		self::mark_answered( $guid );
 		if ( class_exists( 'Mobo_Core_Problem_Wiring' ) ) {
 			Mobo_Core_Problem_Wiring::product_recovered( $guid, self::product_id_by_guid( $guid ) );
 		}
@@ -358,6 +434,19 @@ final class Mobo_Core_Revision_Recovery {
 		return $at > 0 && $at >= $now - self::REQUEST_TTL && $answered < $at;
 	}
 
+	/** Lower: mark one request answered under the option lock. @return void */
+	private static function mark_answered( $guid ) {
+		self::mutate_option(
+			self::REQUESTS_OPTION,
+			function ( $requests ) use ( $guid ) {
+				if ( isset( $requests[ $guid ] ) && is_array( $requests[ $guid ] ) ) {
+					$requests[ $guid ]['answeredAt'] = time();
+				}
+				return $requests;
+			}
+		);
+	}
+
 	/** @return array */
 	public static function requests() {
 		$requests = class_exists( 'Mobo_Core_Settings' ) ? Mobo_Core_Settings::get( self::REQUESTS_OPTION, array() ) : get_option( self::REQUESTS_OPTION, array() );
@@ -396,7 +485,8 @@ final class Mobo_Core_Revision_Recovery {
 			},
 			'staleSkipped'
 		);
-		self::request_full_snapshot( $guid, $product_id, 'stale_' . sanitize_key( (string) $scope ), absint( $incoming ) );
+		/* H3: the answer must reach the newest revision already seen here. */
+		self::request_full_snapshot( $guid, $product_id, 'stale_' . sanitize_key( (string) $scope ), max( absint( $incoming ), absint( $watermark ) ) );
 	}
 
 	/**
@@ -438,8 +528,7 @@ final class Mobo_Core_Revision_Recovery {
 		}
 		$requests = self::requests();
 		if ( $answer && isset( $requests[ $guid ] ) && is_array( $requests[ $guid ] ) && self::request_covered( $requests[ $guid ], $revision ) ) {
-			$requests[ $guid ]['answeredAt'] = time();
-			self::store( self::REQUESTS_OPTION, $requests );
+			self::mark_answered( $guid );
 		}
 		if ( $answer && class_exists( 'Mobo_Core_Problem_Wiring' ) ) {
 			Mobo_Core_Problem_Wiring::product_recovered( $guid, $product_id );
@@ -498,7 +587,7 @@ final class Mobo_Core_Revision_Recovery {
 		);
 		/* A product that keeps failing must not trigger an endless resend loop. */
 		if ( self::terminal_request_allowed( $count ) ) {
-			self::request_full_snapshot( $guid, 0, $reason );
+			self::request_full_snapshot( $guid, 0, $reason, 0, true ); /* #20: re-ask after a failed answer */
 		}
 	}
 
@@ -524,7 +613,12 @@ final class Mobo_Core_Revision_Recovery {
 		$all      = self::requests();
 		$requests = self::prune_requests( $all, $now, self::MAX_REQUESTS );
 		if ( count( $requests ) !== count( $all ) ) {
-			self::store( self::REQUESTS_OPTION, $requests );
+			self::mutate_option(
+				self::REQUESTS_OPTION,
+				function ( $current ) use ( $now ) {
+					return self::prune_requests( $current, $now, self::MAX_REQUESTS );
+				}
+			);
 		}
 		$out = array();
 		foreach ( $requests as $guid => $row ) {
@@ -571,17 +665,36 @@ final class Mobo_Core_Revision_Recovery {
 	 * @param string $kind Absence kind (simple_variant, variants, attributes).
 	 * @return bool Confirmed.
 	 */
-	public static function absence_confirmed( $guid, $kind ) {
+	public static function absence_confirmed( $guid, $kind, $delivery = '', $signature = '' ) {
 		$guid = sanitize_text_field( (string) $guid );
 		if ( '' === $guid ) {
 			return false;
 		}
-		$key  = sanitize_key( (string) $kind ) . ':' . $guid;
-		$rows = get_option( self::ABSENCE_OPTION, array() );
-		$rows = is_array( $rows ) ? $rows : array();
-		$now  = time();
-		$decision = self::absence_decision( isset( $rows[ $key ] ) ? $rows[ $key ] : null, $now );
-		if ( 'confirmed' === $decision ) {
+		$key       = sanitize_key( (string) $kind ) . ':' . $guid;
+		$delivery  = sanitize_text_field( (string) $delivery );
+		$signature = sanitize_text_field( (string) $signature );
+		$confirmed = false;
+		$decision  = 'first';
+		self::mutate_option(
+			self::ABSENCE_OPTION,
+			function ( $rows ) use ( $key, $delivery, $signature, &$confirmed, &$decision ) {
+				$now      = time();
+				$row      = isset( $rows[ $key ] ) ? $rows[ $key ] : null;
+				$decision = self::absence_decision( $row, $now, $delivery, $signature );
+				if ( 'confirmed' === $decision ) {
+					$confirmed = true;
+					return $rows;
+				}
+				$rows[ $key ] = 'first' === $decision
+					? array( 'first' => $now, 'last' => $now, 'delivery' => $delivery, 'sig' => $signature )
+					: array_merge( $row, array( 'last' => $now ) );
+				if ( count( $rows ) > 2000 ) {
+					$rows = array_slice( $rows, -2000, null, true );
+				}
+				return $rows;
+			}
+		);
+		if ( $confirmed ) {
 			/* Confirmed: the caller now applies the absence; it is no longer a hold. */
 			if ( class_exists( 'Mobo_Core_Problem_Wiring' ) ) {
 				Mobo_Core_Problem_Wiring::absence_cleared( $guid );
@@ -591,11 +704,6 @@ final class Mobo_Core_Revision_Recovery {
 		if ( class_exists( 'Mobo_Core_Problem_Wiring' ) ) {
 			Mobo_Core_Problem_Wiring::absence_held( $guid, $kind );
 		}
-		$rows[ $key ] = 'first' === $decision ? array( 'first' => $now, 'last' => $now ) : array( 'first' => absint( $rows[ $key ]['first'] ), 'last' => $now );
-		if ( count( $rows ) > 2000 ) {
-			$rows = array_slice( $rows, -2000, null, true );
-		}
-		update_option( self::ABSENCE_OPTION, $rows, false );
 		return false;
 	}
 
@@ -606,7 +714,7 @@ final class Mobo_Core_Revision_Recovery {
 	 * @param int        $now Now.
 	 * @return string
 	 */
-	public static function absence_decision( $row, $now ) {
+	public static function absence_decision( $row, $now, $delivery = '', $signature = '' ) {
 		if ( ! is_array( $row ) || empty( $row['first'] ) ) {
 			return 'first';
 		}
@@ -615,7 +723,185 @@ final class Mobo_Core_Revision_Recovery {
 		if ( $now - $last > self::REQUEST_TTL ) {
 			return 'first';
 		}
-		return ( $now - $first ) >= self::ABSENCE_CONFIRM_AFTER ? 'confirmed' : 'waiting';
+		/* G4: a different missing set is a new observation, not a confirmation. */
+		$stored_sig = isset( $row['sig'] ) ? (string) $row['sig'] : '';
+		if ( '' !== (string) $signature && $stored_sig !== (string) $signature ) {
+			return 'first';
+		}
+		if ( ( $now - $first ) < self::ABSENCE_CONFIRM_AFTER ) {
+			return 'waiting';
+		}
+		/* G4: the confirming read must be a separate delivery. */
+		$first_delivery = isset( $row['delivery'] ) ? (string) $row['delivery'] : '';
+		if ( '' !== (string) $delivery && '' !== $first_delivery && $first_delivery === (string) $delivery ) {
+			return 'waiting';
+		}
+		return 'confirmed';
+	}
+
+	/**
+	 * G4 (pure): whether a read that misses $missing of $live owned variations must
+	 * be held for confirmation instead of retiring them.
+	 *
+	 * @param int   $live Owned live variations.
+	 * @param int   $missing Owned variations absent from the snapshot.
+	 * @param float $ratio Threshold.
+	 * @return bool
+	 */
+	public static function partial_removal_needs_confirmation( $live, $missing, $ratio = self::PARTIAL_REMOVAL_RATIO ) {
+		$live    = absint( $live );
+		$missing = absint( $missing );
+		if ( $missing <= 0 || $live <= 0 ) {
+			return false;
+		}
+		return ( $missing / $live ) > (float) $ratio;
+	}
+
+	/**
+	 * G4 (pure): retirements still allowed today for one product.
+	 *
+	 * @param mixed  $stored Stored '{day}:{count}' value.
+	 * @param string $today Y-m-d.
+	 * @param int    $cap Daily cap.
+	 * @return int
+	 */
+	public static function daily_retire_remaining( $stored, $today, $cap = self::DAILY_RETIRE_CAP ) {
+		$parts = explode( ':', (string) $stored );
+		$used  = ( 2 === count( $parts ) && $parts[0] === (string) $today ) ? absint( $parts[1] ) : 0;
+		return max( 0, absint( $cap ) - $used );
+	}
+
+	/** G4: remaining daily retire budget of a product. @return int */
+	public static function retire_budget( $product_id ) {
+		$cap = (int) ( function_exists( 'apply_filters' ) ? apply_filters( 'mobo_core_missing_variants_daily_cap', self::DAILY_RETIRE_CAP ) : self::DAILY_RETIRE_CAP );
+		return self::daily_retire_remaining( get_post_meta( absint( $product_id ), '_mobo_variants_retired_day', true ), gmdate( 'Y-m-d' ), max( 1, $cap ) );
+	}
+
+	/** G4: count retirements against the daily cap. @return void */
+	public static function record_retired( $product_id, $count ) {
+		$count = absint( $count );
+		if ( $count <= 0 ) {
+			return;
+		}
+		$today = gmdate( 'Y-m-d' );
+		$parts = explode( ':', (string) get_post_meta( absint( $product_id ), '_mobo_variants_retired_day', true ) );
+		$used  = ( 2 === count( $parts ) && $parts[0] === $today ) ? absint( $parts[1] ) : 0;
+		update_post_meta( absint( $product_id ), '_mobo_variants_retired_day', $today . ':' . ( $used + $count ) );
+	}
+
+	/**
+	 * Lower: whole-option read-modify-write under a short lock so two workers
+	 * cannot lose each other's request/absence/record rows. Falls back to a plain
+	 * write only when locking is unavailable.
+	 *
+	 * @param string   $option Option name.
+	 * @param callable $mutate fn(array $rows): array.
+	 * @return bool
+	 */
+	public static function mutate_option( $option, $mutate ) {
+		$token = false;
+		if ( class_exists( 'Mobo_Core_Lock' ) ) {
+			for ( $i = 0; $i < 20 && false === $token; $i++ ) {
+				$token = Mobo_Core_Lock::acquire( 'revrec_' . md5( (string) $option ), 10 );
+				if ( false === $token ) {
+					usleep( 50000 );
+				}
+			}
+		}
+		try {
+			if ( function_exists( 'wp_cache_delete' ) ) {
+				wp_cache_delete( $option, 'options' );
+				wp_cache_delete( 'alloptions', 'options' );
+			}
+			$plain = in_array( $option, array( self::ABSENCE_OPTION, self::GAPS_OPTION ), true );
+			$rows  = $plain ? get_option( $option, array() ) : ( class_exists( 'Mobo_Core_Settings' ) ? Mobo_Core_Settings::get( $option, array() ) : get_option( $option, array() ) );
+			$rows = is_array( $rows ) ? $rows : array();
+			$new  = call_user_func( $mutate, $rows );
+			if ( ! is_array( $new ) || $new === $rows ) {
+				return true;
+			}
+			return $plain ? (bool) update_option( $option, $new, false ) : self::store( $option, $new );
+		} finally {
+			if ( false !== $token && class_exists( 'Mobo_Core_Lock' ) ) {
+				Mobo_Core_Lock::release( 'revrec_' . md5( (string) $option ), $token );
+			}
+		}
+	}
+
+	/**
+	 * G6: record whether one page ($page: 'p' product part, 'v<n>' variant page)
+	 * of snapshot $sync_id left a gap (failed, kept for retry, skipped, held). A
+	 * later complete apply of the same page closes it again.
+	 */
+	public static function snapshot_gap( $guid, $sync_id, $page, $gap ) {
+		$guid    = sanitize_text_field( (string) $guid );
+		$sync_id = sanitize_text_field( (string) $sync_id );
+		$page    = sanitize_key( (string) $page );
+		if ( '' === $guid || '' === $sync_id || '' === $page ) {
+			return;
+		}
+		if ( ! $gap ) {
+			$rows = get_option( self::GAPS_OPTION, array() );
+			if ( ! is_array( $rows ) || empty( $rows[ $guid ]['pages'][ $page ] ) ) {
+				return; /* nothing to close: no write on the hot path */
+			}
+		}
+		$now = time();
+		self::mutate_option(
+			self::GAPS_OPTION,
+			function ( $rows ) use ( $guid, $sync_id, $page, $gap, $now ) {
+				return self::snapshot_gap_update( $rows, $guid, $sync_id, $page, (bool) $gap, $now );
+			}
+		);
+	}
+
+	/** G6 (pure): new gap map after one page result. @return array */
+	public static function snapshot_gap_update( $rows, $guid, $sync_id, $page, $gap, $now ) {
+		$rows = is_array( $rows ) ? $rows : array();
+		foreach ( $rows as $key => $row ) {
+			if ( ! is_array( $row ) || absint( isset( $row['at'] ) ? $row['at'] : 0 ) < $now - 2 * DAY_IN_SECONDS ) {
+				unset( $rows[ $key ] );
+			}
+		}
+		$row = isset( $rows[ $guid ] ) && is_array( $rows[ $guid ] ) ? $rows[ $guid ] : array();
+		if ( ! isset( $row['sync'] ) || (string) $row['sync'] !== (string) $sync_id ) {
+			if ( ! $gap ) {
+				return $rows; /* a gap of another (older) snapshot is irrelevant */
+			}
+			$row = array( 'sync' => (string) $sync_id, 'pages' => array() ); /* newest snapshot wins */
+		}
+		$pages = isset( $row['pages'] ) && is_array( $row['pages'] ) ? $row['pages'] : array();
+		if ( $gap ) {
+			$pages[ $page ] = $now;
+		} else {
+			unset( $pages[ $page ] );
+		}
+		if ( empty( $pages ) ) {
+			unset( $rows[ $guid ] );
+			return $rows;
+		}
+		$row['pages']   = $pages;
+		$row['at']      = $now;
+		$rows[ $guid ]  = $row;
+		if ( count( $rows ) > self::MAX_REQUESTS ) {
+			$rows = array_slice( $rows, -self::MAX_REQUESTS, null, true );
+		}
+		return $rows;
+	}
+
+	/** G6: whether any page of snapshot $sync_id of this product is still a gap. */
+	public static function snapshot_has_gap( $guid, $sync_id ) {
+		$guid = sanitize_text_field( (string) $guid );
+		$rows = get_option( self::GAPS_OPTION, array() );
+		return self::gap_open( is_array( $rows ) ? $rows : array(), $guid, sanitize_text_field( (string) $sync_id ) );
+	}
+
+	/** G6 (pure). @return bool */
+	public static function gap_open( $rows, $guid, $sync_id ) {
+		if ( '' === (string) $sync_id || ! isset( $rows[ $guid ] ) || ! is_array( $rows[ $guid ] ) ) {
+			return false;
+		}
+		return (string) $sync_id === (string) ( isset( $rows[ $guid ]['sync'] ) ? $rows[ $guid ]['sync'] : '' ) && ! empty( $rows[ $guid ]['pages'] );
 	}
 
 	/** A non-empty read clears a pending absence. */
@@ -623,8 +909,13 @@ final class Mobo_Core_Revision_Recovery {
 		$key  = sanitize_key( (string) $kind ) . ':' . sanitize_text_field( (string) $guid );
 		$rows = get_option( self::ABSENCE_OPTION, array() );
 		if ( is_array( $rows ) && isset( $rows[ $key ] ) ) {
-			unset( $rows[ $key ] );
-			update_option( self::ABSENCE_OPTION, $rows, false );
+			self::mutate_option(
+				self::ABSENCE_OPTION,
+				function ( $rows ) use ( $key ) {
+					unset( $rows[ $key ] );
+					return $rows;
+				}
+			);
 			if ( class_exists( 'Mobo_Core_Problem_Wiring' ) ) {
 				Mobo_Core_Problem_Wiring::absence_cleared( $guid );
 			}
@@ -670,8 +961,40 @@ final class Mobo_Core_Revision_Recovery {
 				)
 			)
 		);
+		$same_snapshot_only = false;
 		if ( $newer > 0 ) {
-			return; /* a newer delivery of this product is still on its way */
+			/* G6: a newer row that is only another page of the SAME snapshot (same
+			 * syncId) will not repair the failed page: still mark, request and report,
+			 * but leave the other pages of that snapshot alone. */
+			$failed_sync = self::payload_sync_id( (string) $row['payload_json'] );
+			$newer_syncs = '' === $failed_sync ? array() : $wpdb->get_col(
+				$wpdb->prepare(
+					"SELECT payload_json FROM {$table} WHERE connection_id = %d AND id > %d AND status IN ('pending','processing') AND event_type IN ('ProductUpdated','UpdateVariant') AND (entity_guid = %s OR payload_json LIKE %s) LIMIT 50",
+					$connection,
+					$event_id,
+					$guid,
+					'%' . $wpdb->esc_like( '"productId":"' . $guid . '"' ) . '%'
+				)
+			);
+			$same_snapshot_only = '' !== $failed_sync && is_array( $newer_syncs ) && count( $newer_syncs ) === $newer
+				&& self::all_same_snapshot( $failed_sync, array_map( array( __CLASS__, 'payload_sync_id' ), $newer_syncs ) );
+			if ( ! $same_snapshot_only ) {
+				return; /* a newer delivery of this product is still on its way */
+			}
+		}
+		if ( $same_snapshot_only ) {
+			$failed_payload = json_decode( (string) $row['payload_json'], true );
+			$failed_page    = 'UpdateVariant' === (string) $row['event_type'] ? 'v' . max( 1, absint( is_array( $failed_payload ) && isset( $failed_payload['pageNumber'] ) ? $failed_payload['pageNumber'] : 1 ) ) : 'p';
+			self::snapshot_gap( $guid, $failed_sync, $failed_page, true );
+			$product_id = self::product_id_by_guid( $guid );
+			if ( $product_id > 0 ) {
+				update_post_meta( $product_id, 'mobo_sync_incomplete', '1' );
+			}
+			self::record_terminal_failure( $guid, (string) $row['event_type'], (string) $row['last_error'] );
+			if ( class_exists( 'Mobo_Core_Problem_Wiring' ) ) {
+				Mobo_Core_Problem_Wiring::terminal_webhook( $guid, $product_id, (string) $row['event_type'], (string) $row['last_error'] );
+			}
+			return;
 		}
 		$progress = wp_json_encode( array( 'deleteFile' => true, 'superseded' => true, 'reason' => 'superseded-by-terminal-newest', 'terminalEventId' => $event_id ) );
 		$wpdb->query(
@@ -703,6 +1026,34 @@ final class Mobo_Core_Revision_Recovery {
 		if ( class_exists( 'Mobo_Core_Problem_Wiring' ) ) {
 			Mobo_Core_Problem_Wiring::terminal_webhook( $guid, $product_id, (string) $row['event_type'], (string) $row['last_error'] );
 		}
+	}
+
+	/** G6: syncId of a queued payload ('' when absent). @return string */
+	public static function payload_sync_id( $payload_json ) {
+		$payload = json_decode( (string) $payload_json, true );
+		if ( ! is_array( $payload ) ) {
+			return '';
+		}
+		foreach ( array( 'syncId', 'SyncId' ) as $key ) {
+			if ( isset( $payload[ $key ] ) && is_scalar( $payload[ $key ] ) && '' !== (string) $payload[ $key ] ) {
+				return sanitize_text_field( (string) $payload[ $key ] );
+			}
+		}
+		return '';
+	}
+
+	/** G6 (pure): every newer row belongs to the same snapshot (syncId). @return bool */
+	public static function all_same_snapshot( $sync_id, $others ) {
+		$sync_id = (string) $sync_id;
+		if ( '' === $sync_id || empty( $others ) ) {
+			return false;
+		}
+		foreach ( (array) $others as $other ) {
+			if ( (string) $other !== $sync_id ) {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	/** @return string Product GUID of a queue row. */
@@ -745,25 +1096,36 @@ final class Mobo_Core_Revision_Recovery {
 		if ( '' === $guid ) {
 			return;
 		}
-		$records = self::records();
-		$row     = isset( $records['products'][ $guid ] ) && is_array( $records['products'][ $guid ] ) ? $records['products'][ $guid ] : array( 'firstAt' => time() );
-		$row     = call_user_func( $mutate, $row );
-		$row['lastAt'] = time();
-		unset( $records['products'][ $guid ] );
-		$records['products'][ $guid ] = $row;
-		if ( count( $records['products'] ) > self::MAX_ROWS ) {
-			$records['products'] = array_slice( $records['products'], -self::MAX_ROWS, null, true );
-		}
-		if ( '' !== $total_key ) {
-			$records['totals'][ $total_key ] = absint( isset( $records['totals'][ $total_key ] ) ? $records['totals'][ $total_key ] : 0 ) + 1;
-		}
-		self::store( self::RECORDS_OPTION, $records );
+		self::mutate_option(
+			self::RECORDS_OPTION,
+			function ( $records ) use ( $guid, $mutate, $total_key ) {
+				$records['totals']   = isset( $records['totals'] ) && is_array( $records['totals'] ) ? $records['totals'] : array();
+				$records['products'] = isset( $records['products'] ) && is_array( $records['products'] ) ? $records['products'] : array();
+				$row = isset( $records['products'][ $guid ] ) && is_array( $records['products'][ $guid ] ) ? $records['products'][ $guid ] : array( 'firstAt' => time() );
+				$row = call_user_func( $mutate, $row );
+				$row['lastAt'] = time();
+				unset( $records['products'][ $guid ] );
+				$records['products'][ $guid ] = $row;
+				if ( count( $records['products'] ) > self::MAX_ROWS ) {
+					$records['products'] = array_slice( $records['products'], -self::MAX_ROWS, null, true );
+				}
+				if ( '' !== $total_key ) {
+					$records['totals'][ $total_key ] = absint( isset( $records['totals'][ $total_key ] ) ? $records['totals'][ $total_key ] : 0 ) + 1;
+				}
+				return $records;
+			}
+		);
 	}
 
 	private static function bump_total( $key ) {
-		$records = self::records();
-		$records['totals'][ $key ] = absint( isset( $records['totals'][ $key ] ) ? $records['totals'][ $key ] : 0 ) + 1;
-		self::store( self::RECORDS_OPTION, $records );
+		self::mutate_option(
+			self::RECORDS_OPTION,
+			function ( $records ) use ( $key ) {
+				$records['totals'] = isset( $records['totals'] ) && is_array( $records['totals'] ) ? $records['totals'] : array();
+				$records['totals'][ $key ] = absint( isset( $records['totals'][ $key ] ) ? $records['totals'][ $key ] : 0 ) + 1;
+				return $records;
+			}
+		);
 	}
 
 	/* ------------------------------------------------------------ R1 timeout */
@@ -863,6 +1225,23 @@ final class Mobo_Core_Revision_Recovery {
 	 *
 	 * @return array Timed-out rows.
 	 */
+	/**
+	 * #20 (pure): R1 timeout handling for one product.
+	 * 'transition' = first timeout (ask + count + report), 'reask' = still stuck
+	 * and the last ask is 30+ minutes old (ask again, new `at`), 'none' otherwise.
+	 *
+	 * @param array|null $request Existing request row.
+	 * @param int        $now     Unix time.
+	 * @return string
+	 */
+	public static function awaiting_reask_decision( $request, $now ) {
+		$open = is_array( $request ) && self::request_is_reportable( $request, $now );
+		if ( ! $open || 'awaiting_variants_timeout' !== (string) ( isset( $request['reason'] ) ? $request['reason'] : '' ) ) {
+			return 'transition';
+		}
+		return ( $now - absint( $request['at'] ) ) >= self::AWAITING_TIMEOUT ? 'reask' : 'none';
+	}
+
 	public static function sweep_awaiting_variants() {
 		$timed_out = self::timed_out_awaiting( self::awaiting_variant_products(), time() );
 		$requests  = self::requests();
@@ -871,11 +1250,16 @@ final class Mobo_Core_Revision_Recovery {
 			if ( '' === $guid ) {
 				continue;
 			}
-			/* Re-ask at most every 30 minutes while it is still stuck. */
-			$open = isset( $requests[ $guid ] ) && is_array( $requests[ $guid ] ) && self::request_is_reportable( $requests[ $guid ], time() )
-				&& ( time() - absint( $requests[ $guid ]['at'] ) ) < self::AWAITING_TIMEOUT;
-			if ( ! $open ) {
-				self::request_full_snapshot( $guid, absint( $row['productId'] ), 'awaiting_variants_timeout' );
+			$existing = isset( $requests[ $guid ] ) && is_array( $requests[ $guid ] ) ? $requests[ $guid ] : null;
+			$decision = self::awaiting_reask_decision( $existing, time() );
+			if ( 'none' === $decision ) {
+				continue;
+			}
+			/* Re-ask at most every 30 minutes while it is still stuck, each time with
+			 * a new `at` (#20) so the Backend does not dedupe it away. */
+			self::request_full_snapshot( $guid, absint( $row['productId'] ), 'awaiting_variants_timeout', 0, true );
+			if ( 'transition' === $decision ) {
+				/* #20: counter and problem report once per timeout transition. */
 				if ( class_exists( 'Mobo_Core_Problem_Wiring' ) ) {
 					Mobo_Core_Problem_Wiring::awaiting_timeout( $guid, absint( $row['productId'] ) );
 				}
@@ -955,7 +1339,16 @@ final class Mobo_Core_Revision_Recovery {
 			return 0;
 		}
 		$table = Mobo_Core_Storage_Schema::table_name( 'products' );
-		return $table ? absint( $wpdb->get_var( $wpdb->prepare( "SELECT woo_product_id FROM {$table} WHERE BINARY product_guid = BINARY %s LIMIT 1", $guid ) ) ) : 0;
+		if ( ! $table ) {
+			return 0;
+		}
+		/* H2: indexable equality (a literal takes the column collation) + BINARY as
+		 * an exact filter, scoped to the effective connection (unique key prefix). */
+		$cid = class_exists( 'Mobo_Core_Connection_Context' ) && method_exists( 'Mobo_Core_Connection_Context', 'get_effective_connection_id' ) ? absint( Mobo_Core_Connection_Context::get_effective_connection_id() ) : 0;
+		if ( $cid > 0 ) {
+			return absint( $wpdb->get_var( $wpdb->prepare( "SELECT woo_product_id FROM {$table} WHERE connection_id = %d AND product_guid = %s AND BINARY product_guid = BINARY %s LIMIT 1", $cid, $guid, $guid ) ) );
+		}
+		return absint( $wpdb->get_var( $wpdb->prepare( "SELECT woo_product_id FROM {$table} WHERE product_guid = %s AND BINARY product_guid = BINARY %s LIMIT 1", $guid, $guid ) ) );
 	}
 
 	/** @return string */

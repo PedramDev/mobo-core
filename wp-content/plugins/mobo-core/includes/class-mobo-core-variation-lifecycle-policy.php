@@ -94,6 +94,81 @@ final class Mobo_Core_Variation_Lifecycle_Policy {
 		}
 	}
 
+	/**
+	 * G4: a variation the plugin retired because an authoritative snapshot no
+	 * longer listed it ('authoritative-variant-removed'), under $parent_id, whose
+	 * previous identity carried $variant_guid. 0 when none.
+	 *
+	 * @param int    $parent_id Parent product.
+	 * @param string $variant_guid Returning remote variant GUID.
+	 * @return int
+	 */
+	public static function find_retired( $parent_id, $variant_guid ) {
+		global $wpdb;
+		$parent_id    = absint( $parent_id );
+		$variant_guid = sanitize_text_field( (string) $variant_guid );
+		if ( $parent_id <= 0 || '' === $variant_guid ) {
+			return 0;
+		}
+		/* Managed _mobo_ meta may live in Custom Storage after the entity-meta
+		 * retirement, so never join wp_postmeta: take the trashed children of the
+		 * parent (wp_posts) and read their markers through get_post_meta(). */
+		$ids = $wpdb->get_col( $wpdb->prepare(
+			"SELECT p.ID FROM {$wpdb->posts} p
+			 WHERE p.post_parent=%d AND p.post_type='product_variation' AND p.post_status='trash'
+			 ORDER BY p.ID DESC LIMIT 200",
+			$parent_id
+		) );
+		foreach ( is_array( $ids ) ? $ids : array() as $id ) {
+			if ( 'authoritative-variant-removed' !== (string) get_post_meta( absint( $id ), '_mobo_variation_quarantine_reason', true ) ) {
+				continue;
+			}
+			$snapshot = json_decode( (string) get_post_meta( absint( $id ), '_mobo_variation_previous_identity', true ), true );
+			foreach ( is_array( $snapshot ) ? $snapshot : array() as $values ) {
+				foreach ( is_array( $values ) ? $values : array() as $value ) {
+					if ( is_scalar( $value ) && strtolower( trim( (string) maybe_unserialize( $value ) ) ) === strtolower( $variant_guid ) ) {
+						return absint( $id );
+					}
+				}
+			}
+		}
+		return 0;
+	}
+
+	/**
+	 * G4: bring a retired variation back for a returning variant so queued orders
+	 * that reference its ID keep working: untrash it to its previous status,
+	 * restore the identity meta snapshot and drop the quarantine markers. The
+	 * caller then applies the fresh payload to it as an existing variation.
+	 *
+	 * @param int $variation_id Retired variation.
+	 * @return bool
+	 */
+	public static function restore_retired( $variation_id ) {
+		$variation_id = absint( $variation_id );
+		if ( $variation_id <= 0 || 'trash' !== get_post_status( $variation_id ) ) {
+			return false;
+		}
+		$snapshot = json_decode( (string) get_post_meta( $variation_id, '_mobo_variation_previous_identity', true ), true );
+		if ( ! is_array( $snapshot ) ) {
+			return false;
+		}
+		$previous = sanitize_key( (string) get_post_meta( $variation_id, '_wp_trash_meta_status', true ) );
+		if ( ! wp_untrash_post( $variation_id ) ) {
+			return false;
+		}
+		$target = in_array( $previous, array( 'publish', 'private' ), true ) ? $previous : 'publish';
+		if ( $target !== get_post_status( $variation_id ) ) {
+			wp_update_post( array( 'ID' => $variation_id, 'post_status' => $target ) );
+		}
+		self::restore_meta_snapshot( $variation_id, $snapshot );
+		foreach ( self::marker_keys() as $key ) {
+			delete_post_meta( $variation_id, $key );
+		}
+		update_post_meta( $variation_id, '_mobo_variation_restored_at', gmdate( 'c' ) );
+		return $target === get_post_status( $variation_id );
+	}
+
 	/** @param int $post_id @param array $keys @return array */
 	private static function snapshot_meta_keys( $post_id, $keys ) {
 		$out = array();
