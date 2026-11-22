@@ -60,18 +60,33 @@ class Mobo_Core_Remote_Updater {
 	 * @return array
 	 */
 	public static function upgrade_readiness() {
+		$build    = self::get_build_integrity_status();
+		$rollback = self::get_rollback_integrity_status();
+		return self::upgrade_readiness_with( ! empty( $build['ready'] ), ! empty( $rollback['ready'] ) );
+	}
+
+	/**
+	 * Health freshness (10.34.78): the readiness with live migration gate and
+	 * recovery hold, and given build/rollback verdicts. A cached Health body
+	 * reuses the verdicts of its own build (same plugin version), so serving it
+	 * never re-hashes the plugin files; the parts that change while a site runs
+	 * (migration state, recovery hold) are always live.
+	 *
+	 * @param bool $build_ready    Installed build matches its manifest.
+	 * @param bool $rollback_ready A verified rollback snapshot exists.
+	 * @return array
+	 */
+	public static function upgrade_readiness_with( $build_ready, $rollback_ready ) {
 		$gate          = self::get_migration_gate_status();
-		$build         = self::get_build_integrity_status();
-		$rollback      = self::get_rollback_integrity_status();
 		$recovery_hold = class_exists( 'Mobo_Core_Upgrade_Coordinator' ) && false !== get_option( Mobo_Core_Upgrade_Coordinator::RECOVERY_HOLD_OPTION, false );
-		$decision      = self::readiness_decision( ! empty( $gate['upgradeAllowed'] ), ! empty( $build['ready'] ), ! empty( $rollback['ready'] ), $recovery_hold );
+		$decision      = self::readiness_decision( ! empty( $gate['upgradeAllowed'] ), (bool) $build_ready, (bool) $rollback_ready, $recovery_hold );
 		return array(
 			'upgradeAllowed'     => $decision['upgradeAllowed'],
 			'upgradeBlockReason' => $decision['reason'],
 			'migrationState'     => (string) ( $gate['state'] ?? '' ),
 			'retryAfter'         => $decision['upgradeAllowed'] ? 0 : absint( $gate['retryAfter'] ?? 120 ),
-			'buildIntegrity'     => ! empty( $build['ready'] ),
-			'rollbackReady'      => ! empty( $rollback['ready'] ),
+			'buildIntegrity'     => (bool) $build_ready,
+			'rollbackReady'      => (bool) $rollback_ready,
 			'manualRecoveryHold' => $recovery_hold,
 		);
 	}

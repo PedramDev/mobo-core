@@ -679,7 +679,7 @@ final class Mobo_Core_Migration_Quarantine {
 	 *
 	 * @return array
 	 */
-	public static function health_payload() {
+	public static function health_payload( $readiness = null ) {
 		$items = self::all();
 		$list = array();
 		foreach ( array_slice( $items, 0, 100, true ) as $post_id => $entry ) {
@@ -709,7 +709,7 @@ final class Mobo_Core_Migration_Quarantine {
 			'markedListTruncated'=> count( $items ) > count( $list ),
 			'markedOverflow'     => self::overflow_status(),
 			'nextReprobeAt'      => absint( get_option( self::REPROBE_OPTION, 0 ) ),
-		) + self::upgrade_gate_fields();
+		) + ( is_array( $readiness ) ? $readiness : self::upgrade_gate_fields() );
 	}
 
 	/**

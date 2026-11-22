@@ -998,6 +998,28 @@ class Mobo_Core_Cron_Runner {
 			}
 		}
 
+		/*
+		 * 10.34.78: a stale or outdated Health snapshot is rebuilt FIRST. The
+		 * leftover-budget refresh below never runs on a shop whose slices always
+		 * use their whole budget, and the Backend (rollout canary, upgrade gate)
+		 * would read a mid-migration snapshot forever. Bounded: at most one attempt
+		 * per minute, skipped under memory pressure, degraded mode or the upgrade
+		 * barrier.
+		 */
+		if ( class_exists( 'Mobo_Core_Health_Read_Cache' ) && method_exists( 'Mobo_Core_Health_Read_Cache', 'refresh_priority_from_real_cron' )
+			&& ! ( class_exists( 'Mobo_Core_Upgrade_Coordinator' ) && Mobo_Core_Upgrade_Coordinator::is_active() )
+			&& ! self::skip_stage_when_degraded( 'health-snapshot', $config )
+			&& $this->has_memory_headroom( $config )
+			&& $this->renew_runner_lock( $lock_token, $config['lockTtlSeconds'], $lock_renewals ) ) {
+			self::set_stage( 'health-snapshot' ); /* a death here degrades the same stage as the tail refresh */
+			try {
+				$aggregate['healthSnapshotPriority'] = Mobo_Core_Health_Read_Cache::refresh_priority_from_real_cron( $deadline );
+			} catch ( Throwable $e ) {
+				$aggregate['healthSnapshotPriority'] = $this->exception_result( 'health-snapshot-priority-exception', $e );
+			}
+			self::set_stage( 'runner-start' );
+		}
+
 		/* Deferred category/tag/shop/home page-cache invalidation is driven by the real Mobo runner. */
 		if ( class_exists( 'Mobo_Core_Cache_Purger' ) && method_exists( 'Mobo_Core_Cache_Purger', 'process_due_archive_purge' ) && $this->renew_runner_lock( $lock_token, $config['lockTtlSeconds'], $lock_renewals ) ) {
 			/* UX60: snapshot collection can be expensive; do not start the first
