@@ -895,6 +895,25 @@ add_action(
 		$current_db_version = (string) get_option( 'mobo_core_db_version', '' );
 		$connection_settings_contract_pending = (string) get_option( 'mobo_core_connection_settings_contract_version', '' ) !== MOBO_CORE_CONNECTION_SETTINGS_CONTRACT_VERSION;
 		$is_budgeted_cron_bootstrap = defined( 'MOBO_CORE_LOCAL_PHP_CRON' ) && MOBO_CORE_LOCAL_PHP_CRON;
+		if ( MOBO_CORE_VERSION !== $current_db_version && '' !== $current_db_version && false === get_option( 'mobo_core_migration_order_window', false ) ) {
+			/* fix-checkout-1122: until the migration finishes, checkout/order hooks
+			 * read the not-yet-migrated per-Connection settings as "auto order off",
+			 * so paid orders placed now are not queued. Remember the window; the
+			 * order recovery sweep catches those orders up after the migration. */
+			add_option(
+				'mobo_core_migration_order_window',
+				array(
+					'since'           => time(),
+					'fromVersion'     => sanitize_text_field( $current_db_version ),
+					'toVersion'       => MOBO_CORE_VERSION,
+					'legacyAutoOrder' => in_array( strtolower( trim( (string) get_option( 'mobo_core_mobo_order_submission_enabled', '0' ) ) ), array( '1', 'true', 'yes', 'on' ), true ),
+					/* Only a pending settings cutover hides the auto-order switch. */
+					'settingsPending' => $connection_settings_contract_pending,
+				),
+				'',
+				'no'
+			);
+		}
 		if ( MOBO_CORE_VERSION !== $current_db_version && ! $is_budgeted_cron_bootstrap ) {
 			/* mobo-cron.php defines its context before wp-load.php. Let the dedicated
 			 * runner own the first migration pass so one Cron request cannot replay the

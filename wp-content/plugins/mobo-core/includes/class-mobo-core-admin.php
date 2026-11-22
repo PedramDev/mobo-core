@@ -36,6 +36,10 @@ class Mobo_Core_Admin {
 		add_action( 'admin_notices', array( 'Mobo_Core_Migration_Quarantine', 'render_admin_notice' ) );
 		/* utf8mb3 tables: recommend the manual utf8mb4 conversion tool. */
 		add_action( 'admin_notices', array( $this, 'render_db_charset_notice' ) );
+		/* fix-checkout-1122: unverified-rollback hold notice + one-click release. */
+		if ( class_exists( 'Mobo_Core_Upgrade_Coordinator' ) && method_exists( 'Mobo_Core_Upgrade_Coordinator', 'register_admin_hooks' ) ) {
+			Mobo_Core_Upgrade_Coordinator::register_admin_hooks();
+		}
 		/* Support access: "پشتیبانی" tab handlers, request/Source notices, expiry. */
 		Mobo_Core_Support_Admin::register_hooks();
 		/* Data health: "سلامت داده" tab handlers, AJAX slices, hourly tick schedule. */
@@ -2941,7 +2945,7 @@ class Mobo_Core_Admin {
 									<label for="mobo_core_checkout_external_error_behavior">اگر سرویس خارجی خطا داد</label>
 									<select id="mobo_core_checkout_external_error_behavior" name="mobo_core_checkout_external_error_behavior">
 										<option value="allow" <?php selected( (string) Mobo_Core_Settings::get( 'mobo_core_checkout_external_error_behavior', 'allow' ), 'allow' ); ?>>Checkout ادامه پیدا کند (Fail-Open)</option>
-										<option value="block" <?php selected( (string) Mobo_Core_Settings::get( 'mobo_core_checkout_external_error_behavior', 'allow' ), 'block' ); ?>>Checkout متوقف شود (Fail-Closed)</option>
+										<option value="block" <?php selected( (string) Mobo_Core_Settings::get( 'mobo_core_checkout_external_error_behavior', 'allow' ), 'block' ); ?>>Checkout متوقف شود (فقط خطای پیکربندی/امضا؛ قطعی یا timeout سرویس همیشه Fail-Open است)</option>
 									</select>
 									<div class="mobo-help">Fail-Closed فقط وقتی انتخاب شود که سرویس خارجی بخشی از مسیر حیاتی فروش شماست؛ قطعی شبکه یا پاسخ نامعتبر می‌تواند پرداخت مشتری را متوقف کند.</div>
 								</div>
@@ -2984,7 +2988,15 @@ class Mobo_Core_Admin {
 
 						<div data-mobo-ui-group="auto-order">
 							<?php $this->bool_field( 'تکمیل خودکار سفارش‌های تماما موبو بعد از ثبت موفق', 'mobo_core_mobo_order_auto_complete_enabled' ); ?>
-							<?php $this->bool_field( 'بررسی اختلاف قیمت قبل از خرید خودکار', 'mobo_core_source_price_guard_enabled', false, '', 'پیش از پرداخت، قیمت هر عدد در سبد Source با قیمت همگام‌شده مقایسه می‌شود و در صورت اختلاف سفارش به بررسی دستی می‌رود. فقط اگر قالب قیمت Source ناسازگار است و پشتیبانی موبو تأیید کرده، خاموش کنید.', '1' ); ?>
+							<?php $this->bool_field( 'بررسی اختلاف قیمت قبل از خرید خودکار', 'mobo_core_source_price_guard_enabled', false, '', 'پیش از پرداخت، قیمت هر عدد در سبد Source با قیمت همگام‌شده مقایسه می‌شود. قیمت ارزان‌تر (تا نصف) خودکار پرداخت می‌شود؛ قیمت گران‌تر از حد مجاز سفارش را به بررسی دستی می‌برد. فقط اگر قالب قیمت Source ناسازگار است و پشتیبانی موبو تأیید کرده، خاموش کنید.', '1' ); ?>
+							<?php $this->int_field( 'حد مجاز گران‌تر بودن قیمت Source / درصد', 'mobo_core_source_price_tolerance_percent', 0, 20, 0 ); ?>
+							<div class="mobo-field">
+								<label for="mobo_core_mixed_cart_policy">سبد ترکیبی (موبو + غیرموبو)</label>
+								<select id="mobo_core_mixed_cart_policy" name="mobo_core_mixed_cart_policy">
+									<option value="review" <?php selected( (string) Mobo_Core_Settings::get( 'mobo_core_mixed_cart_policy', 'review' ), 'review' ); ?>>سفارش ثبت شود؛ بخش موبو برای بررسی دستی نگه داشته شود</option>
+									<option value="block" <?php selected( (string) Mobo_Core_Settings::get( 'mobo_core_mixed_cart_policy', 'review' ), 'block' ); ?>>پرداخت سبد ترکیبی متوقف شود (رفتار قبلی)</option>
+								</select>
+							</div>
 							<?php $this->text_field( 'نام فروشگاه یا فرستنده', 'mobo_core_mobo_order_sender_name', 'نامی که در اطلاعات سفارش موبو به عنوان فرستنده ثبت می‌شود.' ); ?>
 							<?php $this->text_field( 'شماره موبایل فروشگاه یا فرستنده', 'mobo_core_mobo_order_sender_mobile', 'شماره موبایلی که در اطلاعات سفارش موبو ثبت می‌شود.' ); ?>
 							<div class="mobo-field mobo-field-full"><div class="mobo-help">روش ارسال قابل مشاهده برای مشتری فقط با WooCommerce است. روش ارسال موبو در بخش پایین، بر اساس استان نگاشت‌شده و ساعت وردپرس برای ثبت سفارش اتوماتیک انتخاب می‌شود.</div></div>
@@ -9853,6 +9865,7 @@ https://source.example/products/test-product/
 						'mobo_core_checkout_mobo_cart_lock_wait_seconds' => array( 0, 45 ),
 						'mobo_core_checkout_mobo_cart_lock_ttl_seconds' => array( 15, 300 ),
 						'mobo_core_checkout_external_timeout_seconds' => array( 1, 10 ),
+						'mobo_core_source_price_tolerance_percent' => array( 0, 20 ),
 						'mobo_core_address_mapping_sync_interval_days' => array( 1, 30 ),
 						'mobo_core_remote_shipping_sync_interval_hours' => array( 1, 168 ),
 					)
@@ -9876,6 +9889,10 @@ https://source.example/products/test-product/
 				}
 				if ( $old_mobo_username !== (string) Mobo_Core_Settings::get( 'mobo_core_checkout_mobo_username', '' ) ) {
 					Mobo_Core_Settings::update( 'mobo_core_checkout_mobo_cookie_reset_pending', '1', false );
+				}
+				if ( isset( $_POST['mobo_core_mixed_cart_policy'] ) ) {
+					$mixed_policy = sanitize_key( wp_unslash( $_POST['mobo_core_mixed_cart_policy'] ) );
+					Mobo_Core_Settings::update( 'mobo_core_mixed_cart_policy', 'block' === $mixed_policy ? 'block' : 'review', false );
 				}
 				if ( isset( $_POST['mobo_core_checkout_external_error_behavior'] ) ) {
 					$checkout_error_behavior = sanitize_key( wp_unslash( $_POST['mobo_core_checkout_external_error_behavior'] ) );

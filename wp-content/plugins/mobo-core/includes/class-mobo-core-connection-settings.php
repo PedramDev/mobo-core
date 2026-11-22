@@ -156,6 +156,8 @@ final class Mobo_Core_Connection_Settings {
 			'mobo_core_mobo_order_submission_enabled',
 			'mobo_core_mobo_order_auto_complete_enabled',
 			'mobo_core_source_price_guard_enabled',
+			'mobo_core_source_price_tolerance_percent',
+			'mobo_core_mixed_cart_policy',
 			'mobo_core_mobo_order_sender_name',
 			'mobo_core_mobo_order_sender_mobile',
 			'mobo_core_mobo_order_shipping_id',

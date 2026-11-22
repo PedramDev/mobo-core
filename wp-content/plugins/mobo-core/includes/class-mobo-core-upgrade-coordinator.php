@@ -24,6 +24,9 @@ class Mobo_Core_Upgrade_Coordinator {
 	const MAX_BARRIER_TTL_SECONDS = 7200; // Long database DDL may need a wider protected boundary.
 	const DEFAULT_DRAIN_TIMEOUT_SECONDS = 120;
 	const DEFAULT_RETRY_AFTER_SECONDS = 60;
+	/** fix-checkout-1122: administrator release of an unverified-rollback hold. */
+	const RELEASE_ACTION        = 'mobo_core_release_recovery_hold';
+	const RELEASE_AUDIT_OPTION  = 'mobo_core_upgrade_recovery_hold_release_audit';
 
 	/**
 	 * Locks required by the updater itself and therefore exempt from the barrier.
@@ -337,9 +340,15 @@ class Mobo_Core_Upgrade_Coordinator {
 			$audit['lastError'] = 'Upgrade attempt failed; original diagnostics withheld.';
 		}
 
+		$hold_value   = $recovery_hold ? get_option( self::RECOVERY_HOLD_OPTION, array() ) : array();
+		$release_audit = get_option( self::RELEASE_AUDIT_OPTION, array() );
 		return array(
 			'active'           => $active,
 			'manualRecoveryHold' => $recovery_hold,
+			/* fix-checkout-1122: while held, no queue/sync/Source order runs. */
+			'manualRecoveryHoldSince' => is_array( $hold_value ) && isset( $hold_value['failedAt'] ) ? absint( $hold_value['failedAt'] ) : 0,
+			'sourceOrdersBlocked' => $recovery_hold,
+			'lastHoldReleasedAt' => is_array( $release_audit ) && isset( $release_audit['releasedAt'] ) ? absint( $release_audit['releasedAt'] ) : 0,
 			'status'           => $active ? ( isset( $state['status'] ) ? sanitize_key( (string) $state['status'] ) : 'active' ) : ( $recovery_hold ? 'manual-recovery-required' : 'inactive' ),
 			'deploymentId'     => isset( $state['deploymentId'] ) ? sanitize_text_field( (string) $state['deploymentId'] ) : '',
 			'activatedAt'      => isset( $state['activatedAt'] ) ? absint( $state['activatedAt'] ) : 0,
@@ -356,6 +365,99 @@ class Mobo_Core_Upgrade_Coordinator {
 			'lock'             => is_array( $lock ) ? $lock : array(),
 			'lastAudit'        => $audit,
 		);
+	}
+
+	/**
+	 * Release the unverified-rollback hold on an administrator's explicit
+	 * decision. Audited; never touches an active upgrade barrier.
+	 *
+	 * @param int $user_id Administrator.
+	 * @return true|WP_Error
+	 */
+	public static function release_recovery_hold( $user_id ) {
+		$hold = get_option( self::RECOVERY_HOLD_OPTION, false );
+		if ( false === $hold ) {
+			return new WP_Error( 'mobo_core_recovery_hold_absent', 'No recovery hold is active.' );
+		}
+		if ( self::is_active() ) {
+			return new WP_Error( 'mobo_core_recovery_hold_upgrade_active', 'An upgrade is running; the hold cannot be released now.' );
+		}
+		delete_option( self::RECOVERY_HOLD_OPTION );
+		wp_cache_delete( self::RECOVERY_HOLD_OPTION, 'options' );
+		if ( false !== get_option( self::RECOVERY_HOLD_OPTION, false ) ) {
+			return new WP_Error( 'mobo_core_recovery_hold_delete_failed', 'The recovery hold could not be removed.' );
+		}
+		$integrity = class_exists( 'Mobo_Core_Remote_Updater' ) && method_exists( 'Mobo_Core_Remote_Updater', 'get_build_integrity_status' )
+			? Mobo_Core_Remote_Updater::get_build_integrity_status( true )
+			: array();
+		update_option(
+			self::RELEASE_AUDIT_OPTION,
+			array(
+				'releasedAt'      => time(),
+				'userId'          => absint( $user_id ),
+				'hold'            => is_array( $hold ) ? array_intersect_key( $hold, array_flip( array( 'status', 'deploymentId', 'failedAt' ) ) ) : array(),
+				'buildIntegrityOk' => ! empty( $integrity['ready'] ),
+				'version'         => defined( 'MOBO_CORE_VERSION' ) ? (string) MOBO_CORE_VERSION : '',
+			),
+			false
+		);
+		if ( class_exists( 'Mobo_Core_Logger' ) ) {
+			Mobo_Core_Logger::warning( 'Upgrade recovery hold released manually by user #' . absint( $user_id ) . '.' );
+		}
+		return true;
+	}
+
+	/** wp-admin hooks for the recovery-hold notice and its release action. */
+	public static function register_admin_hooks() {
+		add_action( 'admin_notices', array( __CLASS__, 'render_recovery_hold_notice' ) );
+		add_action( 'admin_post_' . self::RELEASE_ACTION, array( __CLASS__, 'handle_release_recovery_hold' ) );
+	}
+
+	/** Persian warning + one-click release (manage_options only). */
+	public static function render_recovery_hold_notice() {
+		if ( ! function_exists( 'current_user_can' ) || ! current_user_can( 'manage_options' ) ) {
+			return;
+		}
+		if ( isset( $_GET['mobo_recovery_hold_released'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- display only.
+			echo '<div class="notice notice-success"><p>توقف ایمنی به‌روزرسانی آزاد شد؛ صف‌ها و ثبت سفارش در موبو از اجرای بعدی ادامه پیدا می‌کنند.</p></div>';
+		}
+		$hold = get_option( self::RECOVERY_HOLD_OPTION, false );
+		if ( false === $hold ) {
+			return;
+		}
+		$since     = is_array( $hold ) && ! empty( $hold['failedAt'] ) ? absint( $hold['failedAt'] ) : 0;
+		$integrity = class_exists( 'Mobo_Core_Remote_Updater' ) && method_exists( 'Mobo_Core_Remote_Updater', 'get_build_integrity_status' )
+			? Mobo_Core_Remote_Updater::get_build_integrity_status()
+			: array();
+		$ok        = ! empty( $integrity['ready'] );
+		echo '<div class="notice notice-error"><p><strong>موبو: همگام‌سازی و ثبت سفارش در موبو متوقف است.</strong></p>';
+		echo '<p>به‌روزرسانی قبلی افزونه ناموفق بود و بازگردانی خودکار (Rollback) آن تأیید نشد' . ( $since > 0 ? ' (' . esc_html( function_exists( 'wp_date' ) ? wp_date( 'Y-m-d H:i', $since ) : gmdate( 'Y-m-d H:i', $since ) ) . ')' : '' ) . '. برای جلوگیری از کار با فایل‌های ناقص، افزونه همه صف‌ها و خرید خودکار از موبو را متوقف کرده است؛ سفارش‌های پرداخت‌شده تا آزادسازی در موبو ثبت نمی‌شوند.</p>';
+		echo '<p>' . ( $ok
+			? 'بررسی فعلی فایل‌ها: <strong>فایل‌های نصب‌شده با فهرست امضاشده این نسخه مطابقت دارد.</strong>'
+			: 'بررسی فعلی فایل‌ها: <strong style="color:#b32d2e">سالم بودن فایل‌های نصب‌شده تأیید نشد.</strong> بهتر است ابتدا افزونه را دستی دوباره نصب کنید یا با پشتیبانی موبو تماس بگیرید.' ) . '</p>';
+		echo '<p><strong>هشدار:</strong> فقط وقتی آزاد کنید که مطمئن هستید فایل‌های افزونه سالم و کامل است (مثلاً افزونه را دستی دوباره نصب کرده‌اید یا پشتیبانی موبو تأیید کرده است). آزادسازی با فایل‌های ناقص می‌تواند باعث خطا در همگام‌سازی یا ثبت سفارش شود. این اقدام ثبت و گزارش می‌شود.</p>';
+		echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '">';
+		echo '<input type="hidden" name="action" value="' . esc_attr( self::RELEASE_ACTION ) . '">';
+		wp_nonce_field( self::RELEASE_ACTION );
+		echo '<p><label><input type="checkbox" name="mobo_confirm_release" value="1" required> متوجه هستم و می‌خواهم توقف را آزاد کنم.</label> ';
+		echo '<button type="submit" class="button button-primary">آزادسازی توقف و ادامه کار</button></p></form></div>';
+	}
+
+	/** admin-post handler for the release button. */
+	public static function handle_release_recovery_hold() {
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_die( 'دسترسی کافی ندارید.', '', array( 'response' => 403 ) );
+		}
+		check_admin_referer( self::RELEASE_ACTION );
+		if ( empty( $_POST['mobo_confirm_release'] ) ) {
+			wp_die( 'برای آزادسازی باید گزینه تأیید را انتخاب کنید.', '', array( 'response' => 400, 'back_link' => true ) );
+		}
+		$result = self::release_recovery_hold( get_current_user_id() );
+		if ( is_wp_error( $result ) ) {
+			wp_die( esc_html( 'آزادسازی انجام نشد: ' . $result->get_error_message() ), '', array( 'response' => 409, 'back_link' => true ) );
+		}
+		wp_safe_redirect( add_query_arg( 'mobo_recovery_hold_released', '1', wp_get_referer() ? wp_get_referer() : admin_url() ) );
+		exit;
 	}
 
 	/**
