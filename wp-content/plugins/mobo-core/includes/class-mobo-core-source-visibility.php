@@ -671,7 +671,18 @@ final class Mobo_Core_Source_Visibility {
 
 	/** @return bool */
 	public static function filter_purchasable( $purchasable, $product = null ) {
+		if ( $purchasable && self::apply_stuck( $product ) ) {
+			return false; /* G9: its last apply died halfway and nothing completed since */
+		}
 		return ( $purchasable && self::is_blocked( $product ) ) ? false : $purchasable;
+	}
+
+	/** G9: crash marker older than the stuck threshold (product or its parent). @return bool */
+	public static function apply_stuck( $product ) {
+		if ( ! is_object( $product ) || ! method_exists( $product, 'get_id' ) || ! class_exists( 'Mobo_Core_Delta_Inflight' ) || ! method_exists( 'Mobo_Core_Delta_Inflight', 'is_stuck' ) ) {
+			return false;
+		}
+		return Mobo_Core_Delta_Inflight::is_stuck( absint( $product->get_id() ) );
 	}
 
 	/** @return bool */

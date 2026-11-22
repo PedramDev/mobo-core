@@ -702,6 +702,11 @@ class Mobo_Core_Webhook_Queue {
 	 * @param int|null $max_items Optional item limit override.
 	 * @return array
 	 */
+	/** G9 (pure): whether a payload pull + apply may start with $request_left seconds left. */
+	public static function pull_may_start( $request_left, $min_start ) {
+		return (float) $request_left >= (float) max( 1, (int) $min_start );
+	}
+
 	private function process_locked( $time_budget = null, $max_items = null, $adaptive_ceiling = null ) {
 		$started_at = time();
 		$this->maybe_cleanup_terminal_history();
@@ -1287,10 +1292,14 @@ class Mobo_Core_Webhook_Queue {
 				}
 
 				$remaining_seconds = max( 0, $budget - ( time() - $started_at ) );
-				if ( $remaining_seconds <= 2 ) {
+				/* G9: a pull + apply starts only while the PHP request itself has enough
+				 * time left; the apply then pauses per variation before the deadline. */
+				$request_left = class_exists( 'Mobo_Core_Request_Deadline' ) ? (float) Mobo_Core_Request_Deadline::remaining() : 3600.0;
+				if ( $remaining_seconds <= 2 || ! self::pull_may_start( $request_left, Mobo_Core_Settings::get_int( 'mobo_core_payload_pull_min_start_seconds', 8, 4, 60 ) ) ) {
 					$messages[] = 'بودجه زمانی قبل از شروع payload pull بعدی به حاشیه امن رسید.';
 					break;
 				}
+				$remaining_seconds = (int) max( 3, min( $remaining_seconds, floor( $request_left ) - 1 ) );
 
 				$payload_timeout = max(
 					2,
@@ -1609,6 +1618,10 @@ class Mobo_Core_Webhook_Queue {
 
 			case 'UpdateVariant':
 				$result = $product_sync->process_update_variant_payload( $payload );
+				/* G9: a page paused before the deadline resumes at its next variation. */
+				if ( is_array( $result ) && ! empty( $result['data']['variantResumeOffset'] ) ) {
+					$payload['_moboVariantOffset'] = absint( $result['data']['variantResumeOffset'] );
+				}
 				if ( class_exists( 'Mobo_Core_Sync_Health' ) && is_array( $result ) ) {
 					Mobo_Core_Sync_Health::record_webhook_result( 'UpdateVariant', $payload, $result );
 				}

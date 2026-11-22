@@ -1652,6 +1652,10 @@ class Mobo_Core_Checkout_Validator {
 				$errors[] = sprintf( 'همگام‌سازی محصول «%s» هنوز کامل نشده است. چند دقیقه بعد دوباره تلاش کنید.', $name );
 			}
 
+			if ( $this->is_apply_stuck( $parent_id, $variation_id ) ) {
+				$errors[] = sprintf( 'همگام‌سازی محصول «%s» هنوز کامل نشده است. چند دقیقه بعد دوباره تلاش کنید.', $name );
+			}
+
 			if ( $check_stock ) {
 				if ( ! $product->is_purchasable() ) {
 					$errors[] = sprintf( 'محصول «%s» در حال حاضر قابل خرید نیست.', $name );
@@ -3209,6 +3213,14 @@ class Mobo_Core_Checkout_Validator {
 	 * @param int $variation_id Variation ID.
 	 * @return bool
 	 */
+	/** G9: the product's last apply died halfway (crash marker older than N minutes). */
+	private function is_apply_stuck( $parent_id, $variation_id ) {
+		if ( ! class_exists( 'Mobo_Core_Delta_Inflight' ) || ! method_exists( 'Mobo_Core_Delta_Inflight', 'is_stuck' ) ) {
+			return false;
+		}
+		return Mobo_Core_Delta_Inflight::is_stuck( absint( $variation_id ) > 0 ? absint( $variation_id ) : absint( $parent_id ) );
+	}
+
 	private function is_sync_incomplete( $parent_id, $variation_id ) {
 		$parent_id    = absint( $parent_id );
 		$variation_id = absint( $variation_id );

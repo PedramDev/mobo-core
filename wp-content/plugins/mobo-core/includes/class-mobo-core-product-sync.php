@@ -3071,6 +3071,32 @@ class Mobo_Core_Product_Sync {
 				}
 			}
 		}
+		/* G9: a full apply killed halfway. The marker stays (sales stay blocked
+		 * after the stuck threshold) until an apply completes; report it once. */
+		if ( ! method_exists( 'Mobo_Core_Delta_Inflight', 'stale_applies' ) ) {
+			return;
+		}
+		foreach ( Mobo_Core_Delta_Inflight::stale_applies( time() ) as $row ) {
+			$product_id = absint( $row['productId'] );
+			$guid       = (string) $row['productGuid'];
+			if ( $product_id <= 0 || '' === $guid ) {
+				continue;
+			}
+			try {
+				$marked    = $this->persist_post_meta_verified( $product_id, 'mobo_sync_incomplete', '1' );
+				$requested = $this->record_delta_full_snapshot_request( $guid, $product_id, 'apply_interrupted' );
+				if ( $marked && $requested ) {
+					Mobo_Core_Delta_Inflight::apply_mark_requested( $product_id, absint( $row['at'] ), $guid );
+					if ( class_exists( 'Mobo_Core_Problem_Wiring' ) && method_exists( 'Mobo_Core_Problem_Wiring', 'terminal_webhook' ) ) {
+						Mobo_Core_Problem_Wiring::terminal_webhook( $guid, $product_id, 'ApplyInterrupted', 'Product apply ended abnormally (fatal error, timeout or kill); sales are held until a full snapshot applies.' );
+					}
+				}
+			} catch ( Throwable $error ) {
+				if ( class_exists( 'Mobo_Core_Logger' ) ) {
+					Mobo_Core_Logger::warning( 'Interrupted apply recovery deferred.', array( 'productId' => $product_id, 'error' => $error->getMessage() ) );
+				}
+			}
+		}
 	}
 
 	private function record_delta_full_snapshot_request( $guid, $product_id, $reason ) {
@@ -3195,6 +3221,7 @@ class Mobo_Core_Product_Sync {
 		if ( class_exists( 'Mobo_Core_Product_Delta' ) && Mobo_Core_Product_Delta::is_delta( $payload ) ) {
 			return $this->apply_product_delta( $payload );
 		}
+		$this->sweep_interrupted_deltas(); /* G9: once per request; also reports killed full applies */
 		$context  = $this->extract_product_updated_result_context( $payload );
 		$previous = $this->enter_revision_recovery( $payload, $context['productGuid'], absint( $context['productId'] ), 'product' );
 		try {
@@ -3515,14 +3542,97 @@ class Mobo_Core_Product_Sync {
 				return Mobo_Core_Product_Concurrency::defer_result( $product_guid, 'product_lock_busy', 30 );
 			}
 
+			$inflight_id = $this->apply_inflight_begin( $product_guid );
 			try {
 				return $this->process_product_updated_payload_unlocked( $payload );
 			} finally {
+				/* G9: removed on every normal return or exception; a PHP kill leaves it. */
+				$this->apply_inflight_end( $inflight_id );
 				Mobo_Core_Product_Concurrency::release_product_lock( $lock );
 			}
 		}
 
 		return $this->process_product_updated_payload_unlocked( $payload );
+	}
+
+	/** G9: durable per-page checkpoint (plain postmeta outside the managed prefixes). */
+	const VARIANT_CHECKPOINT_KEY = '_mbcore_variant_page_cp';
+
+	/** @var bool G9: the previous apply of this product was killed (heartbeat left behind). */
+	private $apply_leftover = false;
+
+	/** G9: write the apply-in-flight heartbeat of an existing product (under its lock). @return int */
+	private function apply_inflight_begin( $product_guid ) {
+		$this->apply_leftover = false;
+		if ( ! class_exists( 'Mobo_Core_Delta_Inflight' ) || ! method_exists( 'Mobo_Core_Delta_Inflight', 'apply_touch' ) ) {
+			return 0;
+		}
+		$product_id = '' !== (string) $product_guid ? absint( $this->find_product_id_by_guid( $product_guid ) ) : 0;
+		if ( $product_id > 0 ) {
+			$this->apply_leftover = '' !== (string) get_post_meta( $product_id, Mobo_Core_Delta_Inflight::APPLY_KEY, true );
+			Mobo_Core_Delta_Inflight::apply_touch( $product_id, $product_guid );
+		}
+		return $product_id;
+	}
+
+	/** G9: identity of one variant page (snapshot, page number and its variation GUIDs). */
+	private function variant_page_key( $sync_id, $page_number, $variants ) {
+		$guids = array();
+		foreach ( is_array( $variants ) ? $variants : array() as $variant ) {
+			$guids[] = is_array( $variant ) ? strtolower( $this->extract_variant_guid( $variant ) ) : '';
+		}
+		return md5( (string) $sync_id . '|' . absint( $page_number ) . '|' . implode( ',', $guids ) );
+	}
+
+	/** G9. */
+	private function write_variant_checkpoint( $product_id, $page_key, $offset, $restarts ) {
+		if ( absint( $product_id ) > 0 && '' !== (string) $page_key ) {
+			update_post_meta( absint( $product_id ), self::VARIANT_CHECKPOINT_KEY, wp_json_encode( array( 'k' => (string) $page_key, 'o' => absint( $offset ), 'n' => absint( $restarts ) ) ) );
+		}
+	}
+
+	/**
+	 * G9 (pure): where this run of a page starts.
+	 *
+	 * - Another page (or none): start at the queued offset (0 normally).
+	 * - Same page, previous run ended normally: continue at the checkpoint.
+	 * - Same page, previous run was killed: continue at the checkpoint, count the
+	 *   restart and checkpoint every variation (pinpoint); a second kill at the
+	 *   same variation skips it.
+	 *
+	 * @return array{offset:int,poison:int,restarts:int,interval:int}
+	 */
+	public static function variant_resume_plan( $checkpoint_json, $page_key, $queued_offset, $killed ) {
+		$cp   = json_decode( (string) $checkpoint_json, true );
+		$plan = array( 'offset' => absint( $queued_offset ), 'poison' => -1, 'restarts' => 0, 'interval' => 5 );
+		if ( ! is_array( $cp ) || '' === (string) $page_key || ! isset( $cp['k'] ) || (string) $cp['k'] !== (string) $page_key ) {
+			return $plan;
+		}
+		$plan['offset'] = max( $plan['offset'], absint( isset( $cp['o'] ) ? $cp['o'] : 0 ) );
+		if ( $killed ) {
+			$plan['restarts'] = absint( isset( $cp['n'] ) ? $cp['n'] : 0 ) + 1;
+			$plan['interval'] = 1;
+			if ( $plan['restarts'] >= 2 ) {
+				$plan['poison'] = $plan['offset'];
+			}
+		}
+		return $plan;
+	}
+
+	/** G9: stop starting new variations when time or memory runs short. */
+	private static function variant_page_out_of_time() {
+		if ( ! class_exists( 'Mobo_Core_Request_Deadline' ) ) {
+			return false;
+		}
+		$reserve = (float) ( function_exists( 'apply_filters' ) ? apply_filters( 'mobo_core_variant_page_reserve_seconds', 6 ) : 6 );
+		return ! Mobo_Core_Request_Deadline::has_time( max( 2.0, $reserve ) ) || Mobo_Core_Request_Deadline::memory_pressure( 0.8 );
+	}
+
+	/** G9. */
+	private function apply_inflight_end( $product_id ) {
+		if ( absint( $product_id ) > 0 && class_exists( 'Mobo_Core_Delta_Inflight' ) && method_exists( 'Mobo_Core_Delta_Inflight', 'apply_clear' ) ) {
+			Mobo_Core_Delta_Inflight::apply_clear( $product_id );
+		}
 	}
 
 	private function process_product_updated_payload_unlocked( &$payload ) {
@@ -3970,6 +4080,7 @@ class Mobo_Core_Product_Sync {
 	public function process_update_variant_payload( $payload, $from_manual_sync = false ) {
 		$guid       = $this->extract_product_guid_from_update_variant_payload( $payload );
 		$product_id = '' !== $guid ? $this->find_product_id_by_guid( $guid ) : 0;
+		$this->sweep_interrupted_deltas(); /* G9 */
 		$previous   = $this->enter_revision_recovery( $payload, $guid, $product_id, 'variant' );
 		$result     = null;
 		try {
@@ -4011,9 +4122,11 @@ class Mobo_Core_Product_Sync {
 				return Mobo_Core_Product_Concurrency::defer_result( $product_guid, 'product_lock_busy', 30 );
 			}
 
+			$inflight_id = $this->apply_inflight_begin( $product_guid );
 			try {
 				return $this->process_update_variant_payload_unlocked( $payload, $lock );
 			} finally {
+				$this->apply_inflight_end( $inflight_id );
 				Mobo_Core_Product_Concurrency::release_product_lock( $lock );
 			}
 		}
@@ -4473,7 +4586,71 @@ class Mobo_Core_Product_Sync {
 		$seen_variant_guids = array();
 		$last_lock_renewal  = time();
 
+		/* G9: resume point of this page (queue context only). A page paused for lack
+		 * of time or memory carries _moboVariantOffset; a page whose previous attempt
+		 * was killed resumes from its durable checkpoint; a variant that killed the
+		 * request twice in a row is skipped (product incomplete, snapshot not
+		 * answered) so one oversized page cannot crash-loop forever. */
+		$queue_context  = '1' === (string) $this->get_value( $payload, '_moboWebhookForegroundContext', '' );
+		$page_key       = $queue_context ? $this->variant_page_key( $sync_id, $page_number, $variants ) : '';
+		$resume         = $queue_context
+			? self::variant_resume_plan( (string) get_post_meta( $product_id, self::VARIANT_CHECKPOINT_KEY, true ), $page_key, absint( $this->get_value( $payload, '_moboVariantOffset', 0 ) ), $this->apply_leftover )
+			: array( 'offset' => 0, 'poison' => -1, 'restarts' => 0, 'interval' => 0 );
+		$variant_index  = -1;
+		$processed_run  = 0;
+		if ( $queue_context && ( $resume['offset'] > 0 || $resume['restarts'] > 0 ) ) {
+			$this->write_variant_checkpoint( $product_id, $page_key, $resume['offset'], $resume['restarts'] );
+		}
+
 		foreach ( $variants as $variant_data ) {
+			$variant_index++;
+			if ( $variant_index < $resume['offset'] ) {
+				/* Applied by an earlier run of this page. */
+				$done_guid = is_array( $variant_data ) ? $this->extract_variant_guid( $variant_data ) : '';
+				if ( $topology_authoritative && '' !== $done_guid ) {
+					$seen_variant_guids[ $done_guid ] = true;
+				}
+				continue;
+			}
+			if ( $variant_index === $resume['poison'] ) {
+				$skipped++;
+				$this->persist_post_meta_verified( $product_id, 'mobo_sync_incomplete', '1' );
+				if ( class_exists( 'Mobo_Core_Logger' ) ) {
+					Mobo_Core_Logger::warning( 'Variation skipped: it ended the request abnormally twice in a row.', array( 'productId' => $product_id, 'index' => $variant_index ) );
+				}
+				continue;
+			}
+			if ( $queue_context && $processed_run > 0 ) {
+				if ( self::variant_page_out_of_time() ) {
+					if ( $topology_authoritative && ! empty( $seen_variant_guids ) && ! $this->mark_variants_seen_bulk( $product_guid, $sync_id, array_keys( $seen_variant_guids ) ) ) {
+						return $this->result( false, 'Could not durably persist the authoritative variation seen-set before pausing the page.', array( 'deleteFile' => false, 'productGuid' => $product_guid, 'retryable' => true ) );
+					}
+					$this->write_variant_checkpoint( $product_id, $page_key, $variant_index, 0 );
+					return $this->result(
+						true,
+						'Variant page paused before the request deadline; it resumes from the next variation without spending an attempt.',
+						array(
+							'deleteFile'          => false,
+							'deferSeconds'        => 0,
+							'variantResumeOffset' => $variant_index,
+							'deadlinePaused'      => true,
+							'productGuid'         => $product_guid,
+							'productId'           => $product_id,
+						)
+					);
+				}
+				if ( 0 === $processed_run % max( 1, $resume['interval'] ) ) {
+					/* Durable checkpoint: a kill from here on resumes at this variation. */
+					if ( $topology_authoritative && ! empty( $seen_variant_guids ) ) {
+						$this->mark_variants_seen_bulk( $product_guid, $sync_id, array_keys( $seen_variant_guids ) );
+					}
+					$this->write_variant_checkpoint( $product_id, $page_key, $variant_index, 0 );
+					if ( class_exists( 'Mobo_Core_Delta_Inflight' ) && method_exists( 'Mobo_Core_Delta_Inflight', 'apply_touch' ) ) {
+						Mobo_Core_Delta_Inflight::apply_touch( $product_id, $product_guid );
+					}
+				}
+			}
+			$processed_run++;
 			/*
 			 * Very large/slow variant pages may outlive the initial runtime lease.
 			 * MySQL GET_LOCK still serializes writers, but the runtime heartbeat is
@@ -4566,6 +4743,9 @@ class Mobo_Core_Product_Sync {
 
 		if ( $topology_authoritative && ! empty( $seen_variant_guids ) && ! $this->mark_variants_seen_bulk( $product_guid, $sync_id, array_keys( $seen_variant_guids ) ) ) {
 			return $this->result( false, 'Could not durably persist the authoritative variation seen-set; destructive finalization was deferred.', array( 'deleteFile' => false, 'productGuid' => $product_guid, 'retryable' => true ) );
+		}
+		if ( $queue_context && '' !== (string) get_post_meta( $product_id, self::VARIANT_CHECKPOINT_KEY, true ) ) {
+			delete_post_meta( $product_id, self::VARIANT_CHECKPOINT_KEY ); /* G9: page loop finished */
 		}
 
 		$deleted_missing_variants          = 0;
