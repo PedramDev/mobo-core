@@ -41,7 +41,7 @@ final class Mobo_Core_Portal_Request_Signer {
 		$headers = is_array( $headers ) ? $headers : array();
 
 		if ( '' === $url || '' === $method ) {
-			return new WP_Error( 'mobo_core_installation_sign_invalid_request', 'Portal request could not be signed because method or URL is missing.' );
+			return new WP_Error( 'mobo_core_installation_sign_invalid_request', 'امضای درخواست ممکن نشد، چون روش یا نشانی درخواست خالی است.' );
 		}
 
 		if ( ! function_exists( 'openssl_pkey_new' ) || ! function_exists( 'openssl_sign' ) ) {

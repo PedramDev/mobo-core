@@ -195,6 +195,10 @@ class Mobo_Core_Price_Calculator {
 		$base_price   = (float) $normalized_price;
 		$regular_base = $base_price;
 		$sale_base    = '';
+		/* Coverage audit 3: the cost basis (Source price in store units) is the
+		 * floor rounding may never cross. */
+		$this->cost_basis       = $base_price;
+		$this->cost_basis_object = absint( $object_id );
 
 		if ( null !== $compare_price && '' !== $compare_price && '1' === $auto_compare ) {
 			/*
@@ -219,6 +223,25 @@ class Mobo_Core_Price_Calculator {
 			: array( 'enabled' => false );
 		if ( ! empty( $product_override['error'] ) ) {
 			return $this->invalid_price_pair( 'Mobo product pricing override identity is ambiguous: ' . sanitize_text_field( (string) $product_override['error'] ) );
+		}
+
+		/* Coverage audit 1: a store upgraded from 10.33.x keeps the 10.33.67
+		 * precedence (parent percentage override above the variation's fixed
+		 * add-on) until an administrator opts in; a forced update must not
+		 * re-price silently. */
+		$legacy_precedence = class_exists( 'Mobo_Core_Pricing_Legacy_Semantics' ) && Mobo_Core_Pricing_Legacy_Semantics::legacy_markup_precedence();
+		if ( $legacy_precedence && ! empty( $product_override['enabled'] ) ) {
+			$percentage = isset( $product_override['value'] ) && is_numeric( $product_override['value'] ) ? (float) $product_override['value'] : 0.0;
+			$factor = 1 + ( $percentage / 100 );
+			return $this->format_pair(
+				(float) $regular_base * $factor,
+				'' !== $sale_base ? (float) $sale_base * $factor : '',
+				$price,
+				$compare_price,
+				$options,
+				'product-percentage-override',
+				$context
+			);
 		}
 
 		/* A variation/object-specific fixed profit is the strongest valid pricing
@@ -456,8 +479,14 @@ class Mobo_Core_Price_Calculator {
 				: 'static';
 
 			$benefit_raw = isset( $condition['benefit'] ) ? (string) $condition['benefit'] : '0';
-			$benefit = function_exists( 'wc_format_decimal' ) ? wc_format_decimal( $benefit_raw, false ) : trim( $benefit_raw );
-			$benefit_value = is_numeric( $benefit ) ? max( 0, (float) $benefit ) : 0.0;
+			if ( class_exists( 'Mobo_Core_Pricing_Legacy_Semantics' ) && Mobo_Core_Pricing_Legacy_Semantics::legacy_decimal_benefits() ) {
+				/* Coverage audit 2: upgraded store with decimal/separated benefits keeps
+				 * the 10.33.67 digits-only reading until the administrator confirms. */
+				$benefit_value = Mobo_Core_Pricing_Legacy_Semantics::legacy_benefit_value( $benefit_raw );
+			} else {
+				$benefit = function_exists( 'wc_format_decimal' ) ? wc_format_decimal( $benefit_raw, false ) : trim( $benefit_raw );
+				$benefit_value = is_numeric( $benefit ) ? max( 0, (float) $benefit ) : 0.0;
+			}
 
 			if ( 'static' === $benefit_type ) {
 				$regular_price = (float) $regular_base + $benefit_value;
@@ -509,6 +538,49 @@ class Mobo_Core_Price_Calculator {
 	 * @param int $object_id Product/variation ID.
 	 * @return int|null
 	 */
+	/** @var float Coverage audit 3: cost basis of the price being calculated. */
+	private $cost_basis = 0.0;
+	/** @var int Object whose price is being calculated. */
+	private $cost_basis_object = 0;
+
+	/**
+	 * Coverage audit 3: once per product, report that rounding was pushed up to
+	 * stay at or above the Source cost.
+	 *
+	 * @param int $object_id Product/variation.
+	 * @return void
+	 */
+	private static function report_rounding_floor( $object_id ) {
+		$object_id = absint( $object_id );
+		if ( $object_id <= 0 ) {
+			return;
+		}
+		$reported = get_option( 'mobo_core_rounding_floor_reported', array() );
+		$reported = is_array( $reported ) ? $reported : array();
+		if ( isset( $reported[ $object_id ] ) ) {
+			return;
+		}
+		$reported[ $object_id ] = time();
+		if ( count( $reported ) > 500 ) {
+			$reported = array_slice( $reported, -500, null, true );
+		}
+		update_option( 'mobo_core_rounding_floor_reported', $reported, false );
+		if ( class_exists( 'Mobo_Core_Problem_Report' ) ) {
+			Mobo_Core_Problem_Report::record(
+				'price_rounding_below_cost',
+				array(
+					'severity'    => 'info',
+					'scope'       => 'product',
+					'object_type' => 'product',
+					'object_id'   => $object_id,
+					'title'       => 'گرد کردن قیمت به پایین، قیمت را کمتر از قیمت خرید از منبع می‌کرد؛ قیمت به بالا گرد شد',
+					'detail'      => 'Rounding down/nearest would have priced below the Source cost; rounded up instead.',
+					'data'        => array( 'objectId' => $object_id ),
+				)
+			);
+		}
+	}
+
 	private function get_object_additional_price( $object_id ) {
 		$object_id = absint( $object_id );
 
@@ -550,9 +622,12 @@ class Mobo_Core_Price_Calculator {
 		/* B11: optional rounding after markup, in store currency. The default
 		 * ("none") keeps the historical output unchanged. */
 		if ( class_exists( 'Mobo_Core_Price_Rounding' ) ) {
-			$rounded       = Mobo_Core_Price_Rounding::round_pair( $regular_price, $sale_price );
+			$rounded       = Mobo_Core_Price_Rounding::round_pair( $regular_price, $sale_price, null, $this->cost_basis );
 			$regular_price = $rounded[0];
 			$sale_price    = $rounded[1];
+			if ( ! empty( $rounded[2] ) ) {
+				self::report_rounding_floor( $this->cost_basis_object );
+			}
 		}
 
 		/* E4: rounding (or a tiny converted amount) must never hand WooCommerce a

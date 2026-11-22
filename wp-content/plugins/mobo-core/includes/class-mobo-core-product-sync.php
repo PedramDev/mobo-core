@@ -9070,6 +9070,10 @@ class Mobo_Core_Product_Sync {
 		if ( class_exists( 'Mobo_Core_Price_Rounding' ) ) {
 			$policy = array_merge( $policy, Mobo_Core_Price_Rounding::fingerprint_fragment() );
 		}
+		/* Coverage audit 1/2: legacy pricing semantics (empty for fresh installs). */
+		if ( class_exists( 'Mobo_Core_Pricing_Legacy_Semantics' ) ) {
+			$policy = array_merge( $policy, Mobo_Core_Pricing_Legacy_Semantics::fingerprint_fragment() );
+		}
 
 		/* Currency affects the actual price written by the shared calculator.
 		 * An explicitly saved preference must therefore invalidate the Sync

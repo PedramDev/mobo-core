@@ -64,6 +64,9 @@ class Mobo_Core_Admin {
 		/* Persian notice when price sync / auto-ordering is stopped by currency. */
 		if ( class_exists( 'Mobo_Core_Money_Legacy_Mode' ) ) {
 			Mobo_Core_Money_Legacy_Mode::register_hooks();
+			if ( class_exists( 'Mobo_Core_Pricing_Legacy_Semantics' ) ) {
+				Mobo_Core_Pricing_Legacy_Semantics::register_hooks();
+			}
 		}
 		/* Data health: "سلامت داده" tab handlers, AJAX slices, hourly tick schedule. */
 		Mobo_Core_Data_Health_Admin::register_hooks();
@@ -3933,9 +3936,10 @@ class Mobo_Core_Admin {
 					<?php $this->bool_field( 'فعال‌سازی هشدار موجودی', 'mobo_core_wallet_alert_enabled', false, '', 'این هشدار مستقل از master پیامک سفارش است؛ برای ارسال فقط به سرویس پیامک، گیرنده و Template معتبر نیاز دارد.' ); ?>
 
 					<div class="mobo-field">
-						<label for="mobo_core_wallet_alert_threshold">حد موجودی برای ارسال هشدار</label>
+						<?php $wallet_unit_label = class_exists( 'Mobo_Core_Wallet_Alert' ) && method_exists( 'Mobo_Core_Wallet_Alert', 'threshold_unit_label' ) ? Mobo_Core_Wallet_Alert::threshold_unit_label() : ''; ?>
+						<label for="mobo_core_wallet_alert_threshold">حد موجودی برای ارسال هشدار<?php echo '' !== $wallet_unit_label ? ' (' . esc_html( $wallet_unit_label ) . ')' : ''; ?></label>
 						<input type="number" min="0" step="1" id="mobo_core_wallet_alert_threshold" name="mobo_core_wallet_alert_threshold" value="<?php echo esc_attr( (string) Mobo_Core_Settings::get_int( 'mobo_core_wallet_alert_threshold', 0, 0, PHP_INT_MAX ) ); ?>">
-						<div class="mobo-help">مقایسه با مقدار عددی <code dir="ltr">amount</code> API موجودی همین Provider انجام می‌شود. مقدار ۰ نیز یک حد معتبر است.</div>
+						<div class="mobo-help">موجودی کیف پول با همین واحد<?php echo '' !== $wallet_unit_label ? ' (' . esc_html( $wallet_unit_label ) . ')' : ''; ?> با این حد مقایسه می‌شود. وقتی موجودی دوباره از این حد بالاتر برود، هشدار خودکار دوباره فعال می‌شود. خطای سرویس پیامک با فاصله زمانی دوباره امتحان می‌شود. این هشدار هیچ‌وقت جلوی خرید را نمی‌گیرد.</div>
 					</div>
 
 					<div class="mobo-field mobo-field-full">

@@ -83,6 +83,10 @@ class Mobo_Core_Reprice_Queue {
 		if ( class_exists( 'Mobo_Core_Price_Rounding' ) ) {
 			$policy = array_merge( $policy, Mobo_Core_Price_Rounding::fingerprint_fragment() );
 		}
+		/* Coverage audit 1/2: legacy pricing semantics (empty for fresh installs). */
+		if ( class_exists( 'Mobo_Core_Pricing_Legacy_Semantics' ) ) {
+			$policy = array_merge( $policy, Mobo_Core_Pricing_Legacy_Semantics::fingerprint_fragment() );
+		}
 
 		/* C75B-P4G: Currency is part of a Reprice generation, not merely a
 		 * rendering preference. Read the RAW option: an unsaved default must

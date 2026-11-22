@@ -114,25 +114,53 @@ final class Mobo_Core_Price_Rounding {
 	 * @param array  $policy  Policy array.
 	 * @return array{0:mixed,1:mixed}
 	 */
-	public static function round_pair( $regular, $sale, $policy = null ) {
+	public static function round_pair( $regular, $sale, $policy = null, $floor = null ) {
 		$policy = is_array( $policy ) ? $policy : self::current_policy();
+		$with_floor = null !== $floor;
 		if ( ! self::is_active( $policy ) ) {
-			return array( $regular, $sale );
+			return $with_floor ? array( $regular, $sale, false ) : array( $regular, $sale );
 		}
-		$step = (int) $policy['step'];
-		$mode = (string) $policy['mode'];
+		$step    = (int) $policy['step'];
+		$mode    = (string) $policy['mode'];
+		$floor   = is_numeric( $floor ) ? max( 0.0, (float) $floor ) : 0.0;
+		$floored = false;
 		if ( null !== $regular && is_numeric( $regular ) ) {
-			$rounded = self::round_amount( $regular, $step, $mode );
+			$rounded = self::round_with_floor( $regular, $step, $mode, $floor, $floored );
 			$regular = null === $rounded ? $regular : $rounded;
 		}
 		if ( '' !== $sale && null !== $sale && is_numeric( $sale ) ) {
-			$rounded = self::round_amount( $sale, $step, $mode );
+			$rounded = self::round_with_floor( $sale, $step, $mode, $floor, $floored );
 			$sale = null === $rounded ? $sale : $rounded;
 			if ( null !== $regular && is_numeric( $regular ) && (float) $sale >= (float) $regular ) {
 				$sale = '';
 			}
 		}
-		return array( $regular, $sale );
+		/* Callers without a cost floor keep the historical two-value result. */
+		return $with_floor ? array( $regular, $sale, $floored ) : array( $regular, $sale );
+	}
+
+	/**
+	 * Coverage audit 3: rounding down / to nearest never goes below the cost
+	 * basis; it rounds up instead (an amount already below cost is not lowered).
+	 *
+	 * @param mixed  $amount Amount.
+	 * @param int    $step Step.
+	 * @param string $mode Mode.
+	 * @param float  $floor Cost basis (0 = none).
+	 * @param bool   $floored Set to true when the floor changed the result.
+	 * @return float|null
+	 */
+	private static function round_with_floor( $amount, $step, $mode, $floor, &$floored ) {
+		$rounded = self::round_amount( $amount, $step, $mode );
+		if ( null === $rounded || $floor <= 0 || self::MODE_UP === self::normalize_mode( $mode ) || $rounded >= $floor - 1e-9 ) {
+			return $rounded;
+		}
+		$up = self::round_amount( $amount, $step, self::MODE_UP );
+		if ( null !== $up && $up > $rounded ) {
+			$floored = true;
+			return $up;
+		}
+		return $rounded;
 	}
 
 	/** Fingerprint fragment; empty when inactive so historical hashes are kept. */
