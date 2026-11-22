@@ -7,7 +7,7 @@ Requires PHP: 7.4
 Requires Plugins: woocommerce
 WC requires at least: 8.2
 WC tested up to: 10.9
-Stable tag: 10.34.77
+Stable tag: 10.34.78
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -145,7 +145,7 @@ Mobo Core always clears WooCommerce product transients, WordPress post/object ca
 
 == Changelog ==
 
-= 10.34.77 =
+= 10.34.78 =
 * Forced update with multi-provider Connections, signed provisioning, clone guard (copied or staging sites never buy from the Source), data health scanner and repair, disk-full and low-memory resilience, per-host image rate limit, block checkout support, and many sync safety fixes.
 
 = 10.33.67 =
