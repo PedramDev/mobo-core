@@ -18,6 +18,15 @@ final class Mobo_Core_Connection_Settings {
 	/** G4: keep legacy wp_options copies of the Default Connection settings (rollback to 10.33.67). */
 	const KEEP_LEGACY_OPTIONS = true;
 
+	/**
+	 * Legacy rows that are heavy runtime state, not configuration. The 10.33.93
+	 * large-runtime cutover moves them to custom tables and its strict proof
+	 * requires the wp_options row to be gone before the DB version can stamp, so
+	 * they are never kept or mirrored (a kept copy blocked the upgrade forever).
+	 */
+	const LEGACY_MIRROR_EXCLUDED_KEYS = array( 'mobo_core_address_mapping_data' );
+	const LEGACY_MIRROR_EXCLUDED_PREFIXES = array( 'mobo_core_mobo_order_recovery_' );
+
 	/** @var array<string,mixed> */
 	private static $cache = array();
 
@@ -426,11 +435,28 @@ final class Mobo_Core_Connection_Settings {
 	 */
 	private static function mirror_legacy_option( $connection_id, $key, $value, $delete ) {
 		if ( ! self::KEEP_LEGACY_OPTIONS || ! self::is_default_connection( $connection_id ) ) { return; }
+		if ( ! self::legacy_mirror_allowed( $key ) ) { return; }
 		if ( $delete ) {
 			delete_option( (string) $key );
 		} else {
 			update_option( (string) $key, $value, false );
 		}
+	}
+
+	/**
+	 * Whether a legacy option is rollback configuration (kept + mirrored) rather
+	 * than heavy runtime state retired by the large-runtime cutover.
+	 *
+	 * @param string $key Option name.
+	 * @return bool
+	 */
+	public static function legacy_mirror_allowed( $key ) {
+		$key = (string) $key;
+		if ( in_array( $key, self::LEGACY_MIRROR_EXCLUDED_KEYS, true ) ) { return false; }
+		foreach ( self::LEGACY_MIRROR_EXCLUDED_PREFIXES as $prefix ) {
+			if ( 0 === strpos( $key, $prefix ) ) { return false; }
+		}
+		return true;
 	}
 
 	/**
@@ -657,7 +683,14 @@ final class Mobo_Core_Connection_Settings {
 			self::clear_cache();
 			return array() === self::legacy_option_names();
 		}
+		/* Heavy runtime state is retired exactly as before G4. */
+		foreach ( $legacy as $key ) {
+			if ( ! self::legacy_mirror_allowed( $key ) ) { delete_option( $key ); }
+		}
 		self::clear_cache();
+		foreach ( self::legacy_option_names() as $key ) {
+			if ( ! self::legacy_mirror_allowed( $key ) ) { return false; }
+		}
 		return true;
 	}
 

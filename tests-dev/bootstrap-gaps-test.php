@@ -111,6 +111,15 @@ mobo_assert_same( 'x', $S::legacy_fallback( 'mobo_core_missing_key', 'x', 0 ), '
 $set_src = (string) file_get_contents( $inc . 'class-mobo-core-connection-settings.php' );
 $retire = substr( $set_src, strpos( $set_src, 'public static function retire_legacy_options' ), 1800 );
 mobo_assert( false !== strpos( $retire, 'if ( ! self::KEEP_LEGACY_OPTIONS ) {' ) && false !== strpos( $set_src, 'self::mirror_legacy_option( $id, $key, $value, false );' ), 'retirement no longer deletes them; Default writes are mirrored' );
+/* Live upgrade regression (a3): a kept copy of heavy runtime state blocked the 10.33.93 cutover proof forever. */
+mobo_assert( false === $S::legacy_mirror_allowed( 'mobo_core_address_mapping_data' ), 'address mapping data (heavy state, cutover-owned) is never kept/mirrored' );
+mobo_assert( false === $S::legacy_mirror_allowed( 'mobo_core_mobo_order_recovery_123' ), 'order-recovery queue markers are never kept/mirrored' );
+mobo_assert( true === $S::legacy_mirror_allowed( 'mobo_core_price_margin_percent' ) && true === $S::legacy_mirror_allowed( 'mobo_core_mobo_order_submission_enabled' ), 'configuration keys stay mirrored for rollback' );
+$mig_src_g4 = (string) file_get_contents( $inc . 'class-mobo-core-migration.php' );
+preg_match( '/\$fixed = array\((.*?)\);/s', $mig_src_g4, $fx );
+$cutover_keys = isset( $fx[1] ) ? array_map( function ( $s ) { return trim( $s, " \t\n\r'" ); }, array_filter( array_map( 'trim', explode( ',', $fx[1] ) ) ) ) : array();
+$kept_heavy = array_values( array_filter( $cutover_keys, function ( $k ) use ( $S ) { return '' !== $k && $S::is_scoped_key( $k ) && $S::legacy_mirror_allowed( $k ); } ) );
+mobo_assert( count( $cutover_keys ) >= 8 && array() === $kept_heavy, 'no key the strict large-runtime cutover requires gone is kept by G4 (' . implode( ',', $kept_heavy ) . ')' );
 
 echo "\n[G5] 32-bit PHP: read-only routes instead of 404\n";
 $D = 'Mobo_Core_Dependencies';
