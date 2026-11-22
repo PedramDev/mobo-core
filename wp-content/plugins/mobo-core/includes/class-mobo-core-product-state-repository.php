@@ -167,13 +167,18 @@ final class Mobo_Core_Product_State_Repository {
 			 * deleted_post cleanup (kill, bulk delete, backup restore). Re-point
 			 * exactly that leftover row (CAS on the old id) instead of refusing the
 			 * bind forever, which made every retry create another duplicate. A live
-			 * (even trashed) owner is never taken over. */
-			if ( ! $this->woo_post_missing( $stale_owner ) ) { return false; }
+			 * owner is never taken over; a dormant (trash/draft) one yields to a live
+			 * product (WooCommerce "Duplicate": the live copy is what customers buy). */
+			$dormant_owner = class_exists( 'Mobo_Core_Live_Owner_Policy' ) && Mobo_Core_Live_Owner_Policy::owner_yields_to( $stale_owner, $woo_product_id );
+			if ( ! $dormant_owner && ! $this->woo_post_missing( $stale_owner ) ) { return false; }
 			$repointed = $wpdb->query( $wpdb->prepare( "UPDATE {$table} SET woo_product_id=%d, updated_at=%s WHERE connection_id=%d AND product_guid=%s AND woo_product_id=%d", $woo_product_id, current_time( 'mysql', true ), $connection_id, $product_guid, $stale_owner ) );
 			if ( 1 !== (int) $repointed ) { return false; }
 			if ( class_exists( 'Mobo_Core_Storage_Row_Cache' ) && method_exists( 'Mobo_Core_Storage_Row_Cache', 'flush_all' ) ) { Mobo_Core_Storage_Row_Cache::flush_all(); }
 			if ( class_exists( 'Mobo_Core_Logger' ) ) {
-				Mobo_Core_Logger::warning( 'Repaired a product identity row that pointed at a deleted post.', array( 'productGuid' => $product_guid, 'deletedPostId' => $stale_owner, 'productId' => $woo_product_id ) );
+				Mobo_Core_Logger::warning(
+					$dormant_owner ? 'Moved a product identity from a trashed/draft duplicate to the live product.' : 'Repaired a product identity row that pointed at a deleted post.',
+					array( 'productGuid' => $product_guid, ( $dormant_owner ? 'dormantPostId' : 'deletedPostId' ) => $stale_owner, 'productId' => $woo_product_id )
+				);
 			}
 		}
 		return $this->upsert_identity( $product_guid, $woo_product_id, 0 );

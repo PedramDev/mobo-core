@@ -148,6 +148,7 @@ final class Mobo_Core_Quarantine_Sale_Guard {
 		$stamped  = self::stamped();
 		$items    = Mobo_Core_Migration_Quarantine::all();
 		$scanned  = 0;
+		$reprobe_requested = false;
 		foreach ( $items as $post_id => $entry ) {
 			if ( $done >= $limit || $scanned >= self::MAX_SCAN ) {
 				break;
@@ -165,6 +166,18 @@ final class Mobo_Core_Quarantine_Sale_Guard {
 				if ( self::is_sale_blocked( $post_id ) ) {
 					if ( self::restore_after_reprobe( $post_id ) ) { $out['restored']++; }
 					$done++;
+				}
+				continue;
+			}
+			/* A live copy whose recorded owner is only a trashed/draft duplicate is the
+			 * real product: never take it off sale; a re-probe hands it the identity
+			 * (then the registry path below restores it and requests fresh data). */
+			if ( $owner > 0 && class_exists( 'Mobo_Core_Live_Owner_Policy' ) && Mobo_Core_Live_Owner_Policy::owner_yields_to( $owner, $post_id ) ) {
+				/* At most hourly, so an unresolvable case cannot defeat the re-probe backoff. */
+				if ( empty( $reprobe_requested ) && time() - absint( get_option( 'mobo_core_dormant_owner_reprobe_at', 0 ) ) >= HOUR_IN_SECONDS ) {
+					update_option( 'mobo_core_dormant_owner_reprobe_at', time(), false );
+					Mobo_Core_Migration_Quarantine::request_reprobe();
+					$reprobe_requested = true;
 				}
 				continue;
 			}

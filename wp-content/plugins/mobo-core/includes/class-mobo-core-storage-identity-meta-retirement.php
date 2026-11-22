@@ -438,7 +438,7 @@ final class Mobo_Core_Storage_Identity_Meta_Retirement {
 						if(self::proof_failure_mark($post_id,'product_identity_proof_'.$post_id,$proof_marked)){continue;}
 						self::record_state_error($state,'product_identity_proof_'.$post_id,'proof-error');return array('complete'=>false);
 					}
-					$proof_mirrors++;
+					$proof_mirrors++;self::repoint_map_from_dormant_owner('product',$guid,$post_id);
 				}else{$proof_noops++;}
 				if(!empty($identity['recovered'])){$recovered++;if('map'===(string)($identity['recovered_source']??'')){$map_recovered++;}else{$custom_recovered++;}}
 				if(class_exists('Mobo_Core_Migration_Quarantine')){Mobo_Core_Migration_Quarantine::clear_failure($post_id);}
@@ -501,7 +501,7 @@ final class Mobo_Core_Storage_Identity_Meta_Retirement {
 						if(self::proof_failure_mark($post_id,'variation_identity_proof_'.$post_id,$proof_marked)){continue;}
 						self::record_state_error($state,'variation_identity_proof_'.$post_id,'proof-error');return array('complete'=>false);
 					}
-					$proof_mirrors++;
+					$proof_mirrors++;self::repoint_map_from_dormant_owner('variation',$guid,$post_id,$product_guid);
 				}else{$proof_noops++;}
 				if(!empty($identity['recovered'])){$recovered++;if('map'===(string)($identity['recovered_source']??'')){$map_recovered++;}else{$custom_recovered++;}}
 				if(class_exists('Mobo_Core_Migration_Quarantine')){Mobo_Core_Migration_Quarantine::clear_failure($post_id);}
@@ -547,7 +547,9 @@ final class Mobo_Core_Storage_Identity_Meta_Retirement {
 			if ( '' !== (string) $wpdb->last_error ) { return null; }
 			$owner = is_array( $row ) ? absint( $row['woo_variation_id'] ?? 0 ) : 0;
 		}
-		if ( $owner > 0 && $owner !== $post_id ) { return $owner; }
+		/* A trashed/draft owner is no ownership evidence against a live candidate. */
+		$yields = class_exists( 'Mobo_Core_Live_Owner_Policy' );
+		if ( $owner > 0 && $owner !== $post_id && ! ( $yields && Mobo_Core_Live_Owner_Policy::owner_yields_to( $owner, $post_id ) ) ) { return $owner; }
 		$map_connection = self::default_connection_id();
 		if ( $map_connection <= 0 || ! class_exists( 'Mobo_Core_Product_Map' ) || ! Mobo_Core_Product_Map::table_exists() ) { return 0; }
 		$table = Mobo_Core_Product_Map::table_name();
@@ -557,8 +559,35 @@ final class Mobo_Core_Storage_Identity_Meta_Retirement {
 		if ( '' !== (string) $wpdb->last_error ) { return null; }
 		$mapped = absint( $mapped );
 		/* Only a live mapped owner counts; a stale map row to a deleted post is not ownership evidence. */
-		if ( $mapped > 0 && $mapped !== $post_id && in_array( get_post_type( $mapped ), array( 'product', 'product_variation' ), true ) ) { return $mapped; }
+		if ( $mapped > 0 && $mapped !== $post_id && in_array( get_post_type( $mapped ), array( 'product', 'product_variation' ), true )
+			&& ! ( $yields && Mobo_Core_Live_Owner_Policy::owner_yields_to( $mapped, $post_id ) ) ) { return $mapped; }
 		return 0;
+	}
+
+	/**
+	 * After a live object took an identity over from a dormant (trash/draft) one,
+	 * re-point the Product Map row too so Custom Storage and the map agree.
+	 * Only a row that still points at a dormant post is changed.
+	 *
+	 * @param string $kind product|variation.
+	 * @param string $guid Remote GUID.
+	 * @param int    $post_id Live owner.
+	 * @param string $parent_guid Parent GUID for variations.
+	 * @return void
+	 */
+	private static function repoint_map_from_dormant_owner( $kind, $guid, $post_id, $parent_guid = '' ) {
+		global $wpdb;
+		if ( ! class_exists( 'Mobo_Core_Live_Owner_Policy' ) || ! class_exists( 'Mobo_Core_Product_Map' ) || ! Mobo_Core_Product_Map::table_exists() ) { return; }
+		$map_connection = self::default_connection_id();
+		if ( $map_connection <= 0 ) { return; }
+		$table       = Mobo_Core_Product_Map::table_name();
+		$object_type = 'product' === $kind ? Mobo_Core_Product_Map::TYPE_PRODUCT : Mobo_Core_Product_Map::TYPE_VARIATION;
+		$mapped      = absint( $wpdb->get_var( $wpdb->prepare( "SELECT wp_post_id FROM {$table} WHERE connection_id=%d AND remote_guid=%s AND object_type=%s LIMIT 1", $map_connection, $guid, $object_type ) ) );
+		if ( $mapped <= 0 || $mapped === absint( $post_id ) || ! Mobo_Core_Live_Owner_Policy::owner_yields_to( $mapped, $post_id ) ) { return; }
+		$wpdb->query( $wpdb->prepare( "UPDATE {$table} SET wp_post_id=%d, updated_at=%s WHERE connection_id=%d AND remote_guid=%s AND object_type=%s AND wp_post_id=%d", absint( $post_id ), current_time( 'mysql', true ), $map_connection, $guid, $object_type, $mapped ) );
+		if ( class_exists( 'Mobo_Core_Logger' ) ) {
+			Mobo_Core_Logger::warning( 'Live product took a Source identity over from its trashed/draft duplicate.', array( 'guid' => $guid, 'from' => $mapped, 'to' => absint( $post_id ), 'kind' => $kind, 'parentGuid' => (string) $parent_guid ) );
+		}
 	}
 
 	/**
@@ -811,6 +840,7 @@ final class Mobo_Core_Storage_Identity_Meta_Retirement {
 				self::invalidate_product_state_cache( $post_id );
 				if ( ! self::object_matches_custom( $post_id, 'product', $guid, '' ) ) { return 'keep'; }
 			}
+			self::repoint_map_from_dormant_owner( 'product', $guid, $post_id );
 			return self::delete_legacy_identity_rows( $post_id ) ? 'clear' : 'error';
 		}
 		$product_guid = sanitize_text_field( (string) ( $identity['parent_guid'] ?? '' ) );
@@ -831,6 +861,7 @@ final class Mobo_Core_Storage_Identity_Meta_Retirement {
 			self::invalidate_variant_state_cache( $post_id );
 			if ( ! self::object_matches_custom( $post_id, 'product_variation', $guid, $product_guid ) ) { return 'keep'; }
 		}
+		self::repoint_map_from_dormant_owner( 'variation', $guid, $post_id, $product_guid );
 		return self::delete_legacy_identity_rows( $post_id ) ? 'clear' : 'error';
 	}
 
