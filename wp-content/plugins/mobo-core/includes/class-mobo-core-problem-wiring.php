@@ -257,7 +257,7 @@ final class Mobo_Core_Problem_Wiring {
 			return false;
 		}
 		update_option( self::SWEEP_OPTION, time(), false );
-		foreach ( array( 'sweep_site_conditions', 'sweep_incomplete_products', 'sweep_data_health', 'sweep_images', 'sweep_owner_pending_orders' ) as $step ) {
+		foreach ( array( 'sweep_site_conditions', 'sweep_incomplete_products', 'sweep_data_health', 'sweep_images', 'sweep_owner_pending_orders', 'sweep_updater_siblings' ) as $step ) {
 			try {
 				self::$step();
 			} catch ( Throwable $e ) {
@@ -265,6 +265,13 @@ final class Mobo_Core_Problem_Wiring {
 			}
 		}
 		return true;
+	}
+
+	/** #77: periodic home of the stale updater-sibling cleanup (own daily throttle + healthy-boot checks). */
+	private static function sweep_updater_siblings() {
+		if ( class_exists( 'Mobo_Core_Remote_Updater' ) && method_exists( 'Mobo_Core_Remote_Updater', 'cleanup_stale_siblings' ) ) {
+			Mobo_Core_Remote_Updater::cleanup_stale_siblings();
+		}
 	}
 
 	/** Pure: record/resolve decision for one site-level condition. */

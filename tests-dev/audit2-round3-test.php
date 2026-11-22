@@ -64,6 +64,7 @@ ok( false === $U::is_stale_sibling( '.mobo-core-previous-20261120101010-0a1b2c3d
 ok( false === $U::is_stale_sibling( 'mobo-core', $now - 9 * 86400, $now ) && false === $U::is_stale_sibling( 'mobo-core.broken-20261120', $now - 9 * 86400, $now ) && false === $U::is_stale_sibling( '.mobo-core-previous-x', $now - 9 * 86400, $now ), '  never the live dir, a manual broken copy or an unknown name' );
 $ru = $src( 'class-mobo-core-remote-updater.php' );
 ok( false !== strpos( $ru, 'if ( empty( $integrity[\'ready\'] ) ) {' ) && false !== strpos( $ru, 'if ( $path === $live ||' ), '  only on a stamped boot with a manifest-verified live tree; live dir skipped' );
+ok( false !== strpos( $src( 'class-mobo-core-problem-wiring.php' ), "'sweep_updater_siblings' ) as \$step )" ), '  runs from the periodic (health) sweep, not only while repairs are pending' );
 $rb = (string) file_get_contents( 'C:/MOBO-WORK/reports/RUNBOOK-INCIDENTS-FA.md' );
 ok( false !== strpos( $rb, '۳-ب. updater جدید' ) && false !== strpos( $rb, '.mobo-core-previous-' ), 'RUNBOOK §3 documents restoring .mobo-core-previous-*' );
 
