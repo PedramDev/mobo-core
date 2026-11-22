@@ -13,6 +13,9 @@ class Mobo_Core_Admin {
 
 	const MENU_SLUG = 'mobo-core';
 
+	/** @var array Source category GUIDs whose manual mapping save failed in this request (F7). */
+	private $category_mapping_save_failures = array();
+
 	/** @var array<int,array> Request-local Woo Products-list Mobo context cache. */
 	private $product_list_context_cache = array();
 
@@ -7805,7 +7808,8 @@ https://source.example/products/test-product/
 		}
 		$all_rows = $raw_rows;
 		$retired_count = 0;
-		if ( $active_snapshot_at > 0 ) {
+		/* F4: an empty active set (empty/held Source list) never hides every row. */
+		if ( $active_snapshot_at > 0 && ! empty( $active_set ) ) {
 			$all_rows = array_values( array_filter( $raw_rows, static function ( $row ) use ( $active_set ) {
 				$guid = sanitize_text_field( (string) ( $row['remote_guid'] ?? '' ) );
 				return '' !== $guid && isset( $active_set[ $guid ] );
@@ -9449,7 +9453,10 @@ https://source.example/products/test-product/
 				continue;
 			}
 
-			$category_map->update_manual_mapping( $remote_guid, $term_id );
+			/* F7: a failed save (DB error, deleted target term, blocked write) is reported, never silent. */
+			if ( ! $category_map->update_manual_mapping( $remote_guid, $term_id ) ) {
+				$this->category_mapping_save_failures[] = $remote_guid;
+			}
 		}
 
 		/* Products that received a temporary category while their Source category
@@ -10623,6 +10630,10 @@ https://source.example/products/test-product/
 					$this->redirect_with_message( 'تنظیمات ذخیره شد، اما ثبت خودکار سفارش برای جلوگیری از ارسال ناقص غیرفعال شد: ' . $required_validation->get_error_message(), 'error', 'checkout' );
 				}
 			}
+		}
+
+		if ( 'categories' === $tab && isset( $_POST['mobo_category_map'] ) && ! empty( $this->category_mapping_save_failures ) ) {
+			$this->redirect_with_message( sprintf( '%d نگاشت دسته‌بندی ذخیره نشد (خطای پایگاه داده، دسته ووکامرس حذف‌شده یا مهاجرت مالکیت ناتمام). سایر نگاشت‌ها ذخیره شدند؛ دوباره تلاش کنید.', count( $this->category_mapping_save_failures ) ), 'error', 'categories' );
 		}
 
 		if ( 'categories' === $tab && isset( $_POST['mobo_category_map'] ) ) {
