@@ -520,6 +520,16 @@ check( false === call( $cv, 'remote_details_match_order_items', $mo2, array( 'id
 check( false === call( $cv, 'remote_details_match_order_items', $mo2, array( 'id' => 902, 'items' => array( array( 'variant_id' => 981, 'quantity' => 1 ) ) ) ), 'different quantity -> rejected' );
 check( false === call( $cv, 'remote_details_match_order_items', $mo2, array( 'id' => 903 ) ), 'no readable lines -> not proven (stays uncertain for the admin)' );
 check( true === call( $cv, 'remote_details_match_order_items', $mo2, array( 'data' => $ok_details ) ), 'lines under data{} are read too' );
+/* Live money-path finding: discovery passes the WHOLE Details JSON (reconcile_remote_order_details
+ * keeps $json), and Portal.ir nests the order under "details". */
+$portal_json = array( 'success' => true, 'details' => array( 'id' => 900, 'paid' => false, 'shipping_id' => null, 'items' => array( array( 'id' => 5, 'quantity' => 2, 'product' => array( 'variant' => array( 'id' => 981, 'price' => 1000000 ) ) ) ), 'total' => 2000000 ) );
+check( true === call( $cv, 'remote_details_match_order_items', $mo2, $portal_json ), 'real Portal.ir Details JSON ({success, details:{items}}) with the same lines -> adopted (live: was always rejected)' );
+$portal_other = $portal_json;
+$portal_other['details']['items'][0]['product']['variant']['id'] = 555;
+check( false === call( $cv, 'remote_details_match_order_items', $mo2, $portal_other ), "...same shape, another site's variant -> still rejected" );
+$portal_qty = $portal_json;
+$portal_qty['details']['items'][0]['quantity'] = 1;
+check( false === call( $cv, 'remote_details_match_order_items', $mo2, $portal_qty ), '...same shape, different quantity -> still rejected' );
 check( false !== strpos( $src, "if ( ! \$this->remote_details_match_order_items( \$order, \$state['details'] ?? array() ) ) {" ), 'discovery from the token alone requires the match before persisting the remote id' );
 
 /* ------------------------------------------------------------------ */
