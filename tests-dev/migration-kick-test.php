@@ -84,7 +84,33 @@ mobo_assert( false === strpos( $kick, 'record_real_cron_hit' ), 'a kick is not c
 $dep = (string) file_get_contents( $inc . 'class-mobo-core-dependencies.php' );
 mobo_assert( false !== strpos( $dep, "'/connection/provision', '/migration/kick'," ), 'WooCommerce missing -> the route answers the retryable 503 like other Backend routes' );
 
-mobo_assert( false !== strpos( $kick, "\$state['available'] = ! class_exists( 'Mobo_Core_Migration' ) || Mobo_Core_Migration::runtime_foundation_ready();" ) && false !== strpos( $kick, "if ( \$state['available'] && class_exists( 'Mobo_Core_Webhook_Queue' ) ) {" ), 'queue state is not read before the Connection foundation (no DB errors on the first kick)' );
+echo "\n[audit-6: queue_state when the queue cannot be read]\n";
+function sanitize_text_field( $v ) { return (string) $v; }
+final class Mobo_Core_Migration { public static $foundation = true; public static function runtime_foundation_ready() { return self::$foundation; } }
+final class Mobo_Core_Webhook_Queue {
+	public static $status = array(); public static $throw = false; public static $reads = 0;
+	public function get_installation_status() { self::$reads++; if ( self::$throw ) { throw new RuntimeException( 'boom' ); } return self::$status; }
+}
+$QB = 'Mobo_Core_Webhook_Queue';
+Mobo_Core_Migration::$foundation = false; $QB::$reads = 0;
+$s = $K::queue_state( false );
+mobo_assert( 0 === $QB::$reads && false === $s['available'] && false === $s['queueUnknown'], 'before the Connection foundation the queue is not read (no DB errors on the first kick); not reported as unknown' );
+Mobo_Core_Migration::$foundation = true;
+$QB::$status = array( 'tableMetricsAvailable' => true, 'pendingTableEvents' => 0, 'processingTableEvents' => 0, 'pendingFiles' => 0, 'hasPending' => false );
+$s = $K::queue_state( false );
+mobo_assert( true === $s['available'] && false === $s['queueUnknown'] && false === $s['workPending'] && 'none' === $K::decide_pass( false, true, ! empty( $s['workPending'] ) ), 'readable and empty queue: nothing pending, kick may answer complete' );
+$QB::$status = array( 'tableMetricsReadFailed' => true, 'tableMetricsAvailable' => false, 'pendingTableEvents' => 0, 'pendingFiles' => 3, 'hasPending' => false );
+$s = $K::queue_state( false );
+mobo_assert( false === $s['available'] && 'queue_metrics_read_failed' === $s['error'] && 3 === $s['pendingFiles'] && 0 === $s['pendingEvents'], 'metrics read failed: table counts dropped, pendingFiles (filesystem count) kept' );
+mobo_assert( true === $s['queueUnknown'] && true === $s['workPending'] && 'runner' === $K::decide_pass( false, true, ! empty( $s['workPending'] ) ), 'metrics read failed: unknown counts as pending -> runner pass ("kicked"), never complete' );
+$QB::$status = array( 'tableMetricsAvailable' => false, 'pendingFiles' => 0 );
+$s = $K::queue_state( false );
+mobo_assert( true === $s['queueUnknown'] && true === $s['workPending'] && 'runner' === $K::decide_pass( false, true, true ), 'metrics unavailable with no files: still pending (unknown is not zero)' );
+$QB::$throw = true;
+$s = $K::queue_state( false );
+mobo_assert( false === $s['available'] && 'RuntimeException' === $s['error'] && true === $s['queueUnknown'] && true === $s['workPending'], 'queue read throws: unknown -> pending' );
+$QB::$throw = false;
+mobo_assert( false !== strpos( $kick, "self::decide_pass( \$migration_needed, \$runtime_ready, ! empty( \$queue_before['workPending'] ) )" ) && false !== strpos( $kick, "\$state['workPending']  = \$state['workPending'] || \$state['queueUnknown'] ||" ), 'handle() decides the pass from queue workPending, which includes queueUnknown' );
 
 echo "\n" . $GLOBALS['t_pass'] . ' assertions passed, ' . $GLOBALS['t_fail'] . " failed\n";
 exit( $GLOBALS['t_fail'] > 0 ? 1 : 0 );
