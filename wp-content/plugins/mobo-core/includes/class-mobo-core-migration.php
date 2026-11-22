@@ -63,6 +63,8 @@ class Mobo_Core_Migration {
 	const SELFHEAL_PAYLOAD_LOOKUP_CAP = 100;
 	const SINGLETON_DEDUPE_WINDOW     = 5000;
 	const ORDINARY_PASS_OPTION   = 'mobo_core_migration_last_ordinary_pass_at';
+	/* G U7: set when this DB connection path cannot hold MySQL session locks (proxy). */
+	const MIGRATION_LOCK_SESSION_UNRELIABLE_OPTION = 'mobo_core_migration_lock_session_unreliable';
 
 	/* Durable cache of the legacy runtime-table schema validation (~100 SHOW
 	 * queries) keyed by plugin version, so unstamped requests do not repeat it. */
@@ -119,7 +121,7 @@ class Mobo_Core_Migration {
 		if ( $fresh_install && $connection_settings_ready ) {
 			self::apply_fresh_install_product_content_defaults();
 		}
-		$connection_ownership_ready = self::migrate_103414_connection_ownership();
+		$connection_ownership_ready = self::migrate_103414_connection_ownership_once();
 		$large_runtime_ready = self::migrate_103393_strict_large_runtime_cutover();
 		self::apply_10331614_table_housekeeping_fast_path( '' );
 		self::apply_103171_runtime_lock_recovery( '' );
@@ -252,7 +254,7 @@ class Mobo_Core_Migration {
 		if ( self::pass_deadline_reached() ) { return; }
 		$connection_foundation_ready = self::migrate_103412_connection_foundation();
 		$connection_settings_ready = self::migrate_103413_connection_settings_foundation();
-		$connection_ownership_ready = self::migrate_103414_connection_ownership();
+		$connection_ownership_ready = self::migrate_103414_connection_ownership_once();
 		if ( self::pass_deadline_reached() ) { return; }
 		$large_runtime_ready = self::migrate_103393_strict_large_runtime_cutover();
 		if ( self::pass_deadline_reached() ) { return; }
@@ -741,7 +743,55 @@ class Mobo_Core_Migration {
 	/** @return bool */
 	private static function deferred_release_repairs_pending() {
 		return '1' === (string) get_option( 'mobo_core_103353_convergence_residue_selfheal_pending', '0' )
-			|| '1' === (string) get_option( 'mobo_core_103454_singleton_meta_dedupe_pending', '0' );
+			|| '1' === (string) get_option( 'mobo_core_103454_singleton_meta_dedupe_pending', '0' )
+			|| self::revenue_ledger_backfill_due()
+			|| ( class_exists( 'Mobo_Core_Post_Upgrade_Catchup' ) && Mobo_Core_Post_Upgrade_Catchup::due() )
+			|| self::current_version_backup_due();
+	}
+
+	/** Batch G U2: one verified backup attempt of the running version per build. @return bool */
+	private static function current_version_backup_due() {
+		return MOBO_CORE_VERSION !== (string) get_option( 'mobo_core_current_backup_done_version', '' )
+			&& class_exists( 'Mobo_Core_Remote_Updater' ) && method_exists( 'Mobo_Core_Remote_Updater', 'ensure_current_version_backup' );
+	}
+
+	/**
+	 * Batch G3: the revenue-ledger ownership backfill is due only after the
+	 * Connection foundation (103412) exists; before that no owner can be assigned.
+	 *
+	 * @return bool
+	 */
+	private static function revenue_ledger_backfill_due() {
+		return '1' === (string) get_option( 'mobo_core_103477_revenue_ledger_backfill_pending', '0' )
+			&& absint( get_option( 'mobo_core_103412_connection_migrated_at', 0 ) ) > 0;
+	}
+
+	/**
+	 * Batch G3: one bounded revenue-ledger ownership backfill page, run only from
+	 * the budgeted runner slice under the migration mutex (it used to run on every
+	 * storefront `init`, unlocked: ~300 orders loaded / 100 saved per page view,
+	 * restarting from 0 forever while any id stayed blocked). The backfill makes
+	 * exactly one pass (postmeta, then HPOS); blocked ids are reported in
+	 * mobo_core_103477_revenue_ledger_backfill_result and never retried in a loop.
+	 *
+	 * @return bool True when a page ran.
+	 */
+	private static function run_103477_revenue_ledger_backfill_step() {
+		if ( ! self::revenue_ledger_backfill_due() || ! did_action( 'woocommerce_init' ) || ! class_exists( 'Mobo_Core_Revenue_Ledger' ) ) {
+			return false;
+		}
+		$ledger = new Mobo_Core_Revenue_Ledger();
+		if ( ! method_exists( $ledger, 'backfill_legacy_connection_ownership' ) ) {
+			delete_option( 'mobo_core_103477_revenue_ledger_backfill_pending' );
+			return false;
+		}
+		$result = $ledger->backfill_legacy_connection_ownership( 100 );
+		update_option( 'mobo_core_103477_revenue_ledger_backfill_result', $result, false );
+		update_option( 'mobo_core_103477_revenue_ledger_backfill_at', time(), false );
+		if ( is_array( $result ) && 'read-failed' !== (string) ( $result['status'] ?? '' ) && 0 === absint( $result['remaining'] ?? 0 ) ) {
+			delete_option( 'mobo_core_103477_revenue_ledger_backfill_pending' );
+		}
+		return true;
 	}
 
 	/**
@@ -764,7 +814,88 @@ class Mobo_Core_Migration {
 			self::run_103454_singleton_meta_dedupe();
 			return true;
 		}
+		if ( self::run_103477_revenue_ledger_backfill_step() ) {
+			return true;
+		}
+		/* Batch G2: one-time catch-up for orders that reached processing during the
+		 * post-swap gap (24 h auto window; older ones go to admin review only). */
+		if ( class_exists( 'Mobo_Core_Post_Upgrade_Catchup' ) && Mobo_Core_Post_Upgrade_Catchup::due() ) {
+			Mobo_Core_Post_Upgrade_Catchup::run();
+			return true;
+		}
+		/* Batch G U2: verified backup of the running version for the next push. Marked
+		 * done after the first real attempt (whatever the result) so a host without
+		 * disk space never keeps the migration "in progress". */
+		if ( self::current_version_backup_due() ) {
+			$backup = Mobo_Core_Remote_Updater::ensure_current_version_backup();
+			if ( 'throttled' !== $backup ) {
+				update_option( 'mobo_core_current_backup_done_version', MOBO_CORE_VERSION, false );
+				update_option( 'mobo_core_current_backup_result', array( 'version' => MOBO_CORE_VERSION, 'result' => $backup, 'at' => time() ), false );
+			}
+			return true;
+		}
 		return $invoked;
+	}
+
+	/**
+	 * Batch G2: bounded runtime foundation on the first admin/REST request.
+	 *
+	 * 10.33.67 ran its migration on the first request. 10.34.77 runs it only from
+	 * /cron/run, /worker/run, mobo-cron.php or WP-CLI, so until real cron (or the
+	 * Backend) hit the site, X-SEC routes answered 503 (no Connection table), scoped
+	 * settings read as defaults and orders could not be queued. This creates the
+	 * schema and runs only the Connection foundation steps (103412 Connections,
+	 * 103413 settings, 103414 ownership) under the migration mutex with a short
+	 * deadline; the heavy data migration stays in the budgeted runner.
+	 *
+	 * @param float $budget_seconds Wall-clock budget for this request.
+	 * @return string stamped|ready|throttled|locked|partial|done
+	 */
+	public static function ensure_runtime_foundation_bounded( $budget_seconds = 8.0 ) {
+		if ( MOBO_CORE_VERSION === trim( (string) get_option( 'mobo_core_db_version', '' ) ) ) { return 'stamped'; }
+		if ( self::runtime_foundation_ready() ) { return 'ready'; }
+		$now  = time();
+		$last = absint( get_option( 'mobo_core_runtime_foundation_attempt_at', 0 ) );
+		if ( $last > 0 && $last <= $now && ( $now - $last ) < 30 ) { return 'throttled'; }
+		update_option( 'mobo_core_runtime_foundation_attempt_at', $now, false );
+		$token = self::acquire_migration_request_lock();
+		if ( '' === $token ) { return 'locked'; }
+		$budget = max( 2.0, min( 15.0, (float) $budget_seconds ) );
+		if ( class_exists( 'Mobo_Core_Request_Deadline' ) && method_exists( 'Mobo_Core_Request_Deadline', 'remaining' ) ) {
+			$budget = max( 2.0, min( $budget, (float) Mobo_Core_Request_Deadline::remaining() - 5.0 ) );
+		}
+		$previous_deadline   = self::$pass_deadline;
+		self::$pass_deadline = microtime( true ) + $budget;
+		$status = 'partial';
+		try {
+			if ( self::create_database_tables() && ! self::pass_deadline_reached() ) {
+				self::migrate_103412_connection_foundation();
+				if ( ! self::pass_deadline_reached() ) { self::migrate_103413_connection_settings_foundation(); }
+				if ( ! self::pass_deadline_reached() ) { self::migrate_103414_connection_ownership_once(); }
+				$status = self::runtime_foundation_ready() ? 'done' : 'partial';
+			}
+		} catch ( Throwable $e ) {
+			$status = 'partial';
+			update_option( 'mobo_core_runtime_foundation_last_error', sanitize_text_field( get_class( $e ) ), false );
+		} finally {
+			self::$pass_deadline = $previous_deadline;
+			self::release_migration_request_lock( $token );
+		}
+		update_option( 'mobo_core_runtime_foundation_last_status', $status, false );
+		return $status;
+	}
+
+	/**
+	 * Options/schema-only: Connections + settings + ownership foundation present.
+	 *
+	 * @return bool
+	 */
+	public static function runtime_foundation_ready() {
+		return absint( get_option( 'mobo_core_103412_connection_migrated_at', 0 ) ) > 0
+			&& class_exists( 'Mobo_Core_Connection_Repository' ) && Mobo_Core_Connection_Repository::table_exists()
+			&& class_exists( 'Mobo_Core_Connection_Settings' ) && Mobo_Core_Connection_Settings::table_exists()
+			&& ( ! defined( 'MOBO_CORE_CONNECTION_SETTINGS_CONTRACT_VERSION' ) || (string) MOBO_CORE_CONNECTION_SETTINGS_CONTRACT_VERSION === (string) get_option( 'mobo_core_connection_settings_contract_version', '' ) )
+			&& Mobo_Core_Connection_Repository::connection_ownership_ready();
 	}
 
 	/**
@@ -944,13 +1075,25 @@ class Mobo_Core_Migration {
 		global $wpdb;
 
 		$lock_name = self::migration_lock_name();
+		/* Batch G U7: on read/write-split or multiplexing DB proxies a session lock
+		 * taken on one backend connection is not visible to IS_USED_LOCK() on the
+		 * next statement, so every refresh failed and retirement never ran. Once
+		 * detected, this site uses only the option-row lease (never both). */
+		$session_locks_reliable = false === get_option( self::MIGRATION_LOCK_SESSION_UNRELIABLE_OPTION, false );
 		$wpdb->last_error = '';
-		$got = $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s,0)', $lock_name ) );
-		if ( '' === trim( (string) $wpdb->last_error ) ) {
+		$got = $session_locks_reliable ? $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s,0)', $lock_name ) ) : null;
+		if ( $session_locks_reliable && '' === trim( (string) $wpdb->last_error ) ) {
 			if ( '1' === (string) $got ) {
-				$token = 'mysql:' . $lock_name;
-				Mobo_Core_Environment::on_shutdown( array( __CLASS__, 'release_migration_request_lock' ), $token );
-				return $token;
+				$wpdb->last_error = '';
+				$owned = $wpdb->get_var( $wpdb->prepare( 'SELECT IF(IS_USED_LOCK(%s)=CONNECTION_ID(),1,0)', $lock_name ) );
+				if ( self::session_lock_verified( $owned, (string) $wpdb->last_error ) ) {
+					$token = 'mysql:' . $lock_name;
+					Mobo_Core_Environment::on_shutdown( array( __CLASS__, 'release_migration_request_lock' ), $token );
+					return $token;
+				}
+				$wpdb->query( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', $lock_name ) );
+				update_option( self::MIGRATION_LOCK_SESSION_UNRELIABLE_OPTION, time(), false );
+				$got = null; /* fall through to the option-row lease */
 			}
 			/* GET_LOCK() returning 0 means another live connection owns the mutex.
 			 * Do not fall back to a second lock namespace in that case. */
@@ -992,6 +1135,18 @@ class Mobo_Core_Migration {
 	}
 
 	/** Direct uncached read of the fallback lease. @return string */
+	/**
+	 * Pure: a just-acquired GET_LOCK is usable only when the same session proves it
+	 * owns it (IS_USED_LOCK = CONNECTION_ID()) without an SQL error.
+	 *
+	 * @param mixed  $owned      Query result ('1' when owned).
+	 * @param string $last_error $wpdb->last_error after the query.
+	 * @return bool
+	 */
+	public static function session_lock_verified( $owned, $last_error ) {
+		return '' === trim( (string) $last_error ) && '1' === (string) $owned;
+	}
+
 	private static function read_fallback_migration_lock_raw() {
 		global $wpdb;
 		$wpdb->last_error = '';
@@ -1662,6 +1817,48 @@ class Mobo_Core_Migration {
 	 *
 	 * @return bool
 	 */
+	/**
+	 * Batch G U3: proven Connection ownership is not revoked on every pass.
+	 *
+	 * migrate_103414_connection_ownership() clears its readiness flag before each
+	 * attempt, so a transient failure (MyISAM lock, deadlock, a concurrent request)
+	 * flipped a working store back to migration-only (no webhooks/sync/orders), and
+	 * concurrent requests saw a false gate in between. Once ownership has been
+	 * proven for the current Default Connection, skip the step; the full proof (and
+	 * its clearing) runs again only when there is no proof yet or the Default
+	 * Connection changed. Runtime writers always set connection_id, so unowned rows
+	 * cannot reappear after the proof.
+	 *
+	 * @return bool
+	 */
+	private static function migrate_103414_connection_ownership_once() {
+		if ( self::ownership_proof_current() ) {
+			return true;
+		}
+		$proved = self::migrate_103414_connection_ownership();
+		if ( $proved ) {
+			/* A later release may add Source-owned tables/settings: re-prove once per build. */
+			update_option( 'mobo_core_103414_connection_ownership_proof_version', MOBO_CORE_VERSION, false );
+		}
+		return $proved;
+	}
+
+	/**
+	 * Whether a previous pass proved ownership for the current Default Connection.
+	 *
+	 * @return bool
+	 */
+	private static function ownership_proof_current() {
+		$ready      = absint( get_option( 'mobo_core_103414_connection_ownership_ready', 0 ) );
+		$proved_for = absint( get_option( 'mobo_core_103414_connection_ownership_default_id', 0 ) );
+		if ( $ready <= 0 || $proved_for <= 0 || ! class_exists( 'Mobo_Core_Connection_Repository' )
+			|| MOBO_CORE_VERSION !== (string) get_option( 'mobo_core_103414_connection_ownership_proof_version', '' ) ) {
+			return false;
+		}
+		$default = Mobo_Core_Connection_Repository::get_default();
+		return is_array( $default ) && absint( $default['id'] ?? 0 ) === $proved_for;
+	}
+
 	private static function migrate_103414_connection_ownership() {
 		global $wpdb;
 
@@ -3069,19 +3266,9 @@ class Mobo_Core_Migration {
 		 * needs_budgeted_migration_slice() keeps scheduling while either pending flag
 		 * is set. Nothing to do on this request. */
 
-		if ( '1' === (string) get_option( 'mobo_core_103477_revenue_ledger_backfill_pending', '0' )
-			&& did_action( 'woocommerce_init' )
-			&& class_exists( 'Mobo_Core_Revenue_Ledger' ) ) {
-			$ledger = new Mobo_Core_Revenue_Ledger();
-			$result = method_exists( $ledger, 'backfill_legacy_connection_ownership' )
-				? $ledger->backfill_legacy_connection_ownership( 100 )
-				: array( 'status' => 'unavailable', 'remaining' => 1 );
-			update_option( 'mobo_core_103477_revenue_ledger_backfill_result', $result, false );
-			update_option( 'mobo_core_103477_revenue_ledger_backfill_at', time(), false );
-			if ( is_array( $result ) && 0 === absint( $result['remaining'] ?? 0 ) ) {
-				delete_option( 'mobo_core_103477_revenue_ledger_backfill_pending' );
-			}
-		}
+		/* Batch G3: the revenue-ledger ownership backfill no longer runs here (storefront
+		 * init, unlocked). It runs in the budgeted runner slice under the migration
+		 * mutex: advance_deferred_release_repair_step() / run_103477_revenue_ledger_backfill_step(). */
 
 		self::maybe_finalize_103477_release_hygiene();
 

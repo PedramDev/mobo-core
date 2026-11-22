@@ -875,6 +875,10 @@ add_action(
 	function () {
 		if ( ! Mobo_Core_Dependencies::platform_requirements_met() ) {
 			Mobo_Core_Dependencies::register_platform_notice();
+			if ( method_exists( 'Mobo_Core_Dependencies', 'register_platform_unsupported_routes' ) ) {
+				/* Batch G5: tell the Backend why (php64:false) instead of 404s. */
+				Mobo_Core_Dependencies::register_platform_unsupported_routes();
+			}
 			return;
 		}
 		$missing_dependencies = Mobo_Core_Dependencies::get_missing_dependencies();
@@ -913,6 +917,12 @@ add_action(
 			if ( 'full-pass' === $bootstrap_action ) {
 				Mobo_Core_Migration::maybe_run();
 			} elseif ( 'nudge' === $bootstrap_action ) {
+				/* Batch G2: admin and REST requests (Backend webhooks/health, Store API
+				 * checkout) build the Connection foundation right away, bounded and
+				 * under the migration mutex; storefront page views only nudge. */
+				if ( ( is_admin() || mobo_core_is_rest_request_early() ) && method_exists( 'Mobo_Core_Migration', 'ensure_runtime_foundation_bounded' ) ) {
+					Mobo_Core_Migration::ensure_runtime_foundation_bounded();
+				}
 				mobo_core_nudge_background_migration();
 			}
 		} elseif ( $connection_settings_contract_pending && ! $is_budgeted_cron_bootstrap ) {
@@ -954,6 +964,11 @@ add_action(
 		if ( is_admin() || mobo_core_is_rest_request_early() || ( function_exists( 'wp_doing_ajax' ) && wp_doing_ajax() ) || ( defined( 'WP_CLI' ) && WP_CLI ) ) {
 			$sync_settings_guard = new Mobo_Core_Sync_Settings_Guard();
 			$sync_settings_guard->init();
+		}
+
+		/* Batch G2: orders from the post-upgrade gap that need manual review. */
+		if ( is_admin() && false !== get_option( 'mobo_core_post_upgrade_review_orders', false ) ) {
+			add_action( 'admin_notices', array( 'Mobo_Core_Post_Upgrade_Catchup', 'render_admin_notice' ) );
 		}
 
 		/* Variation editor fields are wp-admin only. */

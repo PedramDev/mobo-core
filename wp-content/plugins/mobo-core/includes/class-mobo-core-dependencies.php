@@ -135,6 +135,91 @@ class Mobo_Core_Dependencies {
 		add_action( 'network_admin_notices', $callback );
 	}
 
+	/**
+	 * Batch G5: pure body for the read-only Backend routes on an unsupported
+	 * platform (32-bit PHP). No secrets, no side effects.
+	 *
+	 * @param string $route '/health' or '/upgrade/status'.
+	 * @return array
+	 */
+	public static function platform_unsupported_payload( $route = '/health' ) {
+		$body = array(
+			'success'       => false,
+			'status'        => 'platform-unsupported',
+			'code'          => 'mobo_core_platform_unsupported',
+			'message'       => 'Mobo Core requires 64-bit PHP; the plugin runtime is not loaded on this server.',
+			'php64'         => PHP_INT_SIZE >= 8,
+			'phpIntSize'    => PHP_INT_SIZE,
+			'phpVersion'    => PHP_VERSION,
+			'pluginVersion' => defined( 'MOBO_CORE_VERSION' ) ? MOBO_CORE_VERSION : '',
+		);
+		if ( '/upgrade/status' === $route ) {
+			$body['upgradeAllowed'] = false;
+		}
+		return $body;
+	}
+
+	/**
+	 * Batch G5: on 32-bit PHP the bootstrap returns before any REST route exists,
+	 * so the Backend saw only 404s and could not tell why. Register read-only
+	 * /health and /upgrade/status answering 503 platform-unsupported (php64:false).
+	 * They require the same X-SEC credential as the normal routes (the legacy
+	 * mobo_core_security_code, or an enabled Connection when its table exists).
+	 *
+	 * @return void
+	 */
+	public static function register_platform_unsupported_routes() {
+		if ( ! function_exists( 'add_action' ) ) {
+			return;
+		}
+		add_action(
+			'rest_api_init',
+			static function () {
+				if ( ! function_exists( 'register_rest_route' ) ) {
+					return;
+				}
+				foreach ( array( '/health', '/upgrade/status' ) as $route ) {
+					register_rest_route(
+						'mobo-core/v1',
+						$route,
+						array(
+							'methods'             => 'GET',
+							'callback'            => static function () use ( $route ) {
+								$response = new WP_REST_Response( self::platform_unsupported_payload( $route ), 503 );
+								$response->header( 'Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0' );
+								return $response;
+							},
+							'permission_callback' => array( __CLASS__, 'platform_route_permission' ),
+						)
+					);
+				}
+			}
+		);
+	}
+
+	/**
+	 * X-SEC check usable without the plugin runtime.
+	 *
+	 * @param WP_REST_Request $request Request.
+	 * @return bool|WP_Error
+	 */
+	public static function platform_route_permission( $request ) {
+		$provided = is_object( $request ) && method_exists( $request, 'get_header' ) ? trim( (string) $request->get_header( 'X-SEC' ) ) : '';
+		if ( '' !== $provided ) {
+			$legacy = (string) get_option( 'mobo_core_security_code', '' );
+			if ( '' !== $legacy && hash_equals( $legacy, $provided ) ) {
+				return true;
+			}
+			if ( class_exists( 'Mobo_Core_Connection_Repository' ) && Mobo_Core_Connection_Repository::table_exists() ) {
+				$connection = Mobo_Core_Connection_Repository::authenticate_inbound( (string) $request->get_header( 'X-Mobo-Webhook-Id' ), $provided );
+				if ( ! is_wp_error( $connection ) && is_array( $connection ) ) {
+					return true;
+				}
+			}
+		}
+		return new WP_Error( 'mobo_core_unauthorized', 'Unauthorized.', array( 'status' => 401 ) );
+	}
+
 	public static function register_admin_notices( $missing = null ) {
 		if ( null === $missing ) {
 			$missing = self::get_missing_dependencies();

@@ -36,6 +36,14 @@ final class Mobo_Core_Connection_Repository {
 	/** First release whose migration adopts the legacy single connection. */
 	const LEGACY_ADOPTION_BEFORE_VERSION = '10.34.12';
 
+	/* 10.33.x hard-coded single-Source identity, identical to what the Backend
+	 * provisions (Portal appsettings Conf:Provisioning: SourceKey mobomobo,
+	 * ProviderKey portal.ir, SourceSiteUrl https://mobomobo.ir, IRT/0/major/v1). */
+	const LEGACY_SOURCE_KEY      = 'mobomobo';
+	const LEGACY_SOURCE_SITE_URL = 'https://mobomobo.ir/';
+	const BINDING_SOURCE_OPTION_PREFIX = 'mobo_core_connection_binding_source_';
+	const BINDING_LEGACY_ADOPTED       = 'legacy_adopted';
+
 	/** @var array<int,array>|null */
 	private static $row_cache = array();
 	/** @var bool|null Request-local positive table-existence cache. */
@@ -109,6 +117,10 @@ final class Mobo_Core_Connection_Repository {
 			if ( ! self::ensure_default_source_key( $id, $row ) ) { return 0; }
 			self::sync_default_from_legacy_options( $id, false );
 			self::adopt_legacy_api_base_url( $id, $row );
+			if ( '' === trim( (string) ( $row['source_key'] ?? '' ) ) && '' === trim( (string) ( $row['provider_key'] ?? '' ) ) ) {
+				/* Batch G1: only a still-unbound Default is adopted (the CAS re-checks it). */
+				self::adopt_legacy_identity( $id );
+			}
 			return $id;
 		}
 
@@ -137,6 +149,7 @@ final class Mobo_Core_Connection_Repository {
 		if ( false === $inserted ) { return 0; }
 		$id = absint( $wpdb->insert_id );
 		self::invalidate_request_cache();
+		self::adopt_legacy_identity( $id );
 		return $id;
 	}
 
@@ -471,7 +484,7 @@ final class Mobo_Core_Connection_Repository {
 	 * api_base_url policy (plain http stays allowed by owner decision):
 	 * - private/loopback/link-local/reserved IP literals, local-only hostnames
 	 *   and hostnames resolving to such addresses are rejected unless local
-	 *   development is enabled (WP_DEBUG, MOBO_CORE_ALLOW_LOCAL_BACKEND or a
+	 *   development is enabled (MOBO_CORE_ALLOW_LOCAL_BACKEND or a
 	 *   local/development environment type);
 	 * - an already-provisioned Connection may change scheme/port/path freely but
 	 *   may move to a different host only when the request additionally proves
@@ -530,7 +543,11 @@ final class Mobo_Core_Connection_Repository {
 			return new WP_Error( $url_check->get_error_code(), $url_check->get_error_message(), array( 'status' => 422 ) );
 		}
 		$api_base_url = $url_check;
-		if ( self::is_provisioned( $row )
+		/* G1: identity adopted from 10.33.x is not a server binding. A signed
+		 * provisioning may replace it (Source/Provider/money/host) exactly like an
+		 * unprovisioned row; the exact-preimage CAS below still guards races. */
+		$legacy_adopted = self::is_legacy_adopted( absint( $row['id'] ?? 0 ) );
+		if ( ! $legacy_adopted && self::is_provisioned( $row )
 			&& ! self::same_url_host( (string) ( $row['api_base_url'] ?? '' ), $api_base_url ) ) {
 			$options = is_array( $options ) ? $options : array();
 			$proof = isset( $options['security_code'] ) ? (string) $options['security_code'] : '';
@@ -557,8 +574,8 @@ final class Mobo_Core_Connection_Repository {
 			);
 		}
 
-		$current_source = sanitize_key( (string) ( $row['source_key'] ?? '' ) );
-		$current_provider = class_exists( 'Mobo_Core_Provider_Registry' )
+		$current_source = $legacy_adopted ? '' : sanitize_key( (string) ( $row['source_key'] ?? '' ) );
+		$current_provider = ( ! $legacy_adopted && class_exists( 'Mobo_Core_Provider_Registry' ) )
 			? Mobo_Core_Provider_Registry::normalize_key( $row['provider_key'] ?? '' ) : '';
 		if ( '' !== $current_source && $current_source !== $source_key ) {
 			return new WP_Error( 'mobo_core_provision_source_conflict', 'Connection is already bound to another Source.', array( 'status' => 409 ) );
@@ -567,7 +584,7 @@ final class Mobo_Core_Connection_Repository {
 			return new WP_Error( 'mobo_core_provision_provider_conflict', 'Connection is already bound to another Provider.', array( 'status' => 409 ) );
 		}
 
-		$current_money_version = class_exists( 'Mobo_Core_Money_Policy' )
+		$current_money_version = ( ! $legacy_adopted && class_exists( 'Mobo_Core_Money_Policy' ) )
 			? Mobo_Core_Money_Policy::normalize_contract_version( $row['money_contract_version'] ?? 0 ) : 0;
 		if ( $current_money_version > $money_contract_version ) {
 			return new WP_Error(
@@ -617,11 +634,11 @@ final class Mobo_Core_Connection_Repository {
 		/* Exact-preimage CAS prevents signed provisioning from overwriting a newer
 		 * admin mutation, credential rotation, or monetary contract. */
 		$updated = $wpdb->query( $wpdb->prepare(
-			'UPDATE ' . self::table_name() . " SET source_key = %s, provider_key = %s, display_name = %s, api_base_url = %s, source_site_url = %s, money_unit = %s, money_fraction_digits = %d, money_price_representation = %s, money_contract_version = %d, is_enabled = %d, updated_at = %s WHERE id = %d AND BINARY license_token = BINARY %s AND (source_key = '' OR BINARY source_key = BINARY %s) AND (provider_key = '' OR BINARY provider_key = BINARY %s) AND (%d = 1 OR is_default = 0) AND is_enabled = %d AND BINARY api_base_url = BINARY %s AND BINARY source_site_url = BINARY %s AND BINARY security_code = BINARY %s AND BINARY connection_key = BINARY %s AND BINARY money_unit = BINARY %s AND money_fraction_digits = %d AND BINARY money_price_representation = BINARY %s AND money_contract_version = %d",
+			'UPDATE ' . self::table_name() . " SET source_key = %s, provider_key = %s, display_name = %s, api_base_url = %s, source_site_url = %s, money_unit = %s, money_fraction_digits = %d, money_price_representation = %s, money_contract_version = %d, is_enabled = %d, updated_at = %s WHERE id = %d AND BINARY license_token = BINARY %s AND (%d = 1 OR source_key = '' OR BINARY source_key = BINARY %s) AND (%d = 1 OR provider_key = '' OR BINARY provider_key = BINARY %s) AND (%d = 1 OR is_default = 0) AND is_enabled = %d AND BINARY api_base_url = BINARY %s AND BINARY source_site_url = BINARY %s AND BINARY security_code = BINARY %s AND BINARY connection_key = BINARY %s AND BINARY money_unit = BINARY %s AND money_fraction_digits = %d AND BINARY money_price_representation = BINARY %s AND money_contract_version = %d",
 			$source_key, $provider_key, $display_name, $api_base_url, $source_site_url,
 			$money_unit, $money_fraction_digits, $money_price_representation, $money_contract_version,
 			$enabled ? 1 : 0, current_time( 'mysql', true ), absint( $row['id'] ?? 0 ),
-			$token, $source_key, $provider_key, $enabled ? 1 : 0,
+			$token, $legacy_adopted ? 1 : 0, $source_key, $legacy_adopted ? 1 : 0, $provider_key, $enabled ? 1 : 0,
 			absint( $row['is_enabled'] ?? 0 ), (string) ( $row['api_base_url'] ?? '' ),
 			(string) ( $row['source_site_url'] ?? '' ), (string) ( $row['security_code'] ?? '' ),
 			(string) ( $row['connection_key'] ?? '' ), (string) ( $row['money_unit'] ?? '' ),
@@ -645,6 +662,7 @@ final class Mobo_Core_Connection_Repository {
 			|| (int) $enabled !== absint( $fresh['is_enabled'] ?? 0 ) ) {
 			return new WP_Error( 'mobo_core_provision_concurrent_change', 'Connection provisioning was superseded by a concurrent change.', array( 'status' => 409 ) );
 		}
+		update_option( self::BINDING_SOURCE_OPTION_PREFIX . absint( $row['id'] ?? 0 ), 'provision', false );
 		return $fresh;
 	}
 
@@ -1153,12 +1171,97 @@ final class Mobo_Core_Connection_Repository {
 	}
 
 	/**
+	 * Pure-ish: the Source identity 10.33.x used implicitly, for adopting a legacy
+	 * Default Connection while upgrading from 10.33.x. Empty array outside that
+	 * context (fresh installs and finished upgrades stay server-provisioned).
+	 *
+	 * @param bool|null $legacy_context Override for tests; null detects.
+	 * @return array
+	 */
+	public static function legacy_adoption_identity( $legacy_context = null ) {
+		$legacy_context = null === $legacy_context ? self::is_legacy_adoption_context() : (bool) $legacy_context;
+		if ( ! $legacy_context ) { return array(); }
+		$provider = defined( 'Mobo_Core_Provider_Registry::PORTAL' ) ? (string) constant( 'Mobo_Core_Provider_Registry::PORTAL' ) : 'portal.ir';
+		$source   = self::LEGACY_SOURCE_KEY;
+		if ( class_exists( 'Mobo_Core_Source_Registry' ) ) {
+			foreach ( Mobo_Core_Source_Registry::all() as $key => $candidate ) {
+				if ( is_array( $candidate ) && $provider === (string) ( $candidate['provider'] ?? '' ) ) { $source = (string) $key; break; }
+			}
+		}
+		/* 10.33.67 forced mobo_core_checkout_mobo_site_url to MOBO_CORE_CHECKOUT_SITE_URL
+		 * or https://mobomobo.ir; the migration later deletes that option. */
+		$site = '';
+		foreach ( array( (string) get_option( 'mobo_core_checkout_mobo_site_url', '' ), defined( 'MOBO_CORE_CHECKOUT_SITE_URL' ) ? (string) MOBO_CORE_CHECKOUT_SITE_URL : '', self::LEGACY_SOURCE_SITE_URL ) as $candidate ) {
+			$candidate = trim( $candidate );
+			$scheme    = strtolower( (string) wp_parse_url( $candidate, PHP_URL_SCHEME ) );
+			if ( '' !== $candidate && in_array( $scheme, array( 'http', 'https' ), true ) && '' !== (string) wp_parse_url( $candidate, PHP_URL_HOST ) ) {
+				$site = trailingslashit( esc_url_raw( $candidate ) );
+				break;
+			}
+		}
+		return array(
+			'source_key'                 => $source,
+			'provider_key'               => $provider,
+			'source_site_url'            => $site,
+			'money_unit'                 => defined( 'Mobo_Core_Money_Policy::UNIT_IRT' ) ? (string) constant( 'Mobo_Core_Money_Policy::UNIT_IRT' ) : 'IRT',
+			'money_fraction_digits'      => 0,
+			'money_price_representation' => defined( 'Mobo_Core_Money_Policy::REPRESENTATION_MAJOR' ) ? (string) constant( 'Mobo_Core_Money_Policy::REPRESENTATION_MAJOR' ) : 'major',
+			'money_contract_version'     => defined( 'Mobo_Core_Money_Policy::CONTRACT_VERSION' ) ? (int) constant( 'Mobo_Core_Money_Policy::CONTRACT_VERSION' ) : 1,
+		);
+	}
+
+	/** Whether a Connection's identity came from 10.33.x adoption (not signed provisioning). */
+	public static function is_legacy_adopted( $connection_id ) {
+		$id = absint( $connection_id );
+		return $id > 0 && self::BINDING_LEGACY_ADOPTED === (string) get_option( self::BINDING_SOURCE_OPTION_PREFIX . $id, '' );
+	}
+
+	/** Binding source label for diagnostics: legacy_adopted | provision | ''. */
+	public static function binding_source( $connection_id ) {
+		$id = absint( $connection_id );
+		return $id > 0 ? sanitize_key( (string) get_option( self::BINDING_SOURCE_OPTION_PREFIX . $id, '' ) ) : '';
+	}
+
+	/**
+	 * Complete an unprovisioned legacy Default Connection with the 10.33.x identity
+	 * and money contract (batch G1). Without it is_provisioned() stayed false and
+	 * every Backend call, cart validation, order submission and price write failed
+	 * until the signed provisioning arrived. Only the Default row, only while
+	 * upgrading from 10.33.x, only when source/provider/money are still empty; a CAS
+	 * keeps a provisioning that wins the race intact. A later signed provisioning
+	 * overwrites these values (provision_by_token treats legacy_adopted rows as
+	 * unprovisioned). The site binding (clone guard) is NOT touched here.
+	 *
+	 * @param int $connection_id Default Connection id.
+	 * @return bool Whether this call adopted the identity.
+	 */
+	private static function adopt_legacy_identity( $connection_id ) {
+		global $wpdb;
+		$id = absint( $connection_id );
+		if ( $id <= 0 ) { return false; }
+		$identity = self::legacy_adoption_identity();
+		if ( empty( $identity ) || '' === $identity['source_site_url'] ) { return false; }
+		$updated = $wpdb->query( $wpdb->prepare(
+			'UPDATE ' . self::table_name() . " SET source_key = %s, provider_key = %s, source_site_url = CASE WHEN source_site_url = '' THEN %s ELSE source_site_url END, money_unit = %s, money_fraction_digits = %d, money_price_representation = %s, money_contract_version = %d, updated_at = %s WHERE id = %d AND is_default = 1 AND source_key = '' AND provider_key = '' AND money_contract_version = 0",
+			$identity['source_key'], $identity['provider_key'], $identity['source_site_url'],
+			$identity['money_unit'], $identity['money_fraction_digits'], $identity['money_price_representation'], $identity['money_contract_version'],
+			current_time( 'mysql', true ), $id
+		) );
+		if ( false === $updated || $updated < 1 ) { return false; }
+		update_option( self::BINDING_SOURCE_OPTION_PREFIX . $id, self::BINDING_LEGACY_ADOPTED, false );
+		self::invalidate_request_cache( $id );
+		return true;
+	}
+
+	/**
 	 * Local Backend targets are allowed only on explicit development installs.
 	 *
 	 * @return bool
 	 */
 	public static function local_backend_urls_allowed() {
-		if ( defined( 'WP_DEBUG' ) && WP_DEBUG ) { return true; }
+		/* Batch G6: WP_DEBUG no longer relaxes this check (many live shops leave it
+		 * on). Local/private Backends need MOBO_CORE_ALLOW_LOCAL_BACKEND or a
+		 * local/development environment type. */
 		if ( defined( 'MOBO_CORE_ALLOW_LOCAL_BACKEND' ) && MOBO_CORE_ALLOW_LOCAL_BACKEND ) { return true; }
 		return function_exists( 'wp_get_environment_type' ) && in_array( wp_get_environment_type(), array( 'local', 'development' ), true );
 	}

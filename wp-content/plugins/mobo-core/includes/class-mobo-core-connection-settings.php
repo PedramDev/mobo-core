@@ -14,6 +14,10 @@ if ( ! defined( 'ABSPATH' ) ) { exit; }
 
 // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 final class Mobo_Core_Connection_Settings {
+
+	/** G4: keep legacy wp_options copies of the Default Connection settings (rollback to 10.33.67). */
+	const KEEP_LEGACY_OPTIONS = true;
+
 	/** @var array<string,mixed> */
 	private static $cache = array();
 
@@ -252,11 +256,11 @@ final class Mobo_Core_Connection_Settings {
 			return self::value_is_enabled( get_option( $key, $fallback ) );
 		}
 		if ( ! self::table_exists() || ! class_exists( 'Mobo_Core_Connection_Repository' ) ) {
-			return self::value_is_enabled( $fallback );
+			return self::value_is_enabled( self::legacy_fallback( $key, $fallback, 0 ) );
 		}
 		$rows = Mobo_Core_Connection_Repository::list_enabled();
 		if ( empty( $rows ) ) {
-			return self::value_is_enabled( $fallback );
+			return self::value_is_enabled( self::legacy_fallback( $key, $fallback, 0 ) );
 		}
 		foreach ( $rows as $row ) {
 			$id = is_array( $row ) ? absint( $row['id'] ?? 0 ) : 0;
@@ -265,6 +269,25 @@ final class Mobo_Core_Connection_Settings {
 			}
 		}
 		return false;
+	}
+
+	/**
+	 * Batch G U6: between the 10.34.77 file swap and the migration creating the
+	 * Connection Settings table / Default row, scoped reads used to return the
+	 * caller default (usually "off"): order submission, checkout scope,
+	 * destination preflight and line-item identity capture silently disappeared.
+	 * In that window (and only then) read the 10.33.x wp_options value, which
+	 * this release keeps (G4). A non-Default Connection never inherits it.
+	 *
+	 * @param string $key           Scoped key.
+	 * @param mixed  $fallback      Caller default.
+	 * @param int    $connection_id Resolved Connection id (0 = none).
+	 * @return mixed
+	 */
+	public static function legacy_fallback( $key, $fallback, $connection_id = 0 ) {
+		$id = absint( $connection_id );
+		if ( $id > 0 && self::table_exists() && ! self::is_default_connection( $id ) ) { return $fallback; }
+		return get_option( (string) $key, $fallback );
 	}
 
 	/** @return bool */
@@ -311,7 +334,8 @@ final class Mobo_Core_Connection_Settings {
 		global $wpdb;
 		$id  = self::effective_connection_id( $connection_id );
 		$key = (string) $key;
-		if ( $id <= 0 || ! self::is_scoped_key( $key ) || ! self::table_exists() ) { return $fallback; }
+		if ( ! self::is_scoped_key( $key ) ) { return $fallback; }
+		if ( $id <= 0 || ! self::table_exists() ) { return self::legacy_fallback( $key, $fallback, $id ); }
 		$cache_key = $id . '|' . $key;
 		if ( array_key_exists( $cache_key, self::$cache ) ) { return self::$cache[ $cache_key ]; }
 		if ( isset( self::$missing_cache[ $cache_key ] ) ) { return $fallback; }
@@ -363,7 +387,7 @@ final class Mobo_Core_Connection_Settings {
 		$key = (string) $key;
 		if ( ! self::is_scoped_key( $key ) ) { return get_option( $key, $fallback ); }
 		$id = self::effective_connection_id( $connection_id );
-		if ( $id <= 0 || ! self::table_exists() ) { return $fallback; }
+		if ( $id <= 0 || ! self::table_exists() ) { return self::legacy_fallback( $key, $fallback, $id ); }
 		return self::get( $id, $key, $fallback );
 	}
 
@@ -384,12 +408,35 @@ final class Mobo_Core_Connection_Settings {
 		$cache_key = $id . '|' . $key;
 		unset( self::$missing_cache[ $cache_key ] );
 		self::$cache[ $cache_key ] = $value;
+		self::mirror_legacy_option( $id, $key, $value, false );
 		return true;
 	}
 
 	/**
-	 * Option-compatible write. Scoped settings write only durable Connection
-	 * storage; wp_options is never maintained as a second copy.
+	 * Batch G G4: keep the Default Connection's legacy wp_options copy current, so
+	 * a manual reinstall of 10.33.67 (which reads only wp_options) keeps the store's
+	 * real pricing/order settings instead of selling at cost with everything off.
+	 * Runtime reads of scoped keys still use durable Connection storage only.
+	 *
+	 * @param int    $connection_id Connection id.
+	 * @param string $key           Scoped key.
+	 * @param mixed  $value         Value.
+	 * @param bool   $delete        Delete instead of update.
+	 * @return void
+	 */
+	private static function mirror_legacy_option( $connection_id, $key, $value, $delete ) {
+		if ( ! self::KEEP_LEGACY_OPTIONS || ! self::is_default_connection( $connection_id ) ) { return; }
+		if ( $delete ) {
+			delete_option( (string) $key );
+		} else {
+			update_option( (string) $key, $value, false );
+		}
+	}
+
+	/**
+	 * Option-compatible write. Scoped settings are authoritative in durable
+	 * Connection storage; the Default Connection's legacy wp_options copy is only a
+	 * rollback mirror (G4) and is never read while durable storage exists.
 	 *
 	 * @return bool
 	 */
@@ -409,7 +456,7 @@ final class Mobo_Core_Connection_Settings {
 		$result = $wpdb->delete( self::table_name(), array( 'connection_id' => $id, 'setting_key' => $key ), array( '%d', '%s' ) );
 		$cache_key = $id . '|' . $key;
 		unset( self::$cache[ $cache_key ] );
-		if ( false !== $result ) { self::$missing_cache[ $cache_key ] = true; }
+		if ( false !== $result ) { self::$missing_cache[ $cache_key ] = true; self::mirror_legacy_option( $id, $key, null, true ); }
 		return false !== $result;
 	}
 
@@ -598,11 +645,20 @@ final class Mobo_Core_Connection_Settings {
 			$exists = $wpdb->get_var( $wpdb->prepare( 'SELECT id FROM ' . self::table_name() . ' WHERE connection_id=%d AND setting_key=%s LIMIT 1', $id, $key ) );
 			if ( null === $exists ) { return false; }
 		}
-		foreach ( $legacy as $key ) {
-			delete_option( $key );
+		/* G4: rollback safety. Every legacy row is proven to have its durable copy
+		 * above; the wp_options copies are KEPT in this release (and mirrored on
+		 * Default writes) so a manual reinstall of 10.33.67 does not fall back to
+		 * defaults (sell at cost, everything off). Runtime never reads them while
+		 * durable storage exists. */
+		if ( ! self::KEEP_LEGACY_OPTIONS ) {
+			foreach ( $legacy as $key ) {
+				delete_option( $key );
+			}
+			self::clear_cache();
+			return array() === self::legacy_option_names();
 		}
 		self::clear_cache();
-		return array() === self::legacy_option_names();
+		return true;
 	}
 
 }

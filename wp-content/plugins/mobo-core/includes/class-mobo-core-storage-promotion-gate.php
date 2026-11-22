@@ -371,10 +371,10 @@ final class Mobo_Core_Storage_Promotion_Gate {
 		$active_variant = "m.object_type = %s AND p.post_type = 'product_variation' AND p.post_status NOT IN ('trash','auto-draft')";
 
 		$legacy_products = absint( $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$map} m INNER JOIN {$posts} p ON p.ID = m.wp_post_id WHERE m.connection_id=%d AND {$active_product}", $connection_id, Mobo_Core_Product_Map::TYPE_PRODUCT ) ) );
-		$matched_products = absint( $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$map} m INNER JOIN {$posts} p ON p.ID = m.wp_post_id INNER JOIN {$products} c ON c.connection_id=m.connection_id AND c.product_guid = m.remote_guid AND c.woo_product_id = m.wp_post_id WHERE m.connection_id=%d AND {$active_product}", $connection_id, Mobo_Core_Product_Map::TYPE_PRODUCT ) ) );
+		$matched_products = absint( $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$map} m INNER JOIN {$posts} p ON p.ID = m.wp_post_id INNER JOIN {$products} c ON c.connection_id=m.connection_id AND BINARY c.product_guid = BINARY m.remote_guid AND c.woo_product_id = m.wp_post_id WHERE m.connection_id=%d AND {$active_product}", $connection_id, Mobo_Core_Product_Map::TYPE_PRODUCT ) ) );
 		$custom_products = absint( $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$products} WHERE connection_id=%d", $connection_id ) ) );
 		$legacy_variants = absint( $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$map} m INNER JOIN {$posts} p ON p.ID = m.wp_post_id WHERE m.connection_id=%d AND {$active_variant}", $connection_id, Mobo_Core_Product_Map::TYPE_VARIATION ) ) );
-		$matched_variants = absint( $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$map} m INNER JOIN {$posts} p ON p.ID = m.wp_post_id INNER JOIN {$variants} c ON c.connection_id=m.connection_id AND c.variant_guid = m.remote_guid AND c.woo_variation_id = m.wp_post_id WHERE m.connection_id=%d AND {$active_variant}", $connection_id, Mobo_Core_Product_Map::TYPE_VARIATION ) ) );
+		$matched_variants = absint( $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$map} m INNER JOIN {$posts} p ON p.ID = m.wp_post_id INNER JOIN {$variants} c ON c.connection_id=m.connection_id AND BINARY c.variant_guid = BINARY m.remote_guid AND c.woo_variation_id = m.wp_post_id WHERE m.connection_id=%d AND {$active_variant}", $connection_id, Mobo_Core_Product_Map::TYPE_VARIATION ) ) );
 		$custom_variants = absint( $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$variants} WHERE connection_id=%d", $connection_id ) ) );
 
 		return array(
