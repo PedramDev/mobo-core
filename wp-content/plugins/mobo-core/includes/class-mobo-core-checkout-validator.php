@@ -6668,7 +6668,16 @@ class Mobo_Core_Checkout_Validator {
 		if ( ! empty( $aggregate_errors ) ) {
 			return false;
 		}
-		foreach ( array( $details, isset( $details['data'] ) && is_array( $details['data'] ) ? $details['data'] : null ) as $candidate ) {
+		/* Live money-path finding: reconcile_remote_order_details() keeps the whole
+		 * JSON, and Portal.ir puts the order under "details" ({success, details:
+		 * {id, items, ...}}). Without that candidate no real discovery could ever
+		 * be verified, so every lost Checkout answer stayed uncertain. */
+		$candidates = array(
+			isset( $details['details'] ) && is_array( $details['details'] ) ? $details['details'] : null,
+			$details,
+			isset( $details['data'] ) && is_array( $details['data'] ) ? $details['data'] : null,
+		);
+		foreach ( $candidates as $candidate ) {
 			if ( ! is_array( $candidate ) ) {
 				continue;
 			}
