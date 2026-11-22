@@ -427,7 +427,7 @@ $r = call( $cv, 'maybe_hold_legacy_stale_queued_orders' );
 check( 0 === $r['held'] && 'queued' === $GLOBALS['orders'][1306]->get_meta( '_mobo_order_submit_status' ), 'never runs twice (later orders are handled by the age guard at submission)' );
 
 check( false !== strpos( $src, "if ( 'admin_manual_retry' !== \$trigger && \$this->order_exceeds_auto_submit_age( \$order ) ) {" ) && strpos( $src, 'order_exceeds_auto_submit_age( $order ) ) {' ) < strpos( $src, "\$order->update_meta_data( '_mobo_order_submit_status', 'running' );" ), 'age guard sits in submit_order_to_mobo() before the running checkpoint: every automatic path (queue, legacy meta queue, recovery sweep, migration/update catch-ups) is covered' );
-check( false !== strpos( $src, "array( 'failed', 'aborted', 'price_review', 'blocked_clone', 'held_stale', 'dismissed_stale', 'held_refunded' )" ), 'processor never revives held/dismissed old orders from a queue row' );
+check( false !== strpos( $src, "array( 'failed', 'aborted', 'price_review', 'blocked_clone', 'held_stale', 'dismissed_stale', 'held_refunded', self::COMPLETED_REVIEW_STATUS )" ), 'processor never revives held/dismissed old orders (or completed-review orders) from a queue row' );
 check( false !== strpos( $src, "min( self::RECOVERY_SWEEP_MAX_AGE_DAYS * DAY_IN_SECONDS, \$this->max_auto_submit_age_seconds() )" ), 'recovery sweep never looks past the age limit' );
 check( false !== strpos( $src, "check_admin_referer( \$action . '_' . \$order_id );" ) && false !== strpos( $src, "current_user_can( 'manage_woocommerce' )" ) && false !== strpos( $src, "'_mobo_order_stale_override', array( 'userId' => get_current_user_id(), 'at' => time() )" ), 'admin send/dismiss: capability, per-order nonce, audited override' );
 
@@ -588,7 +588,7 @@ array_map( 'unlink', glob( $tmp . '/mobo-core/order-payment-guards/*' ) ?: array
 
 Mobo_Core_Problem_Report::$log = array();
 call( $cv, 'resolve_order_problems', 5001 );
-check( Mobo_Core_Checkout_Validator::ORDER_PROBLEM_CODES === Mobo_Core_Problem_Report::resolved( '5001' ) && 14 === count( Mobo_Core_Checkout_Validator::ORDER_PROBLEM_CODES ), 'resolve_order_problems() resolves every order code for that order id' );
+check( Mobo_Core_Checkout_Validator::ORDER_PROBLEM_CODES === Mobo_Core_Problem_Report::resolved( '5001' ) && 15 === count( Mobo_Core_Checkout_Validator::ORDER_PROBLEM_CODES ), 'resolve_order_problems() resolves every order code for that order id' );
 check( false !== strpos( $src, "\t\t\$this->resolve_order_problems( \$order );\n\t\t\$order->update_meta_data( '_mobo_order_submitted', 'yes' );" ), 'resolved when the order is bought (success)' );
 check( false !== strpos( $src, "\$order->delete_meta_data( '_mobo_order_last_error' );\n\t\t\$order->save();\n\t\t\$this->resolve_order_problems( \$order );" ), 'resolved when the order is queued again (admin retry, price re-check, stale release, owner proven)' );
 check( 2 === substr_count( $src, "\$this->forget_stale_index( absint( \$order->get_id() ) );\n\t\t\$this->resolve_order_problems( \$order );" ), 'resolved when the administrator sends or dismisses a held old order' );

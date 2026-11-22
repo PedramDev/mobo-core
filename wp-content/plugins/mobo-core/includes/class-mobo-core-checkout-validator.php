@@ -73,6 +73,8 @@ class Mobo_Core_Checkout_Validator {
 	const SHIPPING_READY_INDEX_OPTION = 'mobo_core_shipping_mapping_ready_orders';
 	/** Round 4 item 1: a front-end completion counts as the gateway's only this soon after payment. */
 	const GATEWAY_COMPLETION_WINDOW   = 1800;
+	/** Round 5: terminal review state of an order completed while its Mobo purchase was not finished. */
+	const COMPLETED_REVIEW_STATUS     = 'held_completed_review';
 	/** Round 3 item 1: backoff once the shared-cart race budget is spent (no failure, no e-mail). */
 	const CART_RACE_LONG_DELAY_SECONDS = 1800;
 	/** Round 3 item 5: report after this many consecutive purchase-time-budget deferrals. */
@@ -82,7 +84,7 @@ class Mobo_Core_Checkout_Validator {
 	const LEDGER_SEQ_OPTION           = 'mobo_core_submission_ledger_seq';
 	const RESTORE_HOLD_OPTION         = 'mobo_core_restore_detected_hold';
 	/** Problem-registry codes of order dead ends (resolved together when the order moves on). */
-	const ORDER_PROBLEM_CODES = array( 'order_uncertain_unpaid', 'order_failed', 'order_price_review_held', 'order_blocked_clone', 'order_held_stale', 'order_blocked_scope', 'order_aborted_returned', 'variant_attribute_mismatch', 'location_resolution_pending', 'location_numeric_city_unknown', 'order_cart_race_persistent', 'order_completed_manually', 'order_dropped_not_processing', 'order_purchase_budget_starved' );
+	const ORDER_PROBLEM_CODES = array( 'order_uncertain_unpaid', 'order_failed', 'order_price_review_held', 'order_blocked_clone', 'order_held_stale', 'order_blocked_scope', 'order_aborted_returned', 'variant_attribute_mismatch', 'location_resolution_pending', 'location_numeric_city_unknown', 'order_cart_race_persistent', 'order_completed_manually', 'order_dropped_not_processing', 'order_purchase_budget_starved', 'order_completed_review' );
 	const LEDGER_MAX_ORDERS           = 1000;
 
 	/**
@@ -389,6 +391,7 @@ class Mobo_Core_Checkout_Validator {
 		add_action( 'woocommerce_order_status_changed', array( $this, 'handle_order_status_changed' ), 20, 4 );
 		/* B2-2: a gateway/auto-complete plugin can move pending -> completed without
 		 * ever passing "processing"; payment completion is the business trigger. */
+		add_action( 'woocommerce_pre_payment_complete', array( $this, 'mark_payment_request' ), 1, 1 );
 		add_action( 'woocommerce_payment_complete', array( $this, 'handle_payment_complete' ), 20, 1 );
 		/* B2-11: refund after submission -> review + cancel note. */
 		add_action( 'woocommerce_order_refunded', array( $this, 'handle_order_refunded' ), 20, 2 );
@@ -3682,59 +3685,113 @@ class Mobo_Core_Checkout_Validator {
 	}
 
 	/**
-	 * H1: an order completed AFTER the payment request (by the merchant, typically
-	 * after buying it by hand) is never bought automatically: the paid trigger is
-	 * cleared and the queue row retired. A running attempt is left to its own
-	 * pre-Wallet status check.
+	 * Round 5: woocommerce_pre_payment_complete fires BEFORE the paid status is
+	 * saved, so an auto-complete hooked on order_status_processing or on
+	 * woocommerce_payment_complete (any priority) is still inside the payment
+	 * request when the completion reaches handle_order_status_changed().
 	 *
 	 * @param int $order_id Order.
 	 * @return void
 	 */
-	private function handle_manual_completion( $order_id ) {
+	public function mark_payment_request( $order_id ) {
+		if ( absint( $order_id ) > 0 ) {
+			self::$paid_in_request[ absint( $order_id ) ] = true;
+		}
+	}
+
+	/**
+	 * Round 5 - ONE rule for an order that becomes "completed" while its Mobo
+	 * purchase is not finished (any non-sent submit status):
+	 *   0. auto-order OFF for its Connection, or a non-submittable / mixed scope:
+	 *      do nothing at all (round 4 #2);
+	 *   a. gateway completion -> bought normally (paid trigger): inside the
+	 *      payment request, OR a front-end request (not admin/ajax, REST, cron,
+	 *      CLI, not a shop manager) paid within 30 min with status '' / queued;
+	 *   b. anything else (cron, CLI, REST, wp-admin, shop manager, late, or any
+	 *      other pending status) -> never bought automatically, now or later:
+	 *      queue row removed, terminal held_completed_review, Persian note,
+	 *      review flag, problem, Send/Dismiss for the administrator.
+	 * An attempt already running is left to its own pre-Wallet status check
+	 * (only the trigger is set or cleared). Final decisions stay untouched.
+	 *
+	 * @param int $order_id Order.
+	 * @return void
+	 */
+	private function decide_completion( $order_id ) {
 		$order = function_exists( 'wc_get_order' ) ? wc_get_order( absint( $order_id ) ) : null;
 		if ( ! $order instanceof WC_Order || $this->order_was_already_sent_to_mobo( $order ) ) {
 			return;
 		}
-		$had_trigger = '' !== (string) $order->get_meta( '_mobo_order_paid_trigger', true );
-		$order->delete_meta_data( '_mobo_order_paid_trigger' );
 		$status = sanitize_key( (string) $order->get_meta( '_mobo_order_submit_status', true ) );
+		if ( in_array( $status, array( 'aborted', 'dismissed_stale', 'not_mobo', 'blocked_clone', self::COMPLETED_REVIEW_STATUS ), true ) ) {
+			return; // Already a final decision for automation.
+		}
+		$scope = $this->get_order_mobo_item_scope( $order );
+		if ( ! $this->order_scope_is_submittable( $scope ) || ! $this->auto_order_enabled_for_connection_ids( array( absint( $scope['connectionId'] ?? 0 ) ) ) ) {
+			return; // 0: automation cannot buy it anyway; nothing to stop or announce.
+		}
+		$gateway = isset( self::$paid_in_request[ absint( $order_id ) ] ) || $this->completion_is_gateways( $order );
 		if ( 'none' !== $this->get_order_submission_attempt_state( $order ) ) {
+			if ( $gateway ) {
+				$order->update_meta_data( '_mobo_order_paid_trigger', 'payment_complete' );
+			} else {
+				$order->delete_meta_data( '_mobo_order_paid_trigger' );
+			}
 			$order->save_meta_data();
 			return;
 		}
-		$pending = in_array( $status, array( '', 'queued', 'failed', 'price_review', 'stale_released', 'blocked_window_catchup', 'blocked_owner_pending' ), true );
-		/* Round 3 item 2: also a just-paid order whose status is still empty (the
-		 * status hook only queued a row) - otherwise the processor drops it silently. */
-		/* Round 4 item 2: abort only when an automatic purchase could still happen:
-		 * a queue row exists, or auto-order is on for the order's Connection and the
-		 * order is submittable. Auto-order off / mixed orders: nothing to stop. */
-		$scope          = $this->get_order_mobo_item_scope( $order );
-		$could_be_bought = $this->is_order_id_in_option_queue( absint( $order_id ) )
-			|| ( $this->order_scope_is_submittable( $scope ) && $this->auto_order_enabled_for_connection_ids( array( absint( $scope['connectionId'] ?? 0 ) ) ) );
-		if ( $pending && $could_be_bought ) {
-			$order->delete_meta_data( '_mobo_order_submit_queued' );
-			$order->delete_meta_data( '_mobo_order_submit_context' );
-			$order->update_meta_data( '_mobo_order_submit_status', 'aborted' );
-			$order->update_meta_data( '_mobo_order_last_error_code', 'order_completed_manually' );
-			$order->update_meta_data( '_mobo_order_last_error', 'Order was completed by hand before the Mobo purchase; never bought automatically.' );
-			$order->save_meta_data();
-			$order->add_order_note( 'سفارش پس از پرداخت به‌صورت دستی «تکمیل‌شده» شد؛ برای جلوگیری از خرید دوباره (اگر دستی در موبو ثبت شده باشد) خرید خودکار از موبو انجام نمی‌شود. اگر هنوز در موبو ثبت نشده، از «ارسال مجدد» استفاده کنید.' );
-			$this->append_order_log( $order, 'order_completed_manually', array( 'previousStatus' => $status ) );
-			/* Round 4 item 2: no open problem for a completed order (it would never
-			 * resolve); the note, the aborted status and the counter remain. */
-			$this->bump_order_outcome_counter( 'aborted' );
-			$connection_id = absint( $scope['connectionId'] ?? 0 );
-			$run           = function () use ( $order_id ) {
-				return $this->remove_order_queue_rows_for_order( absint( $order_id ) );
-			};
-			if ( $connection_id > 0 && class_exists( 'Mobo_Core_Connection_Context' ) ) {
-				Mobo_Core_Connection_Context::run( $connection_id, $run );
-			} else {
-				$run();
+		if ( $gateway ) {
+			if ( '' === (string) $order->get_meta( '_mobo_order_paid_trigger', true ) ) {
+				$order->update_meta_data( '_mobo_order_paid_trigger', 'payment_complete' );
+				$order->save_meta_data();
 			}
 			return;
 		}
+		$this->hold_completed_for_review( $order, $status, $scope );
+	}
+
+	/**
+	 * Round 5 (b): terminal review state, never revived by any sweep; only the
+	 * administrator's explicit Send buys it.
+	 *
+	 * @param WC_Order $order Order.
+	 * @param string   $previous Previous submit status.
+	 * @param array    $scope Item scope.
+	 * @return void
+	 */
+	private function hold_completed_for_review( $order, $previous, $scope ) {
+		$order_id = absint( $order->get_id() );
+		$order->delete_meta_data( '_mobo_order_paid_trigger' );
+		$order->delete_meta_data( '_mobo_order_submit_queued' );
+		$order->delete_meta_data( '_mobo_order_submit_context' );
+		$this->clear_order_defer_backoff_meta( $order );
+		$order->update_meta_data( '_mobo_order_submit_status', self::COMPLETED_REVIEW_STATUS );
+		$order->update_meta_data( '_mobo_order_requires_review', 'yes' );
+		$order->update_meta_data( '_mobo_order_last_error_code', 'order_completed_review' );
+		$order->update_meta_data( '_mobo_order_last_error', 'Order was completed before its Mobo purchase finished; never bought automatically.' );
+		$order->update_meta_data( '_mobo_order_stale_held_at', time() );
 		$order->save_meta_data();
+		$order->add_order_note( 'این سفارش پیش از تمام شدن خرید از موبو «تکمیل‌شده» شد (احتمالاً پس از ارسال یا خرید دستی). برای جلوگیری از خرید دوباره، خرید خودکار از موبو انجام نمی‌شود و بعداً هم خودکار انجام نخواهد شد. اگر هنوز در موبو ثبت نشده، از اعلان بالای پیشخوان «ارسال به موبو» را بزنید؛ وگرنه «رد».' );
+		$this->append_order_log( $order, 'order_completed_review', array( 'previousStatus' => $previous ) );
+		$this->bump_order_outcome_counter( 'aborted' );
+		$this->report_order_problem( $order, 'order_completed_review', 'warn', 'سفارش پیش از خرید از موبو «تکمیل‌شده» شد؛ منتظر «ارسال» یا «رد» مدیر است', 'Order completed before its Mobo purchase finished; awaiting an administrator Send/Dismiss.', array() );
+		$stale = get_option( self::STALE_INDEX_OPTION, array() );
+		$stale = is_array( $stale ) ? $stale : array();
+		$stale[ $order_id ] = time();
+		if ( count( $stale ) > 100 ) {
+			asort( $stale );
+			$stale = array_slice( $stale, -100, null, true );
+		}
+		update_option( self::STALE_INDEX_OPTION, $stale, false );
+		$connection_id = absint( $scope['connectionId'] ?? 0 );
+		$run           = function () use ( $order_id ) {
+			return $this->remove_order_queue_rows_for_order( $order_id );
+		};
+		if ( $connection_id > 0 && class_exists( 'Mobo_Core_Connection_Context' ) ) {
+			Mobo_Core_Connection_Context::run( $connection_id, $run );
+		} else {
+			$run();
+		}
 	}
 
 	/** @var bool B2-6: the current Source request is Checkout or Wallet payment. */
@@ -4361,18 +4418,7 @@ class Mobo_Core_Checkout_Validator {
 			return;
 		}
 		if ( 'completed' === (string) $new_status && 'pending' !== (string) $old_status ) {
-			$paid = $order instanceof WC_Order ? $order : ( function_exists( 'wc_get_order' ) ? wc_get_order( absint( $order_id ) ) : null );
-			if ( isset( self::$paid_in_request[ absint( $order_id ) ] ) || $this->completion_is_gateways( $paid ) ) {
-				/* Auto-complete in the payment request, or a front-end completion
-				 * right after payment (woocommerce_thankyou auto-complete snippet after
-				 * a redirect gateway): the gateway's - still bought automatically. */
-				if ( $paid instanceof WC_Order && '' === (string) $paid->get_meta( '_mobo_order_paid_trigger', true ) ) {
-					$paid->update_meta_data( '_mobo_order_paid_trigger', 'payment_complete' );
-					$paid->save_meta_data();
-				}
-				return;
-			}
-			$this->handle_manual_completion( absint( $order_id ) );
+			$this->decide_completion( absint( $order_id ) );
 			return;
 		}
 		if ( 'processing' !== (string) $new_status || 'completed' === (string) $old_status ) {
@@ -4380,6 +4426,9 @@ class Mobo_Core_Checkout_Validator {
 		}
 
 		$order_object = $order instanceof WC_Order ? $order : ( function_exists( 'wc_get_order' ) ? wc_get_order( absint( $order_id ) ) : null );
+		if ( $order_object instanceof WC_Order && self::COMPLETED_REVIEW_STATUS === sanitize_key( (string) $order_object->get_meta( '_mobo_order_submit_status', true ) ) ) {
+			return; // Round 5: back to processing never revives it; only the admin's Send.
+		}
 		/* M1: "aborted" stays final for automation when the order returns to
 		 * processing (on-hold -> bought by hand -> processing is common). The
 		 * administrator is told and uses Retry if it still has to be bought. */
@@ -4490,7 +4539,7 @@ class Mobo_Core_Checkout_Validator {
 		if ( 'processing' === $status ) {
 			return true;
 		}
-		return 'completed' === $status && 'payment_complete' === (string) $order->get_meta( '_mobo_order_paid_trigger', true );
+		return 'completed' === $status && in_array( (string) $order->get_meta( '_mobo_order_paid_trigger', true ), array( 'payment_complete', 'admin_send' ), true );
 	}
 
 	/**
@@ -5561,11 +5610,13 @@ class Mobo_Core_Checkout_Validator {
 		if ( ! is_array( $index ) || empty( $index ) ) {
 			return;
 		}
-		$rows      = array();
-		$ship_rows = array();
+		$rows        = array();
+		$ship_rows   = array();
+		$review_rows = array();
 		foreach ( array_slice( array_keys( $index ), 0, 15 ) as $order_id ) {
 			$order = wc_get_order( absint( $order_id ) );
-			if ( ! $order instanceof WC_Order || 'held_stale' !== sanitize_key( (string) $order->get_meta( '_mobo_order_submit_status', true ) ) ) {
+			$held_status = $order instanceof WC_Order ? sanitize_key( (string) $order->get_meta( '_mobo_order_submit_status', true ) ) : '';
+			if ( ! $order instanceof WC_Order || ! in_array( $held_status, array( 'held_stale', self::COMPLETED_REVIEW_STATUS ), true ) ) {
 				unset( $index[ $order_id ] );
 				continue;
 			}
@@ -5575,13 +5626,16 @@ class Mobo_Core_Checkout_Validator {
 					. wp_nonce_field( $action . '_' . absint( $order_id ), '_wpnonce', true, false )
 					. '<button type="submit" class="button ' . esc_attr( $class ) . '">' . esc_html( $label ) . '</button></form>';
 			};
-			$row_list = 'shipping_mapping_added' === sanitize_key( (string) $order->get_meta( '_mobo_order_stale_reason', true ) ) ? 'ship_rows' : 'rows';
+			$row_list = self::COMPLETED_REVIEW_STATUS === $held_status ? 'review_rows' : ( 'shipping_mapping_added' === sanitize_key( (string) $order->get_meta( '_mobo_order_stale_reason', true ) ) ? 'ship_rows' : 'rows' );
 			${$row_list}[] = '<li><a href="' . esc_url( $order->get_edit_order_url() ) . '">سفارش #' . absint( $order_id ) . '</a> ('
 				. esc_html( function_exists( 'wc_format_datetime' ) && $order->get_date_created() ? wc_format_datetime( $order->get_date_created() ) : '' ) . ') '
 				. $form( 'mobo_core_stale_order_send', 'ارسال به موبو', 'button-primary', 'مطمئن هستید این سفارش قبلاً دستی در موبو ثبت نشده و اکنون باید خرید شود؟' ) . ' '
 				. $form( 'mobo_core_stale_order_dismiss', 'رد (ارسال نشود)', '', 'این سفارش هرگز خودکار به موبو ارسال نمی‌شود. ادامه می‌دهید؟' ) . '</li>';
 		}
 		update_option( self::STALE_INDEX_OPTION, $index, false );
+		if ( ! empty( $review_rows ) ) {
+			echo '<div class="notice notice-warning"><p><strong>موبو: سفارش‌هایی پیش از خرید از موبو «تکمیل‌شده» شدند.</strong> خرید خودکار برای این سفارش‌ها انجام نمی‌شود. اگر آن‌ها را دستی در موبو ثبت کرده‌اید «رد» را بزنید؛ در غیر این صورت «ارسال به موبو» را بزنید.</p><ul>' . implode( '', $review_rows ) . '</ul></div>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- rows escaped above.
+		}
 		if ( ! empty( $ship_rows ) ) {
 			echo '<div class="notice notice-warning"><p><strong>موبو: نگاشت اضافه شد؛ سفارش‌های نگه‌داشته‌شده را بررسی و ارسال کنید.</strong> این سفارش‌ها به‌دلیل نگاشت‌نشدن روش ارسال نگه داشته شده بودند. اگر در این فاصله آن‌ها را دستی در موبو ثبت کرده‌اید «رد» را بزنید؛ در غیر این صورت «ارسال به موبو» را بزنید. هیچ خریدی بدون تأیید شما انجام نمی‌شود.</p><ul>' . implode( '', $ship_rows ) . '</ul></div>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- rows escaped above.
 		}
@@ -5595,6 +5649,10 @@ class Mobo_Core_Checkout_Validator {
 	public function handle_admin_stale_order_send() {
 		$order = $this->stale_order_from_admin_request( 'mobo_core_stale_order_send' );
 		$order->update_meta_data( '_mobo_order_stale_override', array( 'userId' => get_current_user_id(), 'at' => time() ) );
+		if ( 'completed' === sanitize_key( (string) $order->get_status() ) ) {
+			/* Round 5: an explicit administrator Send may buy a completed order. */
+			$order->update_meta_data( '_mobo_order_paid_trigger', 'admin_send' );
+		}
 		$order->update_meta_data( '_mobo_order_submit_status', 'stale_released' );
 		$order->delete_meta_data( '_mobo_order_requires_review' );
 		$order->save();
@@ -5643,7 +5701,7 @@ class Mobo_Core_Checkout_Validator {
 		$order_id = isset( $_POST['order_id'] ) ? absint( $_POST['order_id'] ) : 0;
 		check_admin_referer( $action . '_' . $order_id );
 		$order = $order_id > 0 ? wc_get_order( $order_id ) : null;
-		if ( ! $order instanceof WC_Order || 'held_stale' !== sanitize_key( (string) $order->get_meta( '_mobo_order_submit_status', true ) ) ) {
+		if ( ! $order instanceof WC_Order || ! in_array( sanitize_key( (string) $order->get_meta( '_mobo_order_submit_status', true ) ), array( 'held_stale', self::COMPLETED_REVIEW_STATUS ), true ) ) {
 			wp_die( 'این سفارش در وضعیت «نگه‌داشته‌شده به‌دلیل قدیمی بودن» نیست.', '', array( 'response' => 409, 'back_link' => true ) );
 		}
 		return $order;
@@ -6198,7 +6256,7 @@ class Mobo_Core_Checkout_Validator {
 				$this->cleanup_order_queue_item( $queue_item );
 				continue;
 			}
-			if ( in_array( $durable_submit_status, array( 'failed', 'aborted', 'price_review', 'blocked_clone', 'held_stale', 'dismissed_stale', 'held_refunded' ), true ) ) {
+			if ( in_array( $durable_submit_status, array( 'failed', 'aborted', 'price_review', 'blocked_clone', 'held_stale', 'dismissed_stale', 'held_refunded', self::COMPLETED_REVIEW_STATUS ), true ) ) {
 				$result['skipped']++;
 				$this->cleanup_order_queue_item( $queue_item );
 				continue;
