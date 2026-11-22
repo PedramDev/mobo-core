@@ -2,9 +2,9 @@
 if ( defined( 'ABSPATH' ) ) { require_once __DIR__ . '/includes/class-mobo-core-health-read-cache.php'; } // MOBO-HEALTH-SYNC-LICENSE-HARDENING-r1
 
 /**
- * Plugin Name: Mobo Core - Production Candidate (OFFLINE / NOT APPROVED)
+ * Plugin Name: Mobo Core
  * Plugin URI: https://github.com/PedramDev/mobo-core
- * Description: Offline owner-approved operational derivative. Transport capable. NOT APPROVED FOR INSTALLATION OR DEPLOYMENT. NOT FOR PRODUCTION.
+ * Description: همگام‌سازی محصولات و ثبت سفارش ووکامرس برای فروشگاه‌های ایران متصل به MoboCore و منبع mobomobo.ir.
  * Version: 10.34.77
  * Author: Pedram Karimi
  * Author URI: https://codeya.ir/
@@ -23,7 +23,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 define( 'MOBO_CORE_VERSION', '10.34.77' );
-/* Immutable build-time derivative identity; no runtime unseal switch for Preview. */
+/* Build-time switch: the staged NO-SEND path is permanently off in production builds. */
 define( 'MOBO_CORE_PUBLISH_STAGED_NO_SEND', false );
 define( 'MOBO_CORE_CONNECTION_SETTINGS_CONTRACT_VERSION', '5' );
 define( 'MOBO_CORE_PLUGIN_FILE', __FILE__ );
