@@ -125,7 +125,7 @@ check( $B::is_batch_header( '1' ) && ! $B::is_batch_header( '' ) && ! $B::is_bat
 /* M1: capabilities are advertised only while normal runtime is ready. */
 check( array() === $B::capabilities(), 'no capabilities while the migration keeps the runtime unready (no Migration class, unstamped)' );
 $GLOBALS['__delta_db_version'] = '10.34.77';
-check( array( 'product-delta-v1', 'webhook-batch-v1' ) === $B::capabilities(), 'capabilities list matches the contract once the DB is stamped' );
+check( array( 'product-delta-v1', 'webhook-batch-v1', 'revision-recovery-v1' ) === $B::capabilities(), 'capabilities list matches the contract once the DB is stamped' );
 check( 'ProductUpdated' === $B::event_type( array( 'eventType' => 'ProductUpdated' ) ) && 'UpdateVariant' === $B::event_type( array( 'type' => 1 ) ), 'event type from eventType / numeric type' );
 $single = $B::to_single_payload( array( 'eventType' => 'UpdateVariant', 'eventId' => 'x1', 'data' => array() ), 'UpdateVariant' );
 check( 'UpdateVariant' === $single['event'] && 'x1' === $single['eventId'], 'batch row normalized to single-event shape without dropping fields' );

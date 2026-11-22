@@ -57,7 +57,7 @@ update_option( 'mobo_core_db_version', '10.33.67' );
 t_same( array(), Mobo_Core_Health_Reporter::capabilities(), 'migration-only (unstamped, no structural readiness): nothing advertised' );
 t_same( Mobo_Core_Webhook_Batch::capabilities(), Mobo_Core_Health_Reporter::capabilities(), '  identical to Mobo_Core_Webhook_Batch::capabilities()' );
 update_option( 'mobo_core_db_version', MOBO_CORE_VERSION );
-t_same( array( 'product-delta-v1', 'webhook-batch-v1' ), Mobo_Core_Health_Reporter::capabilities(), 'stamped database: delta + batch advertised' );
+t_same( array( 'product-delta-v1', 'webhook-batch-v1', 'revision-recovery-v1' ), Mobo_Core_Health_Reporter::capabilities(), 'stamped database: delta + batch + revision recovery advertised' );
 
 /* ================================================================== */
 echo "\n[2] Re-created panel webhook: new WebHookId with the same X-SEC\n";

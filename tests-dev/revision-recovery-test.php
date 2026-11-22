@@ -185,7 +185,7 @@ check( false !== strpos( $rr, 'superseded-by-terminal-newest' ) && false !== str
 check( false === strpos( $es, 'request_snapshot_after_terminal_failure' ), 'queue file: terminal-failure hooks live in the queue runner, not in the store' );
 check( false !== strpos( $es, 'private function payload_supersedes_delta(' ) && 2 === substr_count( $es, '$this->payload_supersedes_delta( $new_payload, $old_payload_json )' ), 'A2-3: a pending delta is never superseded by a payload without the full variant set' );
 check( false !== strpos( $ps, "absint( \$context['sourceRevision'] ), false );" ) && false !== strpos( $ps, '$this->update_variant_payload_is_last_page( $payload ) );' ), 'requests are answered by the last variant page, not by ProductUpdated' );
-check( false !== strpos( $hr, "'revisionRecovery'" ) && false !== strpos( $hr, 'sweep_awaiting_variants()' ) && false !== strpos( $hr, "'revision-recovery-v1'" ), 'health: revisionRecovery + R1 sweep + capability' );
+check( false !== strpos( $hr, "'revisionRecovery'" ) && false !== strpos( $hr, 'sweep_awaiting_variants()' ) && false !== strpos( file_get_contents( $inc . 'class-mobo-core-webhook-batch.php' ), "'revision-recovery-v1'" ), 'health: revisionRecovery + R1 sweep + capability (gated list in Mobo_Core_Webhook_Batch)' );
 
 $hc = file_get_contents( $inc . 'class-mobo-core-health-read-cache.php' );
 check( false !== strpos( $hc, '$snapshot = self::with_live_recovery_fields( $snapshot );' ) && false !== strpos( $hr, 'public static function live_recovery_fields()' ), 'health: cached snapshots carry live recovery fields' );
