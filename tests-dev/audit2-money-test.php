@@ -18,6 +18,8 @@
  *  [9] M1 aborted stays final.  [10] M2 token discovery needs matching lines.
  *  [11] M3 bounded rejected-Checkout retries.  [12] L3 ledger.
  *  [13] L4 sweep / window paging.  [14] L5 problems under the order's Connection.
+ *  [15]-[19] mapping audit: variant guard, resolver deferral, shipping before
+ *  Checkout, location problems, shipping cleanup.
  *
  * Run: php tests-dev/audit2-money-test.php   (PHP 7.4 and 8.x)
  */
@@ -190,6 +192,9 @@ function wc_get_orders( $args ) {
 }
 function wp_generate_uuid4() { return md5( uniqid( '', true ) . mt_rand() ); } // random_bytes may be disabled (disabled-functions suite).
 function wc_format_decimal( $v ) { return (string) $v; }
+function sanitize_title( $t ) { return trim( preg_replace( '/[^a-z0-9_\x{0600}-\x{06FF}]+/u', '-', mb_strtolower( (string) $t, 'UTF-8' ) ), '-' ); }
+$GLOBALS['products'] = array();
+function wc_get_product( $id ) { return $GLOBALS['products'][ $id ] ?? null; }
 function trailingslashit( $p ) { return rtrim( (string) $p, '/\\' ) . '/'; }
 function wp_mkdir_p( $d ) { return is_dir( $d ) || @mkdir( $d, 0777, true ); }
 $GLOBALS['upload_base'] = '';
@@ -403,7 +408,7 @@ $GLOBALS['money_status'] = array( 'compatible' => true, 'code' => 'legacy_passth
 check( true === call( $cv, 'auto_order_money_pre_payment_error', $sc ), '10.33.67 pass-through store -> open' );
 $GLOBALS['money_status'] = array( 'compatible' => false, 'code' => 'money_unit_mismatch' );
 check( true === call( $cv, 'auto_order_money_pre_payment_error', array( 'status' => 'mixed', 'connectionId' => 0, 'connectionIds' => array( 1 ) ) ), 'mixed cart -> not this guard (held for review anyway)' );
-check( false !== strpos( $src, "return true === \$error ? \$this->auto_order_money_pre_payment_error( \$scope ) : \$error;" ) && 2 === substr_count( $src, 'auto_order_money_pre_payment_error( $scope ) : $error;' ), 'classic checkout and Checkout Block both run it, only for auto-ordering Connections' );
+check( 2 === substr_count( $src, '$error = true === $error ? $this->auto_order_money_pre_payment_error( $scope ) : $error;' ), 'classic checkout and Checkout Block both run it, only for auto-ordering Connections' );
 unset( $GLOBALS['money_status'] );
 
 /* ------------------------------------------------------------------ */
@@ -585,6 +590,96 @@ call( $cv, 'report_order_problem', $c2, 'order_failed', 'error', 't' );
 call( $cv, 'resolve_order_problems', 3301 );
 $cids = array_unique( array_map( function ( $e ) { return $e[3]; }, Mobo_Core_Problem_Report::$log ) );
 check( array( 2 ) === array_values( $cids ), 'recorded and resolved under Connection 2 (not the effective Default)' );
+
+
+/* ------------------------------------------------------------------ */
+echo "\n[15] mapping audit 1: never buy a variant other than the customer's choice\n";
+$VM = array( 'Mobo_Core_Checkout_Validator', 'variation_attribute_mismatch' );
+check( '' === call_user_func( $VM, array( 'pa_color' => 'red', 'pa_size' => 'l' ), array( 'pa_color', 'pa_size' ), array( 'attribute_pa_color' => 'red', 'attribute_pa_size' => 'l' ) ), 'same attributes -> fine' );
+check( 'mismatch:pa_color' === call_user_func( $VM, array( 'pa_color' => 'blue', 'pa_size' => 'l' ), array( 'pa_color', 'pa_size' ), array( 'attribute_pa_color' => 'red', 'attribute_pa_size' => 'l' ) ), 'sync flipped the variation to another colour -> mismatch' );
+check( 'any_attribute:pa_size' === call_user_func( $VM, array( 'pa_color' => 'red', 'pa_size' => '' ), array( 'pa_color', 'pa_size' ), array( 'attribute_pa_color' => 'red' ) ), 'empty ("Any") key the parent defines -> refused' );
+check( 'any_attribute:pa_material' === call_user_func( $VM, array( 'pa_color' => 'red' ), array( 'pa_color', 'pa_material' ), array( 'attribute_pa_color' => 'red' ) ), 'key missing after an attribute structure change -> refused' );
+check( '' === call_user_func( $VM, array( 'size' => 'Large' ), array( 'Size' ), array( 'attribute_size' => 'large' ) ), 'custom attribute: case / label normalised' );
+check( '' === call_user_func( $VM, array( 'pa_color' => 'red' ), array( 'pa_color' ), array() ), 'no recorded choice -> nothing to compare (fail open)' );
+
+final class T_Attr { private $n; private $v; public function __construct( $n, $v ) { $this->n = $n; $this->v = $v; } public function get_name() { return $this->n; } public function get_variation() { return $this->v; } }
+final class T_Var { public $a; public $p; public function __construct( $a, $p ) { $this->a = $a; $this->p = $p; } public function get_attributes() { return $this->a; } public function get_parent_id() { return $this->p; } }
+final class T_Parent { public $a; public function __construct( $a ) { $this->a = $a; } public function get_attributes() { return $this->a; } }
+$GLOBALS['products'] = array(
+	81  => new T_Var( array( 'pa_color' => 'blue' ), 80 ),
+	80  => new T_Parent( array( 'pa_color' => new T_Attr( 'pa_color', true ), 'pa_brand' => new T_Attr( 'pa_brand', false ) ) ),
+	91  => new T_Var( array( 'pa_color' => 'red' ), 90 ),
+	90  => new T_Parent( array( 'pa_color' => new T_Attr( 'pa_color', true ) ) ),
+);
+$cv = new $V();
+$flip = mobo_item( 80, 81, 1, 981 ); $flip->meta['pa_color'] = 'red';
+$same = mobo_item( 90, 91, 1, 991 ); $same->meta['pa_color'] = 'red';
+check( 'mismatch:pa_color' === call( $cv, 'order_line_variant_mismatch', $flip ) && '' === call( $cv, 'order_line_variant_mismatch', $same ), 'order line: chosen red, variation now blue -> mismatch; unchanged line -> fine' );
+$sv = call( $cv, 'auto_order_order_variant_error', new WC_Order( 3401, array( $flip ) ) );
+check( is_wp_error( $sv ) && 'mobo_core_checkout_variant_changed' === $sv->get_error_code() && true === call( $cv, 'auto_order_order_variant_error', new WC_Order( 3402, array( $same ) ) ), 'Checkout Block / Store API: refused before payment with a Persian message' );
+$GLOBALS['products'][81] = null;
+check( '' === call( $cv, 'order_line_variant_mismatch', $flip ), 'variation unreadable -> unknown, never a false refusal' );
+$GLOBALS['products'][81] = new T_Var( array( 'pa_color' => 'blue' ), 80 );
+check( false !== strpos( $src, 'return true === $error ? $this->auto_order_cart_variant_error() : $error;' ) && false !== strpos( $src, 'return true === $error ? $this->auto_order_order_variant_error( $order ) : $error;' ), 'classic checkout and Checkout Block both run the guard (auto-ordering Connections)' );
+$sub = substr( $src, strpos( $src, "\$variant_reason = \$this->order_line_variant_mismatch( \$variant_line );" ), 2200 );
+check( false !== strpos( $sub, "fail_mobo_order_submission( \$order, 'variant_attribute_mismatch'," ) && false !== strpos( $sub, "'_mobo_order_requires_review', 'yes'" ) && false !== strpos( $sub, "report_order_problem( \$order, 'variant_attribute_mismatch'," ), 'submission: held for review + problem variant_attribute_mismatch' );
+check( strpos( $src, "\$variant_reason = \$this->order_line_variant_mismatch( \$variant_line );" ) < strpos( $src, '$contact_preflight = $this->build_mobo_order_contact_payload( $order );' ), '...before the location resolver and any Source call (also on a manual retry)' );
+check( in_array( 'variant_attribute_mismatch', Mobo_Core_Checkout_Validator::ORDER_PROBLEM_CODES, true ), '...resolved with the order dead ends once it moves on' );
+
+/* ------------------------------------------------------------------ */
+echo "\n[16] mapping audit 2: resolver HTTP errors defer, never fail the paid order\n";
+$am_src = file_get_contents( $inc . 'class-mobo-core-address-mapping.php' );
+check( false !== strpos( $am_src, "array( 'resolverError' => true )" ), 'every resolver transport/HTTP error (401/403/404/405 included) is marked resolverError' );
+$h = substr( $src, strpos( $src, "if ( is_array( \$error_data ) && ! empty( \$error_data['resolverError'] ) ) {" ), 900 );
+check( false !== strpos( $h, "defer_mobo_order_submission( \$order, 'location_resolver_unavailable'," ) && false !== strpos( $h, "'remoteSideEffectsStarted' => false" ), 'submission defers location_resolver_unavailable with backoff (no Source call happened)' );
+check( strpos( $src, "! empty( \$error_data['resolverError'] )" ) < strpos( $src, "return \$this->fail_mobo_order_submission( \$order, 'checkout_payload_failed', \$contact_preflight->get_error_message() );" ), '...checked before the terminal checkout_payload_failed' );
+Mobo_Core_Problem_Report::$log = array();
+call( $cv, 'record_location_resolver_problem', new WP_Error( 'mobo_core_api_http_error', 'HTTP 401', array( 'httpStatus' => 401, 'failureClass' => 'authentication_failed' ) ) );
+check( array( 'record', 'location_resolver_unavailable', 'location_resolver', 0 ) === Mobo_Core_Problem_Report::$log[0], 'site-level problem location_resolver_unavailable recorded' );
+check( false !== strpos( $src, "Mobo_Core_Problem_Report::resolve( 'location_resolver_unavailable', 'location_resolver' );" ), '...resolved on the next successful resolution' );
+
+/* ------------------------------------------------------------------ */
+echo "\n[17] mapping audit 3: shipping checked before cart/Checkout\n";
+require_once $inc . 'class-mobo-core-remote-shipping-methods.php';
+class T_Ship { public $m; public $i; public $id; public function __construct( $m, $i, $id = 0 ) { $this->m = $m; $this->i = $i; $this->id = $id; } public function get_method_id() { return $this->m; } public function get_instance_id() { return $this->i; } public function get_name() { return 'Post'; } public function get_meta( $k, $s = true ) { return '_mobo_shipping_id' === $k ? $this->id : ''; } }
+class Ship_Order extends WC_Order { public $ship = array(); public function get_items( $t = 'line_item' ) { return 'shipping' === $t ? $this->ship : $this->items; } }
+$rs = new Mobo_Core_Remote_Shipping_Methods();
+$so = new Ship_Order( 3501, array() ); $so->ship = array( new T_Ship( 'mobo_core_shipping', 0, 44 ) );
+$GLOBALS['opts'][ Mobo_Core_Remote_Shipping_Methods::OPTION_SNAPSHOT ] = array( 'shippings' => array( array( 'id' => 44, 'title' => 'A' ), array( 'id' => 45, 'title' => 'B' ) ) );
+check( true === $rs->order_shipping_submission_status( $so ), 'mapped id present in the cached Source list -> continue' );
+$GLOBALS['opts'][ Mobo_Core_Remote_Shipping_Methods::OPTION_SNAPSHOT ] = array( 'shippings' => array( array( 'id' => 45, 'title' => 'B' ) ) );
+$st = $rs->order_shipping_submission_status( $so );
+check( is_wp_error( $st ) && 'mobo_core_shipping_config_not_available' === $st->get_error_code(), 'mapped id no longer offered by the Source -> stopped BEFORE Checkout (was: after, leaving an unpaid remote order)' );
+unset( $GLOBALS['opts'][ Mobo_Core_Remote_Shipping_Methods::OPTION_SNAPSHOT ] );
+check( true === $rs->order_shipping_submission_status( $so ), 'Source list not cached yet -> continue (post-Checkout check on the fresh list remains)' );
+$none = new Ship_Order( 3502, array() );
+$st = $rs->order_shipping_submission_status( $none );
+check( is_wp_error( $st ) && 'mobo_core_shipping_method_mapping_missing' === $st->get_error_code(), 'no readable WooCommerce shipping method -> held (sell and hold), not bought blind' );
+$ss = substr( $src, strpos( $src, 'private function order_shipping_mapping_status_safe(' ), 1200 );
+check( false !== strpos( $ss, 'order_shipping_submission_status( $order )' ) && false !== strpos( $ss, "'mobo_core_shipping_config_not_available'" ), 'the sell-and-hold path (fix-money-live2-1122) uses it: held_shipping_mapping, re-queued once fixed' );
+
+/* ------------------------------------------------------------------ */
+echo "\n[18] mapping audit 4: location deferrals reach the Backend\n";
+$lb = substr( $src, strpos( $src, "\$numeric = 'numeric_city_unknown' === sanitize_key( (string) ( \$error_data['reason'] ?? '' ) );" ), 1200 );
+check( false !== strpos( $lb, "'location_numeric_city_unknown' : 'location_resolution_pending'" ) && false !== strpos( $lb, 'report_order_problem(' ), 'numeric_city_unknown and resolver-pending deferrals are recorded as order problems' );
+check( in_array( 'location_numeric_city_unknown', Mobo_Core_Checkout_Validator::ORDER_PROBLEM_CODES, true ) && in_array( 'location_resolution_pending', Mobo_Core_Checkout_Validator::ORDER_PROBLEM_CODES, true ), '...and resolved once the order moves on' );
+
+/* ------------------------------------------------------------------ */
+echo "\n[19] mapping audit 5: shipping cleanup\n";
+$GLOBALS['opts'] = array();
+$k0 = $rs->build_legacy_wc_method_rule_option_key( 3, 'flat_rate', 7 );
+$k1 = $rs->build_wc_method_rule_option_key( 3, 'flat_rate', 7, 'mobo_only' );
+$k2 = $rs->build_wc_method_rule_option_key( 3, 'flat_rate', 7, 'mixed' );
+$GLOBALS['opts'][ $k1 ] = '44'; $GLOBALS['opts'][ $k2 ] = '44';
+check( 44 === $rs->adopt_legacy_scenario_mapping( 3, 'flat_rate', 7 ) && '44' === (string) get_option( $k0 ) && false === get_option( $k1, false ) && false === get_option( $k2, false ), 'agreeing 10.32 scenario keys adopted once, then deleted' );
+$GLOBALS['opts'][ $k0 ] = '0';
+check( 0 === $rs->adopt_legacy_scenario_mapping( 3, 'flat_rate', 7 ), 'an emptied mapping is never silently re-adopted' );
+$GLOBALS['opts'] = array( $k1 => '44', $k2 => '45' );
+check( 0 === $rs->adopt_legacy_scenario_mapping( 3, 'flat_rate', 7 ) && '44' === get_option( $k1 ), 'conflicting scenario keys: nothing adopted, kept for the admin decision' );
+$ad_src = file_get_contents( $inc . 'class-mobo-core-admin.php' );
+check( 2 === substr_count( $ad_src, '$manager->adopt_legacy_scenario_mapping( $zone_id, $method_id, $instance_id );' ), 'admin form and readiness report adopt the same way as runtime (they agree)' );
+$ri_src = file_get_contents( $inc . 'class-mobo-core-repair-integrity.php' );
+check( false !== strpos( $ri_src, 'Mobo_Core_Connection_Settings::delete( absint( $row[\'connection_id\'] ?? 0 ), $name )' ), 'repair prunes stale instance mappings in the per-Connection settings, not only the wp_options mirror' );
 
 echo PHP_EOL . ( $failures ? "FAILED: $failures of $checks" : "ALL $checks CHECKS PASSED" ) . PHP_EOL;
 exit( $failures ? 1 : 0 );

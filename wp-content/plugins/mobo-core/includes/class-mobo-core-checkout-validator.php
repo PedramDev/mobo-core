@@ -74,7 +74,7 @@ class Mobo_Core_Checkout_Validator {
 	const LEDGER_SEQ_OPTION           = 'mobo_core_submission_ledger_seq';
 	const RESTORE_HOLD_OPTION         = 'mobo_core_restore_detected_hold';
 	/** Problem-registry codes of order dead ends (resolved together when the order moves on). */
-	const ORDER_PROBLEM_CODES = array( 'order_uncertain_unpaid', 'order_failed', 'order_price_review_held', 'order_blocked_clone', 'order_held_stale', 'order_blocked_scope', 'order_aborted_returned' );
+	const ORDER_PROBLEM_CODES = array( 'order_uncertain_unpaid', 'order_failed', 'order_price_review_held', 'order_blocked_clone', 'order_held_stale', 'order_blocked_scope', 'order_aborted_returned', 'variant_attribute_mismatch', 'location_resolution_pending', 'location_numeric_city_unknown' );
 	const LEDGER_MAX_ORDERS           = 1000;
 
 	/**
@@ -1395,7 +1395,8 @@ class Mobo_Core_Checkout_Validator {
 		$scope = $this->get_current_cart_order_scope();
 		if ( ! $this->auto_order_enabled_for_connection_ids( $scope['connectionIds'] ?? array() ) ) { return true; }
 		$error = $this->auto_order_scope_pre_payment_error( $scope );
-		return true === $error ? $this->auto_order_money_pre_payment_error( $scope ) : $error;
+		$error = true === $error ? $this->auto_order_money_pre_payment_error( $scope ) : $error;
+		return true === $error ? $this->auto_order_cart_variant_error() : $error;
 	}
 
 	/**
@@ -1470,7 +1471,8 @@ class Mobo_Core_Checkout_Validator {
 		$scope = $this->get_order_mobo_item_scope( $order );
 		if ( ! $this->auto_order_enabled_for_connection_ids( $scope['connectionIds'] ?? array() ) ) { return true; }
 		$error = $this->auto_order_scope_pre_payment_error( $scope );
-		return true === $error ? $this->auto_order_money_pre_payment_error( $scope ) : $error;
+		$error = true === $error ? $this->auto_order_money_pre_payment_error( $scope ) : $error;
+		return true === $error ? $this->auto_order_order_variant_error( $order ) : $error;
 	}
 
 	/**
@@ -6829,6 +6831,187 @@ class Mobo_Core_Checkout_Validator {
 		return null === $wall ? $php : min( $php, $wall );
 	}
 
+	/**
+	 * Mapping audit 1: pure decision whether a chosen variation still is the
+	 * variant the customer chose. Keys without the "attribute_" prefix.
+	 *
+	 * @param array $variation_attrs Current attributes of the variation (key => value, '' = Any).
+	 * @param array $parent_keys     Variation attributes the parent defines.
+	 * @param array $chosen          Customer's choice (key => value); missing keys are not compared.
+	 * @return string '' when it matches, else any_attribute:<key> | mismatch:<key>.
+	 */
+	public static function variation_attribute_mismatch( $variation_attrs, $parent_keys, $chosen ) {
+		$norm = static function ( $list ) {
+			$out = array();
+			foreach ( is_array( $list ) ? $list : array() as $k => $v ) {
+				$key = sanitize_title( preg_replace( '/^attribute_/', '', (string) $k ) );
+				if ( '' !== $key ) {
+					$out[ $key ] = is_scalar( $v ) ? trim( (string) $v ) : '';
+				}
+			}
+			return $out;
+		};
+		$attrs  = $norm( $variation_attrs );
+		$chosen = $norm( $chosen );
+		foreach ( is_array( $parent_keys ) ? $parent_keys : array() as $parent_key ) {
+			$key = sanitize_title( preg_replace( '/^attribute_/', '', (string) $parent_key ) );
+			if ( '' !== $key && '' === ( $attrs[ $key ] ?? '' ) ) {
+				return 'any_attribute:' . $key; // "Any" or missing key: not one defined Source variant.
+			}
+		}
+		foreach ( $attrs as $key => $value ) {
+			if ( '' !== $value && isset( $chosen[ $key ] ) && '' !== $chosen[ $key ] && sanitize_title( $chosen[ $key ] ) !== sanitize_title( $value ) ) {
+				return 'mismatch:' . $key;
+			}
+		}
+		return '';
+	}
+
+	/**
+	 * Current attributes of a variation and the parent's variation attribute
+	 * keys. Null when it cannot be read (callers fail open).
+	 *
+	 * @param int $variation_id Variation.
+	 * @param int $parent_id Parent.
+	 * @return array{attrs:array,parentKeys:array}|null
+	 */
+	private function variation_attribute_context( $variation_id, $parent_id ) {
+		if ( $variation_id <= 0 || ! function_exists( 'wc_get_product' ) ) {
+			return null;
+		}
+		$variation = wc_get_product( absint( $variation_id ) );
+		if ( ! is_object( $variation ) || ! method_exists( $variation, 'get_attributes' ) ) {
+			return null;
+		}
+		$attrs = $variation->get_attributes();
+		if ( ! is_array( $attrs ) ) {
+			return null;
+		}
+		$parent_id = $parent_id > 0 ? $parent_id : ( method_exists( $variation, 'get_parent_id' ) ? absint( $variation->get_parent_id() ) : 0 );
+		$parent    = $parent_id > 0 ? wc_get_product( $parent_id ) : null;
+		$keys      = array();
+		if ( is_object( $parent ) && method_exists( $parent, 'get_attributes' ) ) {
+			foreach ( (array) $parent->get_attributes() as $name => $attribute ) {
+				$is_variation = is_object( $attribute ) && method_exists( $attribute, 'get_variation' ) ? (bool) $attribute->get_variation() : false;
+				if ( $is_variation ) {
+					$keys[] = is_object( $attribute ) && method_exists( $attribute, 'get_name' ) ? (string) $attribute->get_name() : (string) $name;
+				}
+			}
+		}
+		return array( 'attrs' => $attrs, 'parentKeys' => $keys );
+	}
+
+	/**
+	 * Mismatch reason of one order line ('' = fine or unknown).
+	 *
+	 * @param WC_Order_Item_Product $item Line.
+	 * @return string
+	 */
+	private function order_line_variant_mismatch( $item ) {
+		try {
+			if ( ! is_object( $item ) || ! method_exists( $item, 'get_variation_id' ) ) {
+				return '';
+			}
+			$context = $this->variation_attribute_context( absint( $item->get_variation_id() ), method_exists( $item, 'get_product_id' ) ? absint( $item->get_product_id() ) : 0 );
+			if ( null === $context ) {
+				return '';
+			}
+			$chosen = array();
+			foreach ( array_merge( array_keys( $context['attrs'] ), $context['parentKeys'] ) as $key ) {
+				$meta_key = sanitize_title( preg_replace( '/^attribute_/', '', (string) $key ) );
+				$value    = method_exists( $item, 'get_meta' ) ? $item->get_meta( $meta_key, true ) : '';
+				if ( '' !== (string) $value ) {
+					$chosen[ $meta_key ] = (string) $value;
+				}
+			}
+			return self::variation_attribute_mismatch( $context['attrs'], $context['parentKeys'], $chosen );
+		} catch ( Throwable $e ) {
+			return '';
+		}
+	}
+
+	/** Mapping audit 2: one site-level problem while the central resolver gives no usable answer. */
+	private function record_location_resolver_problem( $error ) {
+		if ( ! class_exists( 'Mobo_Core_Problem_Report' ) || ! is_wp_error( $error ) ) {
+			return;
+		}
+		$data = $error->get_error_data();
+		Mobo_Core_Problem_Report::record(
+			'location_resolver_unavailable',
+			array(
+				'severity'    => 'error',
+				'scope'       => 'site',
+				'object_type' => 'site',
+				'object_id'   => 'location_resolver',
+				'title'       => 'سرویس مرکزی تطبیق آدرس پاسخ قابل استفاده نمی‌دهد؛ سفارش‌های پرداخت‌شده منتظر می‌مانند',
+				'detail'      => sanitize_text_field( (string) $error->get_error_code() . ': ' . $error->get_error_message() ),
+				'data'        => array( 'code' => sanitize_key( (string) $error->get_error_code() ), 'httpStatus' => is_array( $data ) ? absint( $data['httpStatus'] ?? ( $data['status'] ?? 0 ) ) : 0, 'failureClass' => is_array( $data ) ? sanitize_key( (string) ( $data['failureClass'] ?? '' ) ) : '' ),
+			)
+		);
+	}
+
+	/** Customer-facing refusal for a changed variation. */
+	private function variant_changed_error( $name ) {
+		return new WP_Error( 'mobo_core_checkout_variant_changed', sprintf( 'گزینه انتخاب‌شده برای «%s» دیگر با این کالا یکسان نیست. لطفاً آن را از سبد حذف کنید و دوباره از صفحه محصول انتخاب کنید.', sanitize_text_field( (string) $name ) ) );
+	}
+
+	/** Classic checkout: every Mobo cart line must still be the chosen variant. @return true|WP_Error */
+	private function auto_order_cart_variant_error() {
+		try {
+			if ( ! function_exists( 'WC' ) || ! WC()->cart ) {
+				return true;
+			}
+			foreach ( (array) WC()->cart->get_cart() as $cart_item ) {
+				$variation_id = absint( $cart_item['variation_id'] ?? 0 );
+				$parent_id    = absint( $cart_item['product_id'] ?? 0 );
+				if ( $variation_id <= 0 || $this->resolve_woo_item_connection_id( $parent_id, $variation_id ) <= 0 ) {
+					continue;
+				}
+				$context = $this->variation_attribute_context( $variation_id, $parent_id );
+				if ( null === $context ) {
+					continue;
+				}
+				$chosen = isset( $cart_item['variation'] ) && is_array( $cart_item['variation'] ) ? $cart_item['variation'] : array();
+				if ( '' !== self::variation_attribute_mismatch( $context['attrs'], $context['parentKeys'], $chosen ) ) {
+					$product = $cart_item['data'] ?? null;
+					return $this->variant_changed_error( is_object( $product ) && method_exists( $product, 'get_name' ) ? $product->get_name() : '' );
+				}
+			}
+		} catch ( Throwable $e ) {
+			return true;
+		}
+		return true;
+	}
+
+	/** Checkout Block / Store API: same check on the draft order lines. @return true|WP_Error */
+	private function auto_order_order_variant_error( $order ) {
+		if ( ! $order instanceof WC_Order ) {
+			return true;
+		}
+		foreach ( $order->get_items( 'line_item' ) as $item ) {
+			if ( ! $this->is_mobo_order_line( $item ) ) {
+				continue;
+			}
+			if ( '' !== $this->order_line_variant_mismatch( $item ) ) {
+				return $this->variant_changed_error( method_exists( $item, 'get_name' ) ? $item->get_name() : '' );
+			}
+		}
+		return true;
+	}
+
+	/** @return bool Whether an order line is a Mobo line (captured identity or Custom Storage owner). */
+	private function is_mobo_order_line( $item ) {
+		if ( ! is_object( $item ) || ! method_exists( $item, 'get_meta' ) ) {
+			return false;
+		}
+		if ( 'yes' === (string) $item->get_meta( self::ITEM_META_IS_MOBO, true ) ) {
+			return true;
+		}
+		$variation = method_exists( $item, 'get_variation_id' ) ? absint( $item->get_variation_id() ) : 0;
+		$parent    = method_exists( $item, 'get_product_id' ) ? absint( $item->get_product_id() ) : 0;
+		return $variation > 0 && $this->resolve_woo_item_connection_id( $parent, $variation ) > 0;
+	}
+
 	/** G11: whether the last cart comparison failed only on rows another site can cause. */
 	private function last_compare_is_shared_cart_race() {
 		$kinds = array_unique( $this->last_compare_kinds );
@@ -7956,6 +8139,27 @@ class Mobo_Core_Checkout_Validator {
 			}
 		}
 
+		/* Mapping audit 1: never buy a variant different from the one the customer
+		 * chose (variation attributes changed after the order, or an "Any" key left
+		 * by an attribute structure change). Applies to a manual retry too. */
+		if ( empty( $errors ) ) {
+			foreach ( $order->get_items( 'line_item' ) as $variant_line ) {
+				if ( ! $this->is_mobo_order_line( $variant_line ) ) {
+					continue;
+				}
+				$variant_reason = $this->order_line_variant_mismatch( $variant_line );
+				if ( '' === $variant_reason ) {
+					continue;
+				}
+				$failed = $this->fail_mobo_order_submission( $order, 'variant_attribute_mismatch', 'تنوع (variation) یک قلم این سفارش دیگر با گزینه‌ای که مشتری انتخاب کرده یکسان نیست (' . $variant_reason . ')؛ خریدی از موبو انجام نشد.' );
+				$order->update_meta_data( '_mobo_order_requires_review', 'yes' );
+				$order->save();
+				$order->add_order_note( 'ویژگی‌های تنوع یکی از اقلام این سفارش بعد از ثبت سفارش تغییر کرده یا مبهم («هر») شده است (' . $variant_reason . '). برای جلوگیری از خرید کالای اشتباه، خرید خودکار از موبو انجام نشد؛ تنوع محصول را بررسی و سپس «ارسال مجدد» را بزنید یا سفارش را دستی در موبو ثبت کنید.' );
+				$this->report_order_problem( $order, 'variant_attribute_mismatch', 'error', 'تنوع یک قلم سفارش با انتخاب مشتری یکسان نیست؛ خرید خودکار متوقف شد', 'Variation attributes differ from the customer choice: ' . $variant_reason, array( 'reason' => $variant_reason, 'variationId' => method_exists( $variant_line, 'get_variation_id' ) ? absint( $variant_line->get_variation_id() ) : 0 ) );
+				return $failed;
+			}
+		}
+
 		if ( ! empty( $errors ) ) {
 			$error_code = 'local_validation_failed';
 			foreach ( $errors as $error_text ) {
@@ -8008,7 +8212,24 @@ class Mobo_Core_Checkout_Validator {
 				'data'    => $contact_preflight->get_error_data(),
 			) );
 			$error_data = $contact_preflight->get_error_data();
+			if ( is_array( $error_data ) && ! empty( $error_data['resolverError'] ) ) {
+				/* Mapping audit 2: the central resolver gave no explicit resolved/pending
+				 * answer (401/403 licence, 404/405, any HTTP or transport error). Nothing
+				 * was sent to the Source: defer with backoff, never fail the paid order. */
+				$this->record_location_resolver_problem( $contact_preflight );
+				return $this->defer_mobo_order_submission( $order, 'location_resolver_unavailable', 'سرویس مرکزی تطبیق آدرس پاسخ قابل استفاده نداد (' . sanitize_key( (string) $contact_preflight->get_error_code() ) . ')؛ هیچ درخواستی به منبع ارسال نشد و سفارش بعداً خودکار دوباره امتحان می‌شود.', array( 'remoteSideEffectsStarted' => false ) );
+			}
 			if ( is_array( $error_data ) && 'defer' === sanitize_key( (string) ( $error_data['action'] ?? '' ) ) ) {
+				/* Mapping audit 4: visible to the Backend per order, not only locally. */
+				$numeric = 'numeric_city_unknown' === sanitize_key( (string) ( $error_data['reason'] ?? '' ) );
+				$this->report_order_problem(
+					$order,
+					$numeric ? 'location_numeric_city_unknown' : 'location_resolution_pending',
+					'warn',
+					$numeric ? 'شهر سفارش به‌صورت کد عددی نامعلوم ذخیره شده؛ خرید تا اصلاح آدرس منتظر می‌ماند' : 'آدرس سفارش هنوز در Resolver مرکزی تعیین تکلیف نشده؛ خرید منتظر می‌ماند',
+					sanitize_text_field( $contact_preflight->get_error_message() ),
+					array( 'reason' => sanitize_key( (string) ( $error_data['reason'] ?? '' ) ), 'backendStatus' => sanitize_key( (string) ( $error_data['backendStatus'] ?? '' ) ) )
+				);
 				return $this->defer_mobo_order_submission( $order, 'location_resolution_pending', $contact_preflight->get_error_message(), array( 'remoteSideEffectsStarted' => false ) );
 			}
 			/* B2-1 (found live): the location resolver / Backend being unreachable
@@ -8020,6 +8241,9 @@ class Mobo_Core_Checkout_Validator {
 			return $this->fail_mobo_order_submission( $order, 'checkout_payload_failed', $contact_preflight->get_error_message() );
 		}
 
+		if ( class_exists( 'Mobo_Core_Problem_Report' ) ) {
+			Mobo_Core_Problem_Report::resolve( 'location_resolver_unavailable', 'location_resolver' );
+		}
 		$address_fingerprint = $this->order_address_fingerprint( $order );
 
 		/* Owner decision 2026-11-22 (sell and hold): checkout no longer refuses an
@@ -9592,6 +9816,8 @@ class Mobo_Core_Checkout_Validator {
 			'provider_cart_strategy_unsupported'      => 'منبع از بازسازی امن سبد پشتیبانی نمی‌کند',
 			'business_snapshot_failed'                => 'ثبت تصویر قبل از خرید سفارش انجام نشد',
 			'cart_lock_busy'                          => 'سبد مشترک موبو در حال استفاده بود',
+			'location_resolver_unavailable'           => 'سرویس مرکزی تطبیق آدرس پاسخ قابل استفاده نداد',
+			'variant_attribute_mismatch'              => 'تنوع قلم سفارش با انتخاب مشتری یکسان نیست',
 			'shared_cart_race'                        => 'سبد مشترک موبو هم‌زمان توسط فروشگاه دیگری روی همین حساب تغییر کرد',
 			'checkout_auth_changed'                   => 'نشست موبو هنگام ثبت سفارش عوض شد',
 			'purchase_time_budget_low'                => 'زمان این درخواست برای ثبت امن سفارش کافی نبود',
@@ -9999,11 +10225,14 @@ class Mobo_Core_Checkout_Validator {
 			return true;
 		}
 		try {
-			$status = ( new Mobo_Core_Remote_Shipping_Methods() )->order_shipping_mapping_status( $order );
+			$shipping = new Mobo_Core_Remote_Shipping_Methods();
+			/* Mapping audit 3: method context + mapping + id present in the cached
+			 * Source list, all BEFORE cart/Checkout (was: resolved after Checkout). */
+			$status = method_exists( $shipping, 'order_shipping_submission_status' ) ? $shipping->order_shipping_submission_status( $order ) : $shipping->order_shipping_mapping_status( $order );
 		} catch ( Throwable $e ) {
 			return true;
 		}
-		return is_wp_error( $status ) && 'mobo_core_shipping_method_mapping_missing' === $status->get_error_code() ? $status : true;
+		return is_wp_error( $status ) && in_array( $status->get_error_code(), array( 'mobo_core_shipping_method_mapping_missing', 'mobo_core_shipping_config_not_available' ), true ) ? $status : true;
 	}
 
 	/** Stable key of the order's WooCommerce shipping method: "<method_id>:<instance_id>". */

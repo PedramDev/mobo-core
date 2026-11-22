@@ -518,6 +518,82 @@ class Mobo_Core_Remote_Shipping_Methods {
 	}
 
 	/**
+	 * Mapping audit 3: submission-time shipping status, BEFORE any Source call:
+	 * the order's WooCommerce method must be readable, mapped, and the mapped id
+	 * must be in the cached Source list (when that list is known). The fresh
+	 * per-cart list is still checked after Checkout.
+	 *
+	 * @param WC_Order $order Order.
+	 * @return true|WP_Error mobo_core_shipping_method_mapping_missing | mobo_core_shipping_config_not_available.
+	 */
+	public function order_shipping_submission_status( $order ) {
+		$wc_method = $this->get_order_wc_shipping_method_context( $order );
+		if ( is_wp_error( $wc_method ) ) {
+			return new WP_Error( 'mobo_core_shipping_method_mapping_missing', 'روش ارسال ووکامرس این سفارش قابل تشخیص نیست: ' . sanitize_text_field( $wc_method->get_error_message() ) );
+		}
+		if ( 'mobo_core_shipping' === $wc_method['methodId'] ) {
+			$id = absint( $wc_method['moboShippingId'] ?? 0 );
+		} else {
+			$zone_id = $this->determine_order_shipping_zone_id( $order );
+			$mapped  = $this->get_mapped_mobo_shipping_id_for_wc_method( $zone_id, $wc_method['methodId'], $wc_method['instanceId'] );
+			$id      = absint( isset( $mapped['shippingId'] ) ? $mapped['shippingId'] : 0 );
+			if ( $id <= 0 ) {
+				return new WP_Error( 'mobo_core_shipping_method_mapping_missing', sprintf( 'برای روش ارسال ووکامرس «%s» در منطقه ارسال #%s هیچ روش ارسال موبویی نگاشت نشده است.', $wc_method['title'], absint( $zone_id ) ) );
+			}
+		}
+		$known = $this->get_methods();
+		if ( $id > 0 && ! empty( $known ) ) {
+			foreach ( $known as $method ) {
+				if ( absint( $method['id'] ?? 0 ) === $id ) {
+					return true;
+				}
+			}
+			return new WP_Error( 'mobo_core_shipping_config_not_available', sprintf( 'روش ارسال موبوی نگاشت‌شده (#%d) برای روش ارسال «%s» در فهرست فعلی روش‌های ارسال منبع وجود ندارد؛ نگاشت ارسال را به‌روز کنید.', $id, $wc_method['title'] ) );
+		}
+		return true;
+	}
+
+	/**
+	 * Mapping audit 5: adopt agreeing 10.32 scenario mappings once into the
+	 * scenario-less key, and delete the scenario keys as soon as the scenario-less
+	 * key exists, so an emptied mapping is never silently re-adopted. Shared by
+	 * runtime, the admin form and the readiness report.
+	 *
+	 * @param int    $zone_id Zone.
+	 * @param string $method_id Method.
+	 * @param int    $instance_id Instance.
+	 * @return int Mapped Source shipping id of the scenario-less key (0 = none).
+	 */
+	public function adopt_legacy_scenario_mapping( $zone_id, $method_id, $instance_id ) {
+		$key = $this->build_legacy_wc_method_rule_option_key( $zone_id, $method_id, $instance_id );
+		$id  = absint( Mobo_Core_Settings::get( $key, 0 ) );
+		$legacy_keys = array();
+		$legacy_ids  = array();
+		foreach ( array( 'mobo_only', 'mixed' ) as $legacy_scenario ) {
+			$legacy_key = $this->build_wc_method_rule_option_key( $zone_id, $method_id, $instance_id, $legacy_scenario );
+			$legacy_id  = absint( Mobo_Core_Settings::get( $legacy_key, 0 ) );
+			if ( $legacy_id > 0 ) {
+				$legacy_keys[] = $legacy_key;
+				$legacy_ids[]  = $legacy_id;
+			}
+		}
+		if ( empty( $legacy_keys ) ) {
+			return $id;
+		}
+		$legacy_ids = array_values( array_unique( $legacy_ids ) );
+		if ( $id <= 0 && 1 === count( $legacy_ids ) ) {
+			$id = absint( $legacy_ids[0] );
+			Mobo_Core_Settings::update( $key, (string) $id, false );
+		}
+		if ( $id > 0 && absint( Mobo_Core_Settings::get( $key, 0 ) ) === $id ) {
+			foreach ( $legacy_keys as $legacy_key ) {
+				Mobo_Core_Settings::delete( $legacy_key );
+			}
+		}
+		return $id;
+	}
+
+	/**
 	 * Get configured shipping rules for admin/debug.
 	 *
 	 * @return array
@@ -608,26 +684,11 @@ class Mobo_Core_Remote_Shipping_Methods {
 		$method_id   = sanitize_key( (string) $method_id );
 		$instance_id = absint( $instance_id );
 
-		$key = $this->build_legacy_wc_method_rule_option_key( $zone_id, $method_id, $instance_id );
-		$id  = absint( Mobo_Core_Settings::get( $key, 0 ) );
-		if ( $id > 0 ) {
-			return array( 'shippingId' => $id, 'zoneId' => $zone_id );
-		}
-
 		// Safe migration from 10.32.x: reuse old scenario mappings only when they
-		// agree (or only one side was configured). Conflicting mappings require an
-		// explicit administrator choice in the new single mapping UI.
-		$legacy_ids = array();
-		foreach ( array( 'mobo_only', 'mixed' ) as $legacy_scenario ) {
-			$legacy_id = absint( Mobo_Core_Settings::get( $this->build_wc_method_rule_option_key( $zone_id, $method_id, $instance_id, $legacy_scenario ), 0 ) );
-			if ( $legacy_id > 0 ) {
-				$legacy_ids[] = $legacy_id;
-			}
-		}
-		$legacy_ids = array_values( array_unique( $legacy_ids ) );
-		if ( 1 === count( $legacy_ids ) ) {
-			$id = absint( $legacy_ids[0] );
-			Mobo_Core_Settings::update( $key, (string) $id, false );
+		// agree (or only one side was configured); conflicting mappings require an
+		// explicit administrator choice. Scenario keys are deleted once adopted.
+		$id = $this->adopt_legacy_scenario_mapping( $zone_id, $method_id, $instance_id );
+		if ( $id > 0 ) {
 			return array( 'shippingId' => $id, 'zoneId' => $zone_id );
 		}
 

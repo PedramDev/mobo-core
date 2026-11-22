@@ -772,7 +772,10 @@ class Mobo_Core_Address_Mapping {
 			'cityName'    => sanitize_text_field( Mobo_Core_Address_Normalizer::text( $city_name ) ),
 		) );
 		if ( is_wp_error( $result ) ) {
-			return $result;
+			/* Mapping audit 2: no explicit Backend answer (HTTP/transport/licence):
+			 * marked so order submission defers instead of failing the paid order. */
+			$data = $result->get_error_data();
+			return new WP_Error( $result->get_error_code(), $result->get_error_message(), array_merge( is_array( $data ) ? $data : array(), array( 'resolverError' => true ) ) );
 		}
 
 		$status = isset( $result['status'] ) ? sanitize_key( (string) $result['status'] ) : '';
