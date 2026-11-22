@@ -270,14 +270,14 @@ final class Mobo_Core_Migration_Kick {
 	 *
 	 * @return array
 	 */
-	public static function queue_state() {
+	public static function queue_state( $with_revisions = true ) {
 		$state = array(
 			'pendingEvents'  => 0,
 			'dueEvents'      => 0,
 			'failedEvents'   => 0,
 			'pendingFiles'   => 0,
 			'workPending'    => false,
-			'revisions'      => self::revision_convergence(),
+			'revisions'      => $with_revisions ? self::revision_convergence() : array(),
 		);
 		/* Before the Connection foundation (103412) the queue tables lack their
 		 * connection_id columns: reading them only logs database errors. */
@@ -294,6 +294,7 @@ final class Mobo_Core_Migration_Kick {
 			}
 		} catch ( Throwable $e ) {
 			$state['error'] = sanitize_text_field( get_class( $e ) );
+			$state['available'] = false; /* audit-4: unknown is not zero */
 		}
 		$state['workPending'] = $state['workPending'] || ! empty( $state['revisions']['behind'] );
 		$state['pendingWebhookJobs'] = absint( $state['pendingEvents'] ) + absint( $state['pendingFiles'] );
@@ -383,11 +384,86 @@ final class Mobo_Core_Migration_Kick {
 			}
 			$out[ $kind . 'Behind' ] = max( 0, $behind );
 		}
+		/* Audit-4: received products that do not exist yet (intake markers). */
+		$pending = self::marker_backlog( $ctx );
+		if ( null === $pending ) {
+			return $out;
+		}
+		$out['receivedNotCreated'] = $pending['behind'];
+		foreach ( $pending['excluded'] as $reason => $n ) {
+			$out['excludedCount'] += $n;
+			$out['excludedReasons'][ $reason ] = absint( $out['excludedReasons'][ $reason ] ?? 0 ) + $n;
+		}
 		$out['available'] = true;
-		$out['behind']    = $out['productsBehind'] + $out['variantsBehind'];
+		$out['behind']    = $out['productsBehind'] + $out['variantsBehind'] + $out['receivedNotCreated'];
 		$out['converged'] = 0 === $out['behind'];
 		/* JSON object even when empty ({} not []): one shape for the Backend. */
 		$out['excludedReasons'] = (object) $out['excludedReasons'];
+		return $out;
+	}
+
+	/**
+	 * Pure (audit-4): one intake marker against its product row ('' row = none yet).
+	 *
+	 * @param array      $marker [rev, at].
+	 * @param array|null $row    woo_product_id, applied_revision of the product row.
+	 * @param int        $now    Now.
+	 * @return string satisfied|behind|not_created_24h
+	 */
+	public static function marker_state( $marker, $row, $now ) {
+		if ( is_array( $row ) && absint( $row['woo_product_id'] ?? 0 ) > 0 && absint( $row['applied_revision'] ?? 0 ) >= absint( $marker['rev'] ?? 0 ) ) {
+			return 'satisfied';
+		}
+		if ( ( ! is_array( $row ) || absint( $row['woo_product_id'] ?? 0 ) <= 0 ) && ( absint( $now ) - absint( $marker['at'] ?? 0 ) ) > self::NOT_CREATED_AGE ) {
+			return 'not_created_24h';
+		}
+		return 'behind';
+	}
+
+	/** @return array{behind:int,excluded:array}|null Null on a read error. */
+	private static function marker_backlog( $ctx ) {
+		global $wpdb;
+		$out = array( 'behind' => 0, 'excluded' => array() );
+		if ( ! class_exists( 'Mobo_Core_Revision_Intake' ) || ! method_exists( 'Mobo_Core_Revision_Intake', 'markers' ) ) {
+			return $out;
+		}
+		$markers = Mobo_Core_Revision_Intake::markers();
+		if ( empty( $markers ) ) {
+			return $out;
+		}
+		$by_cid = array();
+		foreach ( $markers as $key => $m ) {
+			$parts = explode( '|', (string) $key, 2 );
+			if ( 2 === count( $parts ) && is_array( $m ) ) {
+				$by_cid[ absint( $parts[0] ) ][ $parts[1] ] = $m;
+			}
+		}
+		$table = Mobo_Core_Product_State_Repository::table_name();
+		foreach ( $by_cid as $cid => $set ) {
+			if ( ! empty( $ctx['enabled'] ) && ! isset( $ctx['enabled'][ $cid ] ) ) {
+				$out['excluded']['connection_disabled'] = absint( $out['excluded']['connection_disabled'] ?? 0 ) + count( $set );
+				continue;
+			}
+			$guids = array_keys( $set );
+			$ph    = implode( ',', array_fill( 0, count( $guids ), '%s' ) );
+			$wpdb->last_error = '';
+			$rows = $wpdb->get_results( $wpdb->prepare( "SELECT product_guid, woo_product_id, applied_revision FROM {$table} WHERE connection_id = %d AND product_guid IN ({$ph})", array_merge( array( $cid ), $guids ) ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- internal table.
+			if ( '' !== (string) $wpdb->last_error || ! is_array( $rows ) ) {
+				return null;
+			}
+			$found = array();
+			foreach ( $rows as $r ) {
+				$found[ (string) $r['product_guid'] ] = $r;
+			}
+			foreach ( $set as $guid => $m ) {
+				$state = ! empty( $ctx['terminal'][ $guid ] ) ? 'terminal_failure' : self::marker_state( $m, $found[ $guid ] ?? null, absint( $ctx['now'] ?? time() ) );
+				if ( 'behind' === $state ) {
+					$out['behind']++;
+				} elseif ( 'satisfied' !== $state ) {
+					$out['excluded'][ $state ] = absint( $out['excluded'][ $state ] ?? 0 ) + 1;
+				}
+			}
+		}
 		return $out;
 	}
 
@@ -424,7 +500,7 @@ final class Mobo_Core_Migration_Kick {
 	 * @return array
 	 */
 	public static function live_queue_counts() {
-		$q = self::queue_state();
+		$q = self::queue_state( false );
 		if ( empty( $q['available'] ) ) {
 			return array();
 		}

@@ -116,22 +116,54 @@ final class Mobo_Core_Platform_Guard {
 		if ( ! isset( $wpdb ) || ! is_object( $wpdb ) ) {
 			return false;
 		}
-		$checks = array(
-			'mobo_product_map' => 'wp_post_id',
-			'mobo_products'    => 'woo_product_id',
-			'mobo_variants'    => 'woo_variation_id',
-		);
-		foreach ( $checks as $suffix => $column ) {
+		/* Audit-4: the Custom tables have UNIQUE indexes on the Woo id: check them
+		 * first; they are authoritative once present. */
+		foreach ( array( 'mobo_products' => 'woo_product_id', 'mobo_variants' => 'woo_variation_id' ) as $suffix => $column ) {
 			$table = $wpdb->prefix . $suffix;
-			if ( ! self::table_exists( $table ) ) {
-				continue;
-			}
-			$hit = $wpdb->get_var( $wpdb->prepare( "SELECT 1 FROM {$table} WHERE {$column} = %d LIMIT 1", $id ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- internal table/column.
-			if ( null !== $hit ) {
+			if ( self::table_exists( $table ) && null !== $wpdb->get_var( $wpdb->prepare( "SELECT 1 FROM {$table} WHERE {$column} = %d LIMIT 1", $id ) ) ) { // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- internal table/column.
 				return true;
 			}
 		}
-		return false;
+		$map = $wpdb->prefix . 'mobo_product_map';
+		if ( ! self::table_exists( $map ) ) {
+			return false;
+		}
+		/* The 10.34 map index is (connection_id, wp_post_id): give it the connection
+		 * ids so it is used. A 10.33 map has a plain wp_post_id index. */
+		$cids = self::connection_ids();
+		if ( null === $cids ) {
+			$hit = $wpdb->get_var( $wpdb->prepare( "SELECT 1 FROM {$map} WHERE wp_post_id = %d LIMIT 1", $id ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- internal table.
+		} elseif ( empty( $cids ) ) {
+			return false;
+		} else {
+			$in  = implode( ',', array_map( 'absint', $cids ) );
+			$hit = $wpdb->get_var( $wpdb->prepare( "SELECT 1 FROM {$map} WHERE connection_id IN ({$in}) AND wp_post_id = %d LIMIT 1", $id ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- internal table, integer list.
+		}
+		return null !== $hit;
+	}
+
+	/** @var array<int>|null|false request-local connection ids (false = not read yet) */
+	private static $connection_ids = false;
+
+	/**
+	 * Connection ids present in the map (10.34 schema), or null for a 10.33 map
+	 * without a connection_id column. One query per request.
+	 *
+	 * @return array<int>|null
+	 */
+	private static function connection_ids() {
+		global $wpdb;
+		if ( false !== self::$connection_ids ) {
+			return self::$connection_ids;
+		}
+		$connections = $wpdb->prefix . 'mobo_connections';
+		if ( ! self::table_exists( $connections ) ) {
+			return self::$connection_ids = null;
+		}
+		$prev = $wpdb->suppress_errors( true );
+		$ids  = $wpdb->get_col( "SELECT id FROM {$connections}" ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- internal table.
+		$wpdb->suppress_errors( $prev );
+		return self::$connection_ids = array_values( array_filter( array_map( 'absint', is_array( $ids ) ? $ids : array() ) ) );
 	}
 
 	/** @return bool */

@@ -23,8 +23,9 @@ final class T_WPDB {
 	public function suppress_errors( $s = true ) { return false; }
 	public function esc_like( $s ) { return addcslashes( $s, '_%\\' ); }
 	public function prepare( $q, ...$a ) { $i = 0; return preg_replace_callback( '/%[sd]/', function ( $m ) use ( &$i, $a ) { $v = $a[ $i++ ]; return '%d' === $m[0] ? (string) (int) $v : "'" . $v . "'"; }, $q ); }
-	public function get_col( $q ) { $this->queries++; return $this->tables; }
-	public function get_var( $q ) { $this->queries++; foreach ( $this->rows as $table => $ids ) { foreach ( $ids as $id ) { if ( false !== strpos( $q, "FROM {$table} " ) && preg_match( '/= ' . $id . ' LIMIT/', $q ) ) { return '1'; } } } return null; }
+	public $last_q = '';
+	public function get_col( $q ) { $this->queries++; if ( false !== strpos( $q, 'FROM wp_mobo_connections' ) ) { return array( '1' ); } return $this->tables; }
+	public function get_var( $q ) { $this->queries++; $this->last_q = $q; foreach ( $this->rows as $table => $ids ) { foreach ( $ids as $id ) { if ( false !== strpos( $q, "FROM {$table} " ) && preg_match( '/= ' . $id . ' LIMIT/', $q ) ) { return '1'; } } } return null; }
 }
 $GLOBALS['wpdb'] = new T_WPDB();
 final class T_Product { public $id; public $parent; public function __construct( $id, $parent = 0 ) { $this->id = $id; $this->parent = $parent; } public function get_id() { return $this->id; } public function get_parent_id() { return $this->parent; } }
@@ -73,6 +74,13 @@ ok( false === $G::filter_purchasable( true, new T_Product( 41, 0 ) ), 'Custom St
 ok( true === $G::filter_purchasable( true, new T_Product( 42 ) ), 'no row anywhere -> sells' );
 $before = $GLOBALS['wpdb']->queries; $G::filter_purchasable( true, new T_Product( 42 ) );
 ok( $GLOBALS['wpdb']->queries === $before, 'ownership cached per request' );
+
+/* Audit-4: map-only ownership uses the (connection_id, wp_post_id) index. */
+foreach ( array( 'cache' => array(), 'tables' => null, 'connection_ids' => false ) as $prop => $val ) { $pp = $r->getProperty( $prop ); $pp->setAccessible( true ); $pp->setValue( null, $val ); }
+$GLOBALS['wpdb']->tables = array( 'wp_mobo_product_map', 'wp_mobo_products', 'wp_mobo_variants', 'wp_mobo_connections' );
+$GLOBALS['wpdb']->rows   = array( 'wp_mobo_product_map' => array( 50 ) );
+$GLOBALS['t_meta'][50] = array();
+ok( false === $G::filter_purchasable( true, new T_Product( 50 ) ) && false !== strpos( $GLOBALS['wpdb']->last_q, 'connection_id IN (1) AND wp_post_id = 50' ), 'map-only ownership found with connection_id IN (...) (indexed lookup, Custom tables checked first)' );
 
 echo "\n[registration + wiring]\n";
 $G::register();
