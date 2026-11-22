@@ -47,6 +47,8 @@ final class Mobo_Core_Revision_Recovery {
 	/** G4: at most this many variations retired per product per day (cumulative). */
 	const DAILY_RETIRE_CAP = 25;
 	const ABSENCE_OPTION = 'mobo_core_absence_confirmations';
+	/** G6: pages of a snapshot that failed or did not complete, per product GUID. */
+	const GAPS_OPTION = 'mobo_core_snapshot_page_gaps';
 	/** A request stays "open" for the follow-up pages of the answer this long. */
 	const ANSWER_GRACE = 1800;
 	const REQUEST_TTL = 7 * DAY_IN_SECONDS;
@@ -747,18 +749,95 @@ final class Mobo_Core_Revision_Recovery {
 				wp_cache_delete( $option, 'options' );
 				wp_cache_delete( 'alloptions', 'options' );
 			}
-			$rows = self::ABSENCE_OPTION === $option ? get_option( $option, array() ) : ( class_exists( 'Mobo_Core_Settings' ) ? Mobo_Core_Settings::get( $option, array() ) : get_option( $option, array() ) );
+			$plain = in_array( $option, array( self::ABSENCE_OPTION, self::GAPS_OPTION ), true );
+			$rows  = $plain ? get_option( $option, array() ) : ( class_exists( 'Mobo_Core_Settings' ) ? Mobo_Core_Settings::get( $option, array() ) : get_option( $option, array() ) );
 			$rows = is_array( $rows ) ? $rows : array();
 			$new  = call_user_func( $mutate, $rows );
 			if ( ! is_array( $new ) || $new === $rows ) {
 				return true;
 			}
-			return self::ABSENCE_OPTION === $option ? (bool) update_option( $option, $new, false ) : self::store( $option, $new );
+			return $plain ? (bool) update_option( $option, $new, false ) : self::store( $option, $new );
 		} finally {
 			if ( false !== $token && class_exists( 'Mobo_Core_Lock' ) ) {
 				Mobo_Core_Lock::release( 'revrec_' . md5( (string) $option ), $token );
 			}
 		}
+	}
+
+	/**
+	 * G6: record whether one page ($page: 'p' product part, 'v<n>' variant page)
+	 * of snapshot $sync_id left a gap (failed, kept for retry, skipped, held). A
+	 * later complete apply of the same page closes it again.
+	 */
+	public static function snapshot_gap( $guid, $sync_id, $page, $gap ) {
+		$guid    = sanitize_text_field( (string) $guid );
+		$sync_id = sanitize_text_field( (string) $sync_id );
+		$page    = sanitize_key( (string) $page );
+		if ( '' === $guid || '' === $sync_id || '' === $page ) {
+			return;
+		}
+		if ( ! $gap ) {
+			$rows = get_option( self::GAPS_OPTION, array() );
+			if ( ! is_array( $rows ) || empty( $rows[ $guid ]['pages'][ $page ] ) ) {
+				return; /* nothing to close: no write on the hot path */
+			}
+		}
+		$now = time();
+		self::mutate_option(
+			self::GAPS_OPTION,
+			function ( $rows ) use ( $guid, $sync_id, $page, $gap, $now ) {
+				return self::snapshot_gap_update( $rows, $guid, $sync_id, $page, (bool) $gap, $now );
+			}
+		);
+	}
+
+	/** G6 (pure): new gap map after one page result. @return array */
+	public static function snapshot_gap_update( $rows, $guid, $sync_id, $page, $gap, $now ) {
+		$rows = is_array( $rows ) ? $rows : array();
+		foreach ( $rows as $key => $row ) {
+			if ( ! is_array( $row ) || absint( isset( $row['at'] ) ? $row['at'] : 0 ) < $now - 2 * DAY_IN_SECONDS ) {
+				unset( $rows[ $key ] );
+			}
+		}
+		$row = isset( $rows[ $guid ] ) && is_array( $rows[ $guid ] ) ? $rows[ $guid ] : array();
+		if ( ! isset( $row['sync'] ) || (string) $row['sync'] !== (string) $sync_id ) {
+			if ( ! $gap ) {
+				return $rows; /* a gap of another (older) snapshot is irrelevant */
+			}
+			$row = array( 'sync' => (string) $sync_id, 'pages' => array() ); /* newest snapshot wins */
+		}
+		$pages = isset( $row['pages'] ) && is_array( $row['pages'] ) ? $row['pages'] : array();
+		if ( $gap ) {
+			$pages[ $page ] = $now;
+		} else {
+			unset( $pages[ $page ] );
+		}
+		if ( empty( $pages ) ) {
+			unset( $rows[ $guid ] );
+			return $rows;
+		}
+		$row['pages']   = $pages;
+		$row['at']      = $now;
+		$rows[ $guid ]  = $row;
+		if ( count( $rows ) > self::MAX_REQUESTS ) {
+			$rows = array_slice( $rows, -self::MAX_REQUESTS, null, true );
+		}
+		return $rows;
+	}
+
+	/** G6: whether any page of snapshot $sync_id of this product is still a gap. */
+	public static function snapshot_has_gap( $guid, $sync_id ) {
+		$guid = sanitize_text_field( (string) $guid );
+		$rows = get_option( self::GAPS_OPTION, array() );
+		return self::gap_open( is_array( $rows ) ? $rows : array(), $guid, sanitize_text_field( (string) $sync_id ) );
+	}
+
+	/** G6 (pure). @return bool */
+	public static function gap_open( $rows, $guid, $sync_id ) {
+		if ( '' === (string) $sync_id || ! isset( $rows[ $guid ] ) || ! is_array( $rows[ $guid ] ) ) {
+			return false;
+		}
+		return (string) $sync_id === (string) ( isset( $rows[ $guid ]['sync'] ) ? $rows[ $guid ]['sync'] : '' ) && ! empty( $rows[ $guid ]['pages'] );
 	}
 
 	/** A non-empty read clears a pending absence. */
@@ -818,8 +897,40 @@ final class Mobo_Core_Revision_Recovery {
 				)
 			)
 		);
+		$same_snapshot_only = false;
 		if ( $newer > 0 ) {
-			return; /* a newer delivery of this product is still on its way */
+			/* G6: a newer row that is only another page of the SAME snapshot (same
+			 * syncId) will not repair the failed page: still mark, request and report,
+			 * but leave the other pages of that snapshot alone. */
+			$failed_sync = self::payload_sync_id( (string) $row['payload_json'] );
+			$newer_syncs = '' === $failed_sync ? array() : $wpdb->get_col(
+				$wpdb->prepare(
+					"SELECT payload_json FROM {$table} WHERE connection_id = %d AND id > %d AND status IN ('pending','processing') AND event_type IN ('ProductUpdated','UpdateVariant') AND (entity_guid = %s OR payload_json LIKE %s) LIMIT 50",
+					$connection,
+					$event_id,
+					$guid,
+					'%' . $wpdb->esc_like( '"productId":"' . $guid . '"' ) . '%'
+				)
+			);
+			$same_snapshot_only = '' !== $failed_sync && is_array( $newer_syncs ) && count( $newer_syncs ) === $newer
+				&& self::all_same_snapshot( $failed_sync, array_map( array( __CLASS__, 'payload_sync_id' ), $newer_syncs ) );
+			if ( ! $same_snapshot_only ) {
+				return; /* a newer delivery of this product is still on its way */
+			}
+		}
+		if ( $same_snapshot_only ) {
+			$failed_payload = json_decode( (string) $row['payload_json'], true );
+			$failed_page    = 'UpdateVariant' === (string) $row['event_type'] ? 'v' . max( 1, absint( is_array( $failed_payload ) && isset( $failed_payload['pageNumber'] ) ? $failed_payload['pageNumber'] : 1 ) ) : 'p';
+			self::snapshot_gap( $guid, $failed_sync, $failed_page, true );
+			$product_id = self::product_id_by_guid( $guid );
+			if ( $product_id > 0 ) {
+				update_post_meta( $product_id, 'mobo_sync_incomplete', '1' );
+			}
+			self::record_terminal_failure( $guid, (string) $row['event_type'], (string) $row['last_error'] );
+			if ( class_exists( 'Mobo_Core_Problem_Wiring' ) ) {
+				Mobo_Core_Problem_Wiring::terminal_webhook( $guid, $product_id, (string) $row['event_type'], (string) $row['last_error'] );
+			}
+			return;
 		}
 		$progress = wp_json_encode( array( 'deleteFile' => true, 'superseded' => true, 'reason' => 'superseded-by-terminal-newest', 'terminalEventId' => $event_id ) );
 		$wpdb->query(
@@ -851,6 +962,34 @@ final class Mobo_Core_Revision_Recovery {
 		if ( class_exists( 'Mobo_Core_Problem_Wiring' ) ) {
 			Mobo_Core_Problem_Wiring::terminal_webhook( $guid, $product_id, (string) $row['event_type'], (string) $row['last_error'] );
 		}
+	}
+
+	/** G6: syncId of a queued payload ('' when absent). @return string */
+	public static function payload_sync_id( $payload_json ) {
+		$payload = json_decode( (string) $payload_json, true );
+		if ( ! is_array( $payload ) ) {
+			return '';
+		}
+		foreach ( array( 'syncId', 'SyncId' ) as $key ) {
+			if ( isset( $payload[ $key ] ) && is_scalar( $payload[ $key ] ) && '' !== (string) $payload[ $key ] ) {
+				return sanitize_text_field( (string) $payload[ $key ] );
+			}
+		}
+		return '';
+	}
+
+	/** G6 (pure): every newer row belongs to the same snapshot (syncId). @return bool */
+	public static function all_same_snapshot( $sync_id, $others ) {
+		$sync_id = (string) $sync_id;
+		if ( '' === $sync_id || empty( $others ) ) {
+			return false;
+		}
+		foreach ( (array) $others as $other ) {
+			if ( (string) $other !== $sync_id ) {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	/** @return string Product GUID of a queue row. */

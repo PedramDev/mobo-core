@@ -3243,6 +3243,8 @@ class Mobo_Core_Product_Sync {
 			'scope'         => 'variant' === $scope ? 'variant' : 'product',
 			'watermark'     => $product_id > 0 ? absint( get_post_meta( $product_id, $key, true ) ) : 0,
 			'full'          => Mobo_Core_Revision_Recovery::is_full_snapshot( $payload ),
+			'syncId'        => Mobo_Core_Revision_Recovery::payload_sync_id( wp_json_encode( is_array( $payload ) ? $payload : array() ) ),
+			'page'          => 'variant' === $scope ? 'v' . max( 1, absint( $this->get_value( is_array( $payload ) ? $payload : array(), 'pageNumber', 1 ) ) ) : 'p',
 		);
 		if ( $authoritative ) {
 			Mobo_Core_Revision_Recovery::allow_regression();
@@ -3319,12 +3321,22 @@ class Mobo_Core_Product_Sync {
 		if ( ! is_array( $state ) || ! class_exists( 'Mobo_Core_Revision_Recovery' ) ) {
 			return;
 		}
+		$sync_id = isset( $state['syncId'] ) ? (string) $state['syncId'] : '';
+		$page    = isset( $state['page'] ) ? (string) $state['page'] : '';
 		if ( ! is_array( $result ) || empty( $result['success'] ) ) {
+			/* G6: a failed page leaves a gap in its snapshot. */
+			Mobo_Core_Revision_Recovery::snapshot_gap( (string) $state['guid'], $sync_id, $page, true );
 			return;
 		}
 		$data = isset( $result['data'] ) && is_array( $result['data'] ) ? $result['data'] : array();
 		if ( isset( $data['staleSkipped'] ) && true === $data['staleSkipped'] ) {
 			return;
+		}
+		/* G6: a page that did not complete (kept for retry, skipped, held) leaves a
+		 * gap; the last page of a snapshot with a gap never answers the request. */
+		Mobo_Core_Revision_Recovery::snapshot_gap( (string) $state['guid'], $sync_id, $page, ! self::result_completes_snapshot( $data ) );
+		if ( $answer && Mobo_Core_Revision_Recovery::snapshot_has_gap( (string) $state['guid'], $sync_id ) ) {
+			$answer = false;
 		}
 		/* A held / unconfirmed result applied nothing: it never answers a request. */
 		if ( ! empty( $data['needFullSnapshot'] ) || ! empty( $data['absenceUnconfirmed'] ) ) {
@@ -3333,7 +3345,7 @@ class Mobo_Core_Product_Sync {
 		if ( empty( $state['authoritative'] ) ) {
 			/* An ordinary complete full snapshot at a revision that covers an open
 			 * request answers it as well (request map = "full snapshot needed"). */
-			if ( $answer && ! empty( $state['full'] ) && '' !== (string) $state['guid'] && ( ! isset( $data['deleteFile'] ) || ! empty( $data['deleteFile'] ) ) ) {
+			if ( $answer && ! empty( $state['full'] ) && '' !== (string) $state['guid'] && self::result_completes_snapshot( $data ) ) {
 				Mobo_Core_Revision_Recovery::answer_if_covered( (string) $state['guid'], absint( $revision ) );
 			}
 			return;
@@ -3341,7 +3353,30 @@ class Mobo_Core_Product_Sync {
 		$guid       = '' !== (string) $state['guid'] ? (string) $state['guid'] : sanitize_text_field( (string) ( isset( $data['productGuid'] ) ? $data['productGuid'] : '' ) );
 		$product_id = absint( isset( $data['productId'] ) ? $data['productId'] : $state['productId'] );
 		$revision   = absint( $revision );
-		Mobo_Core_Revision_Recovery::record_authoritative_applied( $guid, $product_id, $revision, $revision > 0 && absint( $state['watermark'] ) > $revision, (bool) $answer );
+		/* G6: a partly applied full resend (page kept for retry, skipped rows,
+		 * incomplete snapshot, held retirement) records progress but never answers
+		 * or resolves the request. */
+		$answer = (bool) $answer && self::result_completes_snapshot( $data );
+		Mobo_Core_Revision_Recovery::record_authoritative_applied( $guid, $product_id, $revision, $revision > 0 && absint( $state['watermark'] ) > $revision, $answer );
+	}
+
+	/**
+	 * G6 (pure): whether an applied result completed the snapshot it belongs to.
+	 *
+	 * @param array $data Result data.
+	 * @return bool
+	 */
+	public static function result_completes_snapshot( $data ) {
+		$data = is_array( $data ) ? $data : array();
+		if ( array_key_exists( 'deleteFile', $data ) && false === (bool) $data['deleteFile'] ) {
+			return false;
+		}
+		foreach ( array( 'skipped', 'authoritativeSnapshotIncomplete', 'needFullSnapshot', 'absenceUnconfirmed', 'retirementCapped', 'retirementHeld' ) as $key ) {
+			if ( ! empty( $data[ $key ] ) ) {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	/** Whether an UpdateVariant payload is the last page of its snapshot. */
