@@ -95,7 +95,7 @@ check( 1 === $GLOBALS['t_reprobe'], 're-probe request is throttled (hourly)' );
 
 $ret = (string) file_get_contents( $inc . 'class-mobo-core-storage-identity-meta-retirement.php' );
 check( 3 === substr_count( $ret, 'Mobo_Core_Canonical_Product_Policy::takes_over( $post_id,' ), 'identity proof ignores dormant owners via takes_over (Custom row + Product Map + map re-point guard)' );
-check( 5 === substr_count( $ret, 'repoint_map_from_dormant_owner(' ), 'map re-pointed after takeover (proof + re-probe, product + variation)' );
+check( 7 === substr_count( $ret, 'repoint_map_from_dormant_owner(' ), 'map re-pointed after takeover (proof + re-probe + merge-1122 residue release, product + variation)' );
 $repo = (string) file_get_contents( $inc . 'class-mobo-core-product-state-repository.php' );
 check( false !== strpos( $repo, 'Mobo_Core_Canonical_Product_Policy::takes_over( $woo_product_id, $stale_owner )' ), 'terminal bind (re-probe) may take a GUID over from a dormant owner' );
 
