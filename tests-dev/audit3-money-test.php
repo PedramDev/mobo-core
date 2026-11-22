@@ -1,0 +1,345 @@
+<?php
+/**
+ * fix-audit3-money-1122: round-3 money review (tests [R1]-[R4]).
+ *
+ *  [1] G1  one decision per old/gap order: legacy (10.33.67) queue rows and
+ *          upgrade-gap orders older than 24 h are held AND dequeued; the
+ *          post-upgrade catch-up note is true; recent ones are bought.
+ *  [2] G11 shared Source account: extra/missing cart rows are a race (bounded
+ *          defer + rebuild; shopper checkout fails open); no auth retry for
+ *          Checkout; cart_compare_failed re-checked by the recovery sweep.
+ *  [3] G13 PHP kill before Checkout: no checkpoint -> automatic deferral (also
+ *          for already "uncertain" orders); purchase time budget; Checkout
+ *          timeout floor 15 s.
+ *  [4] G3  re-provisioned money-unit mismatch: Mobo items refused before payment.
+ *  [5] old deferred meta-queue orders no longer block the ones behind them.
+ *  [6] #100 wall-clock cap / 3 min stale window / lease released on fatal.
+ *  [7] #33 unverified Source Details reported.  [8] H1 completed by hand.
+ *  [9] M1 aborted stays final.  [10] M2 token discovery needs matching lines.
+ *  [11] M3 bounded rejected-Checkout retries.  [12] L3 ledger.
+ *  [13] L4 sweep / window paging.  [14] L5 problems under the order's Connection.
+ *  [15]-[19] mapping audit: variant guard, resolver deferral, shipping before
+ *  Checkout, location problems, shipping cleanup.
+ *  [20] a stale shipping cache forces one bounded refresh for held orders.
+ *
+ * Run: php tests-dev/audit2-money-test.php   (PHP 7.4 and 8.x)
+ */
+
+define( 'ABSPATH', __DIR__ . '/' );
+define( 'DAY_IN_SECONDS', 86400 );
+
+$GLOBALS['opts']     = array();  // options
+$GLOBALS['pm']    = array();  // post meta [id][key]
+$GLOBALS['http']  = array();  // queued wp_remote_request responses
+$GLOBALS['owner'] = array();  // woo product id => connection id (Custom Storage)
+$GLOBALS['money_ok'] = false;
+$GLOBALS['live_price'] = array(); // variation id => mobo_api_price
+$GLOBALS['locked'] = false;
+
+class WP_Error {
+	private $c; private $m; private $d;
+	public function __construct( $c = '', $m = '', $d = null ) { $this->c = $c; $this->m = $m; $this->d = $d; }
+	public function get_error_code() { return $this->c; }
+	public function get_error_message() { return $this->m; }
+	public function get_error_data() { return $this->d; }
+}
+function is_wp_error( $v ) { return $v instanceof WP_Error; }
+function get_option( $k, $d = false ) { return array_key_exists( $k, $GLOBALS['opts'] ) ? $GLOBALS['opts'][ $k ] : $d; }
+function update_option( $k, $v, $a = null ) { $GLOBALS['opts'][ $k ] = $v; return true; }
+function delete_option( $k ) { unset( $GLOBALS['opts'][ $k ] ); return true; }
+function wp_cache_delete( $k, $g = '' ) { return true; }
+function apply_filters( $t, $v ) { return $v; }
+function add_action() { return true; }
+function add_filter() { return true; }
+function wp_parse_url( $u, $c = -1 ) { return parse_url( $u, $c ); }
+function esc_url_raw( $u ) { return trim( (string) $u ); }
+function absint( $v ) { return abs( (int) $v ); }
+function sanitize_text_field( $v ) { return trim( preg_replace( '/[\r\n\t ]+/', ' ', strip_tags( (string) $v ) ) ); }
+function sanitize_key( $v ) { return preg_replace( '/[^a-z0-9_\-]/', '', strtolower( (string) $v ) ); }
+function wp_strip_all_tags( $s ) { return trim( strip_tags( (string) $s ) ); }
+function wp_json_encode( $v, $f = 0 ) { return json_encode( $v, $f ); }
+function home_url( $p = '' ) { return 'http://shop.test/'; }
+function get_post_meta( $id, $k, $single = true ) { return isset( $GLOBALS['pm'][ $id ][ $k ] ) ? $GLOBALS['pm'][ $id ][ $k ] : ''; }
+function WC() { return (object) array( 'cart' => null ); }
+function wp_remote_request( $url, $args ) { $GLOBALS['http_calls'][] = $url; return array_shift( $GLOBALS['http'] ); }
+function wp_remote_retrieve_response_code( $r ) { return is_array( $r ) ? $r['code'] : 0; }
+function wp_remote_retrieve_body( $r ) { return is_array( $r ) ? $r['body'] : ''; }
+function wp_remote_retrieve_header( $r, $h ) { return ''; }
+function current_user_can( $c ) { return true; }
+
+final class Mobo_Core_Settings {
+	public static function get( $k, $d = null ) { return get_option( $k, $d ); }
+	public static function update( $k, $v, $a = false ) { return update_option( $k, $v ); }
+	public static function delete( $k ) { return delete_option( $k ); }
+	public static function enabled( $k, $d = '0' ) { return '1' === (string) get_option( $k, $d ); }
+	public static function get_int( $k, $d, $min = 0, $max = PHP_INT_MAX ) { return max( $min, min( $max, (int) get_option( $k, $d ) ) ); }
+}
+final class Mobo_Core_Connection_Context {
+	public static function get_effective_connection_id() { return 1; }
+	public static function run( $id, $cb ) { return $cb(); }
+}
+final class Mobo_Core_Storage_Schema { public static function is_ready() { return true; } }
+final class Mobo_Core_Product_State_Repository {
+	public function get_owner_by_woo_product_id( $id ) { return isset( $GLOBALS['owner'][ $id ] ) ? array( 'connection_id' => $GLOBALS['owner'][ $id ] ) : null; }
+}
+final class Mobo_Core_Variant_State_Repository {
+	public function get_owner_by_woo_variation_id( $id ) { return isset( $GLOBALS['owner'][ $id ] ) ? array( 'connection_id' => $GLOBALS['owner'][ $id ] ) : null; }
+}
+final class Mobo_Core_Money_Policy {
+	public static function assert_compatible( $id, $fresh = false ) { return $GLOBALS['money_ok'] ? true : new WP_Error( 'x', 'monetary contract is missing' ); }
+	public static function compatibility_status( $id, $fresh = false ) { return isset( $GLOBALS['money_status'] ) ? $GLOBALS['money_status'] : array( 'compatible' => (bool) $GLOBALS['money_ok'], 'code' => $GLOBALS['money_ok'] ? 'compatible' : 'money_unit_mismatch' ); }
+	public static function normalize_unit( $u ) { return strtoupper( (string) $u ); }
+	public static function store_unit() { return 'IRT'; }
+	public static function get_mobo_api_price( $v, $p ) { return isset( $GLOBALS['live_price'][ $v ] ) ? $GLOBALS['live_price'][ $v ] : null; }
+}
+final class Mobo_Core_Lock {
+	public static function acquire( $n, $ttl ) { return $GLOBALS['locked'] ? false : 'tok'; }
+	public static function release( $n, $t ) { return true; }
+	public static function is_locked( $n ) { return false; }
+	public static function get_status( $n ) { return array( "active" => false ); }
+}
+final class Mobo_Core_Environment {
+	public static function sleep_us( $us ) {}
+	public static function try_set_time_limit( $s ) { $GLOBALS['tl_calls'][] = $s; return ! empty( $GLOBALS['tl_allowed'] ); }
+	public static function ini( $k, $d = '' ) { return isset( $GLOBALS['ini'][ $k ] ) ? (string) $GLOBALS['ini'][ $k ] : (string) $d; }
+}
+final class Mobo_Core_Order_Submission_Policy { public static function is_enabled() { return empty( $GLOBALS['auto_off'] ); } }
+
+class WC_Product { public $id; public function __construct( $id = 1 ) { $this->id = $id; } public function get_id() { return $this->id; } public function get_sku() { return ""; } }
+class WC_Order_Item_Product {
+	public $meta = array(); public $p; public $v; public $n; public $saved = 0;
+	public function __construct( $p, $v, $n, $meta = array() ) { $this->p = $p; $this->v = $v; $this->n = $n; $this->meta = $meta; }
+	public function get_meta( $k, $s = true ) { return isset( $this->meta[ $k ] ) ? $this->meta[ $k ] : ''; }
+	public function update_meta_data( $k, $v ) { $this->meta[ $k ] = $v; }
+	public function delete_meta_data( $k ) { unset( $this->meta[ $k ] ); }
+	public function get_product_id() { return $this->p; }
+	public function get_variation_id() { return $this->v; }
+	public function get_product() { return new WC_Product( $this->v > 0 ? $this->v : $this->p ); }
+	public function get_name() { return $this->n; }
+	public function get_sku() { return ''; }
+	public function save() { $this->saved++; return 1; }
+}
+class WC_Order {
+	public $id; public $items; public $meta = array(); public $status = 'processing'; public $notes = array();
+	public function __construct( $id, $items, $meta = array() ) { $this->id = $id; $this->items = $items; $this->meta = $meta; }
+	public function get_id() { return $this->id; }
+	public function get_items( $t = 'line_item' ) { return $this->items; }
+	public function get_status() { return $this->status; }
+	public function get_meta( $k, $s = true ) { return isset( $this->meta[ $k ] ) ? $this->meta[ $k ] : ''; }
+	public function update_meta_data( $k, $v ) { $this->meta[ $k ] = $v; }
+	public function delete_meta_data( $k ) { unset( $this->meta[ $k ] ); }
+	public function save() { return $this->id; }
+	public function save_meta_data() { return true; }
+	public function add_order_note( $n ) { $this->notes[] = $n; }
+	public $created = 0; public $paid = 0; public $refunded = 0;
+	public function get_date_created() { return $this->created ? new T_Date( $this->created ) : null; }
+	public function get_date_paid() { return $this->paid ? new T_Date( $this->paid ) : null; }
+	public function get_total_refunded() { return $this->refunded; }
+	public function get_currency() { return 'IRT'; }
+	public function has_status( $s ) { return in_array( $this->status, (array) $s, true ); }
+}
+final class T_Date { private $t; public function __construct( $t ) { $this->t = $t; } public function getTimestamp() { return $this->t; } }
+
+if ( ! defined( 'ARRAY_A' ) ) { define( 'ARRAY_A', 'ARRAY_A' ); }
+if ( ! defined( 'MOBO_CORE_VERSION' ) ) { define( 'MOBO_CORE_VERSION', '10.34.77' ); }
+$inc = dirname( __DIR__ ) . '/wp-content/plugins/mobo-core/includes/';
+require $inc . 'class-mobo-core-order-price-review.php';
+require $inc . 'class-mobo-core-checkout-validator.php';
+require $inc . 'class-mobo-core-upgrade-coordinator.php';
+require $inc . 'class-mobo-core-post-upgrade-catchup.php';
+require $inc . 'class-mobo-core-request-deadline.php';
+
+$failures = 0; $checks = 0;
+function check( $cond, $label ) {
+	global $failures, $checks;
+	$checks++;
+	echo ( $cond ? 'PASS ' : 'FAIL ' ) . $label . PHP_EOL;
+	if ( ! $cond ) { $failures++; }
+}
+function call( $obj, $method, ...$args ) {
+	$m = new ReflectionMethod( get_class( $obj ), $method );
+	$m->setAccessible( true );
+	return $m->invokeArgs( $obj, $args );
+}
+$V   = 'Mobo_Core_Checkout_Validator';
+$PR  = 'Mobo_Core_Order_Price_Review';
+$src = file_get_contents( $inc . 'class-mobo-core-checkout-validator.php' );
+function mobo_item( $p, $v, $conn, $pvid, $extra = array() ) {
+	return new WC_Order_Item_Product( $p, $v, 'Item ' . $p, array_merge( array(
+		Mobo_Core_Checkout_Validator::ITEM_META_IDENTITY_CAPTURED => 'yes', Mobo_Core_Checkout_Validator::ITEM_META_IS_MOBO => 'yes', Mobo_Core_Checkout_Validator::ITEM_META_CONNECTION_ID => $conn,
+		Mobo_Core_Checkout_Validator::ITEM_META_PRODUCT_GUID => 'pg-' . $p, Mobo_Core_Checkout_Validator::ITEM_META_VARIANT_GUID => $v ? 'vg-' . $v : '', Mobo_Core_Checkout_Validator::ITEM_META_PORTAL_PRODUCT_ID => 1000 + $p, Mobo_Core_Checkout_Validator::ITEM_META_PORTAL_VARIANT_ID => $pvid,
+	), $extra ) );
+}
+
+/* ---------------- extra harness for this suite ---------------- */
+$GLOBALS['orders'] = array();
+function wc_get_order( $id ) { return isset( $GLOBALS['orders'][ $id ] ) ? $GLOBALS['orders'][ $id ] : false; }
+/** Honours status, meta_key/meta_value, meta_compare NOT EXISTS, offset/limit (ids ascending). */
+function wc_get_orders( $args ) {
+	$GLOBALS['last_query'] = $args;
+	$ids = array();
+	foreach ( $GLOBALS['orders'] as $id => $o ) {
+		if ( isset( $args['status'] ) && ! in_array( $o->status, (array) $args['status'], true ) ) { continue; }
+		if ( isset( $args['meta_key'] ) ) {
+			$v = $o->get_meta( $args['meta_key'] );
+			if ( isset( $args['meta_compare'] ) && 'NOT EXISTS' === $args['meta_compare'] ) { if ( '' !== $v ) { continue; } }
+			elseif ( isset( $args['meta_value'] ) && (string) $args['meta_value'] !== (string) $v ) { continue; }
+		}
+		$ids[] = $id;
+	}
+	sort( $ids );
+	$ids = array_slice( $ids, absint( $args['offset'] ?? 0 ), isset( $args['limit'] ) ? (int) $args['limit'] : null );
+	return $ids;
+}
+function is_user_logged_in() { return ! empty( $GLOBALS['logged_in'] ); }
+function wp_generate_uuid4() { return md5( uniqid( '', true ) . mt_rand() ); } // random_bytes may be disabled (disabled-functions suite).
+function wc_format_decimal( $v ) { return (string) $v; }
+function sanitize_title( $t ) { return trim( preg_replace( '/[^a-z0-9_\x{0600}-\x{06FF}]+/u', '-', mb_strtolower( (string) $t, 'UTF-8' ) ), '-' ); }
+$GLOBALS['products'] = array();
+function wc_get_product( $id ) { return $GLOBALS['products'][ $id ] ?? null; }
+function trailingslashit( $p ) { return rtrim( (string) $p, '/\\' ) . '/'; }
+function wp_mkdir_p( $d ) { return is_dir( $d ) || @mkdir( $d, 0777, true ); }
+$GLOBALS['upload_base'] = '';
+function wp_upload_dir( $a = null, $b = false ) { return '' === $GLOBALS['upload_base'] ? array( 'basedir' => '', 'error' => 'none' ) : array( 'basedir' => $GLOBALS['upload_base'], 'error' => false ); }
+final class Lock_WPDB {
+	public $prefix = 'wp_';
+	public $options = 'wp_options';
+	public $last_error = '';
+	public function prepare( $q, ...$a ) { return $q; }
+	public function esc_like( $t ) { return addcslashes( (string) $t, '_%' ); }
+	public function get_col( $q ) { return array(); }
+	public function get_results( $q, $o = null ) { return array(); }
+	public function query( $q ) { return 0; }
+	public function get_row( $q, $o = null ) { return array( 'acquired' => '1', 'cid' => 5 ); }
+	public function get_var( $q ) { return false !== strpos( $q, 'IS_USED_LOCK' ) ? '5' : '1'; }
+}
+final class Mobo_Core_Problem_Report {
+	public static $log = array();
+	public static function record( $code, $args ) { self::$log[] = array( 'record', $code, (string) ( $args['object_id'] ?? '' ), absint( $args['connection_id'] ?? 0 ) ); return 1; }
+	public static function resolve( $code, $key, $cid = 0 ) { self::$log[] = array( 'resolve', $code, (string) $key, absint( $cid ) ); return 1; }
+}
+final class Mobo_Core_Shutdown_Guard {
+	public static $locks = array();
+	public static function track_lock( $n, $t ) { self::$locks[ $n ] = $t; }
+	public static function untrack_lock( $n ) { unset( self::$locks[ $n ] ); }
+}
+class Qty_Item extends WC_Order_Item_Product { public $qty = 2; public function get_quantity() { return $this->qty; } }
+final class Mobo_Core_Product_Identity_Policy {
+	public static function is_mobo_object_id( $id ) { return isset( $GLOBALS['owner'][ absint( $id ) ] ); }
+}
+$GLOBALS['wpdb'] = new Lock_WPDB();
+function order_at( $id, $paid_ago, $meta = array(), $refunded = 0 ) {
+	$o = new WC_Order( $id, array( mobo_item( 80, 81, 1, 981 ) ), $meta );
+	$o->paid = $paid_ago > 0 ? time() - $paid_ago : 0;
+	$o->created = $o->paid;
+	$o->refunded = $refunded;
+	return $o;
+}
+function q_rows() { return get_option( 'mobo_core_mobo_order_submission_queue', array() ); }
+$GLOBALS['owner'] = array( 80 => 1, 81 => 1 );
+$H = 3600;
+
+function a3_resolved( $key ) { return array_values( array_map( function ( $e ) { return $e[1]; }, array_filter( Mobo_Core_Problem_Report::$log, function ( $e ) use ( $key ) { return 'resolve' === $e[0] && $key === $e[2]; } ) ) ); }
+/* ------------------------------------------------------------------ */
+echo "\n[R1] item 1: a race never ends 'failed'; a failed order is never revived\n";
+$GLOBALS['opts'] = array();
+$cv = new $V();
+$path = substr( $src, strpos( $src, '$race_reason = sanitize_key( (string) $order->get_meta( \'_mobo_order_submit_defer_reason\', true ) );' ), 3000 );
+check( false !== strpos( $path, "'shared_cart_race_persistent', '" ) && false !== strpos( $path, "'minDelaySeconds' => self::CART_RACE_LONG_DELAY_SECONDS" ) && false !== strpos( $path, "report_order_problem( \$order, 'order_cart_race_persistent'," ), 'race budget spent -> long-backoff deferral + one problem report (no failure, no e-mail)' );
+$race_block = substr( $path, 0, strpos( $path, "/* A deterministic mismatch" ) );
+check( false === strpos( $race_block, 'fail_mobo_order_submission' ), '...the race branch never calls fail_mobo_order_submission' );
+check( false !== strpos( $path, "/* A deterministic mismatch (status, bounds, quantity short) goes to review. */\n\t\t\t\treturn \$this->fail_mobo_order_submission( \$order, 'cart_compare_failed'," ), 'deterministic mismatches go to review (failed)' );
+$ro = new WC_Order( 4101, array( mobo_item( 80, 81, 1, 981 ) ) );
+$GLOBALS['orders'] = array( 4101 => $ro );
+call( $cv, 'defer_mobo_order_submission', $ro, 'shared_cart_race_persistent', 'x', array( 'minDelaySeconds' => 1800 ) );
+check( absint( $ro->get_meta( '_mobo_order_submit_next_attempt_at' ) ) >= time() + 1799, 'long backoff honoured (>= 30 min)' );
+$failed = new WC_Order( 4102, array( mobo_item( 80, 81, 1, 981 ) ), array( '_mobo_order_submit_status' => 'failed', '_mobo_order_last_error_code' => 'cart_compare_failed' ) );
+check( '' === call( $cv, 'held_order_recovery_reason', $failed, 1 ), 'recovery sweep never revives cart_compare_failed' );
+
+/* ------------------------------------------------------------------ */
+echo "\n[R2] item 2: front-end completion is the gateway's; drops are never silent\n";
+$GLOBALS['opts'] = array();
+$GLOBALS['logged_in'] = false;
+$cv = new $V();
+$fo = order_at( 4201, 600 ); $fo->status = 'completed';
+$GLOBALS['orders'] = array( 4201 => $fo );
+$GLOBALS['opts']['mobo_core_mobo_order_submission_queue'] = array( '4201' => array( 'orderId' => 4201, 'queueToken' => 't', 'queuedAt' => time(), 'gen' => 2, 'context' => array() ) );
+$cv->handle_order_status_changed( 4201, 'processing', 'completed', $fo );
+check( 'payment_complete' === $fo->get_meta( '_mobo_order_paid_trigger' ) && '' === $fo->get_meta( '_mobo_order_submit_status' ) && isset( q_rows()['4201'] ) && true === call( $cv, 'order_status_allows_submission', $fo ), 'completed by a front-end request (thank-you auto-complete snippet, later request) -> trigger kept, still bought' );
+$GLOBALS['logged_in'] = true;
+Mobo_Core_Problem_Report::$log = array();
+$mo = order_at( 4202, 600 ); $mo->status = 'completed';
+$GLOBALS['orders'][4202] = $mo;
+$GLOBALS['opts']['mobo_core_mobo_order_submission_queue']['4202'] = array( 'orderId' => 4202, 'queueToken' => 't2', 'queuedAt' => time(), 'gen' => 2, 'context' => array() );
+$cv->handle_order_status_changed( 4202, 'processing', 'completed', $mo );
+check( 'aborted' === $mo->get_meta( '_mobo_order_submit_status' ) && 'order_completed_manually' === $mo->get_meta( '_mobo_order_last_error_code' ) && ! isset( q_rows()['4202'] ), 'shop manager completes a just-paid order (status still empty) -> aborted, row retired (was: silently left)' );
+check( in_array( array( 'record', 'order_completed_manually', '4202', 1 ), Mobo_Core_Problem_Report::$log, true ), '...and reported (order_completed_manually)' );
+/* the processor meets a completed order without trigger and an empty status */
+$GLOBALS['logged_in'] = false;
+Mobo_Core_Problem_Report::$log = array();
+$GLOBALS['opts'] = array( Mobo_Core_Checkout_Validator::STALE_HOLD_DONE_OPTION => array( 'at' => time() ), 'mobo_core_mobo_order_submission_queue' => array( '4203' => array( 'orderId' => 4203, 'queueToken' => 't3', 'queuedAt' => time(), 'gen' => 2, 'context' => array() ) ) );
+$do = order_at( 4203, 600 ); $do->status = 'on-hold';
+$GLOBALS['orders'] = array( 4203 => $do );
+$cv = new $V();
+$cv->process_queued_mobo_order_submissions( 1, 'test' );
+check( 'aborted' === $do->get_meta( '_mobo_order_submit_status' ) && 1 === count( $do->notes ) && in_array( array( 'record', 'order_dropped_not_processing', '4203', 1 ), Mobo_Core_Problem_Report::$log, true ), 'processor drop of a not-processing order -> aborted + note + problem (no silent drop)' );
+
+/* ------------------------------------------------------------------ */
+echo "\n[R3] items 3/4/6: a new mapping never buys automatically\n";
+if ( ! class_exists( 'Mobo_Core_Remote_Shipping_Methods' ) ) {
+	eval( 'final class Mobo_Core_Remote_Shipping_Methods { public function order_shipping_submission_status( $o ) { return $GLOBALS["ship_map"]; } public function order_shipping_mapping_status( $o ) { return $GLOBALS["ship_map"]; } }' );
+}
+$GLOBALS['ship_map'] = true;
+Mobo_Core_Problem_Report::$log = array();
+$h1 = order_at( 4301, 3600, array( '_mobo_order_submit_status' => 'held_shipping_mapping', '_mobo_order_requires_review' => 'yes' ) );
+$h2 = order_at( 4302, 3600, array( '_mobo_order_submit_status' => 'held_shipping_mapping' ) ); $h2->status = 'completed';
+$GLOBALS['orders'] = array( 4301 => $h1, 4302 => $h2 );
+$GLOBALS['opts'] = array( Mobo_Core_Checkout_Validator::SHIPPING_HOLD_INDEX_OPTION => array( 4301 => 'flat_rate:3', 4302 => 'flat_rate:3' ) );
+$GLOBALS['auto_off'] = true;
+$cv = new $V();
+call( $cv, 'recheck_shipping_mapping_holds' );
+check( 'held_shipping_mapping' === $h1->get_meta( '_mobo_order_submit_status' ), 'automatic ordering off -> nothing is prepared' );
+unset( $GLOBALS['auto_off'] );
+call( $cv, 'recheck_shipping_mapping_holds' );
+check( 'held_stale' === $h1->get_meta( '_mobo_order_submit_status' ) && 'shipping_mapping_added' === $h1->get_meta( '_mobo_order_stale_reason' ) && 'shipping_mapping_ready' === $h1->get_meta( '_mobo_order_last_error_code' ), 'mapping appears -> "ready to send" (Send/Dismiss), not re-queued' );
+check( empty( q_rows() ) && isset( get_option( Mobo_Core_Checkout_Validator::STALE_INDEX_OPTION )[4301] ) && 'flat_rate:3' === ( get_option( Mobo_Core_Checkout_Validator::SHIPPING_READY_INDEX_OPTION )[4301] ?? '' ), '...no queue row; listed for Send/Dismiss' );
+check( false !== strpos( implode( ' ', $h1->notes ), 'خرید خودکار انجام نمی‌شود' ), '...Persian note: not bought automatically, choose Send or Dismiss' );
+check( 'held_shipping_mapping' === $h2->get_meta( '_mobo_order_submit_status' ) && ! isset( get_option( Mobo_Core_Checkout_Validator::SHIPPING_HOLD_INDEX_OPTION )[4302] ) && ! isset( get_option( Mobo_Core_Checkout_Validator::SHIPPING_READY_INDEX_OPTION )[4302] ), 'completed held order is skipped (left as is, out of the index)' );
+check( ! in_array( 'shipping_mapping_missing', a3_resolved( 'flat_rate:3' ), true ), 'problem stays open while an order awaits Send/Dismiss' );
+$h1->meta['_mobo_order_submit_status'] = 'stale_released';
+call( $cv, 'forget_stale_index', 4301 );
+check( in_array( 'shipping_mapping_missing', a3_resolved( 'flat_rate:3' ), true ), '...resolved when nothing is held or awaiting' );
+$rs = substr( $src, strpos( $src, "\$order->update_meta_data( '_mobo_order_stale_reason', 'shipping_mapping_added' );" ), 3600 );
+check( strpos( $rs, '$order->save();' ) < strpos( $rs, '$fresh = wc_get_order( absint( $order_id ) );' ) && strpos( $rs, "'held_stale' !== sanitize_key" ) < strpos( $rs, 'unset( $index[ $order_id ] );' ), 'item 4: next state saved and re-read before the hold index forgets the order' );
+/* rotation */
+$GLOBALS['ship_map'] = new WP_Error( 'mobo_core_shipping_method_mapping_missing', 'x' );
+$GLOBALS['orders'] = array(); $idx = array();
+for ( $i = 4400; $i < 4460; $i++ ) { $GLOBALS['orders'][ $i ] = order_at( $i, 3600, array( '_mobo_order_submit_status' => 'held_shipping_mapping' ) ); $idx[ $i ] = 'm:1'; }
+$GLOBALS['opts'] = array( Mobo_Core_Checkout_Validator::SHIPPING_HOLD_INDEX_OPTION => $idx );
+call( $cv, 'recheck_shipping_mapping_holds' );
+$c1 = get_option( 'mobo_core_shipping_hold_recheck_cursor' );
+unset( $GLOBALS['opts']['mobo_core_shipping_hold_recheck_at'] );
+call( $cv, 'recheck_shipping_mapping_holds' );
+check( 50 === $c1 && 0 === get_option( 'mobo_core_shipping_hold_recheck_cursor' ), 'item 6: 60 held orders -> pass 1 reads 0-49, pass 2 reads 50-59 and wraps' );
+
+/* ------------------------------------------------------------------ */
+echo "\n[R4] item 5: purchase time budget\n";
+$cv = new $V();
+$GLOBALS['tl_allowed'] = false; $GLOBALS['ini'] = array( 'max_execution_time' => 30 );
+$_SERVER['REQUEST_TIME_FLOAT'] = microtime( true ) - 25;
+call( $cv, 'start_purchase_budget' );
+$rem = call( $cv, 'purchase_seconds_remaining' );
+check( $rem > 29 && $rem <= 30.5, 'set_time_limit disabled, 25 s of the request already used by the webhook pass -> still ~30 s from the purchase start' );
+$it = new ReflectionMethod( 'Mobo_Core_Checkout_Validator', 'irreversible_timeout' );
+$it->setAccessible( true );
+check( in_array( $it->invoke( null, 30, 15 ), array( 19, 20 ), true ), '...the Checkout timeout counts from the purchase start too (30 - 10 s margin, capped)' );
+$GLOBALS['ini'] = array(); unset( $_SERVER['REQUEST_TIME_FLOAT'] );
+$bg = substr( $src, strpos( $src, '$purchase_remaining < self::PRE_CHECKOUT_MIN_SECONDS' ), 1400 );
+check( false !== strpos( $bg, '$budget_defers + 1 === self::BUDGET_STARVED_REPORT_AFTER' ) && false !== strpos( $bg, "'order_purchase_budget_starved'" ), 'reported once after 3 consecutive budget deferrals' );
+$cr = file_get_contents( $inc . 'class-mobo-core-cron-runner.php' );
+$round = substr( $cr, strpos( $cr, 'private function run_one_round(' ), 3000 );
+check( false !== strpos( $round, '$orders_first = $this->paid_orders_due_now();' ) && strpos( $round, '$orders_first = $this->paid_orders_due_now();' ) < strpos( $round, '/* Webhook queue. */' ), 'runner: a due paid order runs before the webhook pass' );
+check( 2 === substr_count( $cr, 'run_order_submission_stage( $source, $deadline, $config, $lock_token, $lock_renewals, $round, $disabled_stages )' ) && false !== strpos( $cr, 'if ( ! $orders_first && ! $this->run_order_submission_stage(' ), '...and only once per round (the usual slot is skipped then)' );
+
+echo PHP_EOL . ( $failures ? "FAILED: $failures of $checks" : "ALL $checks CHECKS PASSED" ) . PHP_EOL;
+exit( $failures ? 1 : 0 );

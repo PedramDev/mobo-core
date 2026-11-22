@@ -588,7 +588,7 @@ array_map( 'unlink', glob( $tmp . '/mobo-core/order-payment-guards/*' ) ?: array
 
 Mobo_Core_Problem_Report::$log = array();
 call( $cv, 'resolve_order_problems', 5001 );
-check( Mobo_Core_Checkout_Validator::ORDER_PROBLEM_CODES === Mobo_Core_Problem_Report::resolved( '5001' ) && 10 === count( Mobo_Core_Checkout_Validator::ORDER_PROBLEM_CODES ), 'resolve_order_problems() resolves every order code for that order id' );
+check( Mobo_Core_Checkout_Validator::ORDER_PROBLEM_CODES === Mobo_Core_Problem_Report::resolved( '5001' ) && 14 === count( Mobo_Core_Checkout_Validator::ORDER_PROBLEM_CODES ), 'resolve_order_problems() resolves every order code for that order id' );
 check( false !== strpos( $src, "\t\t\$this->resolve_order_problems( \$order );\n\t\t\$order->update_meta_data( '_mobo_order_submitted', 'yes' );" ), 'resolved when the order is bought (success)' );
 check( false !== strpos( $src, "\$order->delete_meta_data( '_mobo_order_last_error' );\n\t\t\$order->save();\n\t\t\$this->resolve_order_problems( \$order );" ), 'resolved when the order is queued again (admin retry, price re-check, stale release, owner proven)' );
 check( 2 === substr_count( $src, "\$this->forget_stale_index( absint( \$order->get_id() ) );\n\t\t\$this->resolve_order_problems( \$order );" ), 'resolved when the administrator sends or dismisses a held old order' );
@@ -764,8 +764,11 @@ check( true === call( $cv, 'hold_if_shipping_method_unmapped', new WC_Order( 640
 Mobo_Core_Problem_Report::$log = array();
 $GLOBALS['opts']['mobo_core_shipping_hold_recheck_at'] = time() - 120;
 call( $cv, 'recheck_shipping_mapping_holds' );
-check( ! isset( $GLOBALS['opts'][ Mobo_Core_Checkout_Validator::SHIPPING_HOLD_INDEX_OPTION ][6401] ) && 'held_shipping_mapping' !== $so->get_meta( '_mobo_order_submit_status' ) && '' === $so->get_meta( '_mobo_order_requires_review' ), 'mapping added -> hold released and re-queued through the normal guarded path' );
-check( in_array( 'shipping_mapping_missing', Mobo_Core_Problem_Report::resolved( 'unknown:0' ), true ), '...problem resolved once no order of that method is held' );
+check( ! isset( $GLOBALS['opts'][ Mobo_Core_Checkout_Validator::SHIPPING_HOLD_INDEX_OPTION ][6401] ) && 'held_stale' === $so->get_meta( '_mobo_order_submit_status' ) && 'shipping_mapping_added' === $so->get_meta( '_mobo_order_stale_reason' ) && 'yes' === $so->get_meta( '_mobo_order_requires_review' ), 'mapping added -> NOT re-bought automatically (round 3): ready to send, Send/Dismiss by the admin' );
+check( ! in_array( 'shipping_mapping_missing', Mobo_Core_Problem_Report::resolved( 'unknown:0' ), true ), '...problem stays open while the order awaits Send/Dismiss' );
+$so->meta['_mobo_order_submit_status'] = 'dismissed_stale';
+call( $cv, 'forget_stale_index', 6401 );
+check( in_array( 'shipping_mapping_missing', Mobo_Core_Problem_Report::resolved( 'unknown:0' ), true ), '...resolved once no order of that method is held or awaiting' );
 $GLOBALS['opts'][ Mobo_Core_Checkout_Validator::SHIPPING_HOLD_INDEX_OPTION ] = array( 6401 => 'unknown:0' );
 $GLOBALS['opts']['mobo_core_shipping_hold_recheck_at'] = time();
 Mobo_Core_Problem_Report::$log = array();

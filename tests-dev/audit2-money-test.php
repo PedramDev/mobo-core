@@ -191,6 +191,7 @@ function wc_get_orders( $args ) {
 	$ids = array_slice( $ids, absint( $args['offset'] ?? 0 ), isset( $args['limit'] ) ? (int) $args['limit'] : null );
 	return $ids;
 }
+function is_user_logged_in() { return ! empty( $GLOBALS['logged_in'] ); }
 function wp_generate_uuid4() { return md5( uniqid( '', true ) . mt_rand() ); } // random_bytes may be disabled (disabled-functions suite).
 function wc_format_decimal( $v ) { return (string) $v; }
 function sanitize_title( $t ) { return trim( preg_replace( '/[^a-z0-9_\x{0600}-\x{06FF}]+/u', '-', mb_strtolower( (string) $t, 'UTF-8' ) ), '-' ); }
@@ -318,7 +319,8 @@ $e = call( $cv, 'compare_mobo_snapshot_with_items', array( 'cart' => array( 'ite
 check( empty( $e ) && false === call( $cv, 'last_compare_is_shared_cart_race' ), 'matching cart -> no error, no race' );
 
 $path = substr( $src, strpos( $src, '$compare_errors = $this->compare_mobo_snapshot_with_items( $snapshot, $items );' . "\n\t\t\tif ( ! empty( \$compare_errors ) ) {" ), 1600 );
-check( false !== strpos( $path, "defer_mobo_order_submission( \$order, 'shared_cart_race'," ) && false !== strpos( $path, '$race_defers < self::SHARED_CART_RACE_MAX_DEFERS' ) && strpos( $path, "'shared_cart_race'," ) < strpos( $path, "'cart_compare_failed'" ), 'order path: race -> bounded deferral (rebuild); beyond the bound or a real mismatch -> cart_compare_failed' );
+$path = substr( $src, strpos( $src, '$compare_errors = $this->compare_mobo_snapshot_with_items( $snapshot, $items );' . "\n\t\t\tif ( ! empty( \$compare_errors ) ) {" ), 3200 );
+check( false !== strpos( $path, "defer_mobo_order_submission( \$order, 'shared_cart_race'," ) && false !== strpos( $path, '$race_defers < self::SHARED_CART_RACE_MAX_DEFERS' ) && false !== strpos( $path, "'shared_cart_race_persistent'" ) && strpos( $path, "'shared_cart_race_persistent'" ) < strpos( $path, "'cart_compare_failed'" ), 'order path: race -> bounded deferral (rebuild), then long backoff (round 3: never failed); only a real mismatch -> cart_compare_failed' );
 check( 4 === Mobo_Core_Checkout_Validator::SHARED_CART_RACE_MAX_DEFERS, 'bound: 4 deferrals (backoff 1, 2, 4, 8 min) before the administrator sees it' );
 $shop = substr( $src, strpos( $src, "if ( ! empty( \$compare_errors ) && \$this->last_compare_is_shared_cart_race() ) {" ), 700 );
 check( false !== strpos( $shop, "mobo_cart_validation_failed_open( 'shared_cart_race'" ), 'shopper checkout: race fails open (no "item not in this order" message to the shopper)' );
@@ -326,7 +328,7 @@ check( false !== strpos( $src, "\$checkout_payload, 'cart_checkout', false );" )
 $auth_block = substr( $src, strpos( $src, "'mobo_core_order_auth_required' === \$checkout->get_error_code()" ), 600 );
 check( false !== strpos( $auth_block, 'clear_order_remote_checkpoint( $order, false );' ), '...its checkpoint is cleared (Checkout was not processed), so no false "uncertain"' );
 $sweep_o = new WC_Order( 2301, array( mobo_item( 80, 81, 1, 981 ) ), array( '_mobo_order_submit_status' => 'failed', '_mobo_order_last_error_code' => 'cart_compare_failed' ) );
-check( 'cart_compare_retry' === call( $cv, 'held_order_recovery_reason', $sweep_o, 1 ), 'recovery sweep re-checks cart_compare_failed orders (failed before Checkout)' );
+check( '' === call( $cv, 'held_order_recovery_reason', $sweep_o, 1 ), 'round 3: a cart_compare_failed order (merchant told it failed) is never revived by the sweep' );
 $sweep_o->meta['_mobo_order_auto_recheck_count'] = 3;
 check( '' === call( $cv, 'held_order_recovery_reason', $sweep_o, 1 ), '...bounded by the sweep recheck limit' );
 $sweep_o2 = new WC_Order( 2302, array( mobo_item( 80, 81, 1, 981 ) ), array( '_mobo_order_submit_status' => 'failed', '_mobo_order_last_error_code' => 'cart_compare_failed', '_mobo_order_pending_token' => 'x' ) );
@@ -381,7 +383,7 @@ $GLOBALS['tl_allowed'] = false; $GLOBALS['ini'] = array( 'max_execution_time' =>
 $_SERVER['REQUEST_TIME_FLOAT'] = microtime( true ) - 15;
 call( $cv, 'start_purchase_budget' );
 $rem = call( $cv, 'purchase_seconds_remaining' );
-check( $rem > 14 && $rem <= 15.5 && $rem < Mobo_Core_Checkout_Validator::PRE_CHECKOUT_MIN_SECONDS, 'refused, 30 s limit, 15 s used -> ~15 s left, below the 20 s needed before Checkout' );
+check( $rem > 29 && $rem <= 30.5, 'refused, 30 s limit: counted from the purchase start (round 3), not from the request start' );
 $GLOBALS['ini'] = array( 'max_execution_time' => 0 );
 call( $cv, 'start_purchase_budget' );
 check( call( $cv, 'purchase_seconds_remaining' ) > 1e6, 'no PHP limit -> unlimited' );
@@ -469,6 +471,7 @@ check( false === $chk['linesChecked'] && false === $chk['totalChecked'] && '' ==
 /* ------------------------------------------------------------------ */
 echo "\n[8] H1 completed by hand is never bought\n";
 $GLOBALS['opts'] = array();
+$GLOBALS['logged_in'] = true; // shop manager (round 3: front-end completions count as the gateway's)
 $cv = new $V();
 $p1 = order_at( 2601, 60 ); $p1->status = 'processing';
 $GLOBALS['orders'] = array( 2601 => $p1 );
@@ -561,7 +564,8 @@ $GLOBALS['orders'] = array();
 for ( $i = 3101; $i <= 3112; $i++ ) {
 	$GLOBALS['orders'][ $i ] = new WC_Order( $i, array( mobo_item( 80, 81, 1, 981 ) ), array( '_mobo_order_submit_status' => 'failed', '_mobo_order_last_error_code' => 'cart_add_failed' ) );
 }
-$GLOBALS['orders'][3113] = new WC_Order( 3113, array( mobo_item( 80, 81, 1, 981 ) ), array( '_mobo_order_submit_status' => 'failed', '_mobo_order_last_error_code' => 'cart_compare_failed' ) );
+$GLOBALS['orders'][3113] = new WC_Order( 3113, array( mobo_item( 80, 81, 1, 981 ) ), array( '_mobo_order_submit_status' => 'failed', '_mobo_order_last_error_code' => 'money_contract_incompatible' ) );
+$GLOBALS['money_ok'] = true;
 $cv = new $V();
 $s1 = call( $cv, 'maybe_run_held_order_recovery_sweep' );
 unset( $GLOBALS['opts']['mobo_core_order_recovery_sweep_at_1'] );

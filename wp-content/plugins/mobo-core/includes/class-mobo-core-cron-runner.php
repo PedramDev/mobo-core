@@ -1192,8 +1192,60 @@ class Mobo_Core_Cron_Runner {
 	 * @param array  $disabled_stages Stages disabled after an exception by reference.
 	 * @return array
 	 */
+	/**
+	 * Customer order submission stage (foreground business operation).
+	 *
+	 * @return bool False when the round must stop (prepare_stage refused).
+	 */
+	private function run_order_submission_stage( $source, $deadline, $config, $lock_token, &$lock_renewals, &$round, &$disabled_stages ) {
+		if ( Mobo_Core_Order_Submission_Policy::is_enabled() && class_exists( 'Mobo_Core_Checkout_Validator' ) && ! isset( $disabled_stages['orderSubmissions'] ) ) {
+			if ( ! $this->prepare_stage( $deadline, $config, $lock_token, $lock_renewals, $round, $disabled_stages ) ) {
+				return false;
+			}
+
+			$order_remaining = max( 1, (int) floor( $deadline - microtime( true ) - 0.25 ) );
+			$order_budget    = min( $order_remaining, $this->stage_budget_seconds( $config, 'orderSubmissions', 4, 1, 12 ) );
+			$order_limit     = ( $order_remaining >= 18 && $order_budget >= 3 ) ? 2 : 1;
+			$order_limit     = $this->stage_capacity_limit( $config, 'orderSubmissions', $order_limit );
+			$round['orderSubmissions'] = $this->execute_stage(
+				'orderSubmissions',
+				function () use ( $source, $order_limit ) {
+					$validator = new Mobo_Core_Checkout_Validator();
+					return $validator->process_queued_mobo_order_submissions( $order_limit, $source );
+				},
+				array( 'status' => 'exception', 'processed' => 0, 'success' => 0, 'failed' => 1, 'skipped' => 0, 'remaining' => true ),
+				$disabled_stages,
+				$round['stageErrors']
+			);
+			$round['queuePasses']['orderSubmissions']++;
+		}
+		return true;
+	}
+
+	/** Round 3 item 5: whether a paid order is due right now (cheap indexed check; false on doubt). @return bool */
+	private function paid_orders_due_now() {
+		try {
+			if ( ! class_exists( 'Mobo_Core_Order_Submission_Policy' ) || ! Mobo_Core_Order_Submission_Policy::is_enabled() || ! class_exists( 'Mobo_Core_Checkout_Validator' ) ) {
+				return false;
+			}
+			if ( ! class_exists( 'Mobo_Core_Work_Queue_Store' ) || ! Mobo_Core_Work_Queue_Store::is_available() ) {
+				return false;
+			}
+			return Mobo_Core_Work_Queue_Store::has_due_one( 'order_submission' ) || Mobo_Core_Work_Queue_Store::has_due_one( 'order_recovery' );
+		} catch ( Throwable $e ) {
+			return false;
+		}
+	}
+
 	private function run_one_round( $source, $round_number, $deadline, $config, $lock_token, &$lock_renewals, &$disabled_stages ) {
 		$round = $this->empty_round_result();
+
+		/* Round 3 item 5: a paid order that is due runs BEFORE the webhook pass, so
+		 * it gets the fresh part of the request budget. */
+		$orders_first = $this->paid_orders_due_now();
+		if ( $orders_first && ! $this->run_order_submission_stage( $source, $deadline, $config, $lock_token, $lock_renewals, $round, $disabled_stages ) ) {
+			return $round;
+		}
 
 		/* Webhook queue. */
 		if ( Mobo_Core_Settings::enabled( 'mobo_core_real_cron_process_webhooks', '1' ) && ! isset( $disabled_stages['webhookQueue'] ) ) {
@@ -1271,26 +1323,8 @@ class Mobo_Core_Cron_Runner {
 		 * immediately after the webhook pass instead of after all sync/background
 		 * queues. With enough budget, process two orders; otherwise stay at one.
 		 */
-		if ( Mobo_Core_Order_Submission_Policy::is_enabled() && class_exists( 'Mobo_Core_Checkout_Validator' ) && ! isset( $disabled_stages['orderSubmissions'] ) ) {
-			if ( ! $this->prepare_stage( $deadline, $config, $lock_token, $lock_renewals, $round, $disabled_stages ) ) {
-				return $round;
-			}
-
-			$order_remaining = max( 1, (int) floor( $deadline - microtime( true ) - 0.25 ) );
-			$order_budget    = min( $order_remaining, $this->stage_budget_seconds( $config, 'orderSubmissions', 4, 1, 12 ) );
-			$order_limit     = ( $order_remaining >= 18 && $order_budget >= 3 ) ? 2 : 1;
-			$order_limit     = $this->stage_capacity_limit( $config, 'orderSubmissions', $order_limit );
-			$round['orderSubmissions'] = $this->execute_stage(
-				'orderSubmissions',
-				function () use ( $source, $order_limit ) {
-					$validator = new Mobo_Core_Checkout_Validator();
-					return $validator->process_queued_mobo_order_submissions( $order_limit, $source );
-				},
-				array( 'status' => 'exception', 'processed' => 0, 'success' => 0, 'failed' => 1, 'skipped' => 0, 'remaining' => true ),
-				$disabled_stages,
-				$round['stageErrors']
-			);
-			$round['queuePasses']['orderSubmissions']++;
+		if ( ! $orders_first && ! $this->run_order_submission_stage( $source, $deadline, $config, $lock_token, $lock_renewals, $round, $disabled_stages ) ) {
+			return $round;
 		}
 
 
