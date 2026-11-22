@@ -25,6 +25,48 @@ if ( ! defined( 'ABSPATH' ) ) {
 class Mobo_Core_Webhook_Queue {
 
 	/**
+	 * E7: event-store failures that are transient while the table exists.
+	 * Anything else (e.g. the table is missing on an old install) keeps the
+	 * legacy JSON file fallback.
+	 *
+	 * @param string $code WP_Error code from Mobo_Core_Sync_Event_Store::enqueue().
+	 * @return bool
+	 */
+	public static function is_retryable_store_failure( $code ) {
+		return in_array(
+			(string) $code,
+			array( 'mobo_core_event_dedupe_lock_busy', 'mobo_core_event_insert_failed', 'mobo_core_event_insert_unverified', 'mobo_core_event_insert_readback_failed' ),
+			true
+		);
+	}
+
+	/**
+	 * E7: HTTP 503 answer that makes the Backend retry the delivery.
+	 *
+	 * @param string $cause Underlying store error code.
+	 * @return WP_Error
+	 */
+	public static function retry_later_error( $cause ) {
+		return new WP_Error(
+			'mobo_core_webhook_retry_later',
+			'Webhook could not be stored durably right now; retry later.',
+			array( 'status' => 503, 'retryAfter' => 30, 'cause' => sanitize_key( (string) $cause ) )
+		);
+	}
+
+	/**
+	 * E7: delay before the next attempt of a failed JSON-queue file:
+	 * 60 s, 120 s, 240 s, ... capped at 30 minutes.
+	 *
+	 * @param int $try Attempt number just failed (1-based).
+	 * @return int Seconds.
+	 */
+	public static function retry_backoff_seconds( $try ) {
+		$try = max( 1, min( 10, absint( $try ) ) );
+		return (int) min( 1800, 60 * pow( 2, $try - 1 ) );
+	}
+
+	/**
 	 * Store webhook payload as a file.
 	 *
 	 * @param array $payload Payload.
@@ -75,6 +117,16 @@ class Mobo_Core_Webhook_Queue {
 
 			if ( ! is_wp_error( $event_id ) && absint( $event_id ) > 0 ) {
 				return 'event:' . absint( $event_id );
+			}
+
+			/* E7: when the durable table exists, a transient failure (busy dedupe
+			 * lock, failed/unverified insert) is answered with 503 so the Backend
+			 * retries the delivery. The JSON file fallback is reserved for installs
+			 * without the table: it burned its tries in seconds and a busy dedupe
+			 * lock could bypass deduplication through it. */
+			$code = is_wp_error( $event_id ) ? (string) $event_id->get_error_code() : 'mobo_core_event_insert_unverified';
+			if ( self::is_retryable_store_failure( $code ) ) {
+				return self::retry_later_error( $code );
 			}
 		}
 
@@ -783,6 +835,12 @@ class Mobo_Core_Webhook_Queue {
 			}
 
 			if ( ! empty( $item['nextRetryAt'] ) && time() < absint( $item['nextRetryAt'] ) ) {
+				if ( ! empty( $item['retryBackoff'] ) ) {
+					/* E7: a failed blocker waits for its backoff; later ordered files
+					 * may depend on it, so the queue stays blocked meanwhile. */
+					$messages[] = 'یک وب‌هوک ناموفق در زمان انتظار تلاش مجدد است؛ صف تا آن زمان متوقف ماند.';
+					break;
+				}
 				$messages[] = 'یک فایل وب‌هوک هنوز در زمان defer است و بعداً پردازش می‌شود.';
 				continue;
 			}
@@ -856,6 +914,7 @@ class Mobo_Core_Webhook_Queue {
 					$item['try']       = absint( $item['try'] );
 					$item['updatedAt'] = time();
 
+					unset( $item['retryBackoff'] );
 					if ( ! empty( $data['deferSeconds'] ) ) {
 						$item['nextRetryAt'] = time() + absint( $data['deferSeconds'] );
 					} else {
@@ -929,6 +988,11 @@ class Mobo_Core_Webhook_Queue {
 
 				break;
 			}
+
+			/* E7: back off between attempts instead of burning every try within
+			 * seconds of consecutive runner passes. */
+			$item['nextRetryAt']  = time() + self::retry_backoff_seconds( $item['try'] );
+			$item['retryBackoff'] = true;
 
 			if ( ! $this->write_item( $file, $item ) ) {
 				$failed++;
