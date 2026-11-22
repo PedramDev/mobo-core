@@ -592,5 +592,99 @@ check( false !== strpos( $src, "\$this->resolve_order_problems( absint( \$order_
 check( false !== strpos( $src, "Mobo_Core_Problem_Report::resolve( 'order_restore_hold', 'site' );" ), 'restore hold resolved when the administrator releases it' );
 check( false !== strpos( $src, "'order_blocked_clone'," ) && false !== strpos( $src, "'order_blocked_scope'," ), 'clone-guard and blocked-scope (mixed/multi/quarantine/invalid) holds reported too' );
 
+/* ------------------------------------------------------------------ */
+echo "\n[14] B2-7 remote order exists but unpaid; B2-8 poison rows\n";
+function pcall( $obj, $method, ...$args ) {
+	$m = new ReflectionMethod( 'Mobo_Core_Checkout_Validator', $method );
+	$m->setAccessible( true );
+	return $m->invokeArgs( $obj, $args );
+}
+class Addr_Order extends WC_Order {
+	public $city = 'Tehran'; public $addr = 'Street 1';
+	public function get_billing_city() { return $this->city; }
+	public function get_billing_address_1() { return $this->addr; }
+}
+$ao = new Addr_Order( 6001, array() );
+$fp1 = call( $cv, 'order_address_fingerprint', $ao );
+$ao->addr = 'Street 2';
+check( 64 === strlen( $fp1 ) && $fp1 !== call( $cv, 'order_address_fingerprint', $ao ), 'address fingerprint changes when the address changes' );
+check( false !== strpos( $src, '$reuse_contact    = is_array( $contact_preflight ) && \'\' !== (string) $address_fingerprint && hash_equals( (string) $address_fingerprint, $this->order_address_fingerprint( $fresh ) );' )
+	&& false !== strpos( $src, '$this->validate_order_before_wallet_payment( $order_id, $business_snapshot, $shipping_id, $shippings_json, $contact_preflight, $address_fingerprint );' ),
+	'final pre-Wallet check reuses the pre-Checkout location when the address is unchanged (no second resolver call)' );
+
+class Balance_CV extends Mobo_Core_Checkout_Validator {
+	public $bal = null;
+	public function get_mobo_wallet_balance() { if ( $this->bal instanceof Exception ) { throw $this->bal; } return $this->bal; }
+}
+$GLOBALS['opts'] = array();
+$bcv  = new Balance_CV();
+$snap = array( 'cart' => array( 'total' => '1000000' ) );
+Mobo_Core_Problem_Report::$log = array();
+$bcv->bal = 50000;
+$r = pcall( $bcv, 'wallet_balance_shortfall', $snap );
+check( $r['checked'] && $r['short'], 'balance clearly short under either unit reading (50,000 x 10 < 1,000,000) -> short' );
+pcall( $bcv, 'report_wallet_balance_check', $r );
+check( 1 === count( Mobo_Core_Problem_Report::records( 'wallet_balance_low' ) ) && 'site' === Mobo_Core_Problem_Report::records( 'wallet_balance_low' )[0][2]['object_type'], '...reported once as wallet_balance_low (site-level)' );
+$bcv->bal = 150000;
+$r = pcall( $bcv, 'wallet_balance_shortfall', $snap );
+check( $r['checked'] && ! $r['short'], 'balance that may suffice in the other unit (150,000) -> not short (the unit is unverified; never block a sale on a guess)' );
+pcall( $bcv, 'report_wallet_balance_check', $r );
+check( in_array( 'wallet_balance_low', Mobo_Core_Problem_Report::resolved( 'site' ), true ), '...and wallet_balance_low resolved' );
+$bcv->bal = new WP_Error( 'mobo_core_wallet_balance_http_error', 'x' );
+$r1 = pcall( $bcv, 'wallet_balance_shortfall', $snap );
+$bcv->bal = new RuntimeException( 'boom' );
+$r2 = pcall( $bcv, 'wallet_balance_shortfall', $snap );
+$bcv->bal = 1;
+$r3 = pcall( $bcv, 'wallet_balance_shortfall', array( 'cart' => array() ) );
+check( ! $r1['short'] && ! $r1['checked'] && ! $r2['short'] && 'balance_exception' === $r2['reason'] && ! $r3['short'] && 'cart_total_unreadable' === $r3['reason'], 'balance read error / exception / unreadable cart total -> never blocks the purchase' );
+check( strpos( $src, "\$balance_check = \$this->wallet_balance_shortfall( \$snapshot );" ) > strpos( $src, '$price_guard = $this->enforce_source_price_match_before_checkout(' )
+	&& strpos( $src, "\$balance_check = \$this->wallet_balance_shortfall( \$snapshot );" ) < strpos( $src, "persist_order_remote_checkpoint( \$order, 'checkout_prepared'" )
+	&& false !== strpos( $src, "defer_mobo_order_submission( \$order, 'wallet_balance_insufficient'," ), 'short balance defers BEFORE Checkout (no remote order is created)' );
+
+/* "I cancelled remote order #X on the Source" */
+$GLOBALS['opts'] = array();
+$uo = new WC_Order( 6101, array( mobo_item( 80, 81, 1, 981 ) ), array( '_mobo_order_submit_status' => 'uncertain', '_mobo_order_pending_remote_id' => 777, '_mobo_order_pending_token' => 'tok', '_mobo_order_pending_stage' => 'shipping_applied', '_mobo_order_submit_attempted' => 'yes' ) );
+$GLOBALS['orders'][6101] = $uo;
+$box = substr( $src, strpos( $src, '$pending_remote_order_id = absint( $order->get_meta( \'_mobo_order_pending_remote_id\', true ) );' ), 4000 );
+$box = substr( $box, 0, strpos( $box, 'return $state;' ) );
+check( false !== strpos( $box, "\$state['remoteOrderId'] = \$pending_remote_order_id;" ) && false !== strpos( $box, "'بررسی دوباره پرداخت در موبو'" ) && false === strpos( $box, "requiresVerifiedAbsent'] = true" ), 'order box: remote order unpaid -> "re-check payment" + "I cancelled it on the Source" (no misleading "verified absent" retry)' );
+check( false !== strpos( $src, "if ( ! empty( \$state['remoteOrderId'] ) ) {\n\t\t\techo '<form method=\"post\"" ) && false !== strpos( $src, 'name="remote_order_id" required' ), 'cancel form asks for the remote order number and a confirmation' );
+$bad = call( $cv, 'confirm_remote_order_cancelled', $uo, 778, 1 );
+check( is_wp_error( $bad ) && 'mobo_core_remote_id_mismatch' === $bad->get_error_code() && 777 === absint( $uo->get_meta( '_mobo_order_pending_remote_id' ) ), 'typed remote id must equal the durable one (nothing changes otherwise)' );
+Mobo_Core_Problem_Report::$log = array();
+$ok = call( $cv, 'confirm_remote_order_cancelled', $uo, 777, 1 );
+check( true === $ok && 'failed' === $uo->get_meta( '_mobo_order_submit_status' ) && '' === $uo->get_meta( '_mobo_order_pending_remote_id' ) && '' === $uo->get_meta( '_mobo_order_pending_token' ) && 777 === $uo->get_meta( '_mobo_order_remote_cancelled' )['remoteOrderId'], 'confirmed: remote identity retired (audited), order is "failed" so the normal retry may buy it again' );
+check( 'none' === call( $cv, 'get_order_submission_attempt_state', $uo ) && in_array( 'order_uncertain_unpaid', Mobo_Core_Problem_Report::resolved( '6101' ), true ), '...attempt state cleared; the open problem is resolved' );
+$sent = new WC_Order( 6102, array(), array( '_mobo_order_submitted' => 'yes', '_mobo_order_id' => 5, '_mobo_order_pending_remote_id' => 5 ) );
+check( is_wp_error( call( $cv, 'confirm_remote_order_cancelled', $sent, 5, 1 ) ), 'never for an order already bought and paid' );
+check( false !== strpos( $src, "add_action( 'admin_post_mobo_core_confirm_remote_cancelled', array( \$this, 'handle_admin_confirm_remote_cancelled' ) );" ) && false !== strpos( $src, "check_admin_referer( 'mobo_core_confirm_remote_cancelled_' . \$order_id );" ) && false !== strpos( $src, "if ( empty( \$_POST['mobo_confirm'] ) ) {" ), 'admin action: manage_woocommerce + per-order nonce + confirmation checkbox' );
+check( false === strpos( $src, 'override کند' ) && false === strpos( $src, 'remote identity قابل reconciliation' ), 'misleading jargon notes replaced by the two ways out' );
+
+/* poison rows */
+$GLOBALS['opts'] = array();
+if ( ! defined( 'ARRAY_A' ) ) { define( 'ARRAY_A', 'ARRAY_A' ); }
+/** Advisory-lock stand-in for the queue state lock (GET_LOCK / IS_USED_LOCK / RELEASE_LOCK). */
+final class Lock_WPDB {
+	public $prefix = 'wp_';
+	public function prepare( $q, ...$a ) { return $q; }
+	public function get_row( $q, $o = null ) { return array( 'acquired' => '1', 'cid' => 5 ); }
+	public function get_var( $q ) { return false !== strpos( $q, 'IS_USED_LOCK' ) ? '5' : '1'; }
+}
+$GLOBALS['wpdb'] = new Lock_WPDB();
+$po = new WC_Order( 6201, array() );
+$GLOBALS['orders'][6201] = $po;
+$e1 = call( $cv, 'handle_order_submission_exception', 6201, array( 'context' => array() ), new RuntimeException( 'bad data' ) );
+$e2 = call( $cv, 'handle_order_submission_exception', 6201, array( 'context' => array() ), new RuntimeException( 'bad data' ) );
+check( 'mobo_core_order_submission_deferred' === $e1->get_error_code() && 'mobo_core_order_submission_deferred' === $e2->get_error_code() && 2 === $po->get_meta( '_mobo_order_submit_exception_count' ), 'an exception while processing one order -> retried later with backoff (the queue goes on)' );
+$e3 = call( $cv, 'handle_order_submission_exception', 6201, array( 'context' => array() ), new RuntimeException( 'bad data' ) );
+check( 'mobo_core_order_submission_failed' === $e3->get_error_code() && 'failed' === $po->get_meta( '_mobo_order_submit_status' ) && 'order_processing_exception' === $po->get_meta( '_mobo_order_last_error_code' ), '3rd exception -> order goes to the administrator as failed (poison row retired)' );
+$ro = new WC_Order( 6202, array(), array( '_mobo_order_submit_status' => 'running', '_mobo_order_submit_attempted' => 'yes', '_mobo_order_submit_attempted_at' => time() ) );
+$GLOBALS['orders'][6202] = $ro;
+for ( $i = 0; $i < 4; $i++ ) { $er = call( $cv, 'handle_order_submission_exception', 6202, array(), new RuntimeException( 'x' ) ); }
+check( 'mobo_core_order_submission_deferred' === $er->get_error_code() && 'running' === $ro->get_meta( '_mobo_order_submit_status' ), 'an attempt that already started is never failed/replayed here (left to stale quarantine + reconciliation)' );
+unset( $GLOBALS['wpdb'] );
+check( isset( get_option( 'mobo_core_mobo_order_submission_queue', array() )['6201'] ), 'retried rows are put back in the queue with a later due time' );
+check( false !== strpos( $src, "} catch ( Throwable \$submit_error ) {\n\t\t\t\t\t\$submit = \$this->handle_order_submission_exception( \$order_id, \$queue_item, \$submit_error );" ), 'queue processor catches a Throwable per order' );
+
 echo PHP_EOL . ( $failures ? "FAILED: $failures of $checks" : "ALL $checks CHECKS PASSED" ) . PHP_EOL;
 exit( $failures ? 1 : 0 );
