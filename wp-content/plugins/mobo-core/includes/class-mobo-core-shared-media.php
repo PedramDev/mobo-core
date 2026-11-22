@@ -79,7 +79,29 @@ class Mobo_Core_Shared_Media {
 	 * @return bool
 	 */
 	public static function should_delete_local_copies() {
-		return self::config_bool( 'MOBO_CORE_SHARED_MEDIA_DELETE_LOCAL_COPIES', true );
+		/* Owner rule: no image file deletion without administrator approval. Opt-in only. */
+		return self::config_bool( 'MOBO_CORE_SHARED_MEDIA_DELETE_LOCAL_COPIES', false );
+	}
+
+	/**
+	 * Whether the superseded per-site files of this attachment may be unlinked now:
+	 * explicit opt-in, the administrator's generation-bound destructive approval,
+	 * and no other attachment row sharing any file of the family. Fails closed.
+	 *
+	 * @param int $attachment_id Local attachment about to become a Shared Media one.
+	 * @return bool
+	 */
+	public static function local_copy_deletion_allowed( $attachment_id ) {
+		if ( ! self::should_delete_local_copies() ) {
+			return false;
+		}
+		if ( ! class_exists( 'Mobo_Core_Image_Refresh_Automation' ) || ! Mobo_Core_Image_Refresh_Automation::destructive_cleanup_allowed() ) {
+			return false;
+		}
+		if ( ! class_exists( 'Mobo_Core_Image_Prune_Queue' ) || ! method_exists( 'Mobo_Core_Image_Prune_Queue', 'shared_file_retention_reason' ) ) {
+			return false;
+		}
+		return '' === Mobo_Core_Image_Prune_Queue::shared_file_retention_reason( absint( $attachment_id ) );
 	}
 
 	/**
@@ -137,7 +159,9 @@ class Mobo_Core_Shared_Media {
 		}
 
 		$old_files = array();
-		if ( $attachment_id > 0 && ! self::is_shared_attachment( $attachment_id ) && self::config_bool( 'MOBO_CORE_SHARED_MEDIA_DELETE_LOCAL_COPIES', true ) ) {
+		/* Decide while the row still references its local family (the shared-file proof
+		 * reads _wp_attached_file); conversion rewrites it below. */
+		if ( $attachment_id > 0 && ! self::is_shared_attachment( $attachment_id ) && self::local_copy_deletion_allowed( $attachment_id ) ) {
 			$old_files = self::collect_local_attachment_files( $attachment_id );
 		}
 
@@ -208,7 +232,9 @@ class Mobo_Core_Shared_Media {
 		}
 		delete_post_meta( $attachment_id, 'mobo_sync_incomplete' );
 
-		if ( ! empty( $old_files ) ) {
+		/* Re-check the approval at the destructive boundary: the administrator may have
+		 * paused or revoked it while the conversion ran. */
+		if ( ! empty( $old_files ) && class_exists( 'Mobo_Core_Image_Refresh_Automation' ) && Mobo_Core_Image_Refresh_Automation::destructive_cleanup_allowed() ) {
 			self::delete_old_local_files( $old_files );
 		}
 
