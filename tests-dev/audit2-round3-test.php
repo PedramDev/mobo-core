@@ -76,6 +76,18 @@ foreach ( array( 'identity', 'operational' ) as $w ) {
 }
 $op = $src( 'class-mobo-core-storage-operational-meta-retirement.php' );
 ok( false !== strpos( $op, '$skip=self::cleanup_mismatched_posts($rows);if(null===$skip){return false;}' ) && false !== strpos( $op, "'cleanup_operational_mismatch'" ), 'operational cleanup keeps (and marks) objects whose Custom row does not match' );
+/* Same lesson as the 8082 identity incident (a1e3ba7): cleanup deletes legacy rows in
+ * meta_id batches, so a later batch sees this object's other rows already gone. */
+require $inc . 'class-mobo-core-storage-operational-meta-retirement.php';
+$O = 'Mobo_Core_Storage_Operational_Meta_Retirement';
+$custom_p = array( 'product_guid' => 'g', 'product_seen_revision' => 7, 'product_seen_revision_present' => 1, 'product_applied_revision' => 7, 'product_applied_revision_present' => 1, 'variant_seen_revision' => 0, 'variant_seen_revision_present' => 0, 'variant_applied_revision' => 0, 'variant_applied_revision_present' => 0, 'product_source_hash' => 'h1', 'product_source_hash_present' => 1, 'sync_incomplete_meta' => 0, 'sync_incomplete_meta_present' => 1 );
+$partial  = array( 'product_guid' => 'g', 'product_seen_revision' => 0, 'product_seen_revision_present' => false, 'product_applied_revision' => 7, 'product_applied_revision_present' => true, 'product_source_hash' => '', 'product_source_hash_present' => false, 'sync_incomplete_meta' => 0, 'sync_incomplete_meta_present' => false );
+ok( false === $O::snapshot_conflicts_custom( $partial, $custom_p, 'product' ), 'operational cleanup: rows already deleted by earlier batches are NOT a conflict (no mass quarantine)' );
+ok( true === $O::snapshot_conflicts_custom( array_merge( $partial, array( 'product_applied_revision' => 6 ) ), $custom_p, 'product' ), '  a present legacy value that differs from Custom IS a conflict' );
+ok( true === $O::snapshot_conflicts_custom( $partial, null, 'product' ), '  no Custom row IS a conflict' );
+ok( true === $O::snapshot_conflicts_custom( array_merge( $partial, array( 'variant_seen_revision' => 3, 'variant_seen_revision_present' => true ) ), $custom_p, 'product' ), '  legacy present but absent in Custom IS a conflict (would be lost)' );
+ok( true === $O::snapshot_conflicts_custom( array_merge( $partial, array( 'product_guid' => 'other' ) ), $custom_p, 'product' ), '  different product GUID IS a conflict' );
+ok( false !== strpos( $op, "\$match = self::operational_object_matches( \$post_id, 'cleanup' );" ) && false !== strpos( $op, 'if ( ! Mobo_Core_Storage_Bridge::mirror_product_legacy_state( $guid, $post_id, $incomplete ) ) { return false; }' ), '  cleanup uses the tolerant mode; the pre-fence re-scan mirrors before it marks' );
 $id = $src( 'class-mobo-core-storage-identity-meta-retirement.php' );
 ok( false !== strpos( $id, 'Mobo_Core_Product_Identity_Policy::is_mobo_object_id( $post_id ) ) { continue; }' ) && false !== strpos( $id, "foreign_exclusion_sql( 'ID' )" ), '  identity re-scan ignores store-owned and foreign-Connection objects' );
 

@@ -953,10 +953,18 @@ final class Mobo_Core_Storage_Operational_Meta_Retirement {
 	 * Audit #85: does one object's legacy operational state still equal its Custom
 	 * row? Objects without a Product Map row are not this worker's (true).
 	 *
-	 * @param int $post_id Woo object.
+	 * Modes: 'strict' compares the full snapshot (pre-fence, legacy complete; a
+	 * mismatch is mirrored into Custom first, as the proof does, and only a
+	 * persisting mismatch fails). 'cleanup' tolerates the cleanup's own progress
+	 * (rows of this object deleted by earlier meta_id batches): only a legacy value
+	 * that is still PRESENT and differs from Custom, or a missing Custom row, is a
+	 * conflict (same rule as identity cleanup_identity_conflicts(), 8082 incident).
+	 *
+	 * @param int    $post_id Woo object.
+	 * @param string $mode    strict|cleanup.
 	 * @return bool|null Null on a read error.
 	 */
-	private static function operational_object_matches( $post_id ) {
+	private static function operational_object_matches( $post_id, $mode = 'strict' ) {
 		global $wpdb;
 		$post_id = absint( $post_id );
 		$connection_id = class_exists( 'Mobo_Core_Connection_Context' ) ? absint( Mobo_Core_Connection_Context::get_effective_connection_id() ) : 0;
@@ -973,13 +981,64 @@ final class Mobo_Core_Storage_Operational_Meta_Retirement {
 		try {
 			if ( Mobo_Core_Product_Map::TYPE_PRODUCT === (string) $row['object_type'] ) {
 				$snapshot = Mobo_Core_Storage_Bridge::legacy_product_snapshot( $guid, $post_id, $incomplete );
-				return is_array( $snapshot ) && self::product_snapshot_matches_custom( $snapshot );
+				if ( ! is_array( $snapshot ) ) { return false; }
+				if ( 'cleanup' === $mode ) {
+					return ! self::snapshot_conflicts_custom( $snapshot, ( new Mobo_Core_Product_State_Repository() )->get_by_woo_product_id( $post_id ), 'product' );
+				}
+				if ( self::product_snapshot_matches_custom( $snapshot ) ) { return true; }
+				if ( ! Mobo_Core_Storage_Bridge::mirror_product_legacy_state( $guid, $post_id, $incomplete ) ) { return false; }
+				self::flush_state_row_cache();
+				return self::product_snapshot_matches_custom( $snapshot );
 			}
-			$snapshot = Mobo_Core_Storage_Bridge::legacy_variant_snapshot( $guid, $post_id, sanitize_text_field( (string) $row['parent_remote_guid'] ), $incomplete );
-			return is_array( $snapshot ) && self::variant_snapshot_matches_custom( $snapshot );
+			$parent   = sanitize_text_field( (string) $row['parent_remote_guid'] );
+			$snapshot = Mobo_Core_Storage_Bridge::legacy_variant_snapshot( $guid, $post_id, $parent, $incomplete );
+			if ( ! is_array( $snapshot ) ) { return false; }
+			if ( 'cleanup' === $mode ) {
+				return ! self::snapshot_conflicts_custom( $snapshot, ( new Mobo_Core_Variant_State_Repository() )->get_by_woo_variation_id( $post_id ), 'variant' );
+			}
+			if ( self::variant_snapshot_matches_custom( $snapshot ) ) { return true; }
+			if ( ! Mobo_Core_Storage_Bridge::mirror_variant_legacy_state( $guid, $post_id, (string) $snapshot['product_guid'], $incomplete ) ) { return false; }
+			self::flush_state_row_cache();
+			return self::variant_snapshot_matches_custom( $snapshot );
 		} finally {
 			if ( $scope ) { Mobo_Core_Storage_Bridge::end_migration_pre_fence_legacy_reads(); }
 		}
+	}
+
+	/** Re-read Custom rows after a mirror (request-local row cache). @return void */
+	private static function flush_state_row_cache() {
+		if ( class_exists( 'Mobo_Core_Storage_Row_Cache' ) && method_exists( 'Mobo_Core_Storage_Row_Cache', 'flush_all' ) ) { Mobo_Core_Storage_Row_Cache::flush_all(); }
+	}
+
+	/**
+	 * Pure (#85 cleanup mode): does a PRESENT legacy operational value disagree
+	 * with Custom Storage? Absent legacy values (already deleted by earlier cleanup
+	 * batches, or never written) are not conflicts. A missing Custom row is.
+	 *
+	 * @param array      $s    Legacy snapshot (Storage_Bridge legacy_*_snapshot).
+	 * @param array|null $r    Custom row.
+	 * @param string     $kind product|variant.
+	 * @return bool
+	 */
+	public static function snapshot_conflicts_custom( $s, $r, $kind ) {
+		if ( ! is_array( $r ) || ! is_array( $s ) ) { return true; }
+		$guid_keys = 'product' === $kind ? array( 'product_guid' ) : array( 'variant_guid', 'product_guid' );
+		foreach ( $guid_keys as $k ) {
+			if ( '' !== (string) ( $s[ $k ] ?? '' ) && (string) ( $r[ $k ] ?? '' ) !== (string) $s[ $k ] ) { return true; }
+		}
+		$keys = 'product' === $kind
+			? array( 'product_seen_revision', 'product_applied_revision', 'variant_seen_revision', 'variant_applied_revision', 'product_source_hash', 'sync_incomplete_meta' )
+			: array( 'variant_seen_revision', 'variant_applied_revision', 'variant_source_hash', 'sync_incomplete_meta' );
+		foreach ( $keys as $k ) {
+			if ( empty( $s[ $k . '_present' ] ) ) { continue; }
+			if ( empty( $r[ $k . '_present' ] ) ) { return true; }
+			$hash = false !== strpos( $k, 'hash' );
+			$lv   = $hash ? (string) ( $s[ $k ] ?? '' ) : absint( $s[ $k ] ?? 0 );
+			$cv   = $hash ? (string) ( $r[ $k ] ?? '' ) : absint( $r[ $k ] ?? 0 );
+			if ( 'sync_incomplete_meta' === $k ) { $lv = ! empty( $s[ $k ] ) ? 1 : 0; $cv = absint( $r[ $k ] ?? 0 ) ? 1 : 0; }
+			if ( $lv !== $cv ) { return true; }
+		}
+		return false;
 	}
 
 	/**
@@ -997,7 +1056,7 @@ final class Mobo_Core_Storage_Operational_Meta_Retirement {
 			$post_id = absint( $row['post_id'] ?? 0 );
 			if ( $post_id <= 0 || isset( $seen[ $post_id ] ) ) { continue; }
 			$seen[ $post_id ] = true;
-			$match = self::operational_object_matches( $post_id );
+			$match = self::operational_object_matches( $post_id, 'cleanup' );
 			if ( null === $match ) { return null; }
 			if ( $match ) { continue; }
 			$skip[ $post_id ] = true;
