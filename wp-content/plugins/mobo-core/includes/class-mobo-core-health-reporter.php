@@ -331,9 +331,9 @@ class Mobo_Core_Health_Reporter {
 	private function get_diagnostics_summary() {
 		try {
 			$impact = class_exists( 'Mobo_Core_Environment_Probe' ) ? Mobo_Core_Environment_Probe::impact_summary() : array();
-			return class_exists( 'Mobo_Core_Error_Log' ) ? Mobo_Core_Error_Log::summary( $impact ) : array( 'errors24h' => 0, 'lastErrorAt' => null, 'lastErrorCode' => '', 'topErrors' => array(), 'disabledFunctionsImpact' => $impact );
+			return class_exists( 'Mobo_Core_Error_Log' ) ? Mobo_Core_Error_Log::summary( $impact ) : array( 'errors24h' => 0, 'lastErrorAt' => null, 'lastErrorCode' => '', 'topErrors' => array(), 'disabledFunctionsImpact' => $impact, 'lastFatalAt' => null, 'lastFatalCode' => '', 'lastSeenByLevel' => array(), 'codesLastSeen' => array() );
 		} catch ( Throwable $e ) {
-			return array( 'errors24h' => 0, 'lastErrorAt' => null, 'lastErrorCode' => '', 'topErrors' => array(), 'disabledFunctionsImpact' => array(), 'error' => sanitize_key( get_class( $e ) ) );
+			return array( 'errors24h' => 0, 'lastErrorAt' => null, 'lastErrorCode' => '', 'topErrors' => array(), 'disabledFunctionsImpact' => array(), 'lastFatalAt' => null, 'lastFatalCode' => '', 'lastSeenByLevel' => array(), 'codesLastSeen' => array(), 'error' => sanitize_key( get_class( $e ) ) );
 		}
 	}
 
@@ -390,7 +390,10 @@ class Mobo_Core_Health_Reporter {
 	 * @return array
 	 */
 	public static function capabilities() {
-		return array( 'product-delta-v1', 'webhook-batch-v1' );
+		/* Same gated list as the REST handshake: nothing is advertised while the
+		 * runner is migration-only, otherwise the Backend starts delta/batch
+		 * delivery this site cannot apply yet. */
+		return class_exists( 'Mobo_Core_Webhook_Batch' ) ? Mobo_Core_Webhook_Batch::capabilities() : array();
 	}
 
 	/**
