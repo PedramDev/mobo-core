@@ -59,6 +59,28 @@ if ( ! class_exists( 'Mobo_Core_Shutdown_Guard', false ) ) {
 			} elseif ( function_exists( 'register_shutdown_function' ) ) {
 				register_shutdown_function( array( __CLASS__, 'on_shutdown' ) );
 			}
+			/* Batch H (found live): WordPress's fatal-error handler is registered
+			 * before any plugin; it renders the error page and calls wp_die() ->
+			 * exit inside its shutdown function, so PHP skips every later shutdown
+			 * function - including this guard. Run the guard from that path too. */
+			if ( function_exists( 'add_filter' ) ) {
+				add_filter( 'wp_php_error_message', array( __CLASS__, 'run_before_fatal_page' ), 1, 1 );
+				add_filter( 'wp_die_handler', array( __CLASS__, 'run_before_fatal_page' ), 1, 1 );
+			}
+		}
+
+		/**
+		 * Filter passthrough: release tracked locks when WordPress is about to
+		 * end a request that hit a fatal error (no effect otherwise).
+		 *
+		 * @param mixed $value Filtered value (returned unchanged).
+		 * @return mixed
+		 */
+		public static function run_before_fatal_page( $value ) {
+			if ( ! self::$ran && null !== self::fatal_error() ) {
+				self::on_shutdown();
+			}
+			return $value;
 		}
 
 		/**

@@ -1373,7 +1373,9 @@ class Mobo_Core_Cron_Runner {
 				if ( $this->option_state_is_running( 'mobo_core_recategorize_state' ) && class_exists( 'Mobo_Core_Recategorize_Queue' ) ) {
 					$round['recategorizeWatchdog'] = ( new Mobo_Core_Recategorize_Queue() )->watchdog_tick( 'cron' );
 				}
-				if ( class_exists( 'Mobo_Core_Job_Diagnostics' ) && class_exists( 'Mobo_Core_Product_Sync' ) && $this->sync_state_should_continue() ) {
+				/* Batch H: watch every running Sync/Repair, including one frozen by a
+				 * lastError (sync_state_should_continue() is false exactly then). */
+				if ( class_exists( 'Mobo_Core_Job_Diagnostics' ) && class_exists( 'Mobo_Core_Product_Sync' ) && ( $this->sync_state_should_continue() || $this->sync_state_is_running() ) ) {
 					$sync_status = ( new Mobo_Core_Product_Sync() )->get_manual_sync_status();
 					$round['syncWatchdog'] = Mobo_Core_Job_Diagnostics::generic_watchdog( Mobo_Core_Job_Diagnostics::manual_sync_job( $sync_status ), (string) ( $sync_status['status'] ?? 'idle' ), Mobo_Core_Job_Diagnostics::MANUAL_SYNC_LOCK, 'cron' );
 				}
@@ -2304,6 +2306,16 @@ class Mobo_Core_Cron_Runner {
 	 *
 	 * @return bool
 	 */
+	/** Batch H: Sync/Repair state is running/waiting, whatever its lastError. @return bool */
+	private function sync_state_is_running() {
+		$state = ( class_exists( 'Mobo_Core_State_Store' ) && Mobo_Core_State_Store::is_available() )
+			? Mobo_Core_State_Store::get( 'sync_state', array() )
+			: ( ( ! class_exists( 'Mobo_Core_Large_Runtime_Storage' ) || Mobo_Core_Large_Runtime_Storage::legacy_fallback_allowed() )
+				? get_option( 'mobo_core_sync_state', array() )
+				: array() );
+		return is_array( $state ) && in_array( sanitize_key( (string) ( $state['status'] ?? '' ) ), array( 'running', 'waiting_for_portal' ), true );
+	}
+
 	private function sync_state_should_continue() {
 		$state = ( class_exists( 'Mobo_Core_State_Store' ) && Mobo_Core_State_Store::is_available() )
 			? Mobo_Core_State_Store::get( 'sync_state', array() )

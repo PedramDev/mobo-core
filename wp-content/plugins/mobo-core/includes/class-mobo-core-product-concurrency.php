@@ -78,6 +78,7 @@ class Mobo_Core_Product_Concurrency {
 			$wpdb->suppress_errors( $previous_suppress );
 
 			if ( '1' === (string) $result ) {
+				self::track_for_fatal( $runtime_name, $runtime_token );
 				return array(
 					'type'        => 'mysql-runtime',
 					'name'        => $mysql_name,
@@ -94,6 +95,7 @@ class Mobo_Core_Product_Concurrency {
 		}
 
 		/* Database does not support named locks; the runtime lease remains valid. */
+		self::track_for_fatal( $runtime_name, $runtime_token );
 		return array(
 			'type'  => 'runtime',
 			'name'  => $runtime_name,
@@ -139,6 +141,23 @@ class Mobo_Core_Product_Concurrency {
 	 * @param array|false $lock Lock token.
 	 * @return void
 	 */
+	/**
+	 * Batch H: a fatal error/OOM inside one product's save used to leave its
+	 * product lock held for the full TTL (180 s), so every following attempt
+	 * saw "being processed elsewhere" and the per-product fatal counter of the
+	 * manual sync never advanced. The shutdown guard releases it instead (the
+	 * MySQL named lock ends with the connection anyway).
+	 *
+	 * @param string $name Runtime lock name.
+	 * @param string $token Token.
+	 * @return void
+	 */
+	private static function track_for_fatal( $name, $token ) {
+		if ( class_exists( 'Mobo_Core_Shutdown_Guard', false ) && '' !== (string) $token ) {
+			Mobo_Core_Shutdown_Guard::track_lock( (string) $name, (string) $token );
+		}
+	}
+
 	public static function release_product_lock( $lock ) {
 		global $wpdb;
 
@@ -157,6 +176,9 @@ class Mobo_Core_Product_Concurrency {
 				? sanitize_key( (string) $lock['runtimeName'] )
 				: sanitize_key( (string) $lock['name'] );
 			Mobo_Core_Lock::release( $runtime_name, sanitize_text_field( (string) $lock['token'] ) );
+			if ( class_exists( 'Mobo_Core_Shutdown_Guard', false ) ) {
+				Mobo_Core_Shutdown_Guard::untrack_lock( $runtime_name );
+			}
 		}
 	}
 
