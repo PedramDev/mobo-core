@@ -757,6 +757,7 @@ class Mobo_Core_Migration {
 			|| self::revenue_ledger_backfill_due()
 			|| ( class_exists( 'Mobo_Core_Post_Upgrade_Catchup' ) && Mobo_Core_Post_Upgrade_Catchup::due() )
 			|| ( class_exists( 'Mobo_Core_Stuck_Variable_Detector' ) && method_exists( 'Mobo_Core_Stuck_Variable_Detector', 'auto_requeue_due' ) && Mobo_Core_Stuck_Variable_Detector::auto_requeue_due() )
+			|| ( class_exists( 'Mobo_Core_Revision_Intake' ) && method_exists( 'Mobo_Core_Revision_Intake', 'placeholder_cleanup_due' ) && Mobo_Core_Revision_Intake::placeholder_cleanup_due() )
 			|| self::current_version_backup_due();
 	}
 
@@ -840,6 +841,12 @@ class Mobo_Core_Migration {
 		 * snapshot request after the stamp (non-destructive) and are reported. */
 		if ( class_exists( 'Mobo_Core_Stuck_Variable_Detector' ) && method_exists( 'Mobo_Core_Stuck_Variable_Detector', 'auto_requeue_due' ) && Mobo_Core_Stuck_Variable_Detector::auto_requeue_due() ) {
 			Mobo_Core_Stuck_Variable_Detector::auto_requeue_once();
+			return true;
+		}
+		/* Audit-4: placeholder Custom rows written by the 984736c intake (no Woo
+		 * object) are removed once; they become intake markers instead. */
+		if ( class_exists( 'Mobo_Core_Revision_Intake' ) && method_exists( 'Mobo_Core_Revision_Intake', 'placeholder_cleanup_due' ) && Mobo_Core_Revision_Intake::placeholder_cleanup_due() ) {
+			Mobo_Core_Revision_Intake::cleanup_placeholders();
 			return true;
 		}
 		/* #77: stale hidden updater siblings left by a killed swap (healthy boot). */
