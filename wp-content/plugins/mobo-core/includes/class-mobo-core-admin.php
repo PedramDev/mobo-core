@@ -6822,7 +6822,9 @@ https://source.example/products/test-product/
 							$instance_id = absint( isset( $method['instanceId'] ) ? $method['instanceId'] : 0 );
 							if ( '' === $method_id ) { continue; }
 							$ids_key = $manager && method_exists( $manager, 'build_legacy_wc_method_rule_option_key' ) ? $manager->build_legacy_wc_method_rule_option_key( $zone_id, $method_id, $instance_id ) : ( 'mobo_core_wc_shipping_method_map_zone_' . $zone_id . '_' . $method_id . '_' . $instance_id );
-							if ( empty( $this->get_shipping_selected_ids_for_admin( $ids_key ) ) && $manager && method_exists( $manager, 'build_wc_method_rule_option_key' ) ) {
+							if ( $manager && method_exists( $manager, 'adopt_legacy_scenario_mapping' ) ) {
+								$manager->adopt_legacy_scenario_mapping( $zone_id, $method_id, $instance_id );
+							} elseif ( empty( $this->get_shipping_selected_ids_for_admin( $ids_key ) ) && $manager && method_exists( $manager, 'build_wc_method_rule_option_key' ) ) {
 								$legacy_values = array();
 								foreach ( array( 'mobo_only', 'mixed' ) as $legacy_scenario ) {
 									$legacy_key = $manager->build_wc_method_rule_option_key( $zone_id, $method_id, $instance_id, $legacy_scenario );
@@ -7189,6 +7191,10 @@ https://source.example/products/test-product/
 					$instance_id = absint( $method['instanceId'] ?? 0 );
 					if ( '' === $method_id ) { continue; }
 					$result['shippingRequired']++;
+					if ( method_exists( $manager, 'adopt_legacy_scenario_mapping' ) ) {
+						/* Mapping audit 5: readiness sees what runtime uses. */
+						$manager->adopt_legacy_scenario_mapping( $zone_id, $method_id, $instance_id );
+					}
 					$key = method_exists( $manager, 'build_legacy_wc_method_rule_option_key' )
 						? $manager->build_legacy_wc_method_rule_option_key( $zone_id, $method_id, $instance_id )
 						: ( 'mobo_core_wc_shipping_method_map_zone_' . $zone_id . '_' . $method_id . '_' . $instance_id );

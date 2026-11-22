@@ -368,7 +368,7 @@ check( 'yes' === $wo->get_meta( '_mobo_order_window_checked' ) && ! empty( $GLOB
 check( isset( $GLOBALS['last_query']['date_created'] ) && false !== strpos( (string) $GLOBALS['last_query']['date_created'], '...' ), 'only orders created inside the window are read' );
 $GLOBALS['orders'] = array();
 call( $cv, 'catch_up_migration_window_orders', 1 );
-check( isset( $GLOBALS['opts']['mobo_core_migration_order_window'] ) && ! empty( $GLOBALS['opts']['mobo_core_migration_order_window']['final'] ) && 0 === $GLOBALS['opts']['mobo_core_migration_order_window']['cursor'], 'end of the window: one final re-scan from the start before closing' );
+check( isset( $GLOBALS['opts']['mobo_core_migration_order_window'] ) && ! empty( $GLOBALS['opts']['mobo_core_migration_order_window']['conn'][1]['final'] ) && 0 === $GLOBALS['opts']['mobo_core_migration_order_window']['conn'][1]['cursor'], 'end of the window: one final re-scan from the start before closing (per-Connection cursor)' );
 call( $cv, 'catch_up_migration_window_orders', 1 );
 check( ! isset( $GLOBALS['opts']['mobo_core_migration_order_window'] ), 'nothing left in the window -> marker removed' );
 $GLOBALS['opts']['mobo_core_migration_order_window'] = array( 'since' => time() - 600, 'legacyAutoOrder' => false, 'settingsPending' => true );
@@ -516,7 +516,7 @@ check( false !== strpos( $src, "(float) \$line_item->get_quantity() + ( method_e
 check( false !== strpos( $src, "(float) \$order->get_total_refunded() > 0" ) && strpos( $src, 'get_total_refunded() > 0' ) < strpos( $src, "\$order->update_meta_data( '_mobo_order_submit_status', 'running' );" ), 'a (partly) refunded order is held for review before any purchase (automatic triggers)' );
 
 /* B2-6 .. 11 wiring */
-check( false !== strpos( $src, 'return self::irreversible_timeout( max( $timeout, 30 ) );' ), 'B2-6: Checkout/Wallet use a >= 30 s timeout' );
+check( false !== strpos( $src, 'return self::irreversible_timeout( max( $timeout, 30 ), ' ), 'B2-6: Checkout/Wallet use a >= 30 s timeout' );
 check( false !== strpos( $src, '$remote_id = $this->discover_remote_order_id_from_token( $order, $token );' ), 'B2-6: token-only uncertain orders discover the remote id (read-only)' );
 check( false !== strpos( $src, '$this->schedule_uncertain_reconciliation_retry( $order, $reconciled );' ), 'B2-6: reconciliation retried with backoff after a breaker window, bounded' );
 check( false !== strpos( $src, "if ( \$pending_remote_id <= 0 && '' !== \$pending_token && class_exists( 'Mobo_Core_Connection_Context' ) ) {" ), 'B2-6: admin "verified absent" retry looks the order up by token before any new Checkout' );
@@ -588,7 +588,7 @@ array_map( 'unlink', glob( $tmp . '/mobo-core/order-payment-guards/*' ) ?: array
 
 Mobo_Core_Problem_Report::$log = array();
 call( $cv, 'resolve_order_problems', 5001 );
-check( Mobo_Core_Checkout_Validator::ORDER_PROBLEM_CODES === Mobo_Core_Problem_Report::resolved( '5001' ) && 6 === count( Mobo_Core_Checkout_Validator::ORDER_PROBLEM_CODES ), 'resolve_order_problems() resolves every order code for that order id' );
+check( Mobo_Core_Checkout_Validator::ORDER_PROBLEM_CODES === Mobo_Core_Problem_Report::resolved( '5001' ) && 10 === count( Mobo_Core_Checkout_Validator::ORDER_PROBLEM_CODES ), 'resolve_order_problems() resolves every order code for that order id' );
 check( false !== strpos( $src, "\t\t\$this->resolve_order_problems( \$order );\n\t\t\$order->update_meta_data( '_mobo_order_submitted', 'yes' );" ), 'resolved when the order is bought (success)' );
 check( false !== strpos( $src, "\$order->delete_meta_data( '_mobo_order_last_error' );\n\t\t\$order->save();\n\t\t\$this->resolve_order_problems( \$order );" ), 'resolved when the order is queued again (admin retry, price re-check, stale release, owner proven)' );
 check( 2 === substr_count( $src, "\$this->forget_stale_index( absint( \$order->get_id() ) );\n\t\t\$this->resolve_order_problems( \$order );" ), 'resolved when the administrator sends or dismisses a held old order' );
@@ -703,14 +703,14 @@ echo "
 $it = new ReflectionMethod( 'Mobo_Core_Checkout_Validator', 'irreversible_timeout' );
 $it->setAccessible( true );
 $GLOBALS['tl_allowed'] = true; $GLOBALS['tl_calls'] = array(); $GLOBALS['ini'] = array( 'max_execution_time' => 30 );
-check( 30 === $it->invoke( null, 30 ) && array( 120 ) === $GLOBALS['tl_calls'], 'set_time_limit allowed: PHP limit extended before the call (timeout 30 s, limit 120 s)' );
+check( 25 === $it->invoke( null, 30 ) && array( 115 ) === $GLOBALS['tl_calls'], 'set_time_limit allowed: PHP limit extended before the call; the call itself is capped to a 25 s wall clock (audit #100)' );
 $GLOBALS['tl_allowed'] = false;
 $_SERVER['REQUEST_TIME_FLOAT'] = microtime( true );
 check( in_array( $it->invoke( null, 30 ), array( 19, 20 ), true ), 'set_time_limit refused, 30 s PHP limit, request just started: Checkout timeout capped to 20 s (10 s left to reconcile)' );
 $_SERVER['REQUEST_TIME_FLOAT'] = microtime( true ) - 25;
 check( 5 === $it->invoke( null, 30 ), '...late in the request: never below 5 s' );
 $GLOBALS['ini'] = array( 'max_execution_time' => 0 );
-check( 30 === $it->invoke( null, 30 ), 'no PHP limit: unchanged 30 s' );
+check( 25 === $it->invoke( null, 30 ), 'no PHP limit: still the 25 s wall-clock cap (audit #100)' );
 
 $GLOBALS['opts'] = array();
 if ( ! defined( 'ARRAY_A' ) ) { define( 'ARRAY_A', 'ARRAY_A' ); }

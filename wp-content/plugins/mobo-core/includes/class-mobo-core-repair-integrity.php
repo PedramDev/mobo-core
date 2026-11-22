@@ -2462,6 +2462,33 @@ class Mobo_Core_Repair_Integrity {
 			}
 		}
 
+		/* Mapping audit 5: the runtime reads per-Connection settings, not only the
+		 * wp_options mirror: prune stale instance mappings there too. */
+		if ( class_exists( 'Mobo_Core_Connection_Settings' ) && Mobo_Core_Connection_Settings::table_exists() ) {
+			$cs_table = Mobo_Core_Connection_Settings::table_name();
+			$wpdb->last_error = '';
+			$rows = $wpdb->get_results(
+				"SELECT connection_id, setting_key FROM {$cs_table}
+				WHERE setting_key LIKE 'mobo_core_wc_shipping_method_map_zone_%'
+				OR setting_key LIKE 'mobo_core_wc_shipping_method_map_mobo_only_zone_%'
+				OR setting_key LIKE 'mobo_core_wc_shipping_method_map_mixed_zone_%'
+				LIMIT 2000",
+				ARRAY_A
+			);
+			if ( '' === trim( (string) $wpdb->last_error ) && is_array( $rows ) ) {
+				foreach ( $rows as $row ) {
+					$name = sanitize_key( (string) ( $row['setting_key'] ?? '' ) );
+					if ( '' === $name || ! preg_match( '/_zone_\d+_[a-z0-9_-]+_(\d+)(?:_posted)?$/', $name, $match ) ) {
+						continue;
+					}
+					$instance_id = absint( $match[1] );
+					if ( $instance_id > 0 && ! isset( $existing[ $instance_id ] ) && Mobo_Core_Connection_Settings::delete( absint( $row['connection_id'] ?? 0 ), $name ) ) {
+						$state['repairIntegrityStats']['staleShippingMappingsRemoved']++;
+					}
+				}
+			}
+		}
+
 		$state['repairIntegrityStats']['staleShippingMappingsRemoved'] += $this->prune_stale_shipping_tracking_options( $existing );
 
 		if ( class_exists( 'Mobo_Core_Automatic_Shipping' ) ) {
