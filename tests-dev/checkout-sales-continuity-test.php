@@ -724,5 +724,22 @@ check( array( 'mobo_core_order_submission_deferred', 'mobo_core_order_submission
 check( 'failed' === $ro->get_meta( '_mobo_order_submit_status' ) && 'checkout_failed' === $ro->get_meta( '_mobo_order_last_error_code' ), '...final state is the old terminal failure' );
 check( 2 === substr_count( $src, 'return $this->defer_or_fail_rejected_checkout( $order, ' ) && false === strpos( $src, "fail_mobo_order_submission( \$order, 'checkout_failed'" ), 'both Checkout rejection paths (HTTP 4xx, success=false) use it' );
 
+
+/* ------------------------------------------------------------------ */
+echo "\n[16] live money-path findings (2): reconciliation read past the circuit; re-check while queued\n";
+$flag = new ReflectionProperty( 'Mobo_Core_Checkout_Validator', 'reconcile_read_bypass' );
+$flag->setAccessible( true );
+$seen = null;
+$ret = call( $cv, 'positive_reconcile_read', function () use ( $flag, $cv, &$seen ) { $seen = $flag->getValue( $cv ); return 'read'; } );
+check( 'read' === $ret && true === $seen && false === $flag->getValue( $cv ), 'positive_reconcile_read: bypass only during the read, restored afterwards' );
+try { call( $cv, 'positive_reconcile_read', function () { throw new RuntimeException( 'x' ); } ); } catch ( RuntimeException $e ) { /* expected */ }
+check( false === $flag->getValue( $cv ), '...also restored when the read throws' );
+check( false !== strpos( $src, "( \$this->reconcile_read_bypass && 'GET' === strtoupper( (string) \$method ) )" ), 'bypass applies to GET reads only (never to Checkout/Shipping/Wallet POSTs)' );
+check( false !== strpos( $src, "? \$this->positive_reconcile_read( function () use ( \$order, \$token ) { return \$this->get_mobo_order_details( \$order, \$token ); } )" ) && 3 === substr_count( $src, '$reconcile = $this->positive_reconcile_read( function () use ( $order, $token, $pre_payment_mobo_order_id )' ), 'used for the Details read after an ambiguous Checkout and the reads after an ambiguous Wallet answer' );
+$p_remote = strpos( $src, "if ( in_array( \$attempt_state, array( 'running_stale', 'uncertain' ), true ) && \$pending_remote_order_id > 0 ) {" );
+$p_queued = strpos( $src, "if ( \$currently_queued ) {\n\t\t\t\$state['label']   = 'در صف ارسال';" );
+check( false !== $p_remote && false !== $p_queued && $p_remote < $p_queued, 'order box: "re-check payment / cancelled on the Source" shown even while the reconciliation row exists' );
+check( false !== strpos( $src, "if ( 'running_recent' === \$attempt_state || ( \$currently_queued && ! \$recheck_only ) ) {" ), 'retry handler: read-only re-check of a known remote order allowed while queued (new purchases still refused)' );
+
 echo PHP_EOL . ( $failures ? "FAILED: $failures of $checks" : "ALL $checks CHECKS PASSED" ) . PHP_EOL;
 exit( $failures ? 1 : 0 );

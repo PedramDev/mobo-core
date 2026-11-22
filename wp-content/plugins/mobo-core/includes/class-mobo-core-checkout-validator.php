@@ -2803,7 +2803,12 @@ class Mobo_Core_Checkout_Validator {
 		/* Keep the pre-send fence as close to the transport as possible. */
 		$route = $this->fresh_checkout_route_preflight();
 		if ( is_wp_error( $route ) ) { return $route; }
-		$dependency_check = class_exists( 'Mobo_Core_Network_Resilience' ) ? Mobo_Core_Network_Resilience::before_request( 'provider_storefront' ) : true;
+		/* Live money-path finding: the one positive-only reconciliation read right
+		 * after an ambiguous Checkout/Wallet answer must not be refused by the
+		 * circuit that very timeout opened (a 2xx closes it again). */
+		$dependency_check = ( $this->reconcile_read_bypass && 'GET' === strtoupper( (string) $method ) )
+			? true
+			: ( class_exists( 'Mobo_Core_Network_Resilience' ) ? Mobo_Core_Network_Resilience::before_request( 'provider_storefront' ) : true );
 		if ( is_wp_error( $dependency_check ) ) { return $dependency_check; }
 		$response = $this->production_candidate_transport( $args['method'], $this->mobo_url( $path ), $args );
 
@@ -3493,6 +3498,25 @@ class Mobo_Core_Checkout_Validator {
 
 	/** @var bool B2-6: the current Source request is Checkout or Wallet payment. */
 	private $irreversible_request = false;
+
+	/** @var bool Positive-only reconciliation read after an ambiguous irreversible call. */
+	private $reconcile_read_bypass = false;
+
+	/**
+	 * Run one positive-only reconciliation read (GET) past the storefront circuit.
+	 *
+	 * @param callable $read Read.
+	 * @return mixed
+	 */
+	private function positive_reconcile_read( $read ) {
+		$previous = $this->reconcile_read_bypass;
+		$this->reconcile_read_bypass = true;
+		try {
+			return call_user_func( $read );
+		} finally {
+			$this->reconcile_read_bypass = $previous;
+		}
+	}
 
 	/**
 	 * Get the shared Mobo cookie jar.
@@ -7524,7 +7548,9 @@ class Mobo_Core_Checkout_Validator {
 				}
 			}
 
-			$details_json = $this->get_mobo_order_details( $order, $token );
+			$details_json = $checkout_needs_positive_reconcile
+				? $this->positive_reconcile_read( function () use ( $order, $token ) { return $this->get_mobo_order_details( $order, $token ); } )
+				: $this->get_mobo_order_details( $order, $token );
 			if ( is_wp_error( $details_json ) ) {
 				return $this->mark_order_submission_uncertain(
 					$order,
@@ -7647,7 +7673,7 @@ class Mobo_Core_Checkout_Validator {
 					return $this->mark_order_submission_uncertain( $order, 'order_connection_changed_before_wallet_request', 'The remote order exists but routing changed before Wallet was sent. Automatic Checkout replay is blocked.', array( 'moboOrderId' => $pre_payment_mobo_order_id ) );
 				}
 				if ( $this->payment_error_is_ambiguous( $payment ) ) {
-					$reconcile = $this->reconcile_remote_order_details( $order, $token, $pre_payment_mobo_order_id );
+					$reconcile = $this->positive_reconcile_read( function () use ( $order, $token, $pre_payment_mobo_order_id ) { return $this->reconcile_remote_order_details( $order, $token, $pre_payment_mobo_order_id ); } );
 					if ( ! is_wp_error( $reconcile ) && ! empty( $reconcile['paidKnown'] ) && ! empty( $reconcile['paid'] ) ) {
 						$payment_json = array( 'success' => true, 'paid' => true, 'id' => $pre_payment_mobo_order_id, 'reconciled' => true );
 						$this->append_order_log( $order, 'wallet_positive_reconciliation', array( 'moboOrderId' => $pre_payment_mobo_order_id ) );
@@ -7665,7 +7691,7 @@ class Mobo_Core_Checkout_Validator {
 			if ( null === $payment_json ) {
 				$payment_json = $this->decode_mobo_response_json( $payment );
 				if ( is_wp_error( $payment_json ) ) {
-					$reconcile = $this->reconcile_remote_order_details( $order, $token, $pre_payment_mobo_order_id );
+					$reconcile = $this->positive_reconcile_read( function () use ( $order, $token, $pre_payment_mobo_order_id ) { return $this->reconcile_remote_order_details( $order, $token, $pre_payment_mobo_order_id ); } );
 					if ( ! is_wp_error( $reconcile ) && ! empty( $reconcile['paidKnown'] ) && ! empty( $reconcile['paid'] ) ) {
 						$payment_json = array( 'success' => true, 'paid' => true, 'id' => $pre_payment_mobo_order_id, 'reconciled' => true );
 						$this->append_order_log( $order, 'wallet_unreadable_response_reconciled', array( 'moboOrderId' => $pre_payment_mobo_order_id ) );
@@ -7722,7 +7748,7 @@ class Mobo_Core_Checkout_Validator {
 			}
 
 			if ( ! $payment_success_known || ! $payment_paid_known || ! $payment_success || ! $payment_paid ) {
-				$reconcile = $this->reconcile_remote_order_details( $order, $token, $pre_payment_mobo_order_id );
+				$reconcile = $this->positive_reconcile_read( function () use ( $order, $token, $pre_payment_mobo_order_id ) { return $this->reconcile_remote_order_details( $order, $token, $pre_payment_mobo_order_id ); } );
 				if ( ! is_wp_error( $reconcile ) && ! empty( $reconcile['paidKnown'] ) && ! empty( $reconcile['paid'] ) ) {
 					$payment_json = array( 'success' => true, 'paid' => true, 'id' => $pre_payment_mobo_order_id, 'reconciled' => true );
 					$payment_success_known = true;
@@ -9787,7 +9813,11 @@ class Mobo_Core_Checkout_Validator {
 		$pending_remote_id = absint( $order->get_meta( '_mobo_order_pending_remote_id', true ) );
 		$pending_token = $this->parse_mobo_cart_token( $order->get_meta( '_mobo_order_pending_token', true ) );
 
-		if ( 'running_recent' === $attempt_state || $currently_queued ) {
+		/* A known remote order with an unproven payment keeps a queue row only for
+		 * read-only reconciliation; the administrator's re-check is the same read
+		 * (never a new Checkout), so it is allowed while that row exists. */
+		$recheck_only = $pending_remote_id > 0 && '' !== $pending_token && in_array( $attempt_state, array( 'running_stale', 'uncertain' ), true );
+		if ( 'running_recent' === $attempt_state || ( $currently_queued && ! $recheck_only ) ) {
 			$order->add_order_note( 'ارسال مجدد به موبو انجام نشد، چون تلاش قبلی هنوز در حال اجرا یا در صف است.' );
 			wp_safe_redirect( wp_get_referer() ? wp_get_referer() : $order->get_edit_order_url() );
 			exit;
@@ -9820,7 +9850,7 @@ class Mobo_Core_Checkout_Validator {
 		if ( in_array( $attempt_state, array( 'running_stale', 'uncertain' ), true ) ) {
 			if ( $pending_remote_id > 0 && '' !== $pending_token && class_exists( 'Mobo_Core_Connection_Context' ) ) {
 				$connection_id = absint( isset( $scope['connectionId'] ) ? $scope['connectionId'] : 0 );
-				$reconciled = $connection_id > 0 ? Mobo_Core_Connection_Context::run( $connection_id, function () use ( $order ) { return $this->reconcile_uncertain_paid_order_with_cart_lock( $order ); } ) : new WP_Error( 'mobo_core_order_connection_context_missing', 'Order Source context is unavailable.' );
+				$reconciled = $connection_id > 0 ? Mobo_Core_Connection_Context::run( $connection_id, function () use ( $order ) { return $this->positive_reconcile_read( function () use ( $order ) { return $this->reconcile_uncertain_paid_order_with_cart_lock( $order ); } ); } ) : new WP_Error( 'mobo_core_order_connection_context_missing', 'Order Source context is unavailable.' );
 				if ( true === $reconciled ) {
 					$order = wc_get_order( $order_id );
 					if ( $order instanceof WC_Order ) { $order->add_order_note( 'وضعیت مبهم با استعلام مثبت از موبو بازیابی شد؛ سفارش قبلی پرداخت‌شده بود و Retry انجام نشد.' ); }
@@ -10087,6 +10117,20 @@ class Mobo_Core_Checkout_Validator {
 			$state['message'] = 'یک تلاش ارسال هنوز در حال اجرا است. برای جلوگیری از سفارش تکراری، Retry در دسترس نیست.';
 			return $state;
 		}
+		$pending_remote_order_id = absint( $order->get_meta( '_mobo_order_pending_remote_id', true ) );
+		if ( in_array( $attempt_state, array( 'running_stale', 'uncertain' ), true ) && $pending_remote_order_id > 0 ) {
+			/* B2-7: a remote order exists but its payment is not proven. Two exits
+			 * (shown even while its reconciliation-only queue row exists):
+			 * pay it on the Source and re-check, or cancel it there and confirm. */
+			$state['label']         = 'سفارش موبو ساخته شد؛ پرداخت تأیید نشد';
+			$state['tone']          = 'error';
+			$state['message']       = sprintf( 'سفارش موبو #%d ساخته شده اما پرداخت آن تأیید نشده است (مثلاً موجودی کیف پول کافی نبود). خرید تازه‌ای خودکار انجام نمی‌شود. یا این سفارش را در پنل موبو پرداخت کنید و «بررسی دوباره پرداخت در موبو» را بزنید، یا آن را در موبو لغو کنید و «سفارش را در موبو لغو کردم» را بزنید.', $pending_remote_order_id );
+			$state['canRetry']      = true;
+			$state['retryLabel']    = 'بررسی دوباره پرداخت در موبو';
+			$state['confirmText']   = sprintf( 'وضعیت پرداخت سفارش موبو #%d دوباره استعلام شود؟ (خرید تازه‌ای انجام نمی‌شود)', $pending_remote_order_id );
+			$state['remoteOrderId'] = $pending_remote_order_id;
+			return $state;
+		}
 		if ( $currently_queued ) {
 			$state['label']   = 'در صف ارسال';
 			$state['tone']    = 'info';
@@ -10102,19 +10146,6 @@ class Mobo_Core_Checkout_Validator {
 					function_exists( 'wp_date' ) ? wp_date( 'Y-m-d H:i', $next_attempt_at ) : gmdate( 'Y-m-d H:i', $next_attempt_at ) . ' UTC'
 				);
 			}
-			return $state;
-		}
-		$pending_remote_order_id = absint( $order->get_meta( '_mobo_order_pending_remote_id', true ) );
-		if ( in_array( $attempt_state, array( 'running_stale', 'uncertain' ), true ) && $pending_remote_order_id > 0 ) {
-			/* B2-7: a remote order exists but its payment is not proven. Two exits:
-			 * pay it on the Source and re-check, or cancel it there and confirm. */
-			$state['label']         = 'سفارش موبو ساخته شد؛ پرداخت تأیید نشد';
-			$state['tone']          = 'error';
-			$state['message']       = sprintf( 'سفارش موبو #%d ساخته شده اما پرداخت آن تأیید نشده است (مثلاً موجودی کیف پول کافی نبود). خرید تازه‌ای خودکار انجام نمی‌شود. یا این سفارش را در پنل موبو پرداخت کنید و «بررسی دوباره پرداخت در موبو» را بزنید، یا آن را در موبو لغو کنید و «سفارش را در موبو لغو کردم» را بزنید.', $pending_remote_order_id );
-			$state['canRetry']      = true;
-			$state['retryLabel']    = 'بررسی دوباره پرداخت در موبو';
-			$state['confirmText']   = sprintf( 'وضعیت پرداخت سفارش موبو #%d دوباره استعلام شود؟ (خرید تازه‌ای انجام نمی‌شود)', $pending_remote_order_id );
-			$state['remoteOrderId'] = $pending_remote_order_id;
 			return $state;
 		}
 		if ( in_array( $attempt_state, array( 'running_stale', 'uncertain' ), true ) ) {
