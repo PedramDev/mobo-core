@@ -102,6 +102,22 @@ $fbody = substr( $mig_src, $fpos, 2600 );
 mobo_assert( false !== $fpos && false !== strpos( $fbody, 'acquire_migration_request_lock()' ) && false !== strpos( $fbody, 'release_migration_request_lock( $token )' ) && false !== strpos( $fbody, 'pass_deadline' ), '  foundation runs under the migration mutex with a deadline' );
 mobo_assert( false !== strpos( $fbody, 'migrate_103412_connection_foundation()' ) && false !== strpos( $fbody, 'migrate_103414_connection_ownership_once()' ) && false === strpos( $fbody, 'maybe_run()' ), '  only the 103412-103414 foundation steps, never the full pipeline' );
 
+echo "\n[U5] collation-safe GUID joins (tracker #86)\n";
+$guid_join = '/(BINARY\s+)?[a-z]+\.(product_guid|variant_guid|remote_guid)\s*=\s*(BINARY\s+)?[a-z]+\.(product_guid|variant_guid|remote_guid)/';
+$binary_joins = 0; $plain_joins = array();
+foreach ( glob( $inc . '*.php' ) as $f ) {
+	if ( ! preg_match_all( $guid_join, (string) file_get_contents( $f ), $mm, PREG_SET_ORDER ) ) { continue; }
+	foreach ( $mm as $m ) {
+		if ( '' !== trim( $m[1] ) && '' !== trim( $m[3] ) ) { $binary_joins++; } else { $plain_joins[] = basename( $f ); }
+	}
+}
+/* sync-health.php belongs to the revision batch (health reads, not on the stamp path). */
+$plain_outside_owner = array_values( array_diff( $plain_joins, array( 'class-mobo-core-sync-health.php' ) ) );
+mobo_assert( $binary_joins >= 10 && array() === $plain_outside_owner, 'every Map<->Custom GUID join on the promotion/reconcile/retirement (stamp) path compares BINARY (' . $binary_joins . ' joins; plain: ' . implode( ',', $plain_outside_owner ) . ')' );
+foreach ( array( 'class-mobo-core-storage-promotion-gate.php', 'class-mobo-core-storage-reconciler.php', 'class-mobo-core-storage-operational-meta-retirement.php' ) as $f ) {
+	mobo_assert( false !== strpos( (string) file_get_contents( $inc . $f ), 'BINARY ' ), '  ' . $f . ' uses BINARY GUID comparisons' );
+}
+
 echo "\n[G3] revenue-ledger backfill\n";
 $L = 'Mobo_Core_Revenue_Ledger';
 $sql_hpos = $L::backfill_candidate_sql( 'hpos', 'wp_wc_orders_meta' );
