@@ -613,6 +613,30 @@ t_ok( false !== strpos( $html, '#200' ) && false !== strpos( $html, 'Copy of pho
 t_ok( false !== strpos( $html, 'mobo_core_data_health_apply' ) && false !== strpos( $html, 'confirm_reviewed' ), 'apply form requires the explicit review checkbox' );
 t_ok( false !== strpos( $html, 'mobo_core_data_health_undo' ), 'history offers undo for the automatic batch' );
 
+/* ------------------------------------------------------------------ */
+/* E8: hide_copy never hides the only published product; page caches  */
+/* ------------------------------------------------------------------ */
+echo "\nE8 data health safety\n";
+if ( ! class_exists( 'Mobo_Core_Cache_Purger', false ) ) {
+	final class Mobo_Core_Cache_Purger {
+		public static $queued = array();
+		public static function queue_product( $id, $reason = '' ) { self::$queued[] = array( (int) $id, (string) $reason ); }
+	}
+}
+fresh_db();
+post( 300, 'product', 'draft', 0, 'Draft canonical' ); meta( 300, 'product_guid', 'G9' ); mapr( 'G9', 300, 'product' );
+post( 301, 'product', 'publish', 0, 'Published copy' ); meta( 301, 'product_guid', 'G9' );
+$plan = new ReflectionMethod( 'Mobo_Core_Data_Health_Repair', 'plan' );
+$plan->setAccessible( true );
+t_same( 'canonical_not_published', $plan->invoke( null, 'hide_copy', array( 'object_id' => 301, 'object_ref' => 'G9', 'canonical_id' => 300 ), array() ), 'hide_copy refuses to hide the only published product behind a draft canonical' );
+q( "UPDATE wp_posts SET post_status='publish' WHERE ID=300" );
+t_ok( is_array( $plan->invoke( null, 'hide_copy', array( 'object_id' => 301, 'object_ref' => 'G9', 'canonical_id' => 300 ), array() ) ), 'hide_copy still plans normally behind a published canonical' );
+$after = new ReflectionMethod( 'Mobo_Core_Data_Health_Repair', 'after_change' );
+$after->setAccessible( true );
+Mobo_Core_Cache_Purger::$queued = array();
+$after->invoke( null, array( 'posts' => array( 301 ), 'meta' => array( 302 => array( '_stock_status' ) ), 'terms' => array(), 'lookup' => array(), 'parents' => array() ) );
+t_ok( in_array( array( 301, 'data-health-repair' ), Mobo_Core_Cache_Purger::$queued, true ) && in_array( array( 302, 'data-health-repair' ), Mobo_Core_Cache_Purger::$queued, true ), 'repairs and undo queue a targeted page-cache purge for every touched object' );
+
 @unlink( $GLOBALS['t_upload_dir'] . '/2025/b.jpg' );
 @rmdir( $GLOBALS['t_upload_dir'] . '/2025' );
 @rmdir( $GLOBALS['t_upload_dir'] );

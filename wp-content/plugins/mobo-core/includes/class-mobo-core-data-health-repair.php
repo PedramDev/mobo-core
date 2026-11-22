@@ -236,6 +236,11 @@ final class Mobo_Core_Data_Health_Repair {
 		if ( $canonical <= 0 || $canonical === $id || ! is_array( $owner ) || 'product' !== $owner['post_type'] || ! self::is_live( $owner ) ) {
 			return 'canonical_not_live';
 		}
+		/* E8: a draft/pending/private canonical is not on sale. Hiding the copy would
+		 * take the only published product of this GUID out of the store. */
+		if ( 'publish' !== (string) $owner['post_status'] && 'publish' === (string) $post['post_status'] ) {
+			return 'canonical_not_published';
+		}
 		$auth = Mobo_Core_Data_Health_Detectors::authoritative_owned( array( $id, $canonical ), 'product' );
 		if ( isset( $auth[ $id ] ) || ! isset( $auth[ $canonical ] ) ) {
 			return 'ownership_changed';
@@ -951,6 +956,12 @@ final class Mobo_Core_Data_Health_Repair {
 			}
 			if ( function_exists( 'wc_delete_product_transients' ) ) {
 				wc_delete_product_transients( $id );
+			}
+			/* E8: page caches (WP Rocket, LiteSpeed, ...) still served the old
+			 * stock/visibility after a repair or an undo. Queue a targeted purge;
+			 * the purger resolves variations to their product and flushes once. */
+			if ( class_exists( 'Mobo_Core_Cache_Purger' ) && method_exists( 'Mobo_Core_Cache_Purger', 'queue_product' ) ) {
+				Mobo_Core_Cache_Purger::queue_product( $id, 'data-health-repair' );
 			}
 		}
 		foreach ( isset( $spec['parents'] ) ? (array) $spec['parents'] : array() as $parent ) {
