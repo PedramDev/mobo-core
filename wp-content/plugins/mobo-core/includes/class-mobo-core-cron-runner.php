@@ -1181,23 +1181,19 @@ class Mobo_Core_Cron_Runner {
 	}
 
 	/**
-	 * Run one fair pass over all queue families.
+	 * Customer order submission stage (foreground business operation).
 	 *
 	 * @param string $source Source.
-	 * @param int    $round_number Round number.
 	 * @param float  $deadline Absolute microtime deadline.
 	 * @param array  $config Runtime config.
 	 * @param string $lock_token Lock token.
 	 * @param int    $lock_renewals Renewal counter by reference.
+	 * @param array  $round Round result by reference.
 	 * @param array  $disabled_stages Stages disabled after an exception by reference.
-	 * @return array
-	 */
-	/**
-	 * Customer order submission stage (foreground business operation).
-	 *
+	 * @param bool   $first Whether it runs before any other stage of the request.
 	 * @return bool False when the round must stop (prepare_stage refused).
 	 */
-	private function run_order_submission_stage( $source, $deadline, $config, $lock_token, &$lock_renewals, &$round, &$disabled_stages ) {
+	private function run_order_submission_stage( $source, $deadline, $config, $lock_token, &$lock_renewals, &$round, &$disabled_stages, $first = false ) {
 		if ( Mobo_Core_Order_Submission_Policy::is_enabled() && class_exists( 'Mobo_Core_Checkout_Validator' ) && ! isset( $disabled_stages['orderSubmissions'] ) ) {
 			if ( ! $this->prepare_stage( $deadline, $config, $lock_token, $lock_renewals, $round, $disabled_stages ) ) {
 				return false;
@@ -1209,9 +1205,14 @@ class Mobo_Core_Cron_Runner {
 			$order_limit     = $this->stage_capacity_limit( $config, 'orderSubmissions', $order_limit );
 			$round['orderSubmissions'] = $this->execute_stage(
 				'orderSubmissions',
-				function () use ( $source, $order_limit ) {
-					$validator = new Mobo_Core_Checkout_Validator();
-					return $validator->process_queued_mobo_order_submissions( $order_limit, $source );
+				function () use ( $source, $order_limit, $first ) {
+					Mobo_Core_Checkout_Validator::set_order_stage_first( $first );
+					try {
+						$validator = new Mobo_Core_Checkout_Validator();
+						return $validator->process_queued_mobo_order_submissions( $order_limit, $source );
+					} finally {
+						Mobo_Core_Checkout_Validator::set_order_stage_first( false );
+					}
 				},
 				array( 'status' => 'exception', 'processed' => 0, 'success' => 0, 'failed' => 1, 'skipped' => 0, 'remaining' => true ),
 				$disabled_stages,
@@ -1237,13 +1238,25 @@ class Mobo_Core_Cron_Runner {
 		}
 	}
 
+	/**
+	 * Run one fair pass over all queue families.
+	 *
+	 * @param string $source Source.
+	 * @param int    $round_number Round number.
+	 * @param float  $deadline Absolute microtime deadline.
+	 * @param array  $config Runtime config.
+	 * @param string $lock_token Lock token.
+	 * @param int    $lock_renewals Renewal counter by reference.
+	 * @param array  $disabled_stages Stages disabled after an exception by reference.
+	 * @return array
+	 */
 	private function run_one_round( $source, $round_number, $deadline, $config, $lock_token, &$lock_renewals, &$disabled_stages ) {
 		$round = $this->empty_round_result();
 
 		/* Round 3 item 5: a paid order that is due runs BEFORE the webhook pass, so
 		 * it gets the fresh part of the request budget. */
 		$orders_first = $this->paid_orders_due_now();
-		if ( $orders_first && ! $this->run_order_submission_stage( $source, $deadline, $config, $lock_token, $lock_renewals, $round, $disabled_stages ) ) {
+		if ( $orders_first && ! $this->run_order_submission_stage( $source, $deadline, $config, $lock_token, $lock_renewals, $round, $disabled_stages, 1 === absint( $round_number ) ) ) {
 			return $round;
 		}
 

@@ -71,6 +71,8 @@ class Mobo_Core_Checkout_Validator {
 	const SHIPPING_HOLD_STATUS        = 'held_shipping_mapping';
 	/** Round 3 item 3: orders whose shipping mapping appeared; they wait for Send/Dismiss (order id => method). */
 	const SHIPPING_READY_INDEX_OPTION = 'mobo_core_shipping_mapping_ready_orders';
+	/** Round 4 item 1: a front-end completion counts as the gateway's only this soon after payment. */
+	const GATEWAY_COMPLETION_WINDOW   = 1800;
 	/** Round 3 item 1: backoff once the shared-cart race budget is spent (no failure, no e-mail). */
 	const CART_RACE_LONG_DELAY_SECONDS = 1800;
 	/** Round 3 item 5: report after this many consecutive purchase-time-budget deferrals. */
@@ -3642,6 +3644,44 @@ class Mobo_Core_Checkout_Validator {
 	private static $paid_in_request = array();
 
 	/**
+	 * Round 3 item 2: whether a logged-in user who can edit shop orders makes the
+	 * current change.
+	 *
+	 * @return bool
+	 */
+	private function completion_by_shop_manager() {
+		return function_exists( 'is_user_logged_in' ) && function_exists( 'current_user_can' ) && is_user_logged_in() && current_user_can( 'edit_shop_orders' );
+	}
+
+	/**
+	 * Round 4 item 1: a later processing -> completed is the GATEWAY's (the order
+	 * stays bought automatically) only when ALL hold:
+	 *   - a front-end request: not cron/Action Scheduler, not WP-CLI, not REST,
+	 *     not wp-admin, and not a shop manager;
+	 *   - paid within the last 30 minutes;
+	 *   - nothing decided yet (submit status '' or queued).
+	 * Courier plugins, "auto-complete after N days", CLI and cron completions keep
+	 * the H1 abort (the merchant may have bought the order by hand).
+	 *
+	 * @param WC_Order|null $order Order.
+	 * @return bool
+	 */
+	private function completion_is_gateways( $order ) {
+		if ( ! $order instanceof WC_Order || $this->completion_by_shop_manager() ) {
+			return false;
+		}
+		if ( ( function_exists( 'wp_doing_cron' ) && wp_doing_cron() ) || ( defined( 'WP_CLI' ) && WP_CLI ) || ( defined( 'REST_REQUEST' ) && REST_REQUEST ) || ( function_exists( 'is_admin' ) && is_admin() ) ) {
+			return false;
+		}
+		$paid = method_exists( $order, 'get_date_paid' ) ? $order->get_date_paid() : null;
+		$paid = is_object( $paid ) && method_exists( $paid, 'getTimestamp' ) ? (int) $paid->getTimestamp() : 0;
+		if ( $paid <= 0 || time() - $paid > self::GATEWAY_COMPLETION_WINDOW ) {
+			return false;
+		}
+		return in_array( sanitize_key( (string) $order->get_meta( '_mobo_order_submit_status', true ) ), array( '', 'queued' ), true );
+	}
+
+	/**
 	 * H1: an order completed AFTER the payment request (by the merchant, typically
 	 * after buying it by hand) is never bought automatically: the paid trigger is
 	 * cleared and the queue row retired. A running attempt is left to its own
@@ -3650,16 +3690,6 @@ class Mobo_Core_Checkout_Validator {
 	 * @param int $order_id Order.
 	 * @return void
 	 */
-	/**
-	 * Round 3 item 2: a completion is the merchant's only when a logged-in user
-	 * who can edit shop orders makes it.
-	 *
-	 * @return bool
-	 */
-	private function completion_by_shop_manager() {
-		return function_exists( 'is_user_logged_in' ) && function_exists( 'current_user_can' ) && is_user_logged_in() && current_user_can( 'edit_shop_orders' );
-	}
-
 	private function handle_manual_completion( $order_id ) {
 		$order = function_exists( 'wc_get_order' ) ? wc_get_order( absint( $order_id ) ) : null;
 		if ( ! $order instanceof WC_Order || $this->order_was_already_sent_to_mobo( $order ) ) {
@@ -3675,7 +3705,13 @@ class Mobo_Core_Checkout_Validator {
 		$pending = in_array( $status, array( '', 'queued', 'failed', 'price_review', 'stale_released', 'blocked_window_catchup', 'blocked_owner_pending' ), true );
 		/* Round 3 item 2: also a just-paid order whose status is still empty (the
 		 * status hook only queued a row) - otherwise the processor drops it silently. */
-		if ( $pending && ( $had_trigger || '' !== $status || $this->order_scope_has_mobo_items( $this->get_order_mobo_item_scope( $order ) ) ) ) {
+		/* Round 4 item 2: abort only when an automatic purchase could still happen:
+		 * a queue row exists, or auto-order is on for the order's Connection and the
+		 * order is submittable. Auto-order off / mixed orders: nothing to stop. */
+		$scope          = $this->get_order_mobo_item_scope( $order );
+		$could_be_bought = $this->is_order_id_in_option_queue( absint( $order_id ) )
+			|| ( $this->order_scope_is_submittable( $scope ) && $this->auto_order_enabled_for_connection_ids( array( absint( $scope['connectionId'] ?? 0 ) ) ) );
+		if ( $pending && $could_be_bought ) {
 			$order->delete_meta_data( '_mobo_order_submit_queued' );
 			$order->delete_meta_data( '_mobo_order_submit_context' );
 			$order->update_meta_data( '_mobo_order_submit_status', 'aborted' );
@@ -3684,8 +3720,9 @@ class Mobo_Core_Checkout_Validator {
 			$order->save_meta_data();
 			$order->add_order_note( 'سفارش پس از پرداخت به‌صورت دستی «تکمیل‌شده» شد؛ برای جلوگیری از خرید دوباره (اگر دستی در موبو ثبت شده باشد) خرید خودکار از موبو انجام نمی‌شود. اگر هنوز در موبو ثبت نشده، از «ارسال مجدد» استفاده کنید.' );
 			$this->append_order_log( $order, 'order_completed_manually', array( 'previousStatus' => $status ) );
-			$this->report_order_problem( $order, 'order_completed_manually', 'warn', 'سفارش پیش از خرید از موبو دستی «تکمیل‌شده» شد؛ خرید خودکار انجام نمی‌شود', 'Order completed by a shop manager before the Mobo purchase; automation stopped.', array( 'previousStatus' => $status ) );
-			$scope         = $this->get_order_mobo_item_scope( $order );
+			/* Round 4 item 2: no open problem for a completed order (it would never
+			 * resolve); the note, the aborted status and the counter remain. */
+			$this->bump_order_outcome_counter( 'aborted' );
 			$connection_id = absint( $scope['connectionId'] ?? 0 );
 			$run           = function () use ( $order_id ) {
 				return $this->remove_order_queue_rows_for_order( absint( $order_id ) );
@@ -4324,12 +4361,11 @@ class Mobo_Core_Checkout_Validator {
 			return;
 		}
 		if ( 'completed' === (string) $new_status && 'pending' !== (string) $old_status ) {
-			if ( isset( self::$paid_in_request[ absint( $order_id ) ] ) || ! $this->completion_by_shop_manager() ) {
-				/* Auto-complete in the payment request, or a completion from a
-				 * front-end / non-admin request (e.g. the woocommerce_thankyou
-				 * auto-complete snippet after a redirect gateway): still the
-				 * gateway's completion - the order stays bought automatically. */
-				$paid = $order instanceof WC_Order ? $order : ( function_exists( 'wc_get_order' ) ? wc_get_order( absint( $order_id ) ) : null );
+			$paid = $order instanceof WC_Order ? $order : ( function_exists( 'wc_get_order' ) ? wc_get_order( absint( $order_id ) ) : null );
+			if ( isset( self::$paid_in_request[ absint( $order_id ) ] ) || $this->completion_is_gateways( $paid ) ) {
+				/* Auto-complete in the payment request, or a front-end completion
+				 * right after payment (woocommerce_thankyou auto-complete snippet after
+				 * a redirect gateway): the gateway's - still bought automatically. */
 				if ( $paid instanceof WC_Order && '' === (string) $paid->get_meta( '_mobo_order_paid_trigger', true ) ) {
 					$paid->update_meta_data( '_mobo_order_paid_trigger', 'payment_complete' );
 					$paid->save_meta_data();
@@ -6668,7 +6704,16 @@ class Mobo_Core_Checkout_Validator {
 		if ( ! empty( $aggregate_errors ) ) {
 			return false;
 		}
-		foreach ( array( $details, isset( $details['data'] ) && is_array( $details['data'] ) ? $details['data'] : null ) as $candidate ) {
+		/* Live money-path finding: reconcile_remote_order_details() keeps the whole
+		 * JSON, and Portal.ir puts the order under "details" ({success, details:
+		 * {id, items, ...}}). Without that candidate no real discovery could ever
+		 * be verified, so every lost Checkout answer stayed uncertain. */
+		$candidates = array(
+			isset( $details['details'] ) && is_array( $details['details'] ) ? $details['details'] : null,
+			$details,
+			isset( $details['data'] ) && is_array( $details['data'] ) ? $details['data'] : null,
+		);
+		foreach ( $candidates as $candidate ) {
 			if ( ! is_array( $candidate ) ) {
 				continue;
 			}
@@ -6910,13 +6955,31 @@ class Mobo_Core_Checkout_Validator {
 			$this->purchase_deadline = 0.0; // No PHP limit.
 			return;
 		}
-		/* Round 3 item 5: counted from the purchase start, not REQUEST_TIME_FLOAT:
-		 * orders run after the webhook pass in the same runner request, and
-		 * counting from the request start starved them on hosts that disable
-		 * set_time_limit(). The wall clock (request_terminate_timeout) is still
-		 * applied separately when readable. */
-		$this->purchase_deadline = $now + $limit;
-		self::$purchase_started_at = $now;
+		/* Round 4 item 4: counted from the purchase start only when the order stage
+		 * ran FIRST in this runner request (nothing heavy before it). After a
+		 * webhook pass the CPU it used counts against max_execution_time, so the
+		 * request start stays the conservative reference. */
+		if ( self::$order_stage_first ) {
+			$this->purchase_deadline = $now + $limit;
+			self::$purchase_started_at = $now;
+			return;
+		}
+		$raw   = isset( $_SERVER['REQUEST_TIME_FLOAT'] ) ? $_SERVER['REQUEST_TIME_FLOAT'] : null; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput -- numeric server timestamp, validated below.
+		$start = class_exists( 'Mobo_Core_Request_Deadline' ) ? Mobo_Core_Request_Deadline::resolve_request_start( $raw, $now ) : null;
+		$this->purchase_deadline = ( null === $start ? $now : (float) $start ) + $limit;
+	}
+
+	/** @var bool Round 4 item 4: the runner ran the order stage before any other stage. */
+	private static $order_stage_first = false;
+
+	/**
+	 * Round 4 item 4: the cron runner tells whether the order stage runs first.
+	 *
+	 * @param bool $first First stage of the request.
+	 * @return void
+	 */
+	public static function set_order_stage_first( $first ) {
+		self::$order_stage_first = (bool) $first;
 	}
 
 	/** @var float Round 3 item 5: start of the current purchase when set_time_limit() was refused (0 = n/a). */
@@ -10405,9 +10468,10 @@ class Mobo_Core_Checkout_Validator {
 				$touched[ $method ] = true;
 				continue;
 			}
-			if ( 'processing' !== sanitize_key( (string) $order->get_status() ) ) {
-				/* Completed / cancelled meanwhile (e.g. fulfilled by hand): no longer
-				 * waiting for a purchase; the order keeps its hold status and note. */
+			if ( ! $this->order_status_allows_submission( $order ) ) {
+				/* Round 4 item 3: same rule as the purchase itself (processing, or a
+				 * gateway-completed order with the paid trigger). Completed by hand /
+				 * cancelled meanwhile: no longer waiting for a purchase. */
 				unset( $index[ $order_id ] );
 				$touched[ $method ] = true;
 				continue;
