@@ -386,6 +386,8 @@ final class Mobo_Core_Migration_Kick {
 		$out['available'] = true;
 		$out['behind']    = $out['productsBehind'] + $out['variantsBehind'];
 		$out['converged'] = 0 === $out['behind'];
+		/* JSON object even when empty ({} not []): one shape for the Backend. */
+		$out['excludedReasons'] = (object) $out['excludedReasons'];
 		return $out;
 	}
 

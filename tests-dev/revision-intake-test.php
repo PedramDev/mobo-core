@@ -65,7 +65,7 @@ $GLOBALS['wpdb']->behind = array( 'wp_mobo_products' => array(
 ) );
 $c = $K::revision_convergence();
 ok( 1 === $c['behind'] && false === $c['converged'], 'one received-but-unapplied product keeps converged false' );
-ok( 3 === $c['excludedCount'] && array( 'connection_disabled' => 1, 'quarantined' => 1, 'terminal_failure' => 1 ) == $c['excludedReasons'], 'the other three are excluded and counted by reason' );
+ok( 3 === $c['excludedCount'] && array( 'connection_disabled' => 1, 'quarantined' => 1, 'terminal_failure' => 1 ) == (array) $c['excludedReasons'] && '{}' === json_encode( (object) array() ), 'the other three are excluded and counted by reason' );
 ok( 1001 === $c['maxAppliedRevision'] && 1006 === $c['maxDesiredRevision'], 'max applied / desired revisions reported' );
 $GLOBALS['wpdb']->agg['wp_mobo_products']['behind'] = 3; array_shift( $GLOBALS['wpdb']->behind['wp_mobo_products'] );
 $c = $K::revision_convergence();
