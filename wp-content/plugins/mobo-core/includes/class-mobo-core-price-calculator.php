@@ -112,6 +112,7 @@ class Mobo_Core_Price_Calculator {
 				$pair['money_source_unit'] = (string) $plan['sourceUnit'];
 				$pair['money_store_unit'] = (string) $plan['targetUnit'];
 				$pair['money_converted_once'] = true;
+				$pair['money_store_price']    = $store_price; /* G3: cost basis in store currency */
 			}
 			return $pair;
 		}

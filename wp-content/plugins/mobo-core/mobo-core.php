@@ -538,6 +538,18 @@ add_action( 'untrashed_post', array( 'Mobo_Core_Storage_Reconciler', 'handle_unt
 /* Durable retry hook for per-product pricing overrides. The class stays lazy-loaded. */
 add_action( 'mobo_core_apply_product_pricing_override', array( 'Mobo_Core_Product_Pricing_Policy', 'handle_retry_action' ), 10, 2 );
 
+/* G3: admin approval of a held (implausible-jump) Source price. Lazy-loaded. */
+add_action(
+	'mobo_core_approve_price_hold',
+	static function ( $object_id ) {
+		if ( current_user_can( 'manage_woocommerce' ) || ( defined( 'WP_CLI' ) && WP_CLI ) ) {
+			( new Mobo_Core_Product_Sync() )->approve_price_hold( absint( $object_id ) );
+		}
+	},
+	10,
+	1
+);
+
 /* C1: notify-only guard for a WooCommerce currency change after prices were synced. Lazy-loaded. */
 add_action( 'update_option_woocommerce_currency', array( 'Mobo_Core_Store_Currency_Guard', 'on_currency_option_updated' ), 10, 2 );
 add_action( 'admin_notices', array( 'Mobo_Core_Store_Currency_Guard', 'render_notice' ) );

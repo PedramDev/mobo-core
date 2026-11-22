@@ -3243,6 +3243,9 @@ class Mobo_Core_Product_Sync {
 	 * @return bool
 	 */
 	private function noop_fast_path_allowed( $object_id, $old_hash, $incoming_hash, $kind = 'product' ) {
+		if ( absint( $object_id ) > 0 && '' !== (string) get_post_meta( absint( $object_id ), self::PRICE_HOLD_META, true ) ) {
+			return false; /* G3: a held price is decided on the full path (price guard) */
+		}
 		if ( ! $this->is_repair_mode() ) {
 			return true;
 		}
@@ -3322,7 +3325,8 @@ class Mobo_Core_Product_Sync {
 	 * @return array|null Previous context (restore with leave_revision_recovery()).
 	 */
 	private function enter_revision_recovery( $payload, $guid, $product_id, $scope ) {
-		$previous = $this->revision_recovery;
+		$previous                  = $this->revision_recovery;
+		$this->price_held_in_apply = false;
 		if ( ! class_exists( 'Mobo_Core_Revision_Recovery' ) ) {
 			$this->revision_recovery = null;
 			return $previous;
@@ -3434,6 +3438,9 @@ class Mobo_Core_Product_Sync {
 		Mobo_Core_Revision_Recovery::snapshot_gap( (string) $state['guid'], $sync_id, $page, ! self::result_completes_snapshot( $data ) );
 		if ( $answer && Mobo_Core_Revision_Recovery::snapshot_has_gap( (string) $state['guid'], $sync_id ) ) {
 			$answer = false;
+		}
+		if ( $this->price_held_in_apply ) {
+			$answer = false; /* G3: a held price is not applied state */
 		}
 		/* A held / unconfirmed result applied nothing: it never answers a request. */
 		if ( ! empty( $data['needFullSnapshot'] ) || ! empty( $data['absenceUnconfirmed'] ) ) {
@@ -10430,6 +10437,218 @@ class Mobo_Core_Product_Sync {
 		$this->update_product_meta_if_changed( $product, 'mobo_published_at_local', $local_date );
 	}
 
+	/** G3: per-object price hold (plain JSON postmeta). */
+	const PRICE_HOLD_META = '_mbcore_price_ratio_hold';
+	/** G3: problem-registry code. */
+	const PRICE_HOLD_PROBLEM = 'price_ratio_hold';
+	/** G3: a jump above x5 or below /5 of the last applied Source price is held. */
+	const PRICE_RATIO_LIMIT = 5.0;
+	/** G3: a confirming read must come at least this long after the held one. */
+	const PRICE_CONFIRM_AFTER = 60;
+	/** G3: fleet-shaped jump = this many objects jumping by the same ratio... */
+	const PRICE_FLEET_COUNT = 20;
+	/** G3: ...within this window. */
+	const PRICE_FLEET_WINDOW = 900;
+	const PRICE_FLEET_OPTION = 'mobo_core_price_jump_window';
+
+	/** @var bool G3: a price of the current apply was held (the apply never answers a snapshot request). */
+	private $price_held_in_apply = false;
+	/** @var bool G3: admin approval re-applies the held price. */
+	private $price_hold_bypass = false;
+
+	/** G3 (pure): two prices are the same read (within 1 %). */
+	public static function price_same( $a, $b ) {
+		$a = (float) $a;
+		$b = (float) $b;
+		return $a > 0 && $b > 0 && abs( $a - $b ) <= 0.01 * max( $a, $b );
+	}
+
+	/** G3 (pure): ratio bucket of a jump (about 10 % wide), '' for ordinary moves. */
+	public static function price_jump_bucket( $previous, $incoming ) {
+		$previous = (float) $previous;
+		$incoming = (float) $incoming;
+		if ( $previous <= 0 || $incoming <= 0 ) {
+			return '';
+		}
+		$ratio = $incoming / $previous;
+		if ( $ratio < 1.8 && $ratio > 1 / 1.8 ) {
+			return '';
+		}
+		return (string) (int) round( log( $ratio ) * 10 );
+	}
+
+	/** G3 (pure): new fleet window and whether this bucket is fleet-shaped. @return array{0:array,1:bool} */
+	public static function price_fleet_update( $window, $bucket, $now, $limit = self::PRICE_FLEET_COUNT, $span = self::PRICE_FLEET_WINDOW ) {
+		$window = is_array( $window ) ? $window : array();
+		foreach ( $window as $key => $row ) {
+			if ( ! is_array( $row ) || absint( isset( $row['first'] ) ? $row['first'] : 0 ) < $now - $span ) {
+				unset( $window[ $key ] );
+			}
+		}
+		if ( '' === (string) $bucket ) {
+			return array( $window, false );
+		}
+		$row = isset( $window[ $bucket ] ) ? $window[ $bucket ] : array( 'first' => $now, 'count' => 0 );
+		$row['count']       = absint( $row['count'] ) + 1;
+		$window[ $bucket ]  = $row;
+		return array( $window, $row['count'] >= max( 2, absint( $limit ) ) );
+	}
+
+	/**
+	 * G3 (pure): what to do with an incoming Source price.
+	 *
+	 * @param float      $previous Last applied Source price (mobo_api_price).
+	 * @param float      $incoming Incoming Source price.
+	 * @param array|null $hold     Current hold {price, at, approved}.
+	 * @param int        $now      Unix time.
+	 * @param bool       $fleet    The jump is fleet-shaped.
+	 * @return string apply | hold | release
+	 */
+	public static function price_ratio_decision( $previous, $incoming, $hold, $now, $fleet = false ) {
+		$previous = (float) $previous;
+		$incoming = (float) $incoming;
+		$has_hold = is_array( $hold ) && isset( $hold['price'] );
+		if ( $previous <= 0 || $incoming <= 0 ) {
+			return $has_hold ? 'release' : 'apply';
+		}
+		if ( $has_hold ) {
+			if ( ! empty( $hold['approved'] ) && self::price_same( $incoming, $hold['approved'] ) ) {
+				return 'release'; /* admin approved this price */
+			}
+			if ( self::price_same( $incoming, $previous ) ) {
+				return 'release'; /* the Source is back at the applied price */
+			}
+			if ( self::price_same( $incoming, $hold['price'] ) && $now - absint( isset( $hold['at'] ) ? $hold['at'] : 0 ) >= self::PRICE_CONFIRM_AFTER ) {
+				return 'release'; /* the next read confirms the jump */
+			}
+		}
+		$ratio = $incoming / $previous;
+		if ( $ratio > self::PRICE_RATIO_LIMIT || $ratio < 1 / self::PRICE_RATIO_LIMIT || $fleet ) {
+			return 'hold';
+		}
+		return $has_hold ? 'release' : 'apply';
+	}
+
+	/** G3 (pure): keeping the old sell price sells below the new cost. */
+	public static function price_hold_below_cost( $current_sell, $new_cost ) {
+		return (float) $current_sell > 0 && (float) $new_cost > 0 && (float) $current_sell < (float) $new_cost;
+	}
+
+	/**
+	 * G3: apply the ratio guard. @return bool true when the price is held (caller
+	 * leaves every price and the Source price meta unchanged).
+	 */
+	private function price_ratio_hold( $product, $object_id, $raw_price, $raw_compare_price, $pair, $context ) {
+		$object_id = absint( $object_id );
+		if ( $object_id <= 0 ) {
+			return false;
+		}
+		$previous = (float) wc_format_decimal( (string) get_post_meta( $object_id, 'mobo_api_price', true ) );
+		$incoming = (float) wc_format_decimal( (string) $raw_price );
+		$hold     = json_decode( (string) get_post_meta( $object_id, self::PRICE_HOLD_META, true ), true );
+		$hold     = is_array( $hold ) ? $hold : null;
+		$now      = time();
+		$fleet    = false;
+		$bucket   = null === $hold ? self::price_jump_bucket( $previous, $incoming ) : '';
+		if ( '' !== $bucket ) {
+			$window = get_option( self::PRICE_FLEET_OPTION, array() );
+			list( $window, $fleet ) = self::price_fleet_update( $window, $bucket, $now, (int) apply_filters( 'mobo_core_price_fleet_count', self::PRICE_FLEET_COUNT ) );
+			update_option( self::PRICE_FLEET_OPTION, $window, false );
+		}
+		$decision   = self::price_ratio_decision( $previous, $incoming, $hold, $now, $fleet );
+		$parent_id  = 'variation' === sanitize_key( (string) $context ) ? absint( $product->get_parent_id( 'edit' ) ) : 0;
+		$guid_owner = $parent_id > 0 ? $parent_id : $object_id;
+		$guid       = sanitize_text_field( (string) get_post_meta( $guid_owner, 'product_guid', true ) );
+		if ( 'release' === $decision ) {
+			delete_post_meta( $object_id, self::PRICE_HOLD_META );
+			if ( class_exists( 'Mobo_Core_Problem_Report' ) ) {
+				Mobo_Core_Problem_Report::resolve( self::PRICE_HOLD_PROBLEM, (string) $object_id );
+			}
+			return false;
+		}
+		if ( 'hold' !== $decision ) {
+			return false;
+		}
+		$cost  = isset( $pair['money_store_price'] ) ? (float) $pair['money_store_price'] : $incoming;
+		$block = self::price_hold_below_cost( (float) $product->get_price( 'edit' ), $cost );
+		$keep  = null !== $hold && self::price_same( $incoming, $hold['price'] ) ? absint( $hold['at'] ) : $now;
+		update_post_meta(
+			$object_id,
+			self::PRICE_HOLD_META,
+			wp_json_encode(
+				array(
+					'price'    => (string) wc_format_decimal( (string) $raw_price ),
+					'compare'  => null === $raw_compare_price || '' === $raw_compare_price ? '' : (string) wc_format_decimal( (string) $raw_compare_price ),
+					'previous' => (string) $previous,
+					'at'       => $keep,
+					'fleet'    => $fleet || ! empty( $hold['fleet'] ),
+					'block'    => $block,
+					'context'  => 'variation' === sanitize_key( (string) $context ) ? 'variation' : 'product',
+					'approved' => is_array( $hold ) && isset( $hold['approved'] ) ? (string) $hold['approved'] : '',
+				)
+			)
+		);
+		$this->price_held_in_apply = true;
+		if ( '' !== $guid && class_exists( 'Mobo_Core_Revision_Recovery' ) ) {
+			/* Ask for the next read that confirms or corrects the jump. */
+			Mobo_Core_Revision_Recovery::request_full_snapshot( $guid, $parent_id > 0 ? $parent_id : $object_id, 'price_ratio_hold' );
+		}
+		if ( class_exists( 'Mobo_Core_Problem_Report' ) ) {
+			Mobo_Core_Problem_Report::record(
+				self::PRICE_HOLD_PROBLEM,
+				array(
+					'severity'    => $block ? 'error' : 'warn',
+					'scope'       => 'product',
+					'object_type' => 'product',
+					'object_id'   => (string) $object_id,
+					'remote_guid' => $guid,
+					'title'       => $block ? 'جهش غیرعادی قیمت منبع؛ قیمت قبلی نگه داشته شد و چون زیر قیمت تمام‌شده بود فروش موقتاً بسته شد' : 'جهش غیرعادی قیمت منبع؛ قیمت قبلی تا تأیید با خواندن بعدی یا مدیر نگه داشته شد',
+					'detail'      => sprintf( 'previous=%s incoming=%s%s', (string) $previous, (string) $incoming, $fleet ? ' (fleet-shaped jump)' : '' ),
+					'data'        => array( 'previous' => (string) $previous, 'incoming' => (string) $incoming, 'fleet' => (bool) $fleet, 'blocked' => (bool) $block, 'parentId' => $parent_id ),
+				)
+			);
+		}
+		return true;
+	}
+
+	/**
+	 * G3 admin action: approve a held price and apply it now. Also reachable as
+	 * do_action( 'mobo_core_approve_price_hold', $object_id ).
+	 *
+	 * @param int $object_id Product or variation id.
+	 * @return bool
+	 */
+	public function approve_price_hold( $object_id ) {
+		$object_id = absint( $object_id );
+		$hold      = json_decode( (string) get_post_meta( $object_id, self::PRICE_HOLD_META, true ), true );
+		$product   = $object_id > 0 && function_exists( 'wc_get_product' ) ? wc_get_product( $object_id ) : null;
+		if ( ! is_array( $hold ) || ! isset( $hold['price'] ) || ! $product instanceof WC_Product ) {
+			return false;
+		}
+		$data = array( 'price' => (string) $hold['price'] );
+		if ( '' !== (string) ( $hold['compare'] ?? '' ) ) {
+			$data['comparePrice'] = (string) $hold['compare'];
+		}
+		$this->price_hold_bypass = true;
+		try {
+			$this->apply_price_to_product( $product, $data, 'variation' === (string) ( $hold['context'] ?? '' ) ? 'variation' : 'product', false );
+			$product->save();
+		} finally {
+			$this->price_hold_bypass = false;
+		}
+		delete_post_meta( $object_id, self::PRICE_HOLD_META );
+		if ( class_exists( 'Mobo_Core_Problem_Report' ) ) {
+			Mobo_Core_Problem_Report::resolve( self::PRICE_HOLD_PROBLEM, (string) $object_id );
+		}
+		return true;
+	}
+
+	/** G3: storefront/checkout — a hold that would sell below cost is not purchasable. */
+	public static function price_hold_blocks( $object_id ) {
+		$hold = json_decode( (string) get_post_meta( absint( $object_id ), self::PRICE_HOLD_META, true ), true );
+		return is_array( $hold ) && ! empty( $hold['block'] );
+	}
+
 	private function apply_price_to_product( $product, $data, $context, $is_new_object = false ) {
 		if ( ! $product instanceof WC_Product ) {
 			return;
@@ -10471,6 +10690,14 @@ class Mobo_Core_Product_Sync {
 
 		if ( ! empty( $pair['error'] ) ) {
 			throw new RuntimeException( 'Invalid Mobo price payload: ' . sanitize_text_field( (string) $pair['error'] ) );
+		}
+
+		/* G3: an implausible Source price jump keeps the last applied price until a
+		 * consistent read (or an admin) confirms it. The Source price meta is not
+		 * moved, so the last applied price stays the baseline. */
+		if ( ! $is_new_object && $price_present && empty( $pair['unavailable'] ) && empty( $this->price_hold_bypass )
+			&& $this->price_ratio_hold( $product, $object_id, $raw_price, $raw_compare_price, $pair, $context ) ) {
+			return;
 		}
 
 		if ( $price_present || $is_new_object ) {
