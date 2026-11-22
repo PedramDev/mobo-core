@@ -212,10 +212,21 @@ final class Mobo_Core_Health_Read_Cache {
 			return $dispatch_result;
 		}
 
+		/* 10.34.78: a body built by another plugin version describes another build
+		 * (gates, capabilities, integrity): answer live, once; the live answer is
+		 * captured as the new snapshot. */
+		if ( self::snapshot_plugin_version( $snapshot ) !== ( defined( 'MOBO_CORE_VERSION' ) ? (string) MOBO_CORE_VERSION : '' ) ) {
+			self::schedule_near_refresh();
+			return $dispatch_result;
+		}
+
 		$age = max( 0, time() - absint( $snapshot['generatedAt'] ) );
 		/* Batch A: product Revision recovery must not wait for a full snapshot
 		 * refresh (a busy runner defers it for many minutes). */
 		$snapshot = self::with_live_recovery_fields( $snapshot );
+		/* 10.34.78: the gate fields (migration state, upgradeAllowed, DB version,
+		 * money contract, purchase block, recovery hold) are always live. */
+		$snapshot = self::with_live_gate_fields( $snapshot );
 
 		if ( $age <= 120 ) {
 			$response = self::snapshot_to_response( $snapshot, false );
@@ -263,6 +274,145 @@ final class Mobo_Core_Health_Read_Cache {
 			}
 		}
 		return $snapshot;
+	}
+
+	/**
+	 * Plugin version a cached Health body was built by ('' when unknown).
+	 *
+	 * @param array $snapshot Stored snapshot.
+	 * @return string
+	 */
+	public static function snapshot_plugin_version( $snapshot ) {
+		$body = is_array( $snapshot ) && isset( $snapshot['body'] ) && is_array( $snapshot['body'] ) ? $snapshot['body'] : array();
+		if ( isset( $body['pluginVersion'] ) && is_scalar( $body['pluginVersion'] ) ) {
+			return (string) $body['pluginVersion'];
+		}
+		if ( isset( $body['data']['pluginVersion'] ) && is_scalar( $body['data']['pluginVersion'] ) ) {
+			return (string) $body['data']['pluginVersion'];
+		}
+		return '';
+	}
+
+	/**
+	 * 10.34.78: overlay the live gate fields (Mobo_Core_Health_Reporter::live_gate_fields)
+	 * on a cached Health body and say so in the body (liveFields.generatedAt,
+	 * liveFields.keys). X-Mobo-Health-Snapshot-Age stays the age of the rest.
+	 *
+	 * @param array $snapshot Stored snapshot.
+	 * @return array
+	 */
+	public static function with_live_gate_fields( $snapshot ) {
+		if ( ! is_array( $snapshot ) || ! isset( $snapshot['body'] ) || ! is_array( $snapshot['body'] )
+			|| ! class_exists( 'Mobo_Core_Health_Reporter' ) || ! method_exists( 'Mobo_Core_Health_Reporter', 'live_gate_fields' ) ) {
+			return $snapshot;
+		}
+		$has_data = isset( $snapshot['body']['data'] ) && is_array( $snapshot['body']['data'] );
+		try {
+			$live = Mobo_Core_Health_Reporter::live_gate_fields( $has_data ? $snapshot['body']['data'] : $snapshot['body'] );
+		} catch ( Throwable $e ) {
+			return $snapshot;
+		}
+		if ( ! is_array( $live ) || empty( $live ) ) {
+			return $snapshot;
+		}
+		$live['liveFields'] = array(
+			'generatedAt'         => time(),
+			'snapshotGeneratedAt' => absint( $snapshot['generatedAt'] ?? 0 ),
+			'keys'                => array_keys( $live ),
+		);
+		foreach ( $live as $key => $value ) {
+			if ( $has_data ) {
+				$snapshot['body']['data'][ $key ] = $value;
+			} else {
+				$snapshot['body'][ $key ] = $value;
+			}
+		}
+		if ( $has_data && isset( $live['pluginVersion'] ) ) {
+			$snapshot['body']['pluginVersion'] = $live['pluginVersion'];
+		}
+		return $snapshot;
+	}
+
+	const PRIORITY_MAX_AGE        = 300;
+	const PRIORITY_RETRY_SECONDS  = 60;
+	const PRIORITY_MIN_BUDGET     = 3.0;
+	const PRIORITY_ATTEMPT_OPTION = 'mobo_core_health_priority_refresh_attempt_at';
+
+	/**
+	 * Pure (10.34.78): why the cached Health body must be rebuilt before other
+	 * runner work ('' = it is fresh enough). A busy shop's slices can use their
+	 * whole budget for hours, so the leftover-budget refresh alone starves.
+	 *
+	 * @param array $snapshot Stored snapshot.
+	 * @param array $live     pluginVersion, dbVersion, runtimeReady (bool|null), retirementComplete (bool|null).
+	 * @param int   $now      Unix time.
+	 * @return string
+	 */
+	public static function priority_refresh_reason( $snapshot, $live, $now ) {
+		if ( ! is_array( $snapshot ) || empty( $snapshot['generatedAt'] ) || ! isset( $snapshot['body'] ) || ! is_array( $snapshot['body'] ) ) {
+			return 'missing';
+		}
+		$live = is_array( $live ) ? $live : array();
+		if ( absint( $now ) - absint( $snapshot['generatedAt'] ) >= self::PRIORITY_MAX_AGE ) {
+			return 'stale';
+		}
+		if ( self::snapshot_plugin_version( $snapshot ) !== (string) ( $live['pluginVersion'] ?? '' ) ) {
+			return 'plugin-version';
+		}
+		$data = isset( $snapshot['body']['data'] ) && is_array( $snapshot['body']['data'] ) ? $snapshot['body']['data'] : $snapshot['body'];
+		$dm   = isset( $data['databaseMigration'] ) && is_array( $data['databaseMigration'] ) ? $data['databaseMigration'] : array();
+		$snap_db = isset( $data['pluginDatabaseVersion'] ) ? (string) $data['pluginDatabaseVersion'] : (string) ( $dm['databaseVersion'] ?? '' );
+		if ( $snap_db !== (string) ( $live['dbVersion'] ?? '' ) ) {
+			return 'db-version';
+		}
+		$ms = isset( $dm['snapshot'] ) && is_array( $dm['snapshot'] ) ? $dm['snapshot'] : array();
+		foreach ( array( 'runtimeReady', 'retirementComplete' ) as $key ) {
+			if ( isset( $live[ $key ] ) && null !== $live[ $key ] && (bool) $live[ $key ] !== ! empty( $ms[ $key ] ) ) {
+				return 'migration-state';
+			}
+		}
+		return '';
+	}
+
+	/** @return array Live identity for priority_refresh_reason() (options only). */
+	private static function live_identity() {
+		$ms = class_exists( 'Mobo_Core_Migration_Quarantine' ) ? Mobo_Core_Migration_Quarantine::status_snapshot() : array();
+		return array(
+			'pluginVersion'      => defined( 'MOBO_CORE_VERSION' ) ? (string) MOBO_CORE_VERSION : '',
+			'dbVersion'          => sanitize_text_field( (string) get_option( 'mobo_core_db_version', '' ) ),
+			'runtimeReady'       => array_key_exists( 'runtimeReady', $ms ) ? ! empty( $ms['runtimeReady'] ) : null,
+			'retirementComplete' => array_key_exists( 'retirementComplete', $ms ) ? ! empty( $ms['retirementComplete'] ) : null,
+		);
+	}
+
+	/**
+	 * 10.34.78: called by the real-cron runner at the START of a slice (before
+	 * queue work). Rebuilds the Health snapshot when it is older than
+	 * PRIORITY_MAX_AGE or the plugin/DB version or migration state changed since
+	 * it was built. At most one attempt per PRIORITY_RETRY_SECONDS, so a failing
+	 * refresh cannot eat every slice.
+	 *
+	 * @param float $deadline Absolute microtime deadline, or 0.
+	 * @return array
+	 */
+	public static function refresh_priority_from_real_cron( $deadline = 0.0 ) {
+		if ( self::platform_unsupported() ) {
+			return array( 'status' => 'skipped-platform', 'reason' => '' );
+		}
+		$now    = time();
+		$reason = self::priority_refresh_reason( self::get_health_snapshot(), self::live_identity(), $now );
+		if ( '' === $reason ) {
+			return array( 'status' => 'fresh', 'reason' => '' );
+		}
+		$last = absint( Mobo_Core_Settings::get( self::PRIORITY_ATTEMPT_OPTION, 0 ) );
+		if ( $last > 0 && $last <= $now && ( $now - $last ) < self::PRIORITY_RETRY_SECONDS ) {
+			return array( 'status' => 'throttled', 'reason' => $reason );
+		}
+		if ( (float) $deadline > 0 && microtime( true ) + self::PRIORITY_MIN_BUDGET >= (float) $deadline ) {
+			return array( 'status' => 'deferred-budget', 'reason' => $reason );
+		}
+		Mobo_Core_Settings::update( self::PRIORITY_ATTEMPT_OPTION, $now, false );
+		return array( 'status' => self::refresh_now() ? 'refreshed' : 'failed', 'reason' => $reason );
 	}
 
 	/**

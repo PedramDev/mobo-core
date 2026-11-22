@@ -29,7 +29,7 @@ ok( 'integrity_unverified' === $U::readiness_decision( true, false, false, false
 ok( true === $U::readiness_decision( true, false, true, false )['upgradeAllowed'], 'verified rollback snapshot is enough (fix-forward)' );
 ok( 'manual_recovery_hold' === $U::readiness_decision( true, true, true, true )['reason'], 'recovery hold wins' );
 $q = $src( 'class-mobo-core-migration-quarantine.php' );
-ok( false !== strpos( $q, ") + self::upgrade_gate_fields();" ) && false !== strpos( $q, 'Mobo_Core_Remote_Updater::upgrade_readiness()' ), 'health databaseMigration (Quarantine::health_payload) carries upgradeAllowed + upgradeBlockReason' );
+ok( false !== strpos( $q, ") + ( is_array( \$readiness ) ? \$readiness : self::upgrade_gate_fields() );" ) && false !== strpos( $q, 'Mobo_Core_Remote_Updater::upgrade_readiness()' ), 'health databaseMigration (Quarantine::health_payload) carries upgradeAllowed + upgradeBlockReason' );
 $hr = $src( 'class-mobo-core-health-reporter.php' );
 ok( false !== strpos( $hr, "'databaseMigration'     => class_exists( 'Mobo_Core_Migration_Quarantine' ) ? Mobo_Core_Migration_Quarantine::health_payload()" ), '  ... which is the Health databaseMigration section' );
 

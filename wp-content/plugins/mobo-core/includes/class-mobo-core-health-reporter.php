@@ -446,6 +446,60 @@ class Mobo_Core_Health_Reporter {
 		return $fields;
 	}
 
+	/**
+	 * Health freshness (10.34.78): the gate fields the Backend decides on, live,
+	 * for a cached Health body. A busy runner can defer the full snapshot refresh
+	 * for a long time; the rollout canary must still see the migration finish.
+	 * Cheap: options, one IS_USED_LOCK, one Connection row. Build/rollback
+	 * verdicts come from the cached body of the same plugin version.
+	 *
+	 * @param array $cached Cached Health data (body['data']).
+	 * @return array
+	 */
+	public static function live_gate_fields( $cached ) {
+		$cached = is_array( $cached ) ? $cached : array();
+		$fields = array();
+		$db_version     = sanitize_text_field( (string) get_option( 'mobo_core_db_version', '' ) );
+		$schema_version = sanitize_text_field( (string) get_option( 'mobo_core_schema_version', '' ) );
+		$schema_error   = sanitize_text_field( (string) get_option( 'mobo_core_schema_last_error', '' ) );
+		$code_version   = defined( 'MOBO_CORE_VERSION' ) ? (string) MOBO_CORE_VERSION : '';
+		$fields['pluginVersion']         = $code_version;
+		$fields['pluginDatabaseVersion'] = $db_version;
+		$fields['databaseSchemaVersion'] = $schema_version;
+		$fields['databaseSchemaLastError'] = $schema_error;
+		$fields['databaseSchemaReady']   = '' !== $code_version && $db_version === $code_version && $schema_version === $code_version
+			&& '' === $schema_error && ! empty( $cached['databaseUnicode']['ready'] );
+		try {
+			if ( class_exists( 'Mobo_Core_Migration_Quarantine' ) ) {
+				$dm        = isset( $cached['databaseMigration'] ) && is_array( $cached['databaseMigration'] ) ? $cached['databaseMigration'] : array();
+				$readiness = null;
+				if ( array_key_exists( 'buildIntegrity', $dm ) && array_key_exists( 'rollbackReady', $dm )
+					&& class_exists( 'Mobo_Core_Remote_Updater' ) && method_exists( 'Mobo_Core_Remote_Updater', 'upgrade_readiness_with' ) ) {
+					$readiness = Mobo_Core_Remote_Updater::upgrade_readiness_with( ! empty( $dm['buildIntegrity'] ), ! empty( $dm['rollbackReady'] ) );
+				}
+				$fields['databaseMigration'] = Mobo_Core_Migration_Quarantine::health_payload( $readiness );
+			}
+		} catch ( Throwable $e ) {
+			unset( $e ); /* keep the cached object */
+		}
+		try {
+			if ( class_exists( 'Mobo_Core_Money_Policy' ) ) {
+				$fields['moneyContract'] = Mobo_Core_Money_Policy::compatibility_status( 0, true );
+			}
+		} catch ( Throwable $e ) {
+			unset( $e );
+		}
+		try {
+			if ( class_exists( 'Mobo_Core_Clone_Guard' ) ) {
+				$fields['cloneSuspected'] = Mobo_Core_Clone_Guard::is_clone_suspected();
+				$fields['siteBinding']    = Mobo_Core_Clone_Guard::health_payload();
+			}
+		} catch ( Throwable $e ) {
+			unset( $e );
+		}
+		return $fields;
+	}
+
 	/** @return array */
 	private static function revision_recovery() {
 		if ( ! class_exists( 'Mobo_Core_Revision_Recovery' ) ) {
