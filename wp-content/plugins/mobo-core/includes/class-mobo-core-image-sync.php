@@ -17,6 +17,9 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 class Mobo_Core_Image_Sync {
 
+	/** E2: per-product map of image GUID => attachment shown before a source change. */
+	const META_SUPERSEDED_IMAGES = '_mobo_image_superseded_by_guid';
+
 	/**
 	 * One bounded fresh-import escape hatch for a locally incomplete attachment.
 	 *
@@ -353,6 +356,7 @@ class Mobo_Core_Image_Sync {
 		if ( class_exists( 'Mobo_Core_Image_Queue' ) && Mobo_Core_Image_Queue::table_exists() ) {
 			$queue   = new Mobo_Core_Image_Queue();
 			$enqueue = $queue->enqueue_product_images( $product_id, $this->get_product_guid( $product_id ), $images );
+			$this->remember_superseded_images( $product_id, $enqueue );
 			$removed_attachment_ids = isset( $enqueue['removedAttachmentIds'] ) && is_array( $enqueue['removedAttachmentIds'] )
 				? array_values( array_unique( array_filter( array_map( 'absint', $enqueue['removedAttachmentIds'] ) ) ) )
 				: array();
@@ -654,6 +658,7 @@ class Mobo_Core_Image_Sync {
 		$product_guid = $this->get_product_guid( $product_id );
 
 		$enqueue  = $queue->enqueue_product_images( $product_id, $product_guid, $images );
+		$this->remember_superseded_images( $product_id, $enqueue );
 		$removed_attachment_ids = isset( $enqueue['removedAttachmentIds'] ) && is_array( $enqueue['removedAttachmentIds'] )
 			? array_values( array_unique( array_filter( array_map( 'absint', $enqueue['removedAttachmentIds'] ) ) ) )
 			: array();
@@ -809,6 +814,53 @@ class Mobo_Core_Image_Sync {
 		);
 	}
 
+
+	/**
+	 * E2: remember which attachment a position showed before its source changed.
+	 * The old image stays linked until the replacement is downloaded and linked;
+	 * the first recorded attachment per image GUID wins (it is what is displayed).
+	 *
+	 * @param int   $product_id Product ID.
+	 * @param array $enqueue Image queue enqueue result.
+	 * @return void
+	 */
+	private function remember_superseded_images( $product_id, $enqueue ) {
+		$product_id = absint( $product_id );
+		$map        = is_array( $enqueue ) && isset( $enqueue['supersededByGuid'] ) && is_array( $enqueue['supersededByGuid'] ) ? $enqueue['supersededByGuid'] : array();
+		if ( $product_id <= 0 || empty( $map ) ) {
+			return;
+		}
+		$current = $this->get_superseded_images( $product_id );
+		$changed = false;
+		foreach ( $map as $guid => $attachment_id ) {
+			$guid          = strtolower( trim( sanitize_text_field( (string) $guid ) ) );
+			$attachment_id = absint( $attachment_id );
+			if ( '' !== $guid && $attachment_id > 0 && ! isset( $current[ $guid ] ) ) {
+				$current[ $guid ] = $attachment_id;
+				$changed          = true;
+			}
+		}
+		if ( $changed ) {
+			update_post_meta( $product_id, self::META_SUPERSEDED_IMAGES, $current );
+		}
+	}
+
+	/**
+	 * @param int $product_id Product ID.
+	 * @return array<string,int> Image GUID (lower-case) => previous attachment ID.
+	 */
+	private function get_superseded_images( $product_id ) {
+		$value = get_post_meta( absint( $product_id ), self::META_SUPERSEDED_IMAGES, true );
+		$out   = array();
+		foreach ( is_array( $value ) ? $value : array() as $guid => $attachment_id ) {
+			$guid          = strtolower( trim( sanitize_text_field( (string) $guid ) ) );
+			$attachment_id = absint( $attachment_id );
+			if ( '' !== $guid && $attachment_id > 0 ) {
+				$out[ $guid ] = $attachment_id;
+			}
+		}
+		return $out;
+	}
 
 	/**
 	 * Read durable cleanup candidates left by an earlier interrupted prune pass.
@@ -3146,17 +3198,39 @@ class Mobo_Core_Image_Sync {
 		$ids            = array();
 		$first_done_id  = 0;
 		$first_position = null;
+		$first_status   = '';
+		/* E2: a position whose source changed keeps showing its previous attachment
+		 * until the replacement is downloaded and ready; only then is it swapped. */
+		$superseded   = $this->get_superseded_images( $product_id );
+		$released     = array();
+		$seen_guids   = array();
+		$keep_previous = function ( $guid_key, $position ) use ( $superseded, &$ids, &$first_done_id, &$first_position ) {
+			$old_id = '' !== $guid_key && isset( $superseded[ $guid_key ] ) ? absint( $superseded[ $guid_key ] ) : 0;
+			if ( $old_id <= 0 || 'attachment' !== get_post_type( $old_id ) ) {
+				return;
+			}
+			if ( $position === $first_position ) {
+				$first_done_id = $old_id;
+			}
+			$ids[] = $old_id;
+		};
 
 		foreach ( $rows as $row ) {
 			$position      = isset( $row['position_index'] ) ? absint( $row['position_index'] ) : 0;
 			$attachment_id = isset( $row['attachment_id'] ) ? absint( $row['attachment_id'] ) : 0;
 			$status        = isset( $row['status'] ) ? sanitize_key( (string) $row['status'] ) : '';
+			$guid_key      = strtolower( trim( sanitize_text_field( (string) ( isset( $row['image_guid'] ) ? $row['image_guid'] : '' ) ) ) );
+			if ( '' !== $guid_key ) {
+				$seen_guids[ $guid_key ] = true;
+			}
 
 			if ( null === $first_position ) {
 				$first_position = $position;
+				$first_status   = $status;
 			}
 
 			if ( ! in_array( $status, array( 'done', 'attaching' ), true ) || $attachment_id <= 0 ) {
+				$keep_previous( $guid_key, $position );
 				continue;
 			}
 
@@ -3178,6 +3252,7 @@ class Mobo_Core_Image_Sync {
 						$queue->mark_failure( $row_id, $message, $try_count, false );
 					}
 				}
+				$keep_previous( $guid_key, $position );
 				continue;
 			}
 
@@ -3186,6 +3261,16 @@ class Mobo_Core_Image_Sync {
 			}
 
 			$ids[] = $attachment_id;
+			if ( '' !== $guid_key && isset( $superseded[ $guid_key ] ) && absint( $superseded[ $guid_key ] ) !== $attachment_id ) {
+				$released[ $guid_key ] = absint( $superseded[ $guid_key ] );
+			}
+		}
+
+		/* A superseded image whose GUID left the desired state is no longer shown. */
+		foreach ( $superseded as $guid_key => $old_id ) {
+			if ( ! isset( $seen_guids[ $guid_key ] ) ) {
+				$released[ $guid_key ] = absint( $old_id );
+			}
 		}
 
 		$ids = array_values( array_unique( array_filter( array_map( 'absint', $ids ) ) ) );
@@ -3195,15 +3280,51 @@ class Mobo_Core_Image_Sync {
 		}
 
 		if ( $first_done_id > 0 ) {
-			return $this->sync_woocommerce_product_image_objects( $product_id, $ids );
+			$linked = $this->sync_woocommerce_product_image_objects( $product_id, $ids );
+		} elseif ( 'failed' === $first_status ) {
+			/* E2: the first image failed terminally (e.g. 404). Waiting would leave the
+			 * product without a featured image forever; promote the first available. */
+			$linked = $this->sync_woocommerce_product_image_objects( $product_id, $ids );
+		} else {
+			/*
+			 * If the first Mobo image is not downloaded yet, do not promote a later
+			 * image to featured image. Updating only the gallery is safer and avoids a
+			 * visible first-image flip on old/new products.
+			 */
+			$linked = $this->sync_woocommerce_product_gallery_only( $product_id, $ids );
 		}
 
-		/*
-		 * If the first Mobo image is not downloaded yet, do not promote a later
-		 * image to featured image. Updating only the gallery is safer and avoids a
-		 * visible first-image flip on old/new products.
-		 */
-		return $this->sync_woocommerce_product_gallery_only( $product_id, $ids );
+		if ( $linked && ! empty( $released ) ) {
+			$this->release_superseded_images( $product_id, $superseded, $released, $ids );
+		}
+		return $linked;
+	}
+
+	/**
+	 * E2: after a successful swap, forget replaced attachments and hand the ones no
+	 * longer linked to the durable cleanup list. Physical deletion still goes through
+	 * the bounded prune queue (reference proof + administrator approval).
+	 *
+	 * @param int   $product_id Product ID.
+	 * @param array $superseded Current GUID => old attachment map.
+	 * @param array $released GUID => old attachment ID swapped out.
+	 * @param array $linked_ids Attachment IDs now linked to the product.
+	 * @return void
+	 */
+	private function release_superseded_images( $product_id, $superseded, $released, $linked_ids ) {
+		$remaining = array_diff_key( $superseded, $released );
+		if ( empty( $remaining ) ) {
+			delete_post_meta( $product_id, self::META_SUPERSEDED_IMAGES );
+		} else {
+			update_post_meta( $product_id, self::META_SUPERSEDED_IMAGES, $remaining );
+		}
+		$candidates = array_values( array_diff( array_values( array_unique( array_map( 'absint', $released ) ) ), array_map( 'absint', (array) $linked_ids ), array_map( 'absint', array_values( $remaining ) ) ) );
+		if ( ! empty( $candidates ) ) {
+			$this->set_pending_pruned_cleanup_ids(
+				$product_id,
+				array_values( array_unique( array_merge( $this->get_pending_pruned_cleanup_ids( $product_id ), $candidates ) ) )
+			);
+		}
 	}
 
 	/**
