@@ -178,12 +178,23 @@ final class Mobo_Core_Health_Read_Cache {
 		return $response;
 	}
 
+	/** @return bool Plugin runs in its unsupported-platform mode (32-bit PHP or simulation). */
+	private static function platform_unsupported() {
+		return class_exists( 'Mobo_Core_Dependencies' ) && method_exists( 'Mobo_Core_Dependencies', 'platform_requirements_met' )
+			&& ! Mobo_Core_Dependencies::platform_requirements_met();
+	}
+
 	/**
 	 * Serve a cached Health result only after the endpoint permission callback
 	 * has succeeded. WordPress calls this filter from respond_to_request().
 	 */
 	public static function serve_health_snapshot( $dispatch_result, $request, $route, $handler ) {
 		if ( null !== $dispatch_result || self::$refreshing || ! self::is_health_route( $request ) ) {
+			return $dispatch_result;
+		}
+		/* Audit-3: on an unsupported platform (32-bit PHP) the live route answers
+		 * platform-unsupported; a stored snapshot from a supported past must not. */
+		if ( self::platform_unsupported() ) {
 			return $dispatch_result;
 		}
 
@@ -333,6 +344,9 @@ final class Mobo_Core_Health_Read_Cache {
 	}
 
 	public static function capture_health_snapshot( $response, $server, $request ) {
+		if ( self::platform_unsupported() ) {
+			return $response; /* audit-3: never store a platform-unsupported answer */
+		}
 		if ( ! self::is_health_route( $request ) || ! $response instanceof WP_REST_Response ) {
 			return $response;
 		}

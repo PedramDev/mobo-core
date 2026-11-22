@@ -59,7 +59,17 @@ class Mobo_Core_Dependencies {
 	 * @return bool
 	 */
 	public static function platform_requirements_met() {
+		/* Test hook (audit-3): simulate a 32-bit host. It can only switch the plugin
+		 * into its degraded, sell-stopped mode; it never unlocks anything. */
+		if ( self::simulated_32bit() ) {
+			return false;
+		}
 		return PHP_INT_SIZE >= 8;
+	}
+
+	/** @return bool MOBO_CORE_SIMULATE_32BIT_PHP is defined and true (wp-config). */
+	public static function simulated_32bit() {
+		return defined( 'MOBO_CORE_SIMULATE_32BIT_PHP' ) && MOBO_CORE_SIMULATE_32BIT_PHP;
 	}
 
 	/**
@@ -148,13 +158,18 @@ class Mobo_Core_Dependencies {
 			'status'        => 'platform-unsupported',
 			'code'          => 'mobo_core_platform_unsupported',
 			'message'       => 'Mobo Core requires 64-bit PHP; the plugin runtime is not loaded on this server.',
-			'php64'         => PHP_INT_SIZE >= 8,
-			'phpIntSize'    => PHP_INT_SIZE,
+			'php64'         => PHP_INT_SIZE >= 8 && ! self::simulated_32bit(),
+			'phpIntSize'    => self::simulated_32bit() ? 4 : PHP_INT_SIZE,
+			'simulated'     => self::simulated_32bit(),
 			'phpVersion'    => PHP_VERSION,
 			'pluginVersion' => defined( 'MOBO_CORE_VERSION' ) ? MOBO_CORE_VERSION : '',
 		);
 		if ( '/upgrade/status' === $route ) {
 			$body['upgradeAllowed'] = false;
+		}
+		/* Audit-3: say that Mobo product sales are stopped (and why). */
+		if ( class_exists( 'Mobo_Core_Platform_Guard' ) ) {
+			$body = array_merge( $body, Mobo_Core_Platform_Guard::health_fields() );
 		}
 		return $body;
 	}

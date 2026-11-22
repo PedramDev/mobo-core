@@ -116,6 +116,10 @@ class Mobo_Core_Webhook_Queue {
 			$event_id    = $event_store->enqueue( $payload, $connection_id );
 
 			if ( ! is_wp_error( $event_id ) && absint( $event_id ) > 0 ) {
+				/* Audit-3: accepted = desired (revisionConvergence stays false until applied). */
+				if ( class_exists( 'Mobo_Core_Revision_Intake' ) ) {
+					Mobo_Core_Revision_Intake::mark( $payload, $connection_id );
+				}
 				return 'event:' . absint( $event_id );
 			}
 

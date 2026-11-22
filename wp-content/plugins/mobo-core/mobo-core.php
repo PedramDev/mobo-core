@@ -899,6 +899,11 @@ add_action(
 	function () {
 		if ( ! Mobo_Core_Dependencies::platform_requirements_met() ) {
 			Mobo_Core_Dependencies::register_platform_notice();
+			if ( class_exists( 'Mobo_Core_Platform_Guard' ) ) {
+				/* Audit-3: no sync/price/auto-order runtime here, so Mobo products
+				 * must not sell at frozen prices. Store-owned products keep selling. */
+				Mobo_Core_Platform_Guard::register();
+			}
 			if ( method_exists( 'Mobo_Core_Dependencies', 'register_platform_unsupported_routes' ) ) {
 				/* Batch G5: tell the Backend why (php64:false) instead of 404s. */
 				Mobo_Core_Dependencies::register_platform_unsupported_routes();
