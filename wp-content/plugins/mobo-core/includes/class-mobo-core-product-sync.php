@@ -2045,6 +2045,7 @@ class Mobo_Core_Product_Sync {
 					Mobo_Core_Revision_Recovery::record_authoritative_applied( $product_guid, $product_id, $product_source_revision, $product_source_revision > 0 && $watermark_before > $product_source_revision, false );
 				}
 				if ( $attribute_structure_changed && $product_id > 0 ) {
+					$this->hold_structure_rebuild( $product_id, $product_guid ); /* mapping audit #2 */
 					update_post_meta( $product_id, '_mobo_desired_state_rebuild_pending', '1' );
 					update_post_meta( $product_id, '_mobo_desired_state_rebuild_requested_at', gmdate( 'c' ) );
 					if ( class_exists( 'Mobo_Core_Sync_Health' ) ) {
@@ -3542,7 +3543,7 @@ class Mobo_Core_Product_Sync {
 		}
 		/* Lower: a resend acknowledged as "skipped trashed" (the identity owner is a
 		 * trashed copy) applied nothing; it never answers the request. */
-		if ( isset( $data['skippedBecause'] ) && in_array( (string) $data['skippedBecause'], array( 'product_trashed', 'parent_trashed' ), true ) ) {
+		if ( isset( $data['skippedBecause'] ) && in_array( (string) $data['skippedBecause'], array( 'product_trashed', 'parent_trashed', 'attribute_hold' ), true ) ) {
 			return false;
 		}
 		return true;
@@ -3896,6 +3897,25 @@ class Mobo_Core_Product_Sync {
 
 		$existing_product_id       = '' !== $product_guid ? $this->find_product_id_by_guid( $product_guid ) : 0;
 
+		/* Mapping audit #1/#3: attribute values that collide under WooCommerce's
+		 * slug, contain its "|" delimiter, or need 4-byte storage the site lacks
+		 * are held with a problem report instead of being merged / failing forever. */
+		$attribute_problems = $this->product_attribute_problems( $product_data );
+		if ( ! empty( $attribute_problems ) ) {
+			$this->hold_attribute_problems( $existing_product_id, $product_guid, $attribute_problems );
+			$product_index++;
+			$payload['_moboProductIndex'] = $product_index;
+			$payload['_moboImageOffset']  = 0;
+			$more = $product_index < count( $items );
+			if ( ! $more ) {
+				unset( $payload['_moboProductIndex'], $payload['_moboImageOffset'] );
+			}
+			return $this->result( true, 'ProductUpdated attribute values collide or cannot be built; the product is held (not sold) and reported.', array( 'deleteFile' => ! $more, 'productGuid' => $product_guid, 'productId' => $existing_product_id, 'healthSkipped' => true, 'skippedBecause' => 'attribute_hold' ) );
+		}
+		if ( $existing_product_id > 0 && $this->product_attributes_field_present( $product_data ) ) {
+			$this->release_attribute_hold( $existing_product_id );
+		}
+
 		/* Never create a product that is not published on the Source. Acknowledge the
 		 * event (no retry storm); a later publish arrives as a new revision and creates it. */
 		if ( $existing_product_id <= 0 && ! Mobo_Core_Source_Visibility::payload_allows_creation( $product_data ) ) {
@@ -3994,6 +4014,7 @@ class Mobo_Core_Product_Sync {
 		}
 
 		if ( $attribute_structure_changed && $product_id > 0 ) {
+			$this->hold_structure_rebuild( $product_id, $product_guid ); /* mapping audit #2 */
 			update_post_meta( $product_id, '_mobo_desired_state_rebuild_pending', '1' );
 			update_post_meta( $product_id, '_mobo_desired_state_rebuild_requested_at', gmdate( 'c' ) );
 			if ( class_exists( 'Mobo_Core_Sync_Health' ) ) {
@@ -4547,6 +4568,7 @@ class Mobo_Core_Product_Sync {
 				/* Preserve old children until this authoritative snapshot reaches its
 				 * validated terminal page. finalize_missing_variants() then deletes only
 				 * children absent from the complete replacement set. */
+				$this->hold_structure_rebuild( $product_id, $product_guid ); /* mapping audit #2 */
 				update_post_meta( $product_id, '_mobo_desired_state_rebuild_pending', '1' );
 				update_post_meta( $product_id, '_mobo_desired_state_rebuild_requested_at', gmdate( 'c' ) );
 				$parent_mutated = true;
@@ -4614,6 +4636,7 @@ class Mobo_Core_Product_Sync {
 					}
 				}
 				delete_post_meta( $product_id, '_mobo_desired_state_rebuild_pending' );
+				$this->release_structure_rebuild( $product_id ); /* mapping audit #2 */
 				delete_post_meta( $product_id, '_mobo_missing_variants_finalize_reason' );
 				delete_post_meta( $product_id, '_mobo_missing_variants_seen_count' );
 				delete_post_meta( $product_id, '_mobo_missing_variants_expected_count' );
@@ -4716,6 +4739,27 @@ class Mobo_Core_Product_Sync {
 			}
 			$product = wc_get_product( $product_id );
 			$parent_mutated = true;
+		}
+
+		/* Mapping audit #1/#3: colliding or unbuildable values are held, never merged. */
+		$this->current_page_variant_guids = array();
+		$page_values = array();
+		foreach ( is_array( $variants ) ? $variants : array() as $page_variant ) {
+			if ( ! is_array( $page_variant ) ) {
+				continue;
+			}
+			$page_guid = strtolower( $this->extract_variant_guid( $page_variant ) );
+			if ( '' !== $page_guid ) {
+				$this->current_page_variant_guids[] = $page_guid;
+			}
+			foreach ( $this->normalize_variation_attributes( $this->get_value( $page_variant, 'attributes', array() ) ) as $attr_key => $attr_value ) {
+				$page_values[ $attr_key ][] = $attr_value;
+			}
+		}
+		$attribute_problems = Mobo_Core_Variation_Identity_Policy::value_problems( $page_values, $this->postmeta_supports_supplementary() );
+		if ( ! empty( $attribute_problems ) ) {
+			$this->hold_attribute_problems( $product_id, $product_guid, $attribute_problems );
+			return $this->result( true, 'Variant attribute values collide or cannot be built in WooCommerce; the product is held (not sold) and reported, nothing was merged.', array( 'deleteFile' => true, 'productGuid' => $product_guid, 'productId' => $product_id, 'healthSkipped' => true, 'skippedBecause' => 'attribute_hold' ) );
 		}
 
 		/* Prime GUID->ID, post and meta caches once for this variant page. */
@@ -4939,6 +4983,7 @@ class Mobo_Core_Product_Sync {
 				}
 				$deleted_missing_variants = absint( $finalize_result );
 				delete_post_meta( $product_id, '_mobo_desired_state_rebuild_pending' );
+				$this->release_structure_rebuild( $product_id ); /* mapping audit #2 */
 				delete_post_meta( $product_id, '_mobo_missing_variants_finalize_reason' );
 				delete_post_meta( $product_id, '_mobo_missing_variants_seen_count' );
 				delete_post_meta( $product_id, '_mobo_missing_variants_expected_count' );
@@ -7145,6 +7190,17 @@ class Mobo_Core_Product_Sync {
 
 		$is_new_variation = $variation_id <= 0;
 
+		/* Mapping audit #4: a GUID rebind must not keep the previous variant's
+		 * purchase identity unless the payload supplies the new one. */
+		if ( ! $is_new_variation && ( $matched_by_signature || $matched_by_portal_id ) ) {
+			$rebound_from = strtolower( sanitize_text_field( (string) get_post_meta( $variation_id, 'variant_guid', true ) ) );
+			if ( '' !== $rebound_from && $rebound_from !== strtolower( $variant_guid ) && $this->extract_portal_variant_id( $data ) <= 0 ) {
+				foreach ( array( 'portal_variant_id', 'mobo_portal_variant_id', '_mobo_portal_variant_id' ) as $stale_key ) {
+					delete_post_meta( $variation_id, $stale_key );
+				}
+			}
+		}
+
 		if ( ! $is_new_variation && $variation_id > 0 ) {
 			$old_hash          = sanitize_text_field( (string) get_post_meta( $variation_id, '_mobo_variant_source_hash', true ) );
 			$old_incomplete    = sanitize_text_field( (string) get_post_meta( $variation_id, 'mobo_sync_incomplete', true ) );
@@ -7711,9 +7767,53 @@ class Mobo_Core_Product_Sync {
 			}
 		}
 
-		return isset( $this->variation_signature_index[ $parent_id ][ $incoming ] )
+		$candidate = isset( $this->variation_signature_index[ $parent_id ][ $incoming ] )
 			? absint( $this->variation_signature_index[ $parent_id ][ $incoming ] )
 			: 0;
+		return $candidate > 0 && $this->signature_adoption_allowed( $candidate, $data ) ? $candidate : 0;
+	}
+
+	/** @var string[] Mapping audit #1: lower-case variant GUIDs of the page being applied. */
+	private $current_page_variant_guids = array();
+
+	/**
+	 * Mapping audit #1: a sibling found only by the (lossy) sanitize_title
+	 * signature is adopted only when its stored values are EXACTLY the incoming
+	 * values (canonical form) and no live Source variant owns it: its GUID is not
+	 * in the page being applied and has no live identity row of its own.
+	 *
+	 * @param int   $candidate Candidate variation.
+	 * @param array $data      Incoming variant.
+	 * @return bool
+	 */
+	private function signature_adoption_allowed( $candidate, $data ) {
+		$candidate = absint( $candidate );
+		$stored    = array();
+		$all_meta  = get_post_meta( $candidate );
+		foreach ( is_array( $all_meta ) ? $all_meta : array() as $meta_key => $values ) {
+			if ( 0 === strpos( (string) $meta_key, 'attribute_' ) ) {
+				$value = is_array( $values ) && isset( $values[0] ) ? $values[0] : '';
+				if ( is_scalar( $value ) && '' !== (string) $value ) {
+					$stored[ $meta_key ] = class_exists( 'Mobo_Core_Unicode_Guard' ) ? Mobo_Core_Unicode_Guard::canonical( (string) $value ) : (string) $value;
+				}
+			}
+		}
+		$incoming = $this->normalize_variation_attributes( $this->get_value( $data, 'attributes', array() ) );
+		if ( class_exists( 'Mobo_Core_Unicode_Guard' ) ) {
+			$incoming = Mobo_Core_Unicode_Guard::canonical( $incoming );
+		}
+		if ( Mobo_Core_Variation_Identity_Policy::canonical_map( $stored ) !== Mobo_Core_Variation_Identity_Policy::canonical_map( $incoming ) ) {
+			return false; /* only the lossy slug matched (ZWNJ, punctuation, x/×, case ...) */
+		}
+		$owner_guid    = strtolower( sanitize_text_field( (string) get_post_meta( $candidate, 'variant_guid', true ) ) );
+		$incoming_guid = strtolower( $this->extract_variant_guid( $data ) );
+		if ( '' === $owner_guid || $owner_guid === $incoming_guid ) {
+			return true;
+		}
+		if ( in_array( $owner_guid, $this->current_page_variant_guids, true ) ) {
+			return false; /* another live variant of this very page owns it */
+		}
+		return absint( $this->find_variation_id_by_guid( $owner_guid ) ) !== $candidate; /* live identity row => owned */
 	}
 
 	private function variation_attribute_signature( $attributes ) {
@@ -11178,8 +11278,112 @@ class Mobo_Core_Product_Sync {
 	 * @param mixed $value Raw value.
 	 * @return string
 	 */
+	/** Mapping audit: product hold for attribute problems (plain postmeta). */
+	const ATTRIBUTE_HOLD_META = '_mbcore_attribute_hold';
+	/** Mapping audit #2: variations not sold while the attribute structure rebuilds. */
+	const STRUCTURE_HOLD_META = '_mbcore_attr_structure_hold';
+
+	/** @return bool postmeta can store 4-byte characters. */
+	private function postmeta_supports_supplementary() {
+		global $wpdb;
+		if ( ! class_exists( 'Mobo_Core_Unicode_Guard' ) || ! isset( $wpdb ) ) {
+			return true;
+		}
+		return (bool) Mobo_Core_Unicode_Guard::column_supports_supplementary( $wpdb->postmeta, 'meta_value' );
+	}
+
+	/** Mapping audit: attribute problems of a ProductUpdated item. @return array */
+	private function product_attribute_problems( $product_data ) {
+		if ( ! is_array( $product_data ) || ! $this->product_attributes_field_present( $product_data ) ) {
+			return array();
+		}
+		$by_attribute = array();
+		foreach ( (array) $this->get_value( $product_data, 'attributes', array() ) as $attribute ) {
+			if ( ! is_array( $attribute ) ) {
+				continue;
+			}
+			$name = sanitize_title( $this->source_attribute_text( $this->get_value( $attribute, 'name', '' ) ) );
+			foreach ( (array) $this->get_value( $attribute, 'values', array() ) as $value_row ) {
+				if ( is_array( $value_row ) ) {
+					$by_attribute[ $name ][] = $this->source_attribute_text( $this->get_value( $value_row, 'value', '' ) );
+				}
+			}
+		}
+		return Mobo_Core_Variation_Identity_Policy::value_problems( $by_attribute, $this->postmeta_supports_supplementary() );
+	}
+
+	/** Mapping audit: hold the product (not sold) and report it. @return void */
+	private function hold_attribute_problems( $product_id, $product_guid, $problems ) {
+		$product_id = absint( $product_id );
+		$reasons    = array_values( array_unique( array_map( function ( $p ) { return (string) $p['reason']; }, (array) $problems ) ) );
+		if ( $product_id > 0 ) {
+			update_post_meta( $product_id, self::ATTRIBUTE_HOLD_META, wp_json_encode( array( 'reasons' => $reasons, 'at' => time() ) ) );
+			if ( function_exists( 'wc_delete_product_transients' ) ) {
+				wc_delete_product_transients( $product_id );
+			}
+		}
+		if ( class_exists( 'Mobo_Core_Problem_Report' ) ) {
+			$detail = array();
+			foreach ( array_slice( (array) $problems, 0, 5 ) as $p ) {
+				$detail[] = $p['reason'] . ' ' . $p['attribute'] . ': ' . implode( ' / ', array_slice( (array) $p['values'], 0, 4 ) );
+			}
+			Mobo_Core_Problem_Report::record(
+				'product_attribute_hold',
+				array(
+					'severity'    => 'error',
+					'scope'       => 'product',
+					'object_type' => 'product',
+					'object_id'   => $product_id > 0 ? (string) $product_id : '',
+					'remote_guid' => (string) $product_guid,
+					'title'       => 'مقادیر ویژگی محصول در ووکامرس قابل تفکیک یا ساخت نیستند؛ محصول تا اصلاح در منبع فروخته نمی‌شود',
+					'detail'      => implode( ' | ', $detail ),
+					'data'        => array( 'reasons' => $reasons ),
+				)
+			);
+		}
+	}
+
+	/** Mapping audit: a clean delivery releases the hold. @return void */
+	private function release_attribute_hold( $product_id ) {
+		$product_id = absint( $product_id );
+		if ( $product_id > 0 && '' !== (string) get_post_meta( $product_id, self::ATTRIBUTE_HOLD_META, true ) ) {
+			delete_post_meta( $product_id, self::ATTRIBUTE_HOLD_META );
+			if ( class_exists( 'Mobo_Core_Problem_Report' ) ) {
+				Mobo_Core_Problem_Report::resolve( 'product_attribute_hold', (string) $product_id );
+			}
+		}
+	}
+
+	/** Mapping audit #2: hold variation sales until the new structure's variants land. @return void */
+	private function hold_structure_rebuild( $product_id, $product_guid ) {
+		$product_id = absint( $product_id );
+		if ( $product_id <= 0 ) {
+			return;
+		}
+		if ( '' === (string) get_post_meta( $product_id, self::STRUCTURE_HOLD_META, true ) ) {
+			update_post_meta( $product_id, self::STRUCTURE_HOLD_META, (string) time() );
+		}
+		if ( '' !== (string) $product_guid && class_exists( 'Mobo_Core_Revision_Recovery' ) ) {
+			Mobo_Core_Revision_Recovery::request_full_snapshot( (string) $product_guid, $product_id, 'attribute_structure_changed' );
+		}
+	}
+
+	/** Mapping audit #2. @return void */
+	private function release_structure_rebuild( $product_id ) {
+		if ( absint( $product_id ) > 0 && '' !== (string) get_post_meta( absint( $product_id ), self::STRUCTURE_HOLD_META, true ) ) {
+			delete_post_meta( absint( $product_id ), self::STRUCTURE_HOLD_META );
+		}
+	}
+
 	private function source_attribute_text( $value ) {
-		$value = sanitize_text_field( (string) $value );
+		$value = (string) $value;
+		if ( false !== strpos( $value, '&' ) ) {
+			/* Mapping audit #3: "A &amp; B" would be read back decoded from the parent
+			 * (wc_get_text_attributes) but raw from the variation, so the option and
+			 * the variation never match and the post-write check fails forever. */
+			$value = html_entity_decode( $value, ENT_QUOTES | ENT_HTML5, 'UTF-8' );
+		}
+		$value = sanitize_text_field( $value );
 		if ( '' === $value || ! class_exists( 'Mobo_Core_Unicode_Guard' ) ) {
 			return $value;
 		}

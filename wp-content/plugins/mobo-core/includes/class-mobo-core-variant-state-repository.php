@@ -316,7 +316,9 @@ final class Mobo_Core_Variant_State_Repository {
 			if ( $current === $variant_guid ) { return true; }
 			$owner = $wpdb->get_var( $wpdb->prepare( "SELECT woo_variation_id FROM {$table} WHERE connection_id=%d AND variant_guid=%s AND woo_variation_id<>%d LIMIT 1", $connection_id, $variant_guid, $woo_variation_id ) );
 			if ( null !== $owner ) { return false; }
-			$updated = $wpdb->query( $wpdb->prepare( "UPDATE {$table} SET variant_guid=%s,updated_at=%s WHERE connection_id=%d AND woo_variation_id=%d AND product_guid=%s", $variant_guid, current_time( 'mysql', true ), $connection_id, $woo_variation_id, $product_guid ) );
+			/* Mapping audit #4: the previous variant's purchase identity does not
+			 * survive a GUID rebind; the caller sets the new one when the payload has it. */
+			$updated = $wpdb->query( $wpdb->prepare( "UPDATE {$table} SET variant_guid=%s,portal_variant_id=0,updated_at=%s WHERE connection_id=%d AND woo_variation_id=%d AND product_guid=%s", $variant_guid, current_time( 'mysql', true ), $connection_id, $woo_variation_id, $product_guid ) );
 			if ( false === $updated ) { return false; }
 			$after = $this->get_by_woo_variation_id( $woo_variation_id );
 			return is_array( $after ) && sanitize_text_field( (string) $after['variant_guid'] ) === $variant_guid;
