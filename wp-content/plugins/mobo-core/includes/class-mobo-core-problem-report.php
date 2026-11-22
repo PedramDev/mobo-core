@@ -462,11 +462,19 @@ final class Mobo_Core_Problem_Report {
 		if ( ! isset( self::$connection_cache[ $cid ] ) ) {
 			$row = $cid > 0 && class_exists( 'Mobo_Core_Connection_Repository' ) && method_exists( 'Mobo_Core_Connection_Repository', 'get_by_id' ) ? Mobo_Core_Connection_Repository::get_by_id( $cid ) : null;
 			self::$connection_cache[ $cid ] = array(
-				'providerKey' => is_array( $row ) ? sanitize_key( (string) ( $row['provider_key'] ?? '' ) ) : '',
+				/* merge-1122: provider keys contain dots (portal.ir); sanitize_key() made
+				 * them "portalir" and the Backend's ownership filter dropped every item. */
+				'providerKey' => is_array( $row ) ? self::provider_key( (string) ( $row['provider_key'] ?? '' ) ) : '',
 				'sourceKey'   => is_array( $row ) ? sanitize_key( (string) ( $row['source_key'] ?? '' ) ) : '',
 			);
 		}
 		return self::$connection_cache[ $cid ];
+	}
+
+	/** Provider key as the Backend stores it (lowercase, dots kept). @return string */
+	public static function provider_key( $key ) {
+		$key = class_exists( 'Mobo_Core_Provider_Registry' ) ? Mobo_Core_Provider_Registry::normalize_key( $key ) : strtolower( trim( (string) $key ) );
+		return substr( (string) preg_replace( '/[^a-z0-9._\-]/', '', $key ), 0, 64 );
 	}
 
 	/** sanitize_textarea_field() when WordPress is loaded, a plain strip otherwise. */
