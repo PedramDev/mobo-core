@@ -396,6 +396,22 @@ class Mobo_Core_Health_Reporter {
 		return array( 'product-delta-v1', 'webhook-batch-v1', 'revision-recovery-v1' );
 	}
 
+	/**
+	 * Batch A: the product-recovery fields of the Health body, computed live (cheap:
+	 * two options + the awaiting-Variants query). Overlaid on cached snapshots.
+	 *
+	 * @return array
+	 */
+	public static function live_recovery_fields() {
+		if ( ! class_exists( 'Mobo_Core_Revision_Recovery' ) ) {
+			return array();
+		}
+		return array(
+			'needFullSnapshotProducts' => self::full_snapshot_requests(),
+			'revisionRecovery'         => self::revision_recovery(),
+		);
+	}
+
 	/** @return array */
 	private static function revision_recovery() {
 		if ( ! class_exists( 'Mobo_Core_Revision_Recovery' ) ) {

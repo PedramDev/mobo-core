@@ -180,6 +180,7 @@ final class Mobo_Core_Revision_Recovery_Admin {
 		$labels = array(
 			'stale'     => 'رد شده به‌خاطر Revision قدیمی؛ Snapshot کامل درخواست شد',
 			'reset'     => 'ریست Backend تشخیص داده و اعمال شد',
+			'recovering'=> 'بخش محصول اعمال شد؛ در انتظار تنوع‌ها',
 			'recovered' => 'با Snapshot معتبر بازیابی شد',
 			'failed'    => 'خطای نهایی؛ Snapshot کامل درخواست شد',
 		);

@@ -1715,7 +1715,7 @@ class Mobo_Core_Product_Sync {
 					return $this->result( false, $state['lastMessage'], $this->get_manual_sync_status() );
 				}
 				if ( $product_id > 0 && '' !== $product_guid && class_exists( 'Mobo_Core_Revision_Recovery' ) ) {
-					Mobo_Core_Revision_Recovery::record_authoritative_applied( $product_guid, $product_id, $product_source_revision, $product_source_revision > 0 && $watermark_before > $product_source_revision );
+					Mobo_Core_Revision_Recovery::record_authoritative_applied( $product_guid, $product_id, $product_source_revision, $product_source_revision > 0 && $watermark_before > $product_source_revision, false );
 				}
 				if ( $attribute_structure_changed && $product_id > 0 ) {
 					update_post_meta( $product_id, '_mobo_desired_state_rebuild_pending', '1' );
@@ -2966,7 +2966,9 @@ class Mobo_Core_Product_Sync {
 		} finally {
 			$recovery = $this->leave_revision_recovery( $previous );
 		}
-		$this->finish_revision_recovery( $recovery, $result, absint( $context['sourceRevision'] ) );
+		/* The product part alone never answers the request: the variant pages of the
+		 * same snapshot may still fail (1b). The last variant page answers it. */
+		$this->finish_revision_recovery( $recovery, $result, absint( $context['sourceRevision'] ), false );
 
 		return $this->attach_result_sync_context( $result, $context );
 	}
@@ -3064,8 +3066,11 @@ class Mobo_Core_Product_Sync {
 		return class_exists( 'Mobo_Core_Revision_Recovery' ) && Mobo_Core_Revision_Recovery::in_admin_scope();
 	}
 
-	/** Batch A: an authoritative apply answers the open full-snapshot request. */
-	private function finish_revision_recovery( $state, $result, $revision ) {
+	/**
+	 * Batch A: record an authoritative apply; $answer marks the open full-snapshot
+	 * request answered (only after the last variant page of the snapshot).
+	 */
+	private function finish_revision_recovery( $state, $result, $revision, $answer = true ) {
 		if ( ! is_array( $state ) || empty( $state['authoritative'] ) || ! class_exists( 'Mobo_Core_Revision_Recovery' ) ) {
 			return;
 		}
@@ -3079,7 +3084,19 @@ class Mobo_Core_Product_Sync {
 		$guid       = '' !== (string) $state['guid'] ? (string) $state['guid'] : sanitize_text_field( (string) ( isset( $data['productGuid'] ) ? $data['productGuid'] : '' ) );
 		$product_id = absint( isset( $data['productId'] ) ? $data['productId'] : $state['productId'] );
 		$revision   = absint( $revision );
-		Mobo_Core_Revision_Recovery::record_authoritative_applied( $guid, $product_id, $revision, $revision > 0 && absint( $state['watermark'] ) > $revision );
+		Mobo_Core_Revision_Recovery::record_authoritative_applied( $guid, $product_id, $revision, $revision > 0 && absint( $state['watermark'] ) > $revision, (bool) $answer );
+	}
+
+	/** Whether an UpdateVariant payload is the last page of its snapshot. */
+	private function update_variant_payload_is_last_page( $payload ) {
+		if ( ! is_array( $payload ) ) {
+			return true;
+		}
+		$is_last = $this->get_value( $payload, 'isLastPage', null );
+		if ( null !== $is_last && '' !== $is_last ) {
+			return $this->to_bool( $is_last );
+		}
+		return ! $this->to_bool( $this->get_value( $payload, 'hasMore', false ) );
 	}
 
 	/** Build durable identity/revision context for the ProductUpdated item about to run. */
@@ -3665,7 +3682,7 @@ class Mobo_Core_Product_Sync {
 		} finally {
 			$recovery = $this->leave_revision_recovery( $previous );
 		}
-		$this->finish_revision_recovery( $recovery, $result, $this->extract_source_revision( is_array( $payload ) ? $payload : array(), is_array( $payload ) ? $payload : array() ) );
+		$this->finish_revision_recovery( $recovery, $result, $this->extract_source_revision( is_array( $payload ) ? $payload : array(), is_array( $payload ) ? $payload : array() ), $this->update_variant_payload_is_last_page( $payload ) );
 		return $result;
 	}
 

@@ -86,9 +86,13 @@ check( 1 === count( $R::requests_for_report( $now + 31 * 60 ) ), 'report: report
 check( 0 === count( $R::requests_for_report( $now + DAY_IN_SECONDS + 60 ) ), 'report: never after 24 hours' );
 check( $R::is_authoritative( array( 'data' => array( array( 'productId' => $G ) ) ), $G ), 'authoritative: a full snapshot while a request is open' );
 check( ! $R::is_authoritative( array( 'delta' => true ), $G ), 'authoritative: never a delta' );
+$R::record_authoritative_applied( $G, 7, 163, true, false );
+$req = $R::requests();
+check( empty( $req[ $G ]['answeredAt'] ) && 1 === count( $R::requests_for_report( $now ) ), '1b: the product part alone does not answer the request (variant pages may still fail)' );
+check( 'recovering' === $R::records()['products'][ $G ]['state'], 'product part recorded as recovering' );
 $R::record_authoritative_applied( $G, 7, 163, true );
 $req = $R::requests();
-check( ! empty( $req[ $G ]['answeredAt'] ), 'answered: marked' );
+check( ! empty( $req[ $G ]['answeredAt'] ), 'answered: marked by the last variant page' );
 check( 0 === count( $R::requests_for_report( $now + 2 * 3600 ) ), 'answered: no longer reported' );
 check( $R::has_open_request( $G ), 'answered: still open for the remaining pages of the answer' );
 $GLOBALS['t_options'][ $R::REQUESTS_OPTION ][ $G ]['at']         = time() - 3 * $R::ANSWER_GRACE;
@@ -128,7 +132,7 @@ check( is_array( $row ) && 164 === $row['incomingRevision'] && 441 === $row['sit
 $R::record_authoritative_applied( $G2, 8, 164, true );
 $rec = $R::records();
 check( 'recovered' === $rec['products'][ $G2 ]['state'] && 164 === $rec['products'][ $G2 ]['appliedRevision'], 'recovered: applied revision recorded' );
-check( 2 === $rec['totals']['watermarkResets'], 'recovered: watermark resets counted' );
+check( 3 === $rec['totals']['watermarkResets'], 'recovered: watermark resets counted' );
 $R::record_backend_reset( $G2, 8, 163, 100140 );
 check( 1 === $R::records()['totals']['backendResets'] && 'reset' === $R::records()['products'][ $G2 ]['state'], 'reset: reported' );
 
@@ -175,7 +179,11 @@ check( false !== strpos( $ps, 'Mobo_Core_Revision_Recovery::begin_admin_scope();
 check( false !== strpos( $es, "\$payload['authoritative'] = true;" ), 'queue: Backend authoritative flag is persisted' );
 check( false !== strpos( $es, 'if ( $authoritative && null !== $comparison && $comparison <= 0 ) {' ), 'queue: authoritative rows are never retired as stale/replay/conflict' );
 check( substr_count( $es, 'request_snapshot_after_terminal_failure(' ) >= 4, '1b: terminal failures (final, retry-now final, crash reclaim) request a full snapshot' );
+check( false !== strpos( $ps, "absint( \$context['sourceRevision'] ), false );" ) && false !== strpos( $ps, '$this->update_variant_payload_is_last_page( $payload ) );' ), 'requests are answered by the last variant page, not by ProductUpdated' );
 check( false !== strpos( $hr, "'revisionRecovery'" ) && false !== strpos( $hr, 'sweep_awaiting_variants()' ) && false !== strpos( $hr, "'revision-recovery-v1'" ), 'health: revisionRecovery + R1 sweep + capability' );
+
+$hc = file_get_contents( $inc . 'class-mobo-core-health-read-cache.php' );
+check( false !== strpos( $hc, '$snapshot = self::with_live_recovery_fields( $snapshot );' ) && false !== strpos( $hr, 'public static function live_recovery_fields()' ), 'health: cached snapshots carry live recovery fields' );
 
 echo PHP_EOL . ( $failures ? "FAILED: {$failures}" : 'ALL PASS' ) . PHP_EOL;
 exit( $failures ? 1 : 0 );

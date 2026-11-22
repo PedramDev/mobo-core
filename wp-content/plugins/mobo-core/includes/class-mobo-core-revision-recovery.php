@@ -324,22 +324,24 @@ final class Mobo_Core_Revision_Recovery {
 	}
 
 	/**
-	 * An authoritative snapshot was applied: mark the open request answered and
-	 * remember the applied revision.
+	 * An authoritative snapshot (part) was applied: remember the applied revision
+	 * and, once the whole snapshot is applied ($answer: last variant page), mark
+	 * the open request answered.
 	 *
 	 * @param string $guid Product GUID.
 	 * @param int    $product_id Local product ID.
 	 * @param int    $revision Applied revision.
 	 * @param bool   $watermark_moved_down The watermark was reset downwards.
+	 * @param bool   $answer The snapshot is complete (answers the request).
 	 * @return void
 	 */
-	public static function record_authoritative_applied( $guid, $product_id, $revision, $watermark_moved_down = false ) {
+	public static function record_authoritative_applied( $guid, $product_id, $revision, $watermark_moved_down = false, $answer = true ) {
 		$guid = sanitize_text_field( (string) $guid );
 		if ( '' === $guid ) {
 			return;
 		}
 		$requests = self::requests();
-		if ( isset( $requests[ $guid ] ) && is_array( $requests[ $guid ] ) ) {
+		if ( $answer && isset( $requests[ $guid ] ) && is_array( $requests[ $guid ] ) ) {
 			$requests[ $guid ]['answeredAt'] = time();
 			self::store( self::REQUESTS_OPTION, $requests );
 		}
@@ -349,10 +351,10 @@ final class Mobo_Core_Revision_Recovery {
 		}
 		self::update_record(
 			$guid,
-			function ( $row ) use ( $product_id, $revision, $watermark_moved_down ) {
+			function ( $row ) use ( $product_id, $revision, $watermark_moved_down, $answer ) {
 				$row['productId']       = absint( $product_id );
 				$row['appliedRevision'] = absint( $revision );
-				$row['state']           = 'recovered';
+				$row['state']           = $answer ? 'recovered' : 'recovering';
 				if ( $watermark_moved_down ) {
 					$row['watermarkReset'] = absint( isset( $row['watermarkReset'] ) ? $row['watermarkReset'] : 0 ) + 1;
 				}

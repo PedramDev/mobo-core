@@ -202,6 +202,9 @@ final class Mobo_Core_Health_Read_Cache {
 		}
 
 		$age = max( 0, time() - absint( $snapshot['generatedAt'] ) );
+		/* Batch A: product Revision recovery must not wait for a full snapshot
+		 * refresh (a busy runner defers it for many minutes). */
+		$snapshot = self::with_live_recovery_fields( $snapshot );
 
 		if ( $age <= 120 ) {
 			$response = self::snapshot_to_response( $snapshot, false );
@@ -216,6 +219,39 @@ final class Mobo_Core_Health_Read_Cache {
 		self::schedule_near_refresh();
 		$response = self::snapshot_to_response( $snapshot, true );
 		return $response instanceof WP_REST_Response ? $response : $dispatch_result;
+	}
+
+	/**
+	 * Batch A: overlay the cheap, live product-recovery fields (open full-snapshot
+	 * requests, revisionRecovery) on a cached Health body, so the Backend sees a
+	 * request at its next pull even while the full snapshot refresh is deferred.
+	 *
+	 * @param array $snapshot Stored snapshot.
+	 * @return array
+	 */
+	public static function with_live_recovery_fields( $snapshot ) {
+		if ( ! is_array( $snapshot ) || ! isset( $snapshot['body'] ) || ! is_array( $snapshot['body'] )
+			|| ! class_exists( 'Mobo_Core_Health_Reporter' ) || ! method_exists( 'Mobo_Core_Health_Reporter', 'live_recovery_fields' ) ) {
+			return $snapshot;
+		}
+		try {
+			$live = Mobo_Core_Health_Reporter::live_recovery_fields();
+		} catch ( Throwable $e ) {
+			return $snapshot;
+		}
+		if ( ! is_array( $live ) || empty( $live ) ) {
+			return $snapshot;
+		}
+		if ( isset( $snapshot['body']['data'] ) && is_array( $snapshot['body']['data'] ) ) {
+			foreach ( $live as $key => $value ) {
+				$snapshot['body']['data'][ $key ] = $value;
+			}
+		} else {
+			foreach ( $live as $key => $value ) {
+				$snapshot['body'][ $key ] = $value;
+			}
+		}
+		return $snapshot;
 	}
 
 	/**
