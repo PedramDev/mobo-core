@@ -342,15 +342,15 @@ class Mobo_Core_Missing_Image_Recovery {
 				$candidate_guid = sanitize_text_field( (string) $this->get_value( $candidate, 'id', '' ) );
 			}
 
-			if ( '' === $candidate_guid || strtolower( $candidate_guid ) === strtolower( $product_guid ) ) {
+			/* E6: only an exact GUID match may supply images. A candidate without a
+			 * GUID, or "the first item", could belong to another product and would
+			 * attach that product's images here. */
+			if ( '' !== $candidate_guid && '' !== (string) $product_guid && strtolower( $candidate_guid ) === strtolower( (string) $product_guid ) ) {
 				$item = $candidate;
 				break;
 			}
 		}
 
-		if ( empty( $item ) && ! empty( $items[0] ) && is_array( $items[0] ) ) {
-			$item = $items[0];
-		}
 		if ( empty( $item ) ) {
 			return new WP_Error( 'mobo_core_missing_image_recovery_product_missing', 'Product image recovery response did not contain the requested product.' );
 		}

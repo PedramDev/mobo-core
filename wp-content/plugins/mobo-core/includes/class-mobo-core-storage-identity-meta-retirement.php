@@ -245,6 +245,18 @@ final class Mobo_Core_Storage_Identity_Meta_Retirement {
 				self::persist_state( $state );
 				return false;
 			}
+			/* Duplicate products sharing one GUID: point Custom Storage and the
+			 * Product Map at the canonical product BEFORE the per-object proof, so
+			 * the walk order (ascending ID) can never make a copy the owner. Once. */
+			if ( empty( $state['canonicalized'] ) && 0 === absint( $state['proofCursor'] ?? 0 ) ) {
+				$canon = self::canonicalize_duplicate_groups();
+				$state = self::load_state();
+				if ( ! empty( $state['__stateLoadError'] ) ) { return false; }
+				$state['canonicalized'] = true; $state['canonicalGroups'] = absint( $canon['groups'] ); $state['canonicalRepointed'] = absint( $canon['repointed'] );
+				$state['status'] = 'canonicalized'; $state['lastError'] = '';
+				self::persist_state( $state );
+				return false;
+			}
 			$proof = self::advance_exact_proof( $state );
 			if ( ! $proof['complete'] ) { return false; }
 			/* Collapse exact duplicates / mark unresolvable objects in bounded passes. */
@@ -427,7 +439,9 @@ final class Mobo_Core_Storage_Identity_Meta_Retirement {
 					$owner=self::guid_owned_by_other_object('product',$guid,$post_id);
 					if(null===$owner){self::record_state_error($state,'identity_owner_read_'.$post_id,'proof-error');return array('complete'=>false);}
 					if($owner>0){
-						if(self::proof_mark($post_id,'identity_owned_by_other_object','#'.$owner,$proof_marked)){continue;}
+						/* E5: a WPML/Polylang translation shares the GUID by design: keep its rows, no copy. */
+						$owner_reason=(class_exists('Mobo_Core_Translation_Groups')&&Mobo_Core_Translation_Groups::are_translations($post_id,$owner))?'translation_of_other_object':'identity_owned_by_other_object';
+						if(self::proof_mark($post_id,$owner_reason,'#'.$owner,$proof_marked)){continue;}
 						self::record_state_error($state,'product_identity_conflict_'.$post_id,'proof-blocked');return array('complete'=>false);
 					}
 					$mirrored=Mobo_Core_Storage_Bridge::mirror_product_legacy_state($guid,$post_id,null);
@@ -436,7 +450,7 @@ final class Mobo_Core_Storage_Identity_Meta_Retirement {
 						if(self::proof_failure_mark($post_id,'product_identity_proof_'.$post_id,$proof_marked)){continue;}
 						self::record_state_error($state,'product_identity_proof_'.$post_id,'proof-error');return array('complete'=>false);
 					}
-					$proof_mirrors++;
+					$proof_mirrors++;self::repoint_map_from_dormant_owner('product',$guid,$post_id);
 				}else{$proof_noops++;}
 				if(!empty($identity['recovered'])){$recovered++;if('map'===(string)($identity['recovered_source']??'')){$map_recovered++;}else{$custom_recovered++;}}
 				if(class_exists('Mobo_Core_Migration_Quarantine')){Mobo_Core_Migration_Quarantine::clear_failure($post_id);}
@@ -488,7 +502,9 @@ final class Mobo_Core_Storage_Identity_Meta_Retirement {
 					$owner=self::guid_owned_by_other_object('variation',$guid,$post_id);
 					if(null===$owner){self::record_state_error($state,'identity_owner_read_'.$post_id,'proof-error');return array('complete'=>false);}
 					if($owner>0){
-						if(self::proof_mark($post_id,'identity_owned_by_other_object','#'.$owner,$proof_marked)){continue;}
+						/* E5: a WPML/Polylang translation shares the GUID by design: keep its rows, no copy. */
+						$owner_reason=(class_exists('Mobo_Core_Translation_Groups')&&Mobo_Core_Translation_Groups::are_translations($post_id,$owner))?'translation_of_other_object':'identity_owned_by_other_object';
+						if(self::proof_mark($post_id,$owner_reason,'#'.$owner,$proof_marked)){continue;}
 						self::record_state_error($state,'variation_identity_conflict_'.$post_id,'proof-blocked');return array('complete'=>false);
 					}
 					$mirrored=Mobo_Core_Storage_Bridge::mirror_variant_legacy_state($guid,$post_id,$product_guid,null);
@@ -497,7 +513,7 @@ final class Mobo_Core_Storage_Identity_Meta_Retirement {
 						if(self::proof_failure_mark($post_id,'variation_identity_proof_'.$post_id,$proof_marked)){continue;}
 						self::record_state_error($state,'variation_identity_proof_'.$post_id,'proof-error');return array('complete'=>false);
 					}
-					$proof_mirrors++;
+					$proof_mirrors++;self::repoint_map_from_dormant_owner('variation',$guid,$post_id,$product_guid);
 				}else{$proof_noops++;}
 				if(!empty($identity['recovered'])){$recovered++;if('map'===(string)($identity['recovered_source']??'')){$map_recovered++;}else{$custom_recovered++;}}
 				if(class_exists('Mobo_Core_Migration_Quarantine')){Mobo_Core_Migration_Quarantine::clear_failure($post_id);}
@@ -543,7 +559,11 @@ final class Mobo_Core_Storage_Identity_Meta_Retirement {
 			if ( '' !== (string) $wpdb->last_error ) { return null; }
 			$owner = is_array( $row ) ? absint( $row['woo_variation_id'] ?? 0 ) : 0;
 		}
-		if ( $owner > 0 && $owner !== $post_id ) { return $owner; }
+		/* A trashed/draft owner, or one the canonical ranking puts below the candidate
+		 * (published > has orders > variations > map/custom row > lowest ID), is no
+		 * ownership evidence against the candidate. */
+		$yields = class_exists( 'Mobo_Core_Canonical_Product_Policy' );
+		if ( $owner > 0 && $owner !== $post_id && ! ( $yields && Mobo_Core_Canonical_Product_Policy::takes_over( $post_id, $owner ) ) ) { return $owner; }
 		$map_connection = self::default_connection_id();
 		if ( $map_connection <= 0 || ! class_exists( 'Mobo_Core_Product_Map' ) || ! Mobo_Core_Product_Map::table_exists() ) { return 0; }
 		$table = Mobo_Core_Product_Map::table_name();
@@ -553,8 +573,115 @@ final class Mobo_Core_Storage_Identity_Meta_Retirement {
 		if ( '' !== (string) $wpdb->last_error ) { return null; }
 		$mapped = absint( $mapped );
 		/* Only a live mapped owner counts; a stale map row to a deleted post is not ownership evidence. */
-		if ( $mapped > 0 && $mapped !== $post_id && in_array( get_post_type( $mapped ), array( 'product', 'product_variation' ), true ) ) { return $mapped; }
+		if ( $mapped > 0 && $mapped !== $post_id && in_array( get_post_type( $mapped ), array( 'product', 'product_variation' ), true )
+			&& ! ( $yields && Mobo_Core_Canonical_Product_Policy::takes_over( $post_id, $mapped ) ) ) { return $mapped; }
 		return 0;
+	}
+
+	/**
+	 * Pre-proof canonicalization of duplicate products (one GUID on several Woo
+	 * products). For each group the canonical product is chosen by
+	 * Mobo_Core_Canonical_Product_Policy; the Custom Storage product row and the
+	 * Product Map row are re-pointed to it by CAS, and so are the variant rows of
+	 * its variations (matched by variant GUID). A group whose canonical already
+	 * owns a different identity is left alone (the per-object proof decides).
+	 * Nothing is deleted; copies are then marked by the normal proof.
+	 *
+	 * @return array{groups:int,repointed:int}
+	 */
+	private static function canonicalize_duplicate_groups() {
+		global $wpdb;
+		$out = array( 'groups' => 0, 'repointed' => 0 );
+		$cid = self::default_connection_id();
+		if ( $cid <= 0 || ! class_exists( 'Mobo_Core_Canonical_Product_Policy' ) || ! class_exists( 'Mobo_Core_Storage_Schema' ) || ! Mobo_Core_Storage_Schema::is_ready() ) { return $out; }
+		$groups = $wpdb->get_results(
+			"SELECT pm.meta_value AS guid, GROUP_CONCAT(DISTINCT p.ID ORDER BY p.ID) AS ids FROM {$wpdb->postmeta} pm INNER JOIN {$wpdb->posts} p ON p.ID=pm.post_id
+			 WHERE pm.meta_key='product_guid' AND pm.meta_value<>'' AND p.post_type='product' AND p.post_status<>'auto-draft'
+			 GROUP BY pm.meta_value HAVING COUNT(DISTINCT p.ID)>1 LIMIT 2000",
+			ARRAY_A
+		);
+		if ( ! is_array( $groups ) || empty( $groups ) ) { return $out; }
+		$cp  = Mobo_Core_Storage_Schema::table_name( 'products' );
+		$cv  = Mobo_Core_Storage_Schema::table_name( 'variants' );
+		$map = class_exists( 'Mobo_Core_Product_Map' ) && Mobo_Core_Product_Map::table_exists() ? Mobo_Core_Product_Map::table_name() : '';
+		$now = current_time( 'mysql', true );
+		foreach ( $groups as $group ) {
+			$guid = sanitize_text_field( (string) $group['guid'] );
+			if ( ! Mobo_Core_Remote_Identity_Policy::is_valid( $guid ) ) { continue; }
+			$ids       = array_values( array_filter( array_map( 'absint', explode( ',', (string) $group['ids'] ) ) ) );
+			$canonical = Mobo_Core_Canonical_Product_Policy::best( $ids );
+			if ( $canonical <= 0 ) { continue; }
+			$out['groups']++;
+			/* Canonical must not already be bound to a different product identity. */
+			$foreign = $wpdb->get_var( $wpdb->prepare( "SELECT 1 FROM {$cp} WHERE woo_product_id=%d AND NOT (connection_id=%d AND product_guid=%s) LIMIT 1", $canonical, $cid, $guid ) );
+			if ( $foreign ) { continue; }
+			$owner = absint( $wpdb->get_var( $wpdb->prepare( "SELECT woo_product_id FROM {$cp} WHERE connection_id=%d AND product_guid=%s LIMIT 1", $cid, $guid ) ) );
+			if ( $owner > 0 && $owner !== $canonical && in_array( $owner, $ids, true ) ) {
+				$out['repointed'] += absint( $wpdb->query( $wpdb->prepare( "UPDATE {$cp} SET woo_product_id=%d, updated_at=%s WHERE connection_id=%d AND product_guid=%s AND woo_product_id=%d", $canonical, $now, $cid, $guid, $owner ) ) );
+			}
+			if ( '' !== $map ) {
+				$mapped = absint( $wpdb->get_var( $wpdb->prepare( "SELECT wp_post_id FROM {$map} WHERE connection_id=%d AND remote_guid=%s AND object_type='product' LIMIT 1", $cid, $guid ) ) );
+				$canon_mapped_elsewhere = $wpdb->get_var( $wpdb->prepare( "SELECT 1 FROM {$map} WHERE connection_id=%d AND wp_post_id=%d AND object_type='product' AND remote_guid<>%s LIMIT 1", $cid, $canonical, $guid ) );
+				if ( $mapped > 0 && $mapped !== $canonical && in_array( $mapped, $ids, true ) && ! $canon_mapped_elsewhere ) {
+					$out['repointed'] += absint( $wpdb->query( $wpdb->prepare( "UPDATE {$map} SET wp_post_id=%d, updated_at=%s WHERE connection_id=%d AND remote_guid=%s AND object_type='product' AND wp_post_id=%d", $canonical, $now, $cid, $guid, $mapped ) ) );
+				}
+			}
+			/* Variations of the canonical take their variant identities back from copies. */
+			$children = $wpdb->get_results( $wpdb->prepare(
+				"SELECT v.ID, vm.meta_value AS vguid FROM {$wpdb->posts} v INNER JOIN {$wpdb->postmeta} vm ON vm.post_id=v.ID AND vm.meta_key='variant_guid' AND vm.meta_value<>''
+				 WHERE v.post_parent=%d AND v.post_type='product_variation' AND v.post_status IN ('publish','private')",
+				$canonical
+			), ARRAY_A );
+			foreach ( is_array( $children ) ? $children : array() as $child ) {
+				$vid   = absint( $child['ID'] );
+				$vguid = sanitize_text_field( (string) $child['vguid'] );
+				if ( $vid <= 0 || ! Mobo_Core_Remote_Identity_Policy::is_valid( $vguid ) ) { continue; }
+				$v_owner = absint( $wpdb->get_var( $wpdb->prepare( "SELECT woo_variation_id FROM {$cv} WHERE connection_id=%d AND variant_guid=%s LIMIT 1", $cid, $vguid ) ) );
+				$v_owner_parent = $v_owner > 0 ? absint( wp_get_post_parent_id( $v_owner ) ) : 0;
+				$v_bound = $wpdb->get_var( $wpdb->prepare( "SELECT 1 FROM {$cv} WHERE woo_variation_id=%d AND NOT (connection_id=%d AND variant_guid=%s) LIMIT 1", $vid, $cid, $vguid ) );
+				if ( $v_owner > 0 && $v_owner !== $vid && in_array( $v_owner_parent, $ids, true ) && $v_owner_parent !== $canonical && ! $v_bound ) {
+					$out['repointed'] += absint( $wpdb->query( $wpdb->prepare( "UPDATE {$cv} SET woo_variation_id=%d, woo_product_id=%d, updated_at=%s WHERE connection_id=%d AND variant_guid=%s AND woo_variation_id=%d", $vid, $canonical, $now, $cid, $vguid, $v_owner ) ) );
+				}
+				if ( '' !== $map ) {
+					$vm_owner = absint( $wpdb->get_var( $wpdb->prepare( "SELECT wp_post_id FROM {$map} WHERE connection_id=%d AND remote_guid=%s AND object_type='variation' LIMIT 1", $cid, $vguid ) ) );
+					$vm_parent = $vm_owner > 0 ? absint( wp_get_post_parent_id( $vm_owner ) ) : 0;
+					if ( $vm_owner > 0 && $vm_owner !== $vid && in_array( $vm_parent, $ids, true ) && $vm_parent !== $canonical ) {
+						$out['repointed'] += absint( $wpdb->query( $wpdb->prepare( "UPDATE {$map} SET wp_post_id=%d, updated_at=%s WHERE connection_id=%d AND remote_guid=%s AND object_type='variation' AND wp_post_id=%d", $vid, $now, $cid, $vguid, $vm_owner ) ) );
+					}
+				}
+			}
+		}
+		if ( $out['repointed'] > 0 ) {
+			if ( class_exists( 'Mobo_Core_Storage_Row_Cache' ) && method_exists( 'Mobo_Core_Storage_Row_Cache', 'flush_all' ) ) { Mobo_Core_Storage_Row_Cache::flush_all(); }
+			if ( class_exists( 'Mobo_Core_Logger' ) ) { Mobo_Core_Logger::warning( 'Duplicate products: Custom Storage / Product Map re-pointed to the canonical product before the identity proof.', $out ); }
+		}
+		return $out;
+	}
+
+	/**
+	 * After a live object took an identity over from a dormant (trash/draft) one,
+	 * re-point the Product Map row too so Custom Storage and the map agree.
+	 * Only a row that still points at a dormant post is changed.
+	 *
+	 * @param string $kind product|variation.
+	 * @param string $guid Remote GUID.
+	 * @param int    $post_id Live owner.
+	 * @param string $parent_guid Parent GUID for variations.
+	 * @return void
+	 */
+	private static function repoint_map_from_dormant_owner( $kind, $guid, $post_id, $parent_guid = '' ) {
+		global $wpdb;
+		if ( ! class_exists( 'Mobo_Core_Canonical_Product_Policy' ) || ! class_exists( 'Mobo_Core_Product_Map' ) || ! Mobo_Core_Product_Map::table_exists() ) { return; }
+		$map_connection = self::default_connection_id();
+		if ( $map_connection <= 0 ) { return; }
+		$table       = Mobo_Core_Product_Map::table_name();
+		$object_type = 'product' === $kind ? Mobo_Core_Product_Map::TYPE_PRODUCT : Mobo_Core_Product_Map::TYPE_VARIATION;
+		$mapped      = absint( $wpdb->get_var( $wpdb->prepare( "SELECT wp_post_id FROM {$table} WHERE connection_id=%d AND remote_guid=%s AND object_type=%s LIMIT 1", $map_connection, $guid, $object_type ) ) );
+		if ( $mapped <= 0 || $mapped === absint( $post_id ) || ! Mobo_Core_Canonical_Product_Policy::takes_over( $post_id, $mapped ) ) { return; }
+		$wpdb->query( $wpdb->prepare( "UPDATE {$table} SET wp_post_id=%d, updated_at=%s WHERE connection_id=%d AND remote_guid=%s AND object_type=%s AND wp_post_id=%d", absint( $post_id ), current_time( 'mysql', true ), $map_connection, $guid, $object_type, $mapped ) );
+		if ( class_exists( 'Mobo_Core_Logger' ) ) {
+			Mobo_Core_Logger::warning( 'Canonical product took a Source identity over from a lower-ranked duplicate.', array( 'guid' => $guid, 'from' => $mapped, 'to' => absint( $post_id ), 'kind' => $kind, 'parentGuid' => (string) $parent_guid ) );
+		}
 	}
 
 	/**
@@ -807,6 +934,7 @@ final class Mobo_Core_Storage_Identity_Meta_Retirement {
 				self::invalidate_product_state_cache( $post_id );
 				if ( ! self::object_matches_custom( $post_id, 'product', $guid, '' ) ) { return 'keep'; }
 			}
+			self::repoint_map_from_dormant_owner( 'product', $guid, $post_id );
 			return self::delete_legacy_identity_rows( $post_id ) ? 'clear' : 'error';
 		}
 		$product_guid = sanitize_text_field( (string) ( $identity['parent_guid'] ?? '' ) );
@@ -827,6 +955,7 @@ final class Mobo_Core_Storage_Identity_Meta_Retirement {
 			self::invalidate_variant_state_cache( $post_id );
 			if ( ! self::object_matches_custom( $post_id, 'product_variation', $guid, $product_guid ) ) { return 'keep'; }
 		}
+		self::repoint_map_from_dormant_owner( 'variation', $guid, $post_id, $product_guid );
 		return self::delete_legacy_identity_rows( $post_id ) ? 'clear' : 'error';
 	}
 

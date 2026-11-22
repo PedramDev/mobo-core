@@ -287,7 +287,9 @@ class Mobo_Core_Product_Concurrency {
 	}
 
 	/**
-	 * Return active product IDs that share one product_guid.
+	 * Return product IDs that share one product_guid. Every status except trash and
+	 * auto-draft counts as existing: a product made `future` by publishedAt (or in a
+	 * custom status) must not be invisible, or the next event creates a duplicate.
 	 *
 	 * @param string $product_guid Product GUID.
 	 * @return int[]
@@ -309,7 +311,7 @@ class Mobo_Core_Product_Concurrency {
 					FROM {$wpdb->posts} p
 					INNER JOIN {$table} c ON c.woo_product_id = p.ID
 					WHERE p.post_type = 'product'
-					AND p.post_status IN ('publish','draft','private','pending')
+					AND p.post_status NOT IN ('trash','auto-draft')
 					AND c.connection_id = %d
 					AND c.product_guid = %s
 					ORDER BY p.ID ASC",
@@ -324,7 +326,7 @@ class Mobo_Core_Product_Concurrency {
 					FROM {$wpdb->posts} p
 					INNER JOIN {$wpdb->postmeta} pm ON pm.post_id = p.ID
 					WHERE p.post_type = 'product'
-					AND p.post_status IN ('publish','draft','private','pending')
+					AND p.post_status NOT IN ('trash','auto-draft')
 					AND pm.meta_key = 'product_guid'
 					AND pm.meta_value = %s
 					ORDER BY p.ID ASC",
@@ -362,6 +364,14 @@ class Mobo_Core_Product_Concurrency {
 			return 0;
 		}
 
+		if ( 1 === count( $ids ) ) {
+			return absint( $ids[0] );
+		}
+		/* Same canonical rule as the identity proof: published > has orders >
+		 * variations > map/custom row > lowest ID (the map target gets its row credit). */
+		if ( class_exists( 'Mobo_Core_Canonical_Product_Policy' ) ) {
+			return absint( Mobo_Core_Canonical_Product_Policy::best( $ids ) );
+		}
 		if ( $preferred_id > 0 && in_array( $preferred_id, $ids, true ) ) {
 			return $preferred_id;
 		}
@@ -421,7 +431,7 @@ class Mobo_Core_Product_Concurrency {
 							LEFT JOIN {$wpdb->postmeta} q ON q.post_id = p.ID AND q.meta_key = '_mobo_duplicate_quarantined' AND q.meta_value = '1' AND p.post_status = 'draft'
 							WHERE c.connection_id = %d
 							AND p.post_type = 'product'
-							AND p.post_status IN ('publish','draft','private','pending')
+							AND p.post_status NOT IN ('trash','auto-draft')
 							AND c.product_guid <> ''
 							AND q.post_id IS NULL
 							GROUP BY c.product_guid
@@ -441,7 +451,7 @@ class Mobo_Core_Product_Concurrency {
 					INNER JOIN {$wpdb->postmeta} pm ON pm.post_id = p.ID
 					LEFT JOIN {$wpdb->postmeta} q ON q.post_id = p.ID AND q.meta_key = '_mobo_duplicate_quarantined' AND q.meta_value = '1' AND p.post_status = 'draft'
 					WHERE p.post_type = 'product'
-					AND p.post_status IN ('publish','draft','private','pending')
+					AND p.post_status NOT IN ('trash','auto-draft')
 					AND pm.meta_key = 'product_guid'
 					AND pm.meta_value <> ''
 					AND q.post_id IS NULL
@@ -477,7 +487,7 @@ class Mobo_Core_Product_Concurrency {
 					LEFT JOIN {$wpdb->postmeta} q ON q.post_id = p.ID AND q.meta_key = '_mobo_duplicate_quarantined' AND q.meta_value = '1' AND p.post_status = 'draft'
 					WHERE c.connection_id = %d
 					AND p.post_type = 'product'
-					AND p.post_status IN ('publish','draft','private','pending')
+					AND p.post_status NOT IN ('trash','auto-draft')
 					AND c.product_guid <> ''
 					AND q.post_id IS NULL
 					GROUP BY c.product_guid
@@ -505,7 +515,7 @@ class Mobo_Core_Product_Concurrency {
 					INNER JOIN {$wpdb->postmeta} pm ON pm.post_id = p.ID
 					LEFT JOIN {$wpdb->postmeta} q ON q.post_id = p.ID AND q.meta_key = '_mobo_duplicate_quarantined' AND q.meta_value = '1' AND p.post_status = 'draft'
 					WHERE p.post_type = 'product'
-					AND p.post_status IN ('publish','draft','private','pending')
+					AND p.post_status NOT IN ('trash','auto-draft')
 					AND pm.meta_key = 'product_guid'
 					AND pm.meta_value <> ''
 					AND q.post_id IS NULL
@@ -625,7 +635,7 @@ class Mobo_Core_Product_Concurrency {
 
 		$prefix = isset( $wpdb->prefix ) ? sanitize_key( (string) $wpdb->prefix ) : 'wp_';
 
-		return substr( 'mobo:' . $prefix . ':c' . self::connection_id() . ':product:' . md5( sanitize_text_field( (string) $product_guid ) ), 0, 64 );
+		return substr( 'mobo:' . $prefix . ':c' . self::connection_id() . ':product:' . md5( strtolower( trim( sanitize_text_field( (string) $product_guid ) ) ) ), 0, 64 );
 	}
 
 	/**
@@ -635,6 +645,6 @@ class Mobo_Core_Product_Concurrency {
 	 * @return string
 	 */
 	private static function fallback_lock_name( $product_guid ) {
-		return 'product_c' . self::connection_id() . '_' . md5( sanitize_text_field( (string) $product_guid ) );
+		return 'product_c' . self::connection_id() . '_' . md5( strtolower( trim( sanitize_text_field( (string) $product_guid ) ) ) );
 	}
 }

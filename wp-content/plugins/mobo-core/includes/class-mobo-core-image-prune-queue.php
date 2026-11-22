@@ -199,6 +199,11 @@ class Mobo_Core_Image_Prune_Queue {
 	 * @param int $attachment_id Attachment ID.
 	 * @return string Empty when no file is shared, otherwise a retention reason.
 	 */
+	public static function shared_file_retention_reason( $attachment_id ) {
+		$queue = new self();
+		return $queue->shared_file_reason( $attachment_id );
+	}
+
 	private function shared_file_reason( $attachment_id ) {
 		global $wpdb;
 		$attachment_id = absint( $attachment_id );

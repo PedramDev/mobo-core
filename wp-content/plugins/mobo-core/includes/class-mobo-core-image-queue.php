@@ -249,6 +249,10 @@ class Mobo_Core_Image_Queue {
 		$normalized                = array();
 		$seen_keys                 = array();
 		$superseded_attachment_ids = array();
+		/* E2: attachments whose position got a NEW source. They stay linked until the
+		 * replacement is done (image sync swaps per position), so they are reported
+		 * separately instead of joining the unlink/cleanup list. */
+		$superseded_by_guid = array();
 
 		foreach ( array_values( $images ) as $position => $image ) {
 			if ( ! is_array( $image ) ) {
@@ -425,6 +429,7 @@ class Mobo_Core_Image_Queue {
 			);
 
 			$superseded_attachment_id = 0;
+			$deferred_old_attachment_id = 0;
 			if ( is_array( $existing ) ) {
 				$source_changed = ! $same_source;
 				if ( 'processing' === $status && ! $source_changed && $existing_url !== $url ) {
@@ -445,7 +450,7 @@ class Mobo_Core_Image_Queue {
 						$data['next_retry_at'] = null;
 						$data['last_error']    = null;
 						$data['attachment_id'] = 0;
-						$superseded_attachment_id = $attachment_id;
+						$deferred_old_attachment_id = $attachment_id;
 					}
 				} elseif ( 'reset' === $requeue ) {
 					/* A new source file, a completed row whose attachment vanished, or a
@@ -458,7 +463,11 @@ class Mobo_Core_Image_Queue {
 					$data['locked_until']  = null;
 					$data['last_error']    = null;
 					$data['attachment_id'] = 0;
-					$superseded_attachment_id = $attachment_id;
+					if ( $source_changed ) {
+						$deferred_old_attachment_id = $attachment_id;
+					} else {
+						$superseded_attachment_id = $attachment_id;
+					}
 				} elseif ( 'detach' === $requeue ) {
 					/* H7: same source, row still pending/failed. Detach the incompatible
 					 * attachment but KEEP status, try_count, next_retry_at and last_error.
@@ -487,6 +496,9 @@ class Mobo_Core_Image_Queue {
 
 			if ( $superseded_attachment_id > 0 ) {
 				$superseded_attachment_ids[] = absint( $superseded_attachment_id );
+			}
+			if ( $deferred_old_attachment_id > 0 && '' !== $image_guid ) {
+				$superseded_by_guid[ strtolower( trim( $image_guid ) ) ] = absint( $deferred_old_attachment_id );
 			}
 
 			$count++;
@@ -521,6 +533,7 @@ class Mobo_Core_Image_Queue {
 			'skipped'              => $skip,
 			'removed'              => $removed,
 			'removedAttachmentIds' => $removed_attachment_ids,
+			'supersededByGuid'     => $superseded_by_guid,
 			'pruneDeferred'        => ! $prune_safe || '' !== $db_error,
 			'error'                => $db_error,
 		);
