@@ -525,6 +525,19 @@ final class Mobo_Core_Connection_Repository {
 		if ( '' === $source_key || '' === $provider_key || '' === $api_base_url || '' === $source_site_url ) {
 			return new WP_Error( 'mobo_core_provision_payload_invalid', 'Provisioning payload is incomplete.', array( 'status' => 400 ) );
 		}
+		/* Optional: the signed provisioning may carry the panel's current WebHookId
+		 * (webhook_id / webhookId), e.g. after the customer re-created the webhook. */
+		$raw_provision_webhook = trim( sanitize_text_field( (string) ( $payload['webhook_id'] ?? ( $payload['webhookId'] ?? '' ) ) ) );
+		$provision_webhook     = self::normalize_webhook_id( $raw_provision_webhook );
+		if ( '' !== $raw_provision_webhook && '' === $provision_webhook ) {
+			return new WP_Error( 'mobo_core_webhook_id_invalid', 'WebHookId exceeds the supported length.', array( 'status' => 400 ) );
+		}
+		if ( '' !== $provision_webhook ) {
+			$webhook_owner = self::get_by_webhook_id( $provision_webhook );
+			if ( is_array( $webhook_owner ) && absint( $webhook_owner['id'] ?? 0 ) !== absint( $row['id'] ?? 0 ) ) {
+				return new WP_Error( 'mobo_core_provision_webhook_id_conflict', 'WebHookId is already assigned to another Connection.', array( 'status' => 409 ) );
+			}
+		}
 		$url_check = self::validate_backend_base_url( $api_base_url );
 		if ( is_wp_error( $url_check ) ) {
 			return new WP_Error( $url_check->get_error_code(), $url_check->get_error_message(), array( 'status' => 422 ) );
@@ -644,6 +657,12 @@ final class Mobo_Core_Connection_Repository {
 			|| $money_contract_version !== absint( $fresh['money_contract_version'] ?? 0 )
 			|| (int) $enabled !== absint( $fresh['is_enabled'] ?? 0 ) ) {
 			return new WP_Error( 'mobo_core_provision_concurrent_change', 'Connection provisioning was superseded by a concurrent change.', array( 'status' => 409 ) );
+		}
+		if ( '' !== $provision_webhook && ! hash_equals( self::normalize_webhook_id( $fresh['webhook_id'] ?? '' ), $provision_webhook ) ) {
+			if ( ! self::rebind_webhook_id( absint( $fresh['id'] ?? 0 ), (string) ( $fresh['webhook_id'] ?? '' ), $provision_webhook, 'signed-provisioning' ) ) {
+				return new WP_Error( 'mobo_core_provision_webhook_id_failed', 'Connection was provisioned, but its WebHookId could not be updated.', array( 'status' => 409 ) );
+			}
+			$fresh = self::get_by_id_fresh( absint( $fresh['id'] ?? 0 ) );
 		}
 		return $fresh;
 	}
@@ -886,6 +905,31 @@ final class Mobo_Core_Connection_Repository {
 						'WebHookId cannot be bound because X-SEC matches more than one unbound connection.',
 						array( 'status' => 409 )
 					);
+				} else {
+					/* The customer re-created the webhook in the panel: a new WebHookId
+					 * arrives with the SAME connection secret. X-SEC already authorizes
+					 * this Connection, so it may move the routing id; exactly one enabled
+					 * bound Connection must match, never a guess between several. */
+					$bound = self::find_bound_security_candidates( $provided_security, $webhook_id );
+					if ( 1 === count( $bound ) && self::xsec_rebind_cooling_down( absint( $bound[0]['id'] ?? 0 ) ) ) {
+						/* At most one X-SEC rebind per Connection and day: two live panel
+						 * webhooks must not flip the binding back and forth on every
+						 * delivery. Signed provisioning or an admin edit still can. */
+						return new WP_Error( 'mobo_core_webhook_id_rebind_cooldown', 'This connection accepted a new WebHookId recently; re-provision the connection or update it in WordPress.', array( 'status' => 401 ) );
+					}
+					if ( 1 === count( $bound ) ) {
+						$candidate_id = absint( $bound[0]['id'] ?? 0 );
+						if ( ! self::rebind_webhook_id( $candidate_id, (string) ( $bound[0]['webhook_id'] ?? '' ), $webhook_id, 'x-sec' ) ) {
+							return new WP_Error( 'mobo_core_webhook_id_rebind_failed', 'Could not move the authenticated connection to the new WebHookId.', array( 'status' => 503 ) );
+						}
+						$connection = self::get_by_id_fresh( $candidate_id );
+					} elseif ( count( $bound ) > 1 ) {
+						return new WP_Error(
+							'mobo_core_webhook_id_rebind_ambiguous',
+							'New WebHookId cannot be accepted because X-SEC matches more than one connection.',
+							array( 'status' => 409 )
+						);
+					}
 				}
 			}
 			if ( ! is_array( $connection ) ) {
@@ -1030,6 +1074,91 @@ final class Mobo_Core_Connection_Repository {
 			}
 		}
 		return $matches;
+	}
+
+	/**
+	 * Enabled Connections already bound to ANOTHER WebHookId whose secret matches.
+	 *
+	 * @param string $provided_security X-SEC.
+	 * @param string $new_webhook_id Normalized new WebHookId.
+	 * @return array
+	 */
+	private static function find_bound_security_candidates( $provided_security, $new_webhook_id ) {
+		$provided_security = Mobo_Core_Settings::normalize_security_code( $provided_security );
+		if ( '' === $provided_security || '' === $new_webhook_id ) { return array(); }
+		$matches = array();
+		foreach ( self::list_enabled() as $row ) {
+			$current = is_array( $row ) ? self::normalize_webhook_id( $row['webhook_id'] ?? '' ) : '';
+			if ( '' === $current || hash_equals( $current, $new_webhook_id ) ) { continue; }
+			$expected = self::security_code_for_row( $row );
+			if ( Mobo_Core_Settings::is_valid_security_code( $expected ) && self::security_matches( $expected, $provided_security ) ) {
+				$matches[] = $row;
+			}
+		}
+		return $matches;
+	}
+
+	/** Seconds between two X-SEC-driven WebHookId rebinds of one Connection. */
+	const XSEC_REBIND_COOLDOWN = 86400;
+
+	/** @return bool Whether this Connection was rebound through X-SEC within the cooldown. */
+	private static function xsec_rebind_cooling_down( $connection_id ) {
+		$log = get_option( 'mobo_core_webhook_id_rebind_log', array() );
+		foreach ( is_array( $log ) ? $log : array() as $entry ) {
+			if ( is_array( $entry ) && absint( $entry['connectionId'] ?? 0 ) === absint( $connection_id )
+				&& 'x-sec' === ( $entry['via'] ?? '' ) && time() - absint( $entry['at'] ?? 0 ) < self::XSEC_REBIND_COOLDOWN ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Move one enabled Connection from its current WebHookId to a new one
+	 * (compare-and-swap on the old value; a WebHookId owned by another Connection is
+	 * refused). Recorded in a bounded audit option (hashed ids only).
+	 *
+	 * @param int    $connection_id Connection.
+	 * @param string $expected_old Current WebHookId.
+	 * @param string $new_webhook_id New WebHookId.
+	 * @param string $via x-sec|signed-provisioning.
+	 * @return bool
+	 */
+	public static function rebind_webhook_id( $connection_id, $expected_old, $new_webhook_id, $via ) {
+		global $wpdb;
+		$id  = absint( $connection_id );
+		$old = self::normalize_webhook_id( $expected_old );
+		$new = self::normalize_webhook_id( $new_webhook_id );
+		if ( $id <= 0 || '' === $new ) { return false; }
+		if ( $old === $new ) { return true; }
+		$owner = self::get_by_webhook_id( $new );
+		if ( is_array( $owner ) && absint( $owner['id'] ?? 0 ) !== $id ) { return false; }
+		$where_old = '' === $old ? "(webhook_id IS NULL OR webhook_id = '')" : $wpdb->prepare( 'BINARY webhook_id = BINARY %s', $old );
+		$updated = $wpdb->query(
+			$wpdb->prepare(
+				'UPDATE ' . self::table_name() . " SET webhook_id = %s, updated_at = %s WHERE id = %d AND is_enabled = 1 AND {$where_old}",
+				$new,
+				current_time( 'mysql', true ),
+				$id
+			)
+		);
+		if ( false === $updated ) { return false; }
+		self::invalidate_request_cache( $id );
+		$row = self::get_by_id_fresh( $id );
+		$ok  = is_array( $row ) && hash_equals( self::normalize_webhook_id( $row['webhook_id'] ?? '' ), $new );
+		if ( $ok ) {
+			$log   = get_option( 'mobo_core_webhook_id_rebind_log', array() );
+			$log   = is_array( $log ) ? $log : array();
+			$log[] = array(
+				'connectionId' => $id,
+				'from'         => '' === $old ? '' : substr( hash( 'sha256', $old ), 0, 12 ),
+				'to'           => substr( hash( 'sha256', $new ), 0, 12 ),
+				'via'          => sanitize_key( (string) $via ),
+				'at'           => time(),
+			);
+			update_option( 'mobo_core_webhook_id_rebind_log', array_slice( $log, -20 ), false );
+		}
+		return $ok;
 	}
 
 	private static function bind_webhook_id_if_empty( $connection_id, $webhook_id ) {

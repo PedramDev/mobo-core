@@ -1081,6 +1081,13 @@ class Mobo_Core_Webhook_Queue {
 		 * parent arrives or a newer desired-state event supersedes them. */
 		$retired_waiting = 0;
 
+		/* One-time dedupe of the pending backlog inherited from 10.33.67, so every
+		 * old duplicate does not cost its own Backend payload pull. At most a
+		 * quarter of this pass's budget (max 3 s); resumes on the next pass. */
+		if ( method_exists( $store, 'maybe_dedupe_pending_backlog' ) ) {
+			$store->maybe_dedupe_pending_backlog( min( microtime( true ) + 3.0, (float) $started_at + max( 0.5, absint( $budget ) * 0.25 ) ) );
+		}
+
 		$remaining_slots = max( 0, absint( $max_items ) - $processed );
 		$bulk_claim      = $remaining_slots > 0 && method_exists( $store, 'claim_due_events' );
 		$rows            = array();

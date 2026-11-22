@@ -213,7 +213,29 @@ $L::on_shutdown();
 t_ok( $GLOBALS['__writes'] > $writes && 10 === count( $L::recent() ), 'shutdown persists the buffer in one flush' );
 $sum = $L::summary( array( array( 'key' => 'fn_scandir', 'feature' => 'files', 'severity' => 'warning' ) ) );
 t_ok( 10 === $sum['errors24h'] && 'buffer.test' === $sum['lastErrorCode'] && 'buffer.test' === $sum['topErrors'][0]['code'] && 10 === $sum['topErrors'][0]['count'], 'summary: errors24h, lastErrorCode, topErrors' );
-t_same( array( 'errors24h', 'lastErrorAt', 'lastErrorCode', 'topErrors', 'disabledFunctionsImpact' ), array_keys( $sum ), 'diagnosticsSummary keys' );
+t_same( array( 'errors24h', 'lastErrorAt', 'lastErrorCode', 'topErrors', 'disabledFunctionsImpact', 'lastFatalAt', 'lastFatalCode', 'lastSeenByLevel', 'codesLastSeen' ), array_keys( $sum ), 'diagnosticsSummary keys' );
+/* Batch C: a newer notice must not hide an older fatal from the rollout gate. */
+$L::clear();
+$L::capture( 'fatal', 'php_fatal', 'Allowed memory size exhausted' );
+$L::capture( 'notice', 'late.notice', 'harmless notice' );
+$L::flush();
+for ( $c = 0; $c < Mobo_Core_Error_Log::CHUNKS; $c++ ) {
+	$chunk = get_option( Mobo_Core_Error_Log::CHUNK_PREFIX . $c, null );
+	if ( ! is_array( $chunk ) ) { continue; }
+	array_walk_recursive( $chunk, static function () {} );
+	foreach ( $chunk as $k => $entry ) {
+		if ( is_array( $entry ) && 'php_fatal' === ( $entry['code'] ?? '' ) ) { $chunk[ $k ]['last'] = time() - 600; }
+	}
+	update_option( Mobo_Core_Error_Log::CHUNK_PREFIX . $c, $chunk );
+}
+$sum = $L::summary( array() );
+t_same( 'late.notice', $sum['lastErrorCode'], 'lastErrorCode keeps its meaning (newest entry of any level)' );
+t_same( 'php_fatal', $sum['lastFatalCode'], 'lastFatalCode reports the fatal hidden behind the newer notice' );
+t_ok( is_string( $sum['lastFatalAt'] ) && strtotime( $sum['lastFatalAt'] ) <= time() - 500, '  lastFatalAt is the fatal\'s own time' );
+t_ok( null !== $sum['lastSeenByLevel']['fatal'] && null !== $sum['lastSeenByLevel']['notice'] && null === $sum['lastSeenByLevel']['warning'], '  lastSeenByLevel per level' );
+t_same( array( 'late.notice', 'php_fatal' ), array_map( static function ( $r ) { return $r['code']; }, $sum['codesLastSeen'] ), '  codesLastSeen newest first, no messages' );
+t_ok( false === strpos( json_encode( $sum ), 'Allowed memory' ), '  no error messages in the summary' );
+$L::clear();
 t_ok( strlen( (string) json_encode( $sum ) ) < 2048, 'diagnosticsSummary is small' );
 
 echo "\n[3] fatal capture via subprocess\n";

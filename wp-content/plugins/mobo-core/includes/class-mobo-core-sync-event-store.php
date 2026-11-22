@@ -48,6 +48,13 @@ class Mobo_Core_Sync_Event_Store {
 	const AUTO_RETRY_INTERVAL      = 1800;
 	const AUTO_RETRY_MAX_AGE       = 604800; // 7 days.
 	const AUTO_RETRY_OPTION        = 'mobo_core_sync_event_auto_retry_at';
+	/* One-time dedupe of the backlog inherited from 10.33.67 (per Connection). */
+	const BACKLOG_DEDUPE_OPTION    = 'mobo_core_sync_event_backlog_dedupe_v1';
+	const BACKLOG_GROUPS_PER_READ  = 50;
+	const BACKLOG_MAX_CANDIDATES   = 500;
+	/* Failed rows older than this (or already expired) are inherited history and
+	 * are not reported as current failures in health. */
+	const RECENT_FAILURE_SECONDS   = 604800; // 7 days.
 	const RECLAIM_MARKER           = 'Previous processing attempt ended abnormally (fatal error, timeout or kill); reclaimed ';
 	const CRASH_FAILED_MESSAGE     = 'Event processing ended abnormally repeatedly (fatal error, timeout or kill); stopped to protect the site. Retry after fixing the cause.';
 
@@ -522,7 +529,14 @@ class Mobo_Core_Sync_Event_Store {
 		}
 
 		if ( 'UpdateVariant' === $event_type ) {
-			return 'variant' === $entity_type && 1 === count( $this->extract_update_variant_variant_guids( $payload ) );
+			if ( 'variant' === $entity_type ) {
+				return 1 === count( $this->extract_update_variant_variant_guids( $payload ) );
+			}
+			/* A product-keyed UpdateVariant that explicitly declares the complete
+			 * variant list (variantListAuthoritative / isFullVariantSnapshot, the
+			 * same opt-in Product Sync uses) is full desired state for every variant
+			 * of the product, so a newer one makes older pending ones redundant. */
+			return 'product' === $entity_type && $this->is_authoritative_full_variant_snapshot( $payload );
 		}
 
 		if ( 'ProductUpdated' !== $event_type || 'product' !== $entity_type || ! is_array( $payload ) ) {
@@ -547,6 +561,30 @@ class Mobo_Core_Sync_Event_Store {
 		}
 
 		return is_array( $data ) && $this->is_list_array( $data ) && 1 === count( $data );
+	}
+
+	/**
+	 * Whether a payload explicitly declares itself a complete variant snapshot.
+	 * Mirrors the explicit keys of Product Sync's authoritative-list check; a
+	 * product-delta payload never qualifies.
+	 *
+	 * @param mixed $payload Payload.
+	 * @return bool
+	 */
+	private function is_authoritative_full_variant_snapshot( $payload ) {
+		if ( ! is_array( $payload ) ) {
+			return false;
+		}
+		if ( class_exists( 'Mobo_Core_Product_Delta' ) && Mobo_Core_Product_Delta::is_delta( $payload ) ) {
+			return false;
+		}
+		foreach ( array( 'variantListAuthoritative', 'variant_list_authoritative', 'authoritativeVariantList', 'authoritative_variant_list', 'isFullVariantSnapshot', 'is_full_variant_snapshot', 'fullVariantSync', 'full_variant_sync' ) as $key ) {
+			if ( array_key_exists( $key, $payload ) ) {
+				$value = $payload[ $key ];
+				return true === $value || 1 === $value || in_array( strtolower( trim( (string) $value ) ), array( '1', 'true', 'yes' ), true );
+			}
+		}
+		return false;
 	}
 
 	/**
@@ -1015,6 +1053,7 @@ class Mobo_Core_Sync_Event_Store {
 			'dueCount'             => 0,
 			'failedCount'          => 0,
 			'actionableFailedCount'=> 0,
+			'recentActionableFailedCount' => 0,
 			'historicalFailedCount'=> 0,
 			'oldestPendingAt'      => '',
 			'newestPendingUpdateAt'=> '',
@@ -1059,6 +1098,7 @@ class Mobo_Core_Sync_Event_Store {
 
 		$failed_total      = absint( isset( $row['failed_count'] ) ? $row['failed_count'] : 0 );
 		$failed_actionable = 0;
+		$failed_recent     = 0;
 
 		/*
 		 * Failed-event actionability must use the exact same ordering-aware
@@ -1073,7 +1113,7 @@ class Mobo_Core_Sync_Event_Store {
 			$wpdb->last_error = '';
 			$failed_rows = $wpdb->get_results(
 				$wpdb->prepare(
-					"SELECT id, event_type, entity_type, entity_guid, event_version
+					"SELECT id, event_type, entity_type, entity_guid, event_version, updated_at, expires_at
 					 FROM {$table}
 					 WHERE connection_id = %d AND status = 'failed'
 					 ORDER BY id ASC",
@@ -1097,6 +1137,24 @@ class Mobo_Core_Sync_Event_Store {
 
 			$failed_total      = count( $failed_rows );
 			$failed_actionable = count( $classification['retryIds'] );
+
+			/* Health counts only current failures: actionable, failed within the
+			 * last RECENT_FAILURE_SECONDS and not already expired. Inherited
+			 * 10.33.67 history stays visible as actionable/historical counts. */
+			$retry_set     = array_flip( $classification['retryIds'] );
+			$recent_cutoff = time() - self::RECENT_FAILURE_SECONDS;
+			$now_ts        = time();
+			foreach ( $failed_rows as $failed_row ) {
+				$fid = absint( isset( $failed_row['id'] ) ? $failed_row['id'] : 0 );
+				if ( ! isset( $retry_set[ $fid ] ) ) {
+					continue;
+				}
+				$updated_ts = self::utc_timestamp( isset( $failed_row['updated_at'] ) ? $failed_row['updated_at'] : '', 0 );
+				$expires_ts = self::utc_timestamp( isset( $failed_row['expires_at'] ) ? $failed_row['expires_at'] : '', 0 );
+				if ( $updated_ts >= $recent_cutoff && ( 0 === $expires_ts || $expires_ts > $now_ts ) ) {
+					$failed_recent++;
+				}
+			}
 		}
 
 		$active_count = absint( isset( $row['active_count'] ) ? $row['active_count'] : 0 );
@@ -1110,6 +1168,7 @@ class Mobo_Core_Sync_Event_Store {
 			'dueCount'              => absint( isset( $row['due_count'] ) ? $row['due_count'] : 0 ),
 			'failedCount'           => $failed_total, // Retained terminal history; backward compatibility.
 			'actionableFailedCount'=> $failed_actionable,
+			'recentActionableFailedCount' => $failed_recent,
 			'historicalFailedCount'=> max( 0, $failed_total - $failed_actionable ),
 			'oldestPendingAt'       => isset( $row['oldest_pending_at'] ) ? (string) $row['oldest_pending_at'] : '',
 			'newestPendingUpdateAt' => isset( $row['newest_pending_update_at'] ) ? (string) $row['newest_pending_update_at'] : '',
@@ -1917,12 +1976,15 @@ class Mobo_Core_Sync_Event_Store {
 
 		/* Another retry/worker may already have advanced a selected failed row.
 		 * Only rows still failed can be re-armed; never clear a newer live claim. */
+		/* An explicit retry proves the rows are still wanted: extend their expiry
+		 * exactly like the automatic retry does, otherwise an inherited row that
+		 * already expired is failed again as "expired" without any attempt. */
 		$placeholders = implode( ',', array_fill( 0, count( $ids ), '%d' ) );
-		$params       = array_merge( array( $now, $connection_id ), $ids );
+		$params       = array_merge( array( self::retry_expires_at(), $now, $connection_id ), $ids );
 		$updated      = $wpdb->query(
-			$wpdb->prepare(
+			$wpdb->prepare( // phpcs:ignore WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- dynamic integer ID placeholders.
 				"UPDATE {$table}
-				 SET status = 'pending', try_count = 0, next_retry_at = NULL, locked_until = NULL, claim_token = '', last_error = NULL, updated_at = %s
+				 SET status = 'pending', try_count = 0, next_retry_at = NULL, locked_until = NULL, claim_token = '', last_error = NULL, expires_at = %s, updated_at = %s
 				 WHERE connection_id = %d AND status = 'failed' AND id IN ({$placeholders})",
 				$params
 			)
@@ -1933,6 +1995,12 @@ class Mobo_Core_Sync_Event_Store {
 		}
 
 		return false === $updated ? 0 : absint( $updated );
+	}
+
+	/** @return string New expiry for a re-armed row (UTC), same policy for manual and automatic retry. */
+	private static function retry_expires_at() {
+		$expire_days = class_exists( 'Mobo_Core_Settings' ) ? Mobo_Core_Settings::get_int( 'mobo_core_webhook_expire_days', 2, 1, 30 ) : 2;
+		return gmdate( 'Y-m-d H:i:s', time() + ( $expire_days * 86400 ) );
 	}
 
 	/** Sentinel for update_status(): give the current claim's attempt back. */
@@ -1957,6 +2025,258 @@ class Mobo_Core_Sync_Event_Store {
 		}
 		$ts = class_exists( 'Mobo_Core_Environment' ) ? Mobo_Core_Environment::utc_strtotime( $value ) : strtotime( $value . ' UTC' );
 		return false === $ts ? (int) $fallback : (int) $ts;
+	}
+
+	/* ------------------------------------------------------------------ */
+	/* One-time backlog dedupe (inherited 10.33.67 queues)                */
+	/* ------------------------------------------------------------------ */
+
+	/**
+	 * Merge duplicate pending rows that existed before this version ran.
+	 *
+	 * New arrivals already supersede older pending copies in enqueue(); rows
+	 * that were queued by 10.33.67 never met a newer arrival and would each cost
+	 * one Backend payload pull (or expire into a failed row). This pass visits
+	 * every (event type, entity) group with more than one pending row up to the
+	 * pending high-water mark recorded at its first run, and lets the NEWEST
+	 * pending row supersede the older ones through the exact enqueue rule
+	 * (is_coalescible_entity_event + coalesce_older_pending_entity_events).
+	 *
+	 * A group is left untouched when the newest row is not coalescible, when any
+	 * older row carries a newer version, or an equal version with a different
+	 * payload (cases where enqueue would retire or fail the new row instead), or
+	 * when the group history is unusually large. Processing/done/failed rows are
+	 * never changed. Bounded by $deadline, the request deadline and the shared
+	 * memory guard; the cursor is saved after every group, so it resumes.
+	 *
+	 * @param float $deadline Absolute microtime this pass may use.
+	 * @return array{status:string,merged:int,groups:int}
+	 */
+	public function maybe_dedupe_pending_backlog( $deadline ) {
+		global $wpdb;
+		$out = array( 'status' => 'skipped', 'merged' => 0, 'groups' => 0 );
+		if ( ! self::table_exists() ) {
+			return $out;
+		}
+		$connection_id = self::connection_id();
+		if ( $connection_id <= 0 ) {
+			return $out;
+		}
+		$all   = get_option( self::BACKLOG_DEDUPE_OPTION, array() );
+		$all   = is_array( $all ) ? $all : array();
+		$state = isset( $all[ $connection_id ] ) && is_array( $all[ $connection_id ] ) ? $all[ $connection_id ] : array();
+		if ( isset( $state['status'] ) && 'done' === $state['status'] ) {
+			$out['status'] = 'done';
+			return $out;
+		}
+		$table = self::table_name();
+		if ( empty( $state ) ) {
+			$wpdb->last_error = '';
+			$max = $wpdb->get_var( $wpdb->prepare( "SELECT MAX(id) FROM {$table} WHERE connection_id = %d AND status = 'pending'", $connection_id ) );
+			if ( '' !== trim( (string) $wpdb->last_error ) ) {
+				return $out;
+			}
+			$state = array( 'status' => 'running', 'maxId' => absint( $max ), 'cursor' => 0, 'merged' => 0, 'groups' => 0, 'skipped' => 0, 'startedAt' => time(), 'finishedAt' => 0 );
+			if ( $state['maxId'] <= 0 ) {
+				$state['status']     = 'done';
+				$state['finishedAt'] = time();
+			}
+			$all[ $connection_id ] = $state;
+			update_option( self::BACKLOG_DEDUPE_OPTION, $all, false );
+			if ( 'done' === $state['status'] ) {
+				$out['status'] = 'done';
+				return $out;
+			}
+		}
+		$merged_now = 0;
+		$groups_now = 0;
+		while ( self::backlog_has_time( $deadline ) ) {
+			$wpdb->last_error = '';
+			$groups = $wpdb->get_results(
+				$wpdb->prepare(
+					"SELECT event_type, entity_type, entity_guid, MAX(id) AS newest
+					 FROM {$table}
+					 WHERE connection_id = %d AND status = 'pending' AND entity_guid <> '' AND id <= %d
+					 GROUP BY event_type, entity_type, entity_guid
+					 HAVING COUNT(*) > 1 AND MAX(id) > %d
+					 ORDER BY newest ASC
+					 LIMIT %d",
+					$connection_id,
+					absint( $state['maxId'] ),
+					absint( $state['cursor'] ),
+					self::BACKLOG_GROUPS_PER_READ
+				),
+				ARRAY_A
+			);
+			if ( '' !== trim( (string) $wpdb->last_error ) || ! is_array( $groups ) ) {
+				break;
+			}
+			if ( empty( $groups ) ) {
+				$state['status']     = 'done';
+				$state['finishedAt'] = time();
+				break;
+			}
+			foreach ( $groups as $group ) {
+				if ( ! self::backlog_has_time( $deadline ) ) {
+					break 2;
+				}
+				$result = $this->dedupe_backlog_group( $connection_id, (string) $group['event_type'], (string) $group['entity_type'], (string) $group['entity_guid'], absint( $state['maxId'] ) );
+				if ( false === $result ) {
+					break 2;
+				}
+				$state['merged'] += $result['merged'];
+				$state['groups']++;
+				if ( ! empty( $result['skipped'] ) ) {
+					$state['skipped']++;
+				}
+				$merged_now += $result['merged'];
+				$groups_now++;
+				$state['cursor']       = absint( $group['newest'] );
+				$all[ $connection_id ] = $state;
+				update_option( self::BACKLOG_DEDUPE_OPTION, $all, false );
+			}
+		}
+		$all[ $connection_id ] = $state;
+		update_option( self::BACKLOG_DEDUPE_OPTION, $all, false );
+		if ( $merged_now > 0 ) {
+			self::invalidate_summary_cache();
+		}
+		return array( 'status' => (string) $state['status'], 'merged' => $merged_now, 'groups' => $groups_now );
+	}
+
+	/** @return array Backlog dedupe state of the current Connection (diagnostics). */
+	public static function backlog_dedupe_status() {
+		$all = get_option( self::BACKLOG_DEDUPE_OPTION, array() );
+		$id  = self::connection_id();
+		return is_array( $all ) && isset( $all[ $id ] ) && is_array( $all[ $id ] ) ? $all[ $id ] : array( 'status' => 'not_started' );
+	}
+
+	/** @return bool Time and memory left for one more backlog group. */
+	private static function backlog_has_time( $deadline ) {
+		if ( microtime( true ) >= (float) $deadline ) {
+			return false;
+		}
+		if ( class_exists( 'Mobo_Core_Request_Deadline' ) && ! Mobo_Core_Request_Deadline::has_time( 2.0 ) ) {
+			return false;
+		}
+		if ( class_exists( 'Mobo_Core_Request_Deadline' ) && method_exists( 'Mobo_Core_Request_Deadline', 'memory_guard' ) && Mobo_Core_Request_Deadline::memory_guard( 0.6, 0.75 ) ) {
+			return false;
+		}
+		return true;
+	}
+
+	/** @return int|false Pending rows of one group up to the high-water mark. */
+	private function count_backlog_group_pending( $connection_id, $event_type, $entity_type, $entity_guid, $max_id ) {
+		global $wpdb;
+		$wpdb->last_error = '';
+		$n = $wpdb->get_var(
+			$wpdb->prepare(
+				'SELECT COUNT(*) FROM ' . self::table_name() . " WHERE connection_id = %d AND status = 'pending' AND event_type = %s AND entity_type = %s AND entity_guid = %s AND id <= %d",
+				$connection_id,
+				$event_type,
+				$entity_type,
+				$entity_guid,
+				$max_id
+			)
+		);
+		return '' !== trim( (string) $wpdb->last_error ) ? false : absint( $n );
+	}
+
+	/**
+	 * Dedupe one group; see maybe_dedupe_pending_backlog().
+	 *
+	 * @return array{merged:int,skipped:bool}|false False on a read error.
+	 */
+	private function dedupe_backlog_group( $connection_id, $event_type, $entity_type, $entity_guid, $max_id ) {
+		global $wpdb;
+		$table  = self::table_name();
+		$merged = 0;
+		$upper  = absint( $max_id ) + 1;
+		for ( $round = 0; $round < 20; $round++ ) {
+			$wpdb->last_error = '';
+			$newest = $wpdb->get_row(
+				$wpdb->prepare(
+					"SELECT id, event_uuid, event_version, payload_json FROM {$table}
+					 WHERE connection_id = %d AND status = 'pending' AND event_type = %s AND entity_type = %s AND entity_guid = %s AND id < %d
+					 ORDER BY id DESC LIMIT 1",
+					$connection_id,
+					$event_type,
+					$entity_type,
+					$entity_guid,
+					$upper
+				),
+				ARRAY_A
+			);
+			if ( '' !== trim( (string) $wpdb->last_error ) ) {
+				return false;
+			}
+			if ( ! is_array( $newest ) ) {
+				break;
+			}
+			$new_id      = absint( $newest['id'] );
+			$new_version = sanitize_text_field( (string) $newest['event_version'] );
+			$payload     = json_decode( (string) $newest['payload_json'], true );
+			if ( ! $this->is_coalescible_entity_event( $event_type, $entity_type, $entity_guid, is_array( $payload ) ? $payload : array() ) ) {
+				return array( 'merged' => $merged, 'skipped' => true );
+			}
+			$before = $this->count_backlog_group_pending( $connection_id, $event_type, $entity_type, $entity_guid, $max_id );
+			if ( false === $before ) {
+				return false;
+			}
+			if ( $before <= 1 ) {
+				break;
+			}
+			$candidates = $wpdb->get_results(
+				$wpdb->prepare(
+					"SELECT id, event_version FROM {$table}
+					 WHERE connection_id = %d AND id < %d AND event_type = %s AND entity_type = %s AND entity_guid = %s
+					   AND status IN ('pending','processing','done','failed')
+					 ORDER BY id DESC LIMIT %d",
+					$connection_id,
+					$new_id,
+					$event_type,
+					$entity_type,
+					$entity_guid,
+					self::BACKLOG_MAX_CANDIDATES + 1
+				),
+				ARRAY_A
+			);
+			if ( '' !== trim( (string) $wpdb->last_error ) || ! is_array( $candidates ) ) {
+				return false;
+			}
+			if ( count( $candidates ) > self::BACKLOG_MAX_CANDIDATES ) {
+				return array( 'merged' => $merged, 'skipped' => true );
+			}
+			foreach ( $candidates as $candidate ) {
+				$comparison = $this->compare_event_versions( $new_version, sanitize_text_field( (string) $candidate['event_version'] ) );
+				if ( null !== $comparison && $comparison < 0 ) {
+					/* An older row carries a newer desired state: enqueue would retire
+					 * the newest row; leave the whole group to normal processing. */
+					return array( 'merged' => $merged, 'skipped' => true );
+				}
+				if ( 0 === $comparison ) {
+					$old_payload = (string) $wpdb->get_var( $wpdb->prepare( "SELECT payload_json FROM {$table} WHERE id = %d", absint( $candidate['id'] ) ) );
+					if ( ! $this->event_payloads_equivalent( (string) $newest['payload_json'], $old_payload ) ) {
+						/* Equal version, different payload: enqueue would fail the row. */
+						return array( 'merged' => $merged, 'skipped' => true );
+					}
+				}
+			}
+			$this->coalesce_older_pending_entity_events( $new_id, (string) $newest['event_uuid'], $new_version, (string) $newest['payload_json'], $event_type, $entity_type, $entity_guid, $connection_id );
+			$after = $this->count_backlog_group_pending( $connection_id, $event_type, $entity_type, $entity_guid, $max_id );
+			if ( false === $after ) {
+				return false;
+			}
+			$merged += max( 0, $before - $after );
+			$still = (string) $wpdb->get_var( $wpdb->prepare( "SELECT status FROM {$table} WHERE id = %d", $new_id ) );
+			if ( 'pending' === $still ) {
+				break;
+			}
+			/* The newest row was an equivalent replay of an existing owner and was
+			 * retired; continue with the next newest pending row. */
+			$upper = $new_id;
+		}
+		return array( 'merged' => $merged, 'skipped' => false );
 	}
 
 	/** Throttled automatic re-arm of transient failures (S2). @return int */
@@ -2026,9 +2346,7 @@ class Mobo_Core_Sync_Event_Store {
 		}
 		$ids          = $classification['retryIds'];
 		$placeholders = implode( ',', array_fill( 0, count( $ids ), '%d' ) );
-		$expire_days  = class_exists( 'Mobo_Core_Settings' ) ? Mobo_Core_Settings::get_int( 'mobo_core_webhook_expire_days', 2, 1, 30 ) : 2;
-		$expires_at   = gmdate( 'Y-m-d H:i:s', time() + ( $expire_days * 86400 ) );
-		$params       = array_merge( array( $expires_at, $now, $connection_id ), $ids );
+		$params       = array_merge( array( self::retry_expires_at(), $now, $connection_id ), $ids );
 		$updated      = $wpdb->query(
 			$wpdb->prepare( // phpcs:ignore WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- dynamic integer ID placeholders.
 				"UPDATE {$table}

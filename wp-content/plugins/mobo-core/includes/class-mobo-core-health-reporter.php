@@ -121,6 +121,8 @@ class Mobo_Core_Health_Reporter {
 			'revisionRecovery'      => self::revision_recovery(),
 			'webhookCredential'      => $webhook_auth,
 			'moneyContract'          => class_exists( 'Mobo_Core_Money_Policy' ) ? Mobo_Core_Money_Policy::compatibility_status( 0, true ) : array( 'compatible' => false, 'code' => 'money_policy_unavailable', 'requiresReprovision' => true ),
+			/* 10.33.67 money pass-through for non-Toman stores (flags only). */
+			'moneyLegacyMode'        => class_exists( 'Mobo_Core_Money_Legacy_Mode' ) ? Mobo_Core_Money_Legacy_Mode::health_payload() : null,
 			'licenseInstallation'   => class_exists( 'Mobo_Core_Portal_Request_Signer' ) ? Mobo_Core_Portal_Request_Signer::get_status() : array( 'identityReady' => false, 'opensslAvailable' => function_exists( 'openssl_sign' ) ),
 			/* S1: clone/staging copy or un-reprovisioned domain move. While true, Source
 			 * purchases and wallet payments are refused locally; the Backend should flag
@@ -352,9 +354,9 @@ class Mobo_Core_Health_Reporter {
 	private function get_diagnostics_summary() {
 		try {
 			$impact = class_exists( 'Mobo_Core_Environment_Probe' ) ? Mobo_Core_Environment_Probe::impact_summary() : array();
-			return class_exists( 'Mobo_Core_Error_Log' ) ? Mobo_Core_Error_Log::summary( $impact ) : array( 'errors24h' => 0, 'lastErrorAt' => null, 'lastErrorCode' => '', 'topErrors' => array(), 'disabledFunctionsImpact' => $impact );
+			return class_exists( 'Mobo_Core_Error_Log' ) ? Mobo_Core_Error_Log::summary( $impact ) : array( 'errors24h' => 0, 'lastErrorAt' => null, 'lastErrorCode' => '', 'topErrors' => array(), 'disabledFunctionsImpact' => $impact, 'lastFatalAt' => null, 'lastFatalCode' => '', 'lastSeenByLevel' => array(), 'codesLastSeen' => array() );
 		} catch ( Throwable $e ) {
-			return array( 'errors24h' => 0, 'lastErrorAt' => null, 'lastErrorCode' => '', 'topErrors' => array(), 'disabledFunctionsImpact' => array(), 'error' => sanitize_key( get_class( $e ) ) );
+			return array( 'errors24h' => 0, 'lastErrorAt' => null, 'lastErrorCode' => '', 'topErrors' => array(), 'disabledFunctionsImpact' => array(), 'lastFatalAt' => null, 'lastFatalCode' => '', 'lastSeenByLevel' => array(), 'codesLastSeen' => array(), 'error' => sanitize_key( get_class( $e ) ) );
 		}
 	}
 
@@ -411,7 +413,10 @@ class Mobo_Core_Health_Reporter {
 	 * @return array
 	 */
 	public static function capabilities() {
-		return array( 'product-delta-v1', 'webhook-batch-v1', 'revision-recovery-v1' );
+		/* Same gated list as the REST handshake: nothing is advertised while the
+		 * runner is migration-only, otherwise the Backend starts delta/batch
+		 * delivery this site cannot apply yet. */
+		return class_exists( 'Mobo_Core_Webhook_Batch' ) ? Mobo_Core_Webhook_Batch::capabilities() : array();
 	}
 
 	/**
@@ -830,7 +835,10 @@ class Mobo_Core_Health_Reporter {
 					continue;
 				}
 				$pending += absint( isset( $summary['pendingCount'] ) ? $summary['pendingCount'] : 0 );
-				$failed  += absint( isset( $summary['actionableFailedCount'] ) ? $summary['actionableFailedCount'] : ( isset( $summary['failedCount'] ) ? $summary['failedCount'] : 0 ) );
+				/* Current failures only: actionable, recent and not expired. Inherited
+				 * 10.33.67 history (old/expired/superseded rows) is not a delivery
+				 * health problem; it stays visible in the admin queue view. */
+				$failed  += absint( isset( $summary['recentActionableFailedCount'] ) ? $summary['recentActionableFailedCount'] : ( isset( $summary['actionableFailedCount'] ) ? $summary['actionableFailedCount'] : ( isset( $summary['failedCount'] ) ? $summary['failedCount'] : 0 ) ) );
 
 				$candidate = isset( $summary['oldestPendingAt'] ) ? (string) $summary['oldestPendingAt'] : '';
 				if ( '' !== $candidate && ( '' === $oldest_at || strcmp( $candidate, $oldest_at ) < 0 ) ) {
@@ -1566,14 +1574,21 @@ class Mobo_Core_Health_Reporter {
 			return null;
 		}
 
+		/* Only Mobo's own Action Scheduler group counts: failures of WooCommerce,
+		 * other plugins or inherited history must not lower Mobo's delivery health.
+		 * Failed actions are never purged, so only the last 7 days count. */
 		$args = array(
 			'status'   => $status,
+			'group'    => 'mobo-core',
 			'per_page' => 50,
 		);
 
 		if ( $past_due ) {
 			$args['date']         = gmdate( 'Y-m-d H:i:s' );
 			$args['date_compare'] = '<=';
+		} elseif ( 'failed' === $status ) {
+			$args['date']         = gmdate( 'Y-m-d H:i:s', time() - 7 * 86400 );
+			$args['date_compare'] = '>=';
 		}
 
 		try {

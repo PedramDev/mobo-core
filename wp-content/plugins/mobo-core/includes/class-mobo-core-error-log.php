@@ -577,7 +577,12 @@ final class Mobo_Core_Error_Log {
 	 * Small health summary.
 	 *
 	 * @param array $disabled_impact disabledFunctionsImpact list (from the probe).
-	 * @return array{errors24h:int,lastErrorAt:?string,lastErrorCode:string,topErrors:array,disabledFunctionsImpact:array}
+	 * lastErrorAt/lastErrorCode keep their historical meaning (newest entry of any
+	 * level). A later notice must not hide a fatal from the Backend rollout gate,
+	 * so the newest fatal and the newest entry per level are reported explicitly,
+	 * plus the last-seen time of the most recent codes (bounded, no messages).
+	 *
+	 * @return array{errors24h:int,lastErrorAt:?string,lastErrorCode:string,topErrors:array,disabledFunctionsImpact:array,lastFatalAt:?string,lastFatalCode:string,lastSeenByLevel:array,codesLastSeen:array}
 	 */
 	public static function summary( $disabled_impact = array() ) {
 		$since  = time() - DAY_IN_SECONDS;
@@ -585,11 +590,28 @@ final class Mobo_Core_Error_Log {
 		$codes  = array();
 		$last   = 0;
 		$last_code = '';
+		$fatal_at   = 0;
+		$fatal_code = '';
+		$by_level   = array();
+		$code_seen  = array();
 		foreach ( self::all_entries() as $entry ) {
 			$seen = absint( $entry['last'] ?? 0 );
 			if ( $seen > $last ) {
 				$last      = $seen;
 				$last_code = (string) ( $entry['code'] ?? '' );
+			}
+			$level = (string) ( $entry['level'] ?? 'error' );
+			$level = in_array( $level, self::LEVELS, true ) ? $level : 'error';
+			if ( $seen > ( $by_level[ $level ] ?? 0 ) ) {
+				$by_level[ $level ] = $seen;
+			}
+			if ( 'fatal' === $level && $seen > $fatal_at ) {
+				$fatal_at   = $seen;
+				$fatal_code = (string) ( $entry['code'] ?? '' );
+			}
+			$entry_code = (string) ( $entry['code'] ?? '' );
+			if ( '' !== $entry_code && ( ! isset( $code_seen[ $entry_code ] ) || $seen > $code_seen[ $entry_code ]['at'] ) ) {
+				$code_seen[ $entry_code ] = array( 'at' => $seen, 'level' => $level );
 			}
 			if ( $seen < $since || 'notice' === ( $entry['level'] ?? '' ) ) {
 				continue;
@@ -604,12 +626,30 @@ final class Mobo_Core_Error_Log {
 		foreach ( array_slice( $codes, 0, 5, true ) as $code => $count ) {
 			$top[] = array( 'code' => (string) $code, 'count' => (int) $count );
 		}
+		$levels = array();
+		foreach ( self::LEVELS as $level ) {
+			$levels[ $level ] = ! empty( $by_level[ $level ] ) ? gmdate( 'c', $by_level[ $level ] ) : null;
+		}
+		uasort(
+			$code_seen,
+			static function ( $a, $b ) {
+				return $b['at'] <=> $a['at'];
+			}
+		);
+		$recent_codes = array();
+		foreach ( array_slice( $code_seen, 0, 10, true ) as $code => $info ) {
+			$recent_codes[] = array( 'code' => (string) $code, 'level' => (string) $info['level'], 'lastAt' => $info['at'] > 0 ? gmdate( 'c', $info['at'] ) : null );
+		}
 		return array(
 			'errors24h'               => $total,
 			'lastErrorAt'             => $last > 0 ? gmdate( 'c', $last ) : null,
 			'lastErrorCode'           => $last_code,
 			'topErrors'               => $top,
 			'disabledFunctionsImpact' => array_values( is_array( $disabled_impact ) ? $disabled_impact : array() ),
+			'lastFatalAt'             => $fatal_at > 0 ? gmdate( 'c', $fatal_at ) : null,
+			'lastFatalCode'           => $fatal_code,
+			'lastSeenByLevel'         => $levels,
+			'codesLastSeen'           => $recent_codes,
 		);
 	}
 

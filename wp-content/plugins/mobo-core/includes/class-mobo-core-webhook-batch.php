@@ -34,7 +34,8 @@ final class Mobo_Core_Webhook_Batch {
 		if ( ! self::normal_runtime_ready() ) {
 			return array();
 		}
-		return array( 'product-delta-v1', self::CAPABILITY );
+		/* Batch A: authoritative resends / revision recovery (gated with the rest). */
+		return array( 'product-delta-v1', self::CAPABILITY, 'revision-recovery-v1' );
 	}
 
 	/**

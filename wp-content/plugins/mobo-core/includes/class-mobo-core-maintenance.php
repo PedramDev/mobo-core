@@ -884,6 +884,9 @@ class Mobo_Core_Maintenance {
 	 * @return array
 	 */
 	public static function mobo_cron_hooks() {
+		/* 'mobo_core_queue_mobo_order_submission' is NOT listed: 10.34.77 still
+		 * schedules it as the WP-Cron fallback of order submission
+		 * (Mobo_Core_Checkout_Validator) with the same arguments 10.33.67 used. */
 		return array(
 			'mobo_core_cron',
 			'mobo_core_sync_cron',
@@ -896,7 +899,6 @@ class Mobo_Core_Maintenance {
 			'mobo_core_update_products',
 			'mobo_core_update_variants',
 			'mobo_core_process_queued_mobo_orders',
-			'mobo_core_queue_mobo_order_submission',
 			'mobo_core_read_webhook_interval',
 			'mobo_core_sync_products_24_event',
 			'mobo_core_sync_products_event',
