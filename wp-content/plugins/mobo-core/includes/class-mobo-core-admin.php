@@ -4510,6 +4510,10 @@ type:{mobo_order_type_label}</textarea>
 			<div class="mobo-admin-details__body"><?php $this->render_health_technical_tab( $local ); ?></div>
 		</details>
 		<?php
+		/* Owner requirement: «مشکلات حل‌نشده» (read-only; also reported to the Backend). */
+		if ( class_exists( 'Mobo_Core_Problem_Report' ) ) {
+			Mobo_Core_Problem_Report::render_admin_list();
+		}
 	}
 
 	/**

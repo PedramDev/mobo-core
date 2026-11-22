@@ -118,6 +118,9 @@ final class Mobo_Core_Product_Type_Policy {
 		if ( is_wp_error( $verified ) && in_array( $verified->get_error_code(), array( 'mobo_core_variable_product_save_failed', 'mobo_core_simple_product_save_failed' ), true ) ) {
 			$verified = self::repair_and_reverify( $product_id, $target_type, $before_type, $saved_id, $verified );
 		}
+		if ( ! is_wp_error( $verified ) && class_exists( 'Mobo_Core_Problem_Report' ) ) {
+			Mobo_Core_Problem_Report::resolve( 'product_type_not_persisted', $product_id );
+		}
 		return $verified;
 	}
 
@@ -189,6 +192,31 @@ final class Mobo_Core_Product_Type_Policy {
 			$message .= ' تداخل افزونه: نوع محصول در پایگاه داده درست است اما یک افزونه دیگر آن را هنگام خواندن تغییر می‌دهد (' . implode( '، ', array_slice( $conflicts, 0, 3 ) ) . '). آن افزونه را بررسی یا غیرفعال کنید.';
 		}
 		self::log( 'error', 'WooCommerce product type transition failed for #' . $product_id . ' after repair: ' . $summary, $evidence );
+		if ( class_exists( 'Mobo_Core_Problem_Report' ) ) {
+			Mobo_Core_Problem_Report::record(
+				'product_type_not_persisted',
+				array(
+					'severity'    => 'error',
+					'scope'       => $is_conflict ? 'plugin_conflict' : 'product',
+					'object_type' => 'product',
+					'object_id'   => $product_id,
+					'title'       => $is_conflict ? 'نوع محصول متغیر توسط افزونه دیگری به «ساده» تغییر داده می‌شود' : 'تبدیل محصول به متغیر در ووکامرس ذخیره نشد',
+					'detail'      => $message,
+					'data'        => array(
+						'targetType'      => $target_type,
+						'beforeType'      => $before_type,
+						'rawTypes'        => $final_raw,
+						'factoryType'     => (string) ( $final['factoryType'] ?? '' ),
+						'freshClass'      => (string) ( $final['freshClass'] ?? '' ),
+						'savedId'         => absint( $final['savedId'] ?? 0 ),
+						'dbError'         => $repair['dbError'],
+						'termResult'      => $repair['termResult'],
+						'repairAction'    => $repair['action'],
+						'filterCallbacks' => array_slice( $conflicts, 0, 10 ),
+					),
+				)
+			);
+		}
 		return new WP_Error( $verified->get_error_code(), $message, $evidence );
 	}
 

@@ -231,6 +231,8 @@ class Mobo_Core_Health_Reporter {
 			 * bundle is served on demand by POST /support/diagnostics. */
 			'environment'            => array( 'capabilities' => $this->get_environment_capabilities() ),
 			'diagnosticsSummary'     => $this->get_diagnostics_summary(),
+			/* Problems the plugin could not fix (owner requirement, schemaVersion 1). */
+			'problems'               => $this->get_problem_reports(),
 			'storeCurrencyChange'    => class_exists( 'Mobo_Core_Store_Currency_Guard' ) ? Mobo_Core_Store_Currency_Guard::health_payload() : array( 'pending' => false ),
 			'settingsSnapshot'       => Mobo_Core_Settings::get_portal_settings_metadata(),
 			'upgradeBarrier'        => class_exists( 'Mobo_Core_Upgrade_Coordinator' ) ? Mobo_Core_Upgrade_Coordinator::get_status() : array( 'active' => false, 'status' => 'unavailable' ),
@@ -321,6 +323,19 @@ class Mobo_Core_Health_Reporter {
 		} catch ( Throwable $e ) {
 			return array( 'error' => sanitize_key( get_class( $e ) ) );
 		}
+	}
+
+	/**
+	 * Health section "problems": open items of Mobo_Core_Problem_Report
+	 * (at most 200 most recent + byCode counts for all). Never throws.
+	 *
+	 * @return array
+	 */
+	private function get_problem_reports() {
+		if ( ! class_exists( 'Mobo_Core_Problem_Report' ) ) {
+			return array( 'schemaVersion' => 1, 'generatedAt' => gmdate( 'c' ), 'totalOpen' => 0, 'byCode' => array(), 'items' => array() );
+		}
+		return Mobo_Core_Problem_Report::health_payload();
 	}
 
 	/**

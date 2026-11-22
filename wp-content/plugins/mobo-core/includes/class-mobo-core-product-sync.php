@@ -751,10 +751,10 @@ class Mobo_Core_Product_Sync {
 			}
 			delete_option( self::INFLIGHT_OPTION );
 			if ( '' !== (string) ( $state['currentProductGuid'] ?? '' ) ) {
-				return $this->mark_product_failed_and_advance( $state, $guid, absint( $state['currentProductId'] ?? 0 ), $message, true, 0 );
+				return $this->mark_product_failed_and_advance( $state, $guid, absint( $state['currentProductId'] ?? 0 ), $message, true, 0, array( 'stage' => 'admin-skip' ) );
 			}
 			array_shift( $state['productQueue'] );
-			return $this->mark_product_failed_and_advance( $state, $guid, $this->find_product_id_by_guid( $guid ), $message, false, 0 );
+			return $this->mark_product_failed_and_advance( $state, $guid, $this->find_product_id_by_guid( $guid ), $message, false, 0, array( 'stage' => 'admin-skip' ) );
 		} finally {
 			if ( class_exists( 'Mobo_Core_Lock' ) && 'no-lock' !== $lock ) {
 				Mobo_Core_Lock::release( 'manual_sync', $lock );
@@ -5288,7 +5288,7 @@ class Mobo_Core_Product_Sync {
 		unset( $failures[ $key ] );
 		$state['productFailureAttempts'] = $failures;
 		$product_id = '' !== $product_guid ? $this->find_product_id_by_guid( $product_guid ) : 0;
-		return $this->mark_product_failed_and_advance( $state, $product_guid, $product_id, $message, false, $max );
+		return $this->mark_product_failed_and_advance( $state, $product_guid, $product_id, $message, false, $max, array( 'stage' => 'parent-upsert', 'exceptionClass' => get_class( $failure ) ) );
 	}
 
 	/**
@@ -5326,7 +5326,7 @@ class Mobo_Core_Product_Sync {
 		}
 		unset( $failures[ $key ] );
 		$state['productFailureAttempts'] = $failures;
-		return $this->mark_product_failed_and_advance( $state, $product_guid, $product_id, $message, true, $max );
+		return $this->mark_product_failed_and_advance( $state, $product_guid, $product_id, $message, true, $max, array( 'stage' => $stage ) );
 	}
 
 	/**
@@ -5337,9 +5337,35 @@ class Mobo_Core_Product_Sync {
 	 *
 	 * @return array
 	 */
-	private function mark_product_failed_and_advance( &$state, $product_guid, $product_id, $message, $reset_current, $attempts ) {
+	private function mark_product_failed_and_advance( &$state, $product_guid, $product_id, $message, $reset_current, $attempts, $context = array() ) {
 		$product_guid = sanitize_text_field( (string) $product_guid );
 		$product_id   = absint( $product_id );
+		/* Owner requirement: an isolated product must be reported with what exactly is wrong. */
+		if ( class_exists( 'Mobo_Core_Problem_Report' ) ) {
+			$context = is_array( $context ) ? $context : array();
+			Mobo_Core_Problem_Report::record(
+				'product_isolated',
+				array(
+					'severity'    => 'error',
+					'scope'       => 'product',
+					'object_type' => 'product',
+					'object_id'   => $product_id > 0 ? $product_id : '',
+					'remote_guid' => $product_guid,
+					'title'       => 'همگام‌سازی این محصول پس از چند تلاش ناموفق ماند و کنار گذاشته شد',
+					'detail'      => $message,
+					'data'        => array(
+						'stage'          => sanitize_key( (string) ( $context['stage'] ?? '' ) ),
+						'exceptionClass' => sanitize_text_field( (string) ( $context['exceptionClass'] ?? '' ) ),
+						'attempts'       => absint( $attempts ),
+						'syncId'         => sanitize_text_field( (string) ( $state['syncId'] ?? '' ) ),
+						'repairMode'     => ! empty( $state['repairMode'] ),
+						'memoryPeakMb'   => function_exists( 'memory_get_peak_usage' ) ? round( memory_get_peak_usage( true ) / 1048576, 1 ) : null,
+						'memoryLimit'    => function_exists( 'ini_get' ) ? (string) ini_get( 'memory_limit' ) : '',
+						'elapsedSeconds' => isset( $_SERVER['REQUEST_TIME_FLOAT'] ) ? round( microtime( true ) - (float) $_SERVER['REQUEST_TIME_FLOAT'], 1 ) : null,
+					),
+				)
+			);
+		}
 		if ( $product_id > 0 ) {
 			$this->persist_post_meta_verified( $product_id, 'mobo_sync_incomplete', '1' );
 			if ( '' !== $product_guid ) {
@@ -5448,10 +5474,10 @@ class Mobo_Core_Product_Sync {
 		delete_option( self::INFLIGHT_OPTION );
 		$message = 'Product step ended without returning ' . $count . ' times (fatal error, memory or time limit).';
 		if ( '' !== (string) ( $state['currentProductGuid'] ?? '' ) ) {
-			return $this->mark_product_failed_and_advance( $state, $subject, absint( $state['currentProductId'] ?? 0 ), $message, true, $count );
+			return $this->mark_product_failed_and_advance( $state, $subject, absint( $state['currentProductId'] ?? 0 ), $message, true, $count, array( 'stage' => 'step-fatal-current-product' ) );
 		}
 		array_shift( $state['productQueue'] );
-		return $this->mark_product_failed_and_advance( $state, $subject, $this->find_product_id_by_guid( $subject ), $message, false, $count );
+		return $this->mark_product_failed_and_advance( $state, $subject, $this->find_product_id_by_guid( $subject ), $message, false, $count, array( 'stage' => 'step-fatal-parent' ) );
 	}
 
 	/**
@@ -5586,6 +5612,13 @@ class Mobo_Core_Product_Sync {
 				}
 			}
 
+			if ( class_exists( 'Mobo_Core_Problem_Report' ) ) {
+				/* The product converged: its open problems are resolved. */
+				foreach ( array( 'product_isolated', 'product_type_not_persisted', 'product_variable_stuck_simple' ) as $resolved_code ) {
+					Mobo_Core_Problem_Report::resolve( $resolved_code, $completed_guid );
+					Mobo_Core_Problem_Report::resolve( $resolved_code, $completed_id );
+				}
+			}
 			if ( class_exists( 'Mobo_Core_Sync_Health' ) ) {
 				Mobo_Core_Sync_Health::mark_synced(
 					$completed_guid,

@@ -73,10 +73,44 @@ final class Mobo_Core_Stuck_Variable_Detector {
 	public static function cached_count() {
 		$count = get_transient( self::COUNT_TRANSIENT );
 		if ( false === $count ) {
-			$count = count( self::find( 1000 ) );
+			$found = self::find( 1000 );
+			$count = count( $found );
 			set_transient( self::COUNT_TRANSIENT, $count, HOUR_IN_SECONDS );
+			self::report( $found );
 		}
 		return absint( $count );
+	}
+
+	/**
+	 * Report findings to the problem registry (and resolve the ones that
+	 * cleared since the last refresh).
+	 *
+	 * @param int[] $found Affected product ids.
+	 * @return void
+	 */
+	public static function report( $found ) {
+		if ( ! class_exists( 'Mobo_Core_Problem_Report' ) ) {
+			return;
+		}
+		foreach ( Mobo_Core_Problem_Report::open_items( 500 ) as $item ) {
+			if ( 'product_variable_stuck_simple' === $item['code'] && ! in_array( absint( $item['objectId'] ), $found, true ) ) {
+				Mobo_Core_Problem_Report::resolve( 'product_variable_stuck_simple', $item['objectId'], absint( $item['connectionId'] ) );
+			}
+		}
+		foreach ( array_slice( $found, 0, 200 ) as $id ) {
+			Mobo_Core_Problem_Report::record(
+				'product_variable_stuck_simple',
+				array(
+					'severity'    => 'error',
+					'scope'       => 'product',
+					'object_type' => 'product',
+					'object_id'   => absint( $id ),
+					'title'       => 'محصول متغیر موبو هنوز «ساده» و ناقص است (تنوع‌ها ساخته نشده‌اند)',
+					'detail'      => 'Mobo product with variant evidence is still WooCommerce Simple, incomplete and without variations.',
+					'data'        => array( 'productType' => 'simple', 'variations' => 0, 'syncIncomplete' => true ),
+				)
+			);
+		}
 	}
 
 	/**
