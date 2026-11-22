@@ -608,9 +608,11 @@ class Mobo_Core_Sync_Event_Store {
 			return 0;
 		}
 
-		/* Batch A: an authoritative delivery (Backend flag, or a full snapshot this
-		 * site asked for) must reach the processor even when its version is older
-		 * than / equal to a retained row; it only supersedes older pending rows. */
+		/* Batch A: an authoritative delivery (Backend "authoritative" flag on the
+		 * stored page, or a full snapshot this site asked for) must reach the
+		 * processor even when its version is older than / equal to a retained row
+		 * (Backend reset, needFullSnapshot answer, money-contract resend); it only
+		 * supersedes older pending rows. The processor decides and reports. */
 		$new_payload   = json_decode( $new_payload_json, true );
 		$product_guid  = 'product' === $entity_type ? $entity_guid : ( is_array( $new_payload ) ? sanitize_text_field( (string) $this->get_value( $new_payload, 'productId', '' ) ) : '' );
 		$authoritative = class_exists( 'Mobo_Core_Revision_Recovery' ) && is_array( $new_payload ) && Mobo_Core_Revision_Recovery::is_authoritative( $new_payload, $product_guid );
@@ -624,7 +626,7 @@ class Mobo_Core_Sync_Event_Store {
 			$comparison  = $this->compare_event_versions( $new_version, $old_version );
 
 			if ( $authoritative && null !== $comparison && $comparison <= 0 ) {
-				if ( $old_id > 0 && 'pending' === $old_status ) {
+				if ( $old_id > 0 && 'pending' === $old_status && $this->payload_supersedes_delta( $new_payload, $old_payload_json ) ) {
 					$ids_to_supersede[] = $old_id;
 				}
 				continue;
@@ -638,6 +640,7 @@ class Mobo_Core_Sync_Event_Store {
 			}
 
 			if ( null !== $comparison && $comparison < 0 ) {
+				/* Batch A: never silent; recorded + one authoritative full snapshot asked. */
 				if ( class_exists( 'Mobo_Core_Revision_Recovery' ) && '' !== $product_guid ) {
 					Mobo_Core_Revision_Recovery::record_stale_skip( $product_guid, 0, 'enqueue', ctype_digit( $new_version ) ? (int) $new_version : 0, ctype_digit( $old_version ) ? (int) $old_version : 0, 'older_event_version' );
 				}
@@ -744,8 +747,11 @@ class Mobo_Core_Sync_Event_Store {
 			}
 
 			/* Only still-pending rows may be physically superseded. Processing, done
-			 * and failed rows remain immutable evidence for recovery/diagnostics. */
-			if ( $old_id > 0 && 'pending' === $old_status ) {
+			 * and failed rows remain immutable evidence for recovery/diagnostics.
+			 * A2-3: a pending product-delta-v1 row carries variant changes that a
+			 * ProductUpdated without the full variant set does not; superseding it
+			 * lost them while the Backend counted them delivered. */
+			if ( $old_id > 0 && 'pending' === $old_status && $this->payload_supersedes_delta( $new_payload, $old_payload_json ) ) {
 				$ids_to_supersede[] = $old_id;
 			}
 		}
@@ -802,6 +808,36 @@ class Mobo_Core_Sync_Event_Store {
 	 * @param string $right_json Right payload JSON.
 	 * @return bool
 	 */
+	/**
+	 * A2-3: whether a new payload may supersede an older pending row. A pending
+	 * product-delta-v1 row is only superseded by a payload that carries the full
+	 * variant set (a ProductUpdated with a variants list); a product-only
+	 * ProductUpdated never replaces it.
+	 *
+	 * @param array|null $new_payload Decoded new payload.
+	 * @param string     $old_payload_json Older row payload JSON.
+	 * @return bool
+	 */
+	private function payload_supersedes_delta( $new_payload, $old_payload_json ) {
+		if ( ! class_exists( 'Mobo_Core_Product_Delta' ) ) {
+			return true;
+		}
+		$old = json_decode( (string) $old_payload_json, true );
+		if ( ! is_array( $old ) || ! Mobo_Core_Product_Delta::is_delta( $old ) ) {
+			return true;
+		}
+		if ( ! is_array( $new_payload ) || Mobo_Core_Product_Delta::is_delta( $new_payload ) ) {
+			return false;
+		}
+		$items = $this->get_value( $new_payload, 'data', array() );
+		if ( is_array( $items ) && ! $this->is_list_array( $items ) ) {
+			$nested = $this->get_value( $items, 'data', null );
+			$items  = is_array( $nested ) ? $nested : array( $items );
+		}
+		$item = is_array( $items ) && isset( $items[0] ) && is_array( $items[0] ) ? $items[0] : array();
+		return isset( $item['variants'] ) && is_array( $item['variants'] ) && array() !== $item['variants'];
+	}
+
 	private function event_payloads_equivalent( $left_json, $right_json ) {
 		$left  = json_decode( (string) $left_json, true );
 		$right = json_decode( (string) $right_json, true );
@@ -1129,7 +1165,6 @@ class Mobo_Core_Sync_Event_Store {
 		if ( is_array( $stale ) && absint( isset( $stale['id'] ) ? $stale['id'] : 0 ) > 0 ) {
 			$reclaims = self::reclaim_count( isset( $stale['last_error'] ) ? $stale['last_error'] : '' ) + 1;
 			if ( $reclaims > self::CRASH_RECLAIM_LIMIT ) {
-				$this->request_snapshot_after_terminal_failure( absint( $stale['id'] ), self::CRASH_FAILED_MESSAGE );
 				$wpdb->query(
 					$wpdb->prepare(
 						"UPDATE {$table}
@@ -1525,9 +1560,6 @@ class Mobo_Core_Sync_Event_Store {
 		$policy = self::failure_policy( $try_count, self::max_try(), $final_failed, $message, $id );
 		$status = $policy['final'] ? 'failed' : 'pending';
 		$delay  = $policy['final'] ? null : $policy['delay'];
-		if ( $policy['final'] ) {
-			$this->request_snapshot_after_terminal_failure( $id, $message );
-		}
 
 		return $this->update_status(
 			$id,
@@ -1542,46 +1574,6 @@ class Mobo_Core_Sync_Event_Store {
 			),
 			$claim_token
 		);
-	}
-
-	/**
-	 * Batch A (1b): the plugin answered 200 when the event was queued, so the
-	 * Backend counts it delivered. A terminal failure of a ProductUpdated or
-	 * UpdateVariant would freeze the product until the next Source change; ask the
-	 * Backend for one authoritative full snapshot of that product instead.
-	 *
-	 * @param int    $id Row ID.
-	 * @param string $message Failure message.
-	 * @return void
-	 */
-	private function request_snapshot_after_terminal_failure( $id, $message = '' ) {
-		global $wpdb;
-		$id = absint( $id );
-		if ( $id <= 0 || ! class_exists( 'Mobo_Core_Revision_Recovery' ) || ! self::table_exists() ) {
-			return;
-		}
-		$table = self::table_name();
-		$row   = $wpdb->get_row( $wpdb->prepare( "SELECT event_type, entity_type, entity_guid, payload_json FROM {$table} WHERE id = %d LIMIT 1", $id ), ARRAY_A );
-		if ( ! is_array( $row ) ) {
-			return;
-		}
-		$event_type = (string) ( isset( $row['event_type'] ) ? $row['event_type'] : '' );
-		if ( ! in_array( $event_type, array( 'ProductUpdated', 'UpdateVariant' ), true ) ) {
-			return;
-		}
-		$guid = 'product' === (string) ( isset( $row['entity_type'] ) ? $row['entity_type'] : '' ) ? (string) $row['entity_guid'] : '';
-		if ( '' === $guid ) {
-			$payload = json_decode( (string) ( isset( $row['payload_json'] ) ? $row['payload_json'] : '' ), true );
-			$guid    = is_array( $payload ) ? sanitize_text_field( (string) $this->get_value( $payload, 'productId', '' ) ) : '';
-			if ( '' === $guid && is_array( $payload ) ) {
-				$items = $this->get_value( $payload, 'data', array() );
-				$first = is_array( $items ) && isset( $items[0] ) && is_array( $items[0] ) ? $items[0] : array();
-				$guid  = sanitize_text_field( (string) $this->get_value( $first, 'productId', '' ) );
-			}
-		}
-		if ( '' !== $guid ) {
-			Mobo_Core_Revision_Recovery::record_terminal_failure( $guid, $event_type, $message );
-		}
 	}
 
 	/**
@@ -1601,9 +1593,6 @@ class Mobo_Core_Sync_Event_Store {
 		 * afterwards the same exponential/transient policy as mark_failure(). */
 		$policy = self::failure_policy( $try_count, self::max_try(), $final_failed, $message, $id );
 		$delay  = ( $policy['final'] || absint( $try_count ) <= 2 ) ? 0 : $policy['delay'];
-		if ( $policy['final'] ) {
-			$this->request_snapshot_after_terminal_failure( $id, $message );
-		}
 		return $this->update_status(
 			$id,
 			$policy['final'] ? 'failed' : 'pending',
@@ -2392,12 +2381,6 @@ class Mobo_Core_Sync_Event_Store {
 
 		if ( '' === $event_type ) {
 			$event_type = $this->detect_event( $payload );
-		}
-
-		/* Batch A: the Backend marks answers to needFullSnapshot / money-contract
-		 * resends / admin resyncs as authoritative on the envelope. Keep it. */
-		if ( is_array( $payload ) && class_exists( 'Mobo_Core_Revision_Recovery' ) && Mobo_Core_Revision_Recovery::payload_flagged_authoritative( $raw ) ) {
-			$payload['authoritative'] = true;
 		}
 
 		$sync_id = $this->first_non_empty(

@@ -594,7 +594,7 @@ final class Mobo_Core_Health_Read_Cache {
 	 * Return a last-good operational Sync Health result. Ordinary page reads do
 	 * not run the full Product Map scan once a snapshot exists.
 	 */
-	public static function get_sync_health_operational_snapshot( $limit ) {
+	public static function get_sync_health_operational_snapshot( $limit, $max_age = 0 ) {
 		$limit = max( 1, absint( $limit ) );
 		$key   = self::connection_cache_key( self::sync_key( self::SYNC_TRANSIENT_PREFIX, $limit ) );
 
@@ -617,7 +617,14 @@ final class Mobo_Core_Health_Read_Cache {
 			self::schedule_sync_refresh( $limit );
 		}
 
-		return $wrapper['result'];
+		/* A2-8: decisions (targeted convergence) must not act on an old snapshot. */
+		if ( absint( $max_age ) > 0 && $age > absint( $max_age ) ) {
+			return null;
+		}
+
+		$result = $wrapper['result'];
+		$result['snapshotGeneratedAt'] = $generated;
+		return $result;
 	}
 
 	public static function store_sync_health_operational_snapshot( $limit, $result ) {

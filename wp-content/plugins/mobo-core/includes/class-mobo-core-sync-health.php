@@ -438,11 +438,14 @@ final class Mobo_Core_Sync_Health {
 	 *                             a full-catalog WooCommerce object walk.
 	 * @return array
 	 */
-	public static function get_operational_dashboard_status( $detail_limit = 15, $deep_structure = true, $ignore_targeted_recovery_owner = false ) {
-		/* MOBO-HEALTH-SYNC-LICENSE-HARDENING-r2: durable operational snapshot. */
+	public static function get_operational_dashboard_status( $detail_limit = 15, $deep_structure = true, $ignore_targeted_recovery_owner = false, $max_cache_age = 0 ) {
+		/* MOBO-HEALTH-SYNC-LICENSE-HARDENING-r2: durable operational snapshot.
+		 * A2-8: the cached snapshot is always classified WITH the targeted-recovery
+		 * owner, so a caller that ignores the owner never reads it; a decision
+		 * caller can demand a maximum snapshot age (older = compute live). */
 		$mobo_operational_limit = max( 1, absint( $detail_limit ) );
-		if ( class_exists( 'Mobo_Core_Health_Read_Cache' ) && ! Mobo_Core_Health_Read_Cache::is_sync_refreshing() ) {
-			$mobo_operational_cached = Mobo_Core_Health_Read_Cache::get_sync_health_operational_snapshot( $mobo_operational_limit );
+		if ( ! $ignore_targeted_recovery_owner && class_exists( 'Mobo_Core_Health_Read_Cache' ) && ! Mobo_Core_Health_Read_Cache::is_sync_refreshing() ) {
+			$mobo_operational_cached = Mobo_Core_Health_Read_Cache::get_sync_health_operational_snapshot( $mobo_operational_limit, absint( $max_cache_age ) );
 			if ( is_array( $mobo_operational_cached ) ) {
 				return $mobo_operational_cached;
 			}
@@ -580,7 +583,8 @@ global $wpdb;
 		$operational['historicalNonLive'] += $historical;
 		$result = self::finalize_operational_result( $result, $operational, $deep_structure );
 
-		if ( class_exists( 'Mobo_Core_Health_Read_Cache' ) ) {
+		/* A2-8: an owner-ignoring classification never becomes the shared snapshot. */
+		if ( ! $ignore_targeted_recovery_owner && class_exists( 'Mobo_Core_Health_Read_Cache' ) ) {
 			Mobo_Core_Health_Read_Cache::store_sync_health_operational_snapshot( $mobo_operational_limit, $result );
 		}
 		return $result;

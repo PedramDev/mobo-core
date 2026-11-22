@@ -1,10 +1,10 @@
 <?php
 /**
- * B1 (forced-update staging 2026-11-22): product-delta-v1 must apply the
- * product-level stock of a variable parent that keeps parent-level stock
- * (_manage_stock=yes) exactly like the full snapshot path, and a hide -> unhide
- * delta must restore the parent's catalog visibility, stock and purchasability.
- * A variable parent whose stock is derived from its variations stays unmanaged.
+ * B1 (forced-update staging 2026-11-22) + A2-4 (batch A2): a restock / sell-out /
+ * hide -> unhide delta of a variable product must leave the parent's catalog
+ * visibility, stock status and purchasability right. Since A2-4 a variable parent
+ * is never stock-managed at parent level: a parent that still had _manage_stock=yes
+ * is converted to unmanaged and WooCommerce derives its status from the variations.
  *
  * Drives the real Mobo_Core_Product_Sync::apply_product_delta_locked() with an
  * in-memory WooCommerce emulation (validate_props, deferred variable sync,
@@ -223,35 +223,40 @@ $r = t_apply( array(
 ) );
 check( ! empty( $r['success'] ) && ! empty( $r['data']['deltaApplied'] ), 'restock delta applied (' . $r['message'] . ')' );
 $p = t_db( 100 );
-check( true === $p['manage'] && 30 === $p['qty'] && 'instock' === $p['status'], 'B1: parent _manage_stock=yes, _stock=30, instock (was kept at 0/outofstock)' );
-check( 'instock' === $GLOBALS['t_meta'][100]['_stock_status'] && '30' === $GLOBALS['t_meta'][100]['_stock'], 'B1: parent _stock_status/_stock meta persisted' );
+check( false === $p['manage'] && null === $p['qty'] && 'instock' === $p['status'], 'A2-4: parent-managed variable parent converted to unmanaged; instock derived from the restocked variations' );
+check( 'instock' === $GLOBALS['t_meta'][100]['_stock_status'] && 'no' === $GLOBALS['t_meta'][100]['_manage_stock'], 'A2-4: parent _stock_status instock, _manage_stock=no persisted' );
 check( 'instock' === $GLOBALS['t_lookup'][100], 'B1: wc_product_meta_lookup.stock_status = instock' );
 check( false === $GLOBALS['t_terms'][100]['outofstock'], 'B1: outofstock product_visibility term removed' );
 check( 'instock' === t_db( 101 )['status'] && 10 === t_db( 103 )['qty'], 'variations restocked' );
 check( '1000' === $p['price'] && '1200' === t_db( 103 )['price'], 'variant-derived prices unchanged' );
-check( 'api-stock' === (string) $GLOBALS['t_meta'][100]['_mobo_stock_update_source'] && '30' === (string) $GLOBALS['t_meta'][100]['_mobo_last_api_stock_quantity'], 'parent stock bookkeeping identical to the full path (apply_api_stock)' );
+check( '30' !== (string) ( $GLOBALS['t_meta'][100]['_mobo_last_api_stock_quantity'] ?? '' ), 'A2-4: the product-level (summed) stock is never written to the parent' );
 check( '11' === get_post_meta( 100, '_mobo_product_applied_revision', true ), 'product applied revision watermark persisted' );
 check( true === $V::filter_purchasable( true, wc_get_product( 100 ) ), 'parent purchasable on the storefront' );
 
 /* Sell-out delta -> back to out of stock, symmetric. */
 $r = t_apply( array( 'delta' => true, 'productId' => 'prod-000207', 'revision' => 12, 'stock' => 0,
 	'variants' => array( array( 'variantId' => 'var-0002071', 'stock' => 0 ), array( 'variantId' => 'var-0002072', 'stock' => 0 ), array( 'variantId' => 'var-0002073', 'stock' => 0 ) ) ) );
-check( ! empty( $r['data']['deltaApplied'] ) && 0 === t_db( 100 )['qty'] && 'outofstock' === t_db( 100 )['status'] && true === $GLOBALS['t_terms'][100]['outofstock'], 'sell-out delta: parent back to 0 / outofstock with term' );
+check( ! empty( $r['data']['deltaApplied'] ) && null === t_db( 100 )['qty'] && 'outofstock' === t_db( 100 )['status'] && true === $GLOBALS['t_terms'][100]['outofstock'], 'sell-out delta: parent outofstock (from the variations) with term' );
 
 /* Product-only delta (no variants) still updates the parent. */
 $r = t_apply( array( 'delta' => true, 'productId' => 'prod-000207', 'revision' => 13, 'stock' => 4 ) );
-check( ! empty( $r['data']['deltaApplied'] ) && 4 === t_db( 100 )['qty'] && 'instock' === t_db( 100 )['status'], 'product-only stock delta updates the parent' );
+check( ! empty( $r['data']['deltaApplied'] ) && null === t_db( 100 )['qty'] && 'outofstock' === t_db( 100 )['status'], 'A2-4: product-only stock delta never makes the parent sellable on its own (variations still sold out)' );
 
 /* Price on a variable parent is never staged by the delta. */
 $r = t_apply( array( 'delta' => true, 'productId' => 'prod-000207', 'revision' => 14, 'price' => 5555, 'stock' => 4 ) );
 check( ! empty( $r['data']['deltaApplied'] ), 'delta with a product-level price applied' );
 check( '1000' === t_db( 100 )['price'], 'parent price still variant-derived (1000)' );
 
-/* Invalid parent stock rejects the whole delta before any write. */
-$before = $GLOBALS['t_db'];
+/* A2-4: product-level stock of a variable product is never applied, so even a
+ * malformed value there cannot block the variation stock. */
 $r = t_apply( array( 'delta' => true, 'productId' => 'prod-000207', 'revision' => 15, 'stock' => '1.5',
 	'variants' => array( array( 'variantId' => 'var-0002071', 'stock' => 9 ) ) ) );
-check( empty( $r['success'] ) && 'delta_validation_failed' === ( $r['data']['error'] ?? '' ) && $before === $GLOBALS['t_db'], 'invalid parent stock => delta rejected, nothing written' );
+check( ! empty( $r['data']['deltaApplied'] ) && 9 === t_db( 101 )['qty'] && false === t_db( 100 )['manage'] && null === t_db( 100 )['qty'] && 'instock' === t_db( 100 )['status'], 'A2-4: parent stock ignored (even malformed); variation stock applied, parent instock from it' );
+/* An invalid VARIATION stock still rejects the delta before any write. */
+$before = $GLOBALS['t_db'];
+$r = t_apply( array( 'delta' => true, 'productId' => 'prod-000207', 'revision' => 16,
+	'variants' => array( array( 'variantId' => 'var-0002071', 'stock' => '1.5' ) ) ) );
+check( empty( $r['success'] ) && 'delta_validation_failed' === ( $r['data']['error'] ?? '' ) && $before === $GLOBALS['t_db'], 'invalid variation stock => delta rejected, nothing written' );
 
 /* ------------------------------------------------------------------ */
 echo "\n[2] hide (full path overlay) -> unhide delta restores the parent\n";
@@ -280,7 +285,7 @@ $r = t_apply( array( 'delta' => true, 'productId' => 'prod-000129', 'revision' =
 $p = t_db( 200 );
 check( ! empty( $r['data']['deltaApplied'] ), 'unhide delta applied (' . $r['message'] . ')' );
 check( 'catalog' === $p['catalog_visibility'] && '' === get_post_meta( 200, $V::META_HIDDEN, true ), 'unhide: previous catalog visibility restored, hidden flag cleared' );
-check( true === $p['manage'] && 63 === $p['qty'] && 'instock' === $p['status'], 'B1 unhide: parent _manage_stock=yes, _stock=63, instock' );
+check( false === $p['manage'] && null === $p['qty'] && 'instock' === $p['status'], 'unhide: unmanaged parent instock (from the restored variations)' );
 check( 'instock' === $GLOBALS['t_lookup'][200] && false === $GLOBALS['t_terms'][200]['outofstock'], 'B1 unhide: lookup table instock, outofstock term removed' );
 check( null === $V::stored_natural_stock( wc_get_product( 200 ) ), 'unhide: blocked-stock overlay dropped' );
 check( 39 === t_db( 201 )['qty'] && 'instock' === t_db( 203 )['status'] && '' === get_post_meta( 201, $V::META_INACTIVE, true ), 'unhide: variations restored and active' );
@@ -293,11 +298,11 @@ t_create( 250, array( 'manage' => true, 'qty' => 0, 'status' => 'outofstock' ), 
 $sync->products['prod-000250'] = 250;
 $sync->variants['var-0002501'] = 251;
 $V::apply_to_product( 250, 'hidden', 'draft' );
-check( false === t_db( 250 )['manage'] && array( 'manage' => true, 'qty' => 0, 'status' => 'outofstock' ) === $V::stored_natural_stock( wc_get_product( 250 ) ), 'fixture: hidden parent persists the unmanaged overlay, natural parent stock 0 remembered' );
+check( false === t_db( 250 )['manage'] && null === $V::stored_natural_stock( wc_get_product( 250 ) ) && 'outofstock' === t_db( 250 )['status'], 'fixture: hidden parent unmanaged and out of stock; the overlay lives on its variations only' );
 $r = t_apply( array( 'delta' => true, 'productId' => 'prod-000250', 'revision' => 3, 'visibility' => 'visible', 'stock' => 7,
 	'variants' => array( array( 'variantId' => 'var-0002501', 'stock' => 7 ) ) ) );
 $p = t_db( 250 );
-check( ! empty( $r['data']['deltaApplied'] ) && true === $p['manage'] && 7 === $p['qty'] && 'instock' === $p['status'], 'B1 unhide over the overlay: remembered parent stock replaced by the delta stock (7, instock)' );
+check( ! empty( $r['data']['deltaApplied'] ) && false === $p['manage'] && null === $p['qty'] && 'instock' === $p['status'], 'unhide over the overlay: parent instock from its variation (7), still unmanaged' );
 
 /* Stock delta while still hidden: remembered, not exposed. */
 t_create( 261, array( 'manage' => true, 'qty' => 0, 'status' => 'outofstock' ), 'variation', 260 );
@@ -306,7 +311,7 @@ $sync->products['prod-000260'] = 260;
 $V::apply_to_product( 260, 'hidden', 'draft' );
 $r = t_apply( array( 'delta' => true, 'productId' => 'prod-000260', 'revision' => 3, 'stock' => 5 ) );
 $p = t_db( 260 );
-check( ! empty( $r['data']['deltaApplied'] ) && false === $p['manage'] && 'outofstock' === $p['status'] && 5 === $V::stored_natural_stock( wc_get_product( 260 ) )['qty'], 'stock delta on a still-hidden parent: stays blocked, new stock remembered for unhide' );
+check( ! empty( $r['data']['deltaApplied'] ) && false === $p['manage'] && 'outofstock' === $p['status'] && null === $V::stored_natural_stock( wc_get_product( 260 ) ), 'stock delta on a still-hidden parent: stays out of stock, no parent stock of its own' );
 
 /* ------------------------------------------------------------------ */
 echo "\n[3] variable product WITHOUT parent stock management is unaffected\n";

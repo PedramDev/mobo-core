@@ -133,7 +133,7 @@ $GLOBALS['t_products'][ $id ]->meta = $GLOBALS['t_meta'][ $id ];
 check( true === $V::release_awaiting_variants( $id ), 'release after the Variable topology is applied' );
 $after = wc_get_product( $id );
 check( '' === get_post_meta( $id, $K ) && ! $V::is_blocked( $after ), 'flag removed, no longer blocked' );
-check( true === $after->p['manage'] && 80 === $after->p['qty'] && 'instock' === $after->p['status'], 'latest Source stock restored on the Variable parent' );
+check( false === $after->p['manage'] && null === $after->p['qty'] && null === $V::stored_natural_stock( $after ), 'A2-4: released Variable parent is unmanaged (its status follows the variations), no parent stock restored' );
 check( '' === get_post_meta( $id, $V::META_STOCK_BLOCKED ), 'overlay bookkeeping removed' );
 check( in_array( $id, $GLOBALS['t_var_sync'], true ), 'WC_Product_Variable::sync() run after restore' );
 check( false === $V::release_awaiting_variants( $id ), 'second release is a no-op' );
