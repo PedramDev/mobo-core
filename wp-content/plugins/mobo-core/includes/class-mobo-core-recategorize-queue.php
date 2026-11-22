@@ -1156,9 +1156,14 @@ class Mobo_Core_Recategorize_Queue {
 		global $wpdb;
 
 		if ( self::MODE_PENDING === $this->mode ) {
+			/* F3: only products of the effective Connection (its Category Map decides them). */
+			$pending_table = class_exists( 'Mobo_Core_Storage_Schema' ) ? Mobo_Core_Storage_Schema::table_name( 'products' ) : '';
+			$pending_cid   = class_exists( 'Mobo_Core_Connection_Context' ) ? absint( Mobo_Core_Connection_Context::get_effective_connection_id() ) : 0;
+			if ( $pending_cid <= 0 || '' === $pending_table ) { return 0; }
 			return absint( $wpdb->get_var( $wpdb->prepare(
-				"SELECT COUNT(DISTINCT p.ID) FROM {$wpdb->posts} p INNER JOIN {$wpdb->postmeta} fp ON fp.post_id = p.ID AND fp.meta_key = %s AND fp.meta_value = '1' WHERE p.post_type = 'product' AND p.post_status = 'publish'",
-				Mobo_Core_Category_Sync::FALLBACK_PENDING_META
+				"SELECT COUNT(DISTINCT p.ID) FROM {$wpdb->posts} p INNER JOIN {$wpdb->postmeta} fp ON fp.post_id = p.ID AND fp.meta_key = %s AND fp.meta_value = '1' INNER JOIN {$pending_table} c ON c.connection_id = %d AND c.woo_product_id = p.ID WHERE p.post_type = 'product' AND p.post_status = 'publish'",
+				Mobo_Core_Category_Sync::FALLBACK_PENDING_META,
+				$pending_cid
 			) ) );
 		}
 
@@ -1199,9 +1204,15 @@ class Mobo_Core_Recategorize_Queue {
 		$limit   = max( 1, absint( $limit ) );
 
 		if ( self::MODE_PENDING === $this->mode ) {
+			/* F3: only products of the effective Connection (another Connection's
+			 * pending products would be re-categorized with this Connection's map). */
+			$pending_table = class_exists( 'Mobo_Core_Storage_Schema' ) ? Mobo_Core_Storage_Schema::table_name( 'products' ) : '';
+			$pending_cid   = class_exists( 'Mobo_Core_Connection_Context' ) ? absint( Mobo_Core_Connection_Context::get_effective_connection_id() ) : 0;
+			if ( $pending_cid <= 0 || '' === $pending_table ) { return array(); }
 			$ids = $wpdb->get_col( $wpdb->prepare(
-				"SELECT DISTINCT p.ID FROM {$wpdb->posts} p INNER JOIN {$wpdb->postmeta} fp ON fp.post_id = p.ID AND fp.meta_key = %s AND fp.meta_value = '1' WHERE p.post_type = 'product' AND p.post_status = 'publish' AND p.ID > %d ORDER BY p.ID ASC LIMIT %d",
+				"SELECT DISTINCT p.ID FROM {$wpdb->posts} p INNER JOIN {$wpdb->postmeta} fp ON fp.post_id = p.ID AND fp.meta_key = %s AND fp.meta_value = '1' INNER JOIN {$pending_table} c ON c.connection_id = %d AND c.woo_product_id = p.ID WHERE p.post_type = 'product' AND p.post_status = 'publish' AND p.ID > %d ORDER BY p.ID ASC LIMIT %d",
 				Mobo_Core_Category_Sync::FALLBACK_PENDING_META,
+				$pending_cid,
 				$last_id,
 				$limit
 			) );

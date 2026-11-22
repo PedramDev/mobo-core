@@ -15,6 +15,11 @@ final class Sqlite_Test_WPDB {
 	public $posts      = 'wp_posts';
 	public $postmeta   = 'wp_postmeta';
 	public $options    = 'wp_options';
+	public $terms         = 'wp_terms';
+	public $term_taxonomy = 'wp_term_taxonomy';
+	public $termmeta      = 'wp_termmeta';
+	/** @var array table => conflict target columns; enables ON DUPLICATE KEY UPDATE translation (opt-in). */
+	public $upsert_targets = array();
 	public $last_error = '';
 	public $insert_id  = 0;
 	public $queries    = array();
@@ -66,6 +71,11 @@ final class Sqlite_Test_WPDB {
 		$sql = preg_replace( '/\bIF\s*\(/i', 'mobo_if(', $sql );
 		$sql = preg_replace( '/\bBINARY\s+/i', '', $sql );
 		$sql = preg_replace( '/^\s*INSERT\s+IGNORE\s+INTO\b/i', 'INSERT OR IGNORE INTO', $sql );
+		$sql = preg_replace( '/^\s*UPDATE\s+IGNORE\b/i', 'UPDATE OR IGNORE', $sql );
+		if ( preg_match( '/^\s*INSERT\s+INTO\s+(\S+)/i', $sql, $m ) && isset( $this->upsert_targets[ $m[1] ] ) && preg_match( '/ON\s+DUPLICATE\s+KEY\s+UPDATE/i', $sql ) ) {
+			$sql = preg_replace( '/ON\s+DUPLICATE\s+KEY\s+UPDATE/i', 'ON CONFLICT(' . $this->upsert_targets[ $m[1] ] . ') DO UPDATE SET', $sql );
+			$sql = preg_replace( '/\bVALUES\s*\(\s*([a-z_]+)\s*\)/i', 'excluded.$1', $sql );
+		}
 		if ( preg_match( '/^\s*(UPDATE|DELETE)\b/i', $sql ) ) {
 			$sql = preg_replace( '/\s+ORDER BY\s+[^)]*?(\s+LIMIT\s+\d+)?\s*$/i', '', $sql );
 			$sql = preg_replace( '/\s+LIMIT\s+\d+\s*$/i', '', $sql );

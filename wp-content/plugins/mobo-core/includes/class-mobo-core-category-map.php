@@ -35,6 +35,309 @@ class Mobo_Core_Category_Map {
 		return is_array( $default ) && absint( $default['id'] ?? 0 ) === $this->connection_id();
 	}
 
+	/**
+	 * True when the effective Connection is the Default one (legacy term-meta
+	 * identity belongs to it). Without a Connection registry (single-Source
+	 * legacy install) every lookup is the Default's.
+	 *
+	 * @return bool
+	 */
+	public static function current_connection_is_default() {
+		if ( ! class_exists( 'Mobo_Core_Connection_Repository' ) || ! class_exists( 'Mobo_Core_Connection_Context' ) ) {
+			return true;
+		}
+		$default = Mobo_Core_Connection_Repository::get_default();
+		return is_array( $default ) && absint( $default['id'] ?? 0 ) > 0
+			&& absint( $default['id'] ) === absint( Mobo_Core_Connection_Context::get_effective_connection_id() );
+	}
+
+	/** Category Problem_Report codes (all recorded per Source category GUID). */
+	const PROBLEM_UNMAPPED              = 'category_unmapped';
+	const PROBLEM_MANUAL_TERM_MISSING   = 'category_manual_mapping_missing';
+	const PROBLEM_MANUAL_TERM_REMOVED   = 'category_manual_mapping_removed';
+	const PROBLEM_TERM_CONFLICT         = 'category_term_conflict';
+	const PROBLEM_SNAPSHOT_HELD         = 'category_snapshot_held';
+
+	/** @var array Request-local problem dedupe (code|connection|guid). */
+	private static $problems_recorded = array();
+
+	/**
+	 * Record a category problem once per request (never throws).
+	 *
+	 * @param string $code Problem code.
+	 * @param string $guid Source category GUID ('' = connection-wide).
+	 * @param string $title Short Persian title.
+	 * @param string $detail Technical detail.
+	 * @param array  $data Extra data.
+	 * @param int    $connection_id Connection (0 = effective).
+	 * @return void
+	 */
+	public static function record_problem( $code, $guid, $title, $detail = '', $data = array(), $connection_id = 0 ) {
+		if ( ! class_exists( 'Mobo_Core_Problem_Report' ) ) {
+			return;
+		}
+		$guid = sanitize_text_field( (string) $guid );
+		$key  = $code . '|' . absint( $connection_id ) . '|' . $guid;
+		if ( isset( self::$problems_recorded[ $key ] ) ) {
+			return;
+		}
+		self::$problems_recorded[ $key ] = true;
+		try {
+			$args = array(
+				'severity'    => 'warn',
+				'scope'       => 'config',
+				'object_type' => 'category',
+				'remote_guid' => $guid,
+				'object_id'   => '' === $guid ? 'categories' : '',
+				'title'       => $title,
+				'detail'      => $detail,
+				'data'        => is_array( $data ) ? $data : array(),
+			);
+			if ( absint( $connection_id ) > 0 ) {
+				$args['connection_id'] = absint( $connection_id );
+			}
+			Mobo_Core_Problem_Report::record( $code, $args );
+		} catch ( Throwable $e ) {
+			unset( $e );
+		}
+	}
+
+	/**
+	 * Resolve an open category problem (never throws).
+	 *
+	 * @param string $code Problem code.
+	 * @param string $guid GUID or 'categories'.
+	 * @param int    $connection_id Connection (0 = effective).
+	 * @return void
+	 */
+	public static function resolve_problem( $code, $guid, $connection_id = 0 ) {
+		if ( ! class_exists( 'Mobo_Core_Problem_Report' ) || '' === (string) $guid ) {
+			return;
+		}
+		unset( self::$problems_recorded[ $code . '|' . absint( $connection_id ) . '|' . (string) $guid ] );
+		try {
+			Mobo_Core_Problem_Report::resolve( $code, (string) $guid, absint( $connection_id ) );
+		} catch ( Throwable $e ) {
+			unset( $e );
+		}
+	}
+
+	/** @var bool Request-local: legacy connection_id=0 rows cannot collide with this Connection's writes. */
+	private static $writes_unblocked = false;
+
+	/**
+	 * Category-map writes are safe only when no legacy connection_id=0 row can be
+	 * duplicated by them: a Default write while such rows exist would insert a
+	 * second row for the same GUID and the ownership migration's
+	 * UPDATE ... SET connection_id = Default would then hit the unique key on every
+	 * pass (ownership never becomes ready). So: ownership ready, or a
+	 * non-Default Connection (its own connection_id never collides), or no legacy
+	 * rows left; otherwise the Default first adopts/merges the legacy rows.
+	 *
+	 * @return bool False when the legacy rows could not be adopted (write refused).
+	 */
+	private function ensure_writable() {
+		global $wpdb;
+		if ( self::$writes_unblocked ) {
+			return true;
+		}
+		if ( class_exists( 'Mobo_Core_Connection_Repository' ) && method_exists( 'Mobo_Core_Connection_Repository', 'connection_ownership_ready' )
+			&& Mobo_Core_Connection_Repository::connection_ownership_ready() ) {
+			self::$writes_unblocked = true;
+			return true;
+		}
+		if ( ! $this->is_default_connection() ) {
+			return true;
+		}
+		$table = self::table_name();
+		$wpdb->last_error = '';
+		$unowned = $wpdb->get_var( "SELECT COUNT(*) FROM {$table} WHERE connection_id = 0" );
+		if ( '' !== trim( (string) $wpdb->last_error ) ) {
+			return false;
+		}
+		if ( 0 === absint( $unowned ) || self::merge_unowned_rows( $this->connection_id() ) ) {
+			self::$writes_unblocked = true;
+			return true;
+		}
+		return false;
+	}
+
+	/**
+	 * Adopt legacy connection_id=0 rows into <paramref name="$target_connection_id"/>
+	 * (the Default Connection). Rows whose GUID the target already owns cannot be
+	 * moved (unique key): UPDATE IGNORE leaves them at 0 and they are merged into the
+	 * target row instead, the target's own non-empty values winning and the legacy
+	 * manual_term_id kept when the target has none, then the redundant 0-row is
+	 * deleted. Idempotent; bounded per call.
+	 *
+	 * @param int $target_connection_id Default Connection id.
+	 * @param int $limit Max leftover rows merged per call.
+	 * @return bool True when no connection_id=0 row is left.
+	 */
+	public static function merge_unowned_rows( $target_connection_id, $limit = 500 ) {
+		global $wpdb;
+		$target = absint( $target_connection_id );
+		if ( $target <= 0 || ! self::table_exists() ) {
+			return false;
+		}
+		$table = self::table_name();
+		do {
+			$moved = $wpdb->query( $wpdb->prepare( "UPDATE IGNORE {$table} SET connection_id = %d WHERE connection_id = 0 LIMIT %d", $target, 1000 ) );
+			if ( false === $moved ) {
+				return false;
+			}
+		} while ( absint( $moved ) >= 1000 );
+
+		$wpdb->last_error = '';
+		$leftovers = $wpdb->get_results(
+			$wpdb->prepare(
+				"SELECT id, remote_guid, manual_term_id, synced_term_id, remote_name, remote_slug, remote_url, parent_remote_guid FROM {$table} WHERE connection_id = 0 ORDER BY id ASC LIMIT %d",
+				max( 1, absint( $limit ) )
+			),
+			ARRAY_A
+		);
+		if ( '' !== trim( (string) $wpdb->last_error ) || ! is_array( $leftovers ) ) {
+			return false;
+		}
+		foreach ( $leftovers as $row ) {
+			$merged = $wpdb->query(
+				$wpdb->prepare(
+					"UPDATE {$table} SET
+						manual_term_id = IF(manual_term_id = 0, %d, manual_term_id),
+						synced_term_id = IF(synced_term_id = 0, %d, synced_term_id),
+						remote_name = IF(remote_name = '', %s, remote_name),
+						remote_slug = IF(remote_slug = '', %s, remote_slug),
+						remote_url = IF(remote_url IS NULL OR remote_url = '', %s, remote_url),
+						parent_remote_guid = IF(parent_remote_guid = '', %s, parent_remote_guid)
+					WHERE connection_id = %d AND remote_guid = %s",
+					absint( $row['manual_term_id'] ?? 0 ),
+					absint( $row['synced_term_id'] ?? 0 ),
+					(string) ( $row['remote_name'] ?? '' ),
+					(string) ( $row['remote_slug'] ?? '' ),
+					(string) ( $row['remote_url'] ?? '' ),
+					(string) ( $row['parent_remote_guid'] ?? '' ),
+					$target,
+					(string) ( $row['remote_guid'] ?? '' )
+				)
+			);
+			if ( false === $merged ) {
+				return false;
+			}
+			if ( 0 === absint( $merged ) ) {
+				/* No target row (moved concurrently?): adopt this one directly next pass. */
+				continue;
+			}
+			if ( false === $wpdb->query( $wpdb->prepare( "DELETE FROM {$table} WHERE connection_id = 0 AND id = %d", absint( $row['id'] ) ) ) ) {
+				return false;
+			}
+		}
+		$wpdb->last_error = '';
+		$left = $wpdb->get_var( "SELECT COUNT(*) FROM {$table} WHERE connection_id = 0" );
+		return '' === trim( (string) $wpdb->last_error ) && 0 === absint( $left );
+	}
+
+	/**
+	 * F4 base: this Connection's rows with a synced term (active synced categories).
+	 *
+	 * @return int
+	 */
+	public function count_synced_rows() {
+		global $wpdb;
+		$connection_id = $this->connection_id();
+		if ( $connection_id <= 0 || ! self::table_exists() ) {
+			return 0;
+		}
+		$table = self::table_name();
+		return absint( $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$table} WHERE connection_id = %d AND synced_term_id > 0", $connection_id ) ) );
+	}
+
+	/**
+	 * True when another Connection's map row owns this term (synced or manual).
+	 *
+	 * @param int $term_id Term id.
+	 * @return bool
+	 */
+	public function term_owned_by_other_connection( $term_id ) {
+		global $wpdb;
+		$term_id = absint( $term_id );
+		if ( $term_id <= 0 || ! self::table_exists() ) {
+			return false;
+		}
+		$table = self::table_name();
+		$wpdb->last_error = '';
+		$owner = $wpdb->get_var( $wpdb->prepare( "SELECT id FROM {$table} WHERE connection_id <> %d AND connection_id <> 0 AND ( synced_term_id = %d OR manual_term_id = %d ) LIMIT 1", $this->connection_id(), $term_id, $term_id ) );
+		/* A read failure is treated as owned: never adopt on uncertain evidence. */
+		return '' !== trim( (string) $wpdb->last_error ) || ! empty( $owner );
+	}
+
+	/**
+	 * A manually mapped term is gone for sure only when term_taxonomy has no
+	 * product_cat row AND the read itself succeeded (a transient DB error or an
+	 * object-cache miss must never be read as "deleted").
+	 *
+	 * @param int $term_id Term id.
+	 * @return bool
+	 */
+	private function term_confirmed_missing( $term_id ) {
+		global $wpdb;
+		$term_id = absint( $term_id );
+		if ( $term_id <= 0 || ! isset( $wpdb->term_taxonomy ) ) {
+			return false;
+		}
+		$wpdb->last_error = '';
+		$found = $wpdb->get_var( $wpdb->prepare( "SELECT term_taxonomy_id FROM {$wpdb->term_taxonomy} WHERE term_id = %d AND taxonomy = 'product_cat' LIMIT 1", $term_id ) );
+		if ( '' !== trim( (string) $wpdb->last_error ) ) {
+			return false;
+		}
+		return null === $found || '' === (string) $found;
+	}
+
+	/**
+	 * delete_product_cat hook: the merchant deleted a WooCommerce category. Manual
+	 * mappings that pointed at it (any Connection) are cleared here, and only here,
+	 * and each is reported so the merchant can map the Source category again.
+	 *
+	 * @param int $term_id Deleted term id.
+	 * @return int Cleared mappings.
+	 */
+	public static function on_product_cat_deleted( $term_id ) {
+		global $wpdb;
+		$term_id = absint( $term_id );
+		if ( $term_id <= 0 || ! self::table_exists() ) {
+			return 0;
+		}
+		$table = self::table_name();
+		$wpdb->last_error = '';
+		$rows = $wpdb->get_results( $wpdb->prepare( "SELECT id, connection_id, remote_guid, remote_name FROM {$table} WHERE manual_term_id = %d", $term_id ), ARRAY_A );
+		if ( '' !== trim( (string) $wpdb->last_error ) || ! is_array( $rows ) || empty( $rows ) ) {
+			return 0;
+		}
+		$cleared = 0;
+		foreach ( $rows as $row ) {
+			$done = $wpdb->query( $wpdb->prepare( "UPDATE {$table} SET manual_term_id = 0, updated_at = %s WHERE id = %d AND manual_term_id = %d", current_time( 'mysql', true ), absint( $row['id'] ), $term_id ) );
+			if ( false === $done || 1 !== absint( $done ) ) {
+				continue;
+			}
+			$cleared++;
+			self::record_problem(
+				self::PROBLEM_MANUAL_TERM_REMOVED,
+				(string) $row['remote_guid'],
+				'دسته‌بندی ووکامرسی که این دسته منبع به آن نگاشت شده بود حذف شد؛ نگاشت را دوباره انجام دهید',
+				'Deleted product_cat term ' . $term_id . ' was the manual mapping of Source category "' . sanitize_text_field( (string) ( $row['remote_name'] ?? '' ) ) . '".',
+				array( 'termId' => $term_id ),
+				absint( $row['connection_id'] )
+			);
+		}
+		return $cleared;
+	}
+
+	/** Test seam: forget request-local caches (writes gate, problem dedupe). */
+	public static function reset_request_state() {
+		self::$writes_unblocked = false;
+		self::$problems_recorded = array();
+		self::$table_exists_cache = null;
+	}
+
 	/** @var bool|null Request-local table existence cache. */
 	private static $table_exists_cache = null;
 
@@ -235,7 +538,7 @@ class Mobo_Core_Category_Map {
 
 		$guid = sanitize_text_field( (string) $guid );
 
-		if ( $connection_id <= 0 || '' === $guid || ! self::table_exists() ) {
+		if ( $connection_id <= 0 || '' === $guid || ! self::table_exists() || ! $this->ensure_writable() ) {
 			return array(
 				'success' => false,
 				'created' => false,
@@ -330,7 +633,7 @@ class Mobo_Core_Category_Map {
 		$guid           = sanitize_text_field( (string) $guid );
 		$synced_term_id = absint( $synced_term_id );
 
-		if ( $connection_id <= 0 || '' === $guid || $synced_term_id <= 0 || ! self::table_exists() ) {
+		if ( $connection_id <= 0 || '' === $guid || $synced_term_id <= 0 || ! self::table_exists() || ! $this->ensure_writable() ) {
 			return false;
 		}
 
@@ -419,46 +722,34 @@ class Mobo_Core_Category_Map {
 			return false;
 		}
 
+		/* A mapping to a term that does not exist (deleted meanwhile, or unreadable)
+		 * is a failed save, never a silent "clear the existing mapping". */
 		if ( $term_id > 0 && ! $this->term_exists( $term_id ) ) {
-			$term_id = 0;
+			return false;
+		}
+
+		if ( ! $this->ensure_writable() ) {
+			return false;
 		}
 
 		$now   = current_time( 'mysql', true );
 		$table = self::table_name();
 
-		$existing_id = $wpdb->get_var(
+		/* One atomic upsert (was SELECT then INSERT: two concurrent saves of a new GUID
+		 * raced into a duplicate-key failure). Synced ownership and metadata are kept. */
+		$success = false !== $wpdb->query(
 			$wpdb->prepare(
-				"SELECT id FROM {$table} WHERE connection_id=%d AND remote_guid = %s LIMIT 1",
+				"INSERT INTO {$table}
+					(connection_id, remote_guid, manual_term_id, synced_term_id, remote_name, remote_slug, remote_url, parent_remote_guid, created_at, updated_at)
+					VALUES (%d, %s, %d, 0, '', '', '', '', %s, %s)
+					ON DUPLICATE KEY UPDATE manual_term_id = VALUES(manual_term_id), updated_at = VALUES(updated_at)",
 				$connection_id,
-				$guid
+				$guid,
+				$term_id,
+				$now,
+				$now
 			)
 		);
-
-		if ( $existing_id ) {
-			$success = false !== $wpdb->update(
-				$table,
-				array(
-					'manual_term_id' => $term_id,
-					'updated_at'     => $now,
-				),
-				array( 'connection_id' => $connection_id, 'id' => absint( $existing_id ) ),
-				array( '%d', '%s' ),
-				array( '%d', '%d' )
-			);
-		} else {
-			$success = false !== $wpdb->insert(
-				$table,
-				array(
-					'connection_id' => $connection_id,
-					'remote_guid'    => $guid,
-					'manual_term_id' => $term_id,
-					'synced_term_id' => 0,
-					'created_at'     => $now,
-					'updated_at'     => $now,
-				),
-				array( '%d', '%s', '%d', '%d', '%s', '%s' )
-			);
-		}
 
 		if ( $success ) {
 			$success = $this->verify_mapping_row(
@@ -470,6 +761,11 @@ class Mobo_Core_Category_Map {
 		}
 		if ( $success ) {
 			$this->term_lookup_cache[ $connection_id . '|manual_term_id|' . $guid ] = $term_id;
+			if ( $term_id > 0 ) {
+				self::resolve_problem( self::PROBLEM_UNMAPPED, $guid );
+				self::resolve_problem( self::PROBLEM_MANUAL_TERM_MISSING, $guid );
+				self::resolve_problem( self::PROBLEM_MANUAL_TERM_REMOVED, $guid );
+			}
 		}
 		return $success;
 	}
@@ -677,7 +973,7 @@ class Mobo_Core_Category_Map {
 
 		$guid    = sanitize_text_field( (string) $guid );
 		$term_id = absint( $term_id );
-		if ( $connection_id <= 0 || ! $this->is_default_connection() || '' === $guid || $term_id <= 0 || ! self::table_exists() ) {
+		if ( $connection_id <= 0 || ! $this->is_default_connection() || '' === $guid || $term_id <= 0 || ! self::table_exists() || ! $this->ensure_writable() ) {
 			return false;
 		}
 
@@ -946,7 +1242,14 @@ class Mobo_Core_Category_Map {
 			return $term_id;
 		}
 
-		if ( $clear_stale && ! empty( $row['id'] ) ) {
+		/* Manual mappings are cleared only by the delete_product_cat hook; synced ones
+		 * only when the term is confirmed gone (never on a transient read failure). */
+		if ( 'manual_term_id' === $column ) {
+			$this->report_missing_manual_term( isset( $row['remote_guid'] ) ? (string) $row['remote_guid'] : '', $term_id );
+			return 0;
+		}
+
+		if ( $clear_stale && ! empty( $row['id'] ) && $this->term_confirmed_missing( $term_id ) ) {
 			$clear_result = $this->clear_stale_term_id_if_unchanged( absint( $row['id'] ), $column, $term_id );
 			if ( 1 !== $clear_result ) {
 				$current_term_id = $this->read_current_term_id_by_row( absint( $row['id'] ), $column );
@@ -1115,7 +1418,15 @@ class Mobo_Core_Category_Map {
 		}
 
 		if ( ! $this->term_exists( $term_id ) ) {
-			if ( $clear_stale ) {
+			/* F5: a manual mapping is never destroyed on read. A missing term (merchant
+			 * deleted it, or get_term() failed transiently) only makes this lookup miss;
+			 * a confirmed-missing term is reported, and the delete_product_cat hook is
+			 * the only place that clears manual_term_id. */
+			if ( 'manual_term_id' === $column ) {
+				$this->report_missing_manual_term( $guid, $term_id );
+				return 0;
+			}
+			if ( $clear_stale && $this->term_confirmed_missing( $term_id ) ) {
 				$clear_result = $this->clear_stale_term_id_if_unchanged( absint( $row['id'] ), $column, $term_id );
 				if ( 1 !== $clear_result ) {
 					$current_term_id = $this->read_current_term_id_by_row( absint( $row['id'] ), $column );
@@ -1132,6 +1443,26 @@ class Mobo_Core_Category_Map {
 
 		$this->term_lookup_cache[ $cache_key ] = $term_id;
 		return $term_id;
+	}
+
+	/**
+	 * Report (never clear) a manual mapping whose term is confirmed gone.
+	 *
+	 * @param string $guid Source category GUID.
+	 * @param int    $term_id Mapped term id.
+	 * @return void
+	 */
+	private function report_missing_manual_term( $guid, $term_id ) {
+		if ( '' === (string) $guid || ! $this->term_confirmed_missing( $term_id ) ) {
+			return;
+		}
+		self::record_problem(
+			self::PROBLEM_MANUAL_TERM_MISSING,
+			(string) $guid,
+			'دسته‌بندی ووکامرسی نگاشت‌شده برای این دسته منبع وجود ندارد؛ نگاشت را بررسی کنید',
+			'Manual mapping points to product_cat term ' . absint( $term_id ) . ', which no longer exists. The mapping was kept; map the category again.',
+			array( 'termId' => absint( $term_id ) )
+		);
 	}
 
 	/**

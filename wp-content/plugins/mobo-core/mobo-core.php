@@ -244,6 +244,18 @@ add_action( 'updated_post_meta', 'mobo_core_custom_storage_meta_commit_bridge', 
 add_action( 'deleted_post_meta', 'mobo_core_custom_storage_meta_commit_bridge', 20, 4 );
 
 /*
+ * Category mapping (fix-category-map-1122 F5): a deleted WooCommerce category
+ * clears the manual Category Map rows that pointed at it (reported to the
+ * merchant). This is the only place a manual mapping is cleared; reads never do.
+ */
+function mobo_core_category_map_term_deleted( $term_id ) {
+	if ( class_exists( 'Mobo_Core_Category_Map' ) ) {
+		Mobo_Core_Category_Map::on_product_cat_deleted( $term_id );
+	}
+}
+add_action( 'delete_product_cat', 'mobo_core_category_map_term_deleted', 10, 1 );
+
+/*
  * 10.33.94 terminal operational-meta authority. Once the durable retirement
  * fence is published, add/update/delete for the seven managed Product/Variation
  * keys are Custom-only and fail closed. Priority 1 ensures WordPress can never

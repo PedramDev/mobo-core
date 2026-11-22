@@ -1972,6 +1972,14 @@ class Mobo_Core_Migration {
 				update_option( 'mobo_core_103414_connection_ownership_error', 'Required Connection ownership column is missing or inaccessible: ' . (string) $table . '.connection_id.', false );
 				return false;
 			}
+			/* Category map: a legacy 0-row whose GUID the Default already owns cannot be
+			 * moved (unique key); merge it into the Default row first (F2). */
+			if ( class_exists( 'Mobo_Core_Category_Map' ) && method_exists( 'Mobo_Core_Category_Map', 'merge_unowned_rows' )
+				&& (string) $table === (string) Mobo_Core_Category_Map::table_name()
+				&& ! Mobo_Core_Category_Map::merge_unowned_rows( $default_id ) ) {
+				update_option( 'mobo_core_103414_connection_ownership_error', 'Legacy category map rows could not be merged into the Default Connection yet.', false );
+				return false;
+			}
 			if ( ! self::assign_unowned_rows_chunked( $quoted, (string) $table, $default_id ) ) {
 				return false;
 			}

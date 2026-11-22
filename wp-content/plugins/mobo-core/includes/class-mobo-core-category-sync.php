@@ -23,8 +23,23 @@ class Mobo_Core_Category_Sync {
 	/** E3: a second empty snapshot this much later confirms "no categories". */
 	const EMPTY_CONFIRM_SECONDS = 600;
 
-	/** Option: unresolved Source category GUIDs asking for an early category refresh. */
+	/** Option: unresolved Source category GUIDs asking for an early category refresh (per Connection: _c{id}). */
 	const SYNC_REQUEST_OPTION = 'mobo_core_category_sync_request';
+
+	/** Option: last early category refresh attempt (per Connection: _c{id}). */
+	const EARLY_REFRESH_ATTEMPT_OPTION = 'mobo_core_category_early_refresh_attempt_at';
+
+	/** F4: option (per Connection) holding a suspicious empty/shrunken snapshot until it is confirmed. */
+	const SHRINK_HOLD_OPTION = 'mobo_core_category_snapshot_shrink_hold';
+
+	/** F4: a snapshot losing more than this share of the active categories is held ... */
+	const SHRINK_MAX_DROP_PERCENT = 50;
+
+	/** ... when at least this many categories were active (an empty snapshot is always held). */
+	const SHRINK_MIN_BASE = 20;
+
+	/** F4: the same shrunken snapshot seen again this much later confirms it. */
+	const SHRINK_CONFIRM_SECONDS = 600;
 
 	private $category_map;
 
@@ -203,6 +218,11 @@ class Mobo_Core_Category_Sync {
 		}
 
 		$complete = 0 === $skipped;
+		$held     = false;
+		if ( $complete && $this->snapshot_shrink_held( array_keys( $present_guids ) ) ) {
+			$complete = false;
+			$held     = true;
+		}
 		if ( $complete && class_exists( 'Mobo_Core_Settings' ) ) {
 			$active_guids = array_values( array_keys( $present_guids ) );
 			Mobo_Core_Settings::update( 'mobo_core_category_mapping_active_guids', $active_guids, false );
@@ -215,7 +235,121 @@ class Mobo_Core_Category_Sync {
 			'skipped'  => $skipped,
 			'complete' => $complete,
 			'active'   => count( $present_guids ),
+			'held'     => $held,
 		);
+	}
+
+	/**
+	 * F4: an empty or sharply shrunken Source category list is not authoritative
+	 * while categories are active: it is held (no retirement, no active-list
+	 * change) and reported, until the same list is seen again at least
+	 * SHRINK_CONFIRM_SECONDS later. A normal snapshot clears the hold.
+	 *
+	 * @param array $present_guids GUIDs of this snapshot.
+	 * @return bool True while the snapshot must be held.
+	 */
+	private function snapshot_shrink_held( $present_guids ) {
+		$present = array_values( array_unique( array_filter( array_map( 'strval', is_array( $present_guids ) ? $present_guids : array() ), 'strlen' ) ) );
+		$active  = class_exists( 'Mobo_Core_Settings' ) ? Mobo_Core_Settings::get( 'mobo_core_category_mapping_active_guids', array() ) : array();
+		$base    = is_array( $active ) ? count( $active ) : 0;
+		if ( $this->category_map instanceof Mobo_Core_Category_Map && method_exists( $this->category_map, 'count_synced_rows' ) ) {
+			$base = max( $base, $this->category_map->count_synced_rows() );
+		}
+		$option = self::connection_option( self::SHRINK_HOLD_OPTION );
+		if ( ! self::is_suspicious_shrink( $base, count( $present ) ) ) {
+			if ( false !== get_option( $option, false ) ) {
+				delete_option( $option );
+			}
+			self::category_problem_resolved( 'category_snapshot_held', 'categories' );
+			return false;
+		}
+
+		sort( $present, SORT_STRING );
+		$hash = md5( implode( "\n", $present ) );
+		$hold = get_option( $option, array() );
+		$hold = is_array( $hold ) ? $hold : array();
+		$now  = time();
+		if ( isset( $hold['hash'] ) && hash_equals( (string) $hold['hash'], $hash ) && ( $now - absint( $hold['first_at'] ?? $now ) ) >= self::SHRINK_CONFIRM_SECONDS ) {
+			delete_option( $option );
+			self::category_problem_resolved( 'category_snapshot_held', 'categories' );
+			if ( class_exists( 'Mobo_Core_Logger' ) ) {
+				Mobo_Core_Logger::warning( 'Mobo Core applied a shrunken Source category list after a confirming snapshot.', array( 'active' => $base, 'present' => count( $present ) ) );
+			}
+			return false;
+		}
+		if ( ! isset( $hold['hash'] ) || ! hash_equals( (string) $hold['hash'], $hash ) ) {
+			update_option( $option, array( 'hash' => $hash, 'first_at' => $now, 'present' => count( $present ), 'active' => $base ), false );
+		}
+		self::category_problem(
+			'category_snapshot_held',
+			'',
+			'فهرست دسته‌بندی منبع خالی یا ناگهان خیلی کوچک شد؛ تا تأیید دوباره اعمال نشد',
+			'Source category list has ' . count( $present ) . ' categories while ' . $base . ' are active. Nothing was retired; a second identical list at least ' . self::SHRINK_CONFIRM_SECONDS . ' s later applies it.',
+			array( 'present' => count( $present ), 'active' => $base )
+		);
+		return true;
+	}
+
+	/** F7: the effective Connection is the Default (legacy identity owner). @return bool */
+	private static function effective_connection_is_default() {
+		return ! class_exists( 'Mobo_Core_Category_Map' ) || ! method_exists( 'Mobo_Core_Category_Map', 'current_connection_is_default' )
+			|| Mobo_Core_Category_Map::current_connection_is_default();
+	}
+
+	/** Category problem (no-op without the map class). */
+	private static function category_problem( $code, $guid, $title, $detail = '', $data = array(), $connection_id = 0 ) {
+		if ( class_exists( 'Mobo_Core_Category_Map' ) && method_exists( 'Mobo_Core_Category_Map', 'record_problem' ) ) {
+			Mobo_Core_Category_Map::record_problem( $code, $guid, $title, $detail, $data, $connection_id );
+		}
+	}
+
+	/** Resolve a category problem (no-op without the map class). */
+	private static function category_problem_resolved( $code, $guid ) {
+		if ( class_exists( 'Mobo_Core_Category_Map' ) && method_exists( 'Mobo_Core_Category_Map', 'resolve_problem' ) ) {
+			Mobo_Core_Category_Map::resolve_problem( $code, $guid );
+		}
+	}
+
+	/**
+	 * Pure F4 rule.
+	 *
+	 * @param int $active_count Active categories before this snapshot.
+	 * @param int $present_count Categories in this snapshot.
+	 * @return bool
+	 */
+	public static function is_suspicious_shrink( $active_count, $present_count ) {
+		$active_count  = absint( $active_count );
+		$present_count = absint( $present_count );
+		if ( $active_count <= 0 ) {
+			return false;
+		}
+		if ( 0 === $present_count ) {
+			return true;
+		}
+		return $active_count >= self::SHRINK_MIN_BASE
+			&& $present_count * 100 < $active_count * ( 100 - self::SHRINK_MAX_DROP_PERCENT );
+	}
+
+	/**
+	 * Per-Connection option name (F7). Without a Connection context the legacy
+	 * global name is used.
+	 *
+	 * @param string $base Option base name.
+	 * @return string
+	 */
+	public static function connection_option( $base ) {
+		$connection_id = class_exists( 'Mobo_Core_Connection_Context' ) ? absint( Mobo_Core_Connection_Context::get_effective_connection_id() ) : 0;
+		return $connection_id > 0 ? $base . '_c' . $connection_id : $base;
+	}
+
+	/** F7: last early category refresh attempt of the effective Connection. @return int */
+	public static function early_refresh_attempt_at() {
+		return absint( get_option( self::connection_option( self::EARLY_REFRESH_ATTEMPT_OPTION ), 0 ) );
+	}
+
+	/** F7: record an early category refresh attempt of the effective Connection. @return void */
+	public static function mark_early_refresh_attempt() {
+		update_option( self::connection_option( self::EARLY_REFRESH_ATTEMPT_OPTION ), time(), false );
 	}
 
 	public function sync_categories_payload( $payload, $snapshot_started_us = 0 ) {
@@ -247,6 +381,7 @@ class Mobo_Core_Category_Sync {
 		$pending = array();
 		$present_guids = array();
 		$unresolved = array();
+		$rejected = array();
 
 		foreach ( $categories as $category_data ) {
 			if ( ! $this->category_snapshot_lease_valid() ) {
@@ -284,6 +419,15 @@ class Mobo_Core_Category_Sync {
 				}
 
 				$progress++;
+				/* F1: a deterministic per-row refusal (a name/parent conflict that cannot
+				 * be disambiguated, or a GUID-only row without a title) is reported and
+				 * rejected; it must not keep the whole snapshot incomplete forever
+				 * (retirement and the active list would never run). The row's GUID is
+				 * still present, so it is never retired by absence. */
+				if ( empty( $result['term_id'] ) && ( ! empty( $result['conflict'] ) || ! empty( $result['missing_title'] ) ) ) {
+					$rejected[] = $this->get_category_guid( $category_data );
+					continue;
+				}
 				if ( empty( $result['term_id'] ) || ! empty( $result['incomplete'] ) ) {
 					$skipped++;
 					continue;
@@ -316,21 +460,28 @@ class Mobo_Core_Category_Sync {
 		if ( ! $this->category_snapshot_lease_valid() ) {
 			return array( 'complete' => false, 'skipped' => 1, 'error' => 'Category snapshot lease was lost before retirement.' );
 		}
-		if ( 0 === $skipped && $this->category_map instanceof Mobo_Core_Category_Map && method_exists( $this->category_map, 'retire_absent_remote_categories' ) ) {
+		$held = false;
+		if ( 0 === $skipped && $this->snapshot_shrink_held( array_keys( $present_guids ) ) ) {
+			$held = true;
+		}
+		if ( ! $held && 0 === $skipped && $this->category_map instanceof Mobo_Core_Category_Map && method_exists( $this->category_map, 'retire_absent_remote_categories' ) ) {
 			$retirement = $this->category_map->retire_absent_remote_categories( array_keys( $present_guids ) );
 			if ( ! empty( $retirement['failed'] ) ) { $skipped += absint( $retirement['failed'] ); }
 		}
-		if ( 0 === $skipped && class_exists( 'Mobo_Core_Settings' ) ) {
+		if ( ! $held && 0 === $skipped && class_exists( 'Mobo_Core_Settings' ) ) {
 			Mobo_Core_Settings::update( 'mobo_core_category_mapping_active_guids', array_values( array_keys( $present_guids ) ), false );
 			Mobo_Core_Settings::update( 'mobo_core_category_mapping_active_snapshot_at', time(), false );
 		}
+		$rejected = array_values( array_unique( array_filter( $rejected, 'strlen' ) ) );
 		return array(
 			'created'  => $created,
 			'updated'  => $updated,
 			'skipped'  => $skipped,
-			'complete' => 0 === $skipped,
+			'complete' => ! $held && 0 === $skipped,
+			'held'     => $held,
 			'retired'  => absint( $retirement['retired'] ?? 0 ),
 			'unresolved' => $unresolved,
+			'rejected' => $rejected,
 		);
 	}
 
@@ -411,6 +562,7 @@ class Mobo_Core_Category_Sync {
 		if ( $mapping_required && ! empty( $manual_result['missing_guids'] ) ) {
 			$this->update_post_meta_if_changed( $product_id, 'mobo_category_assign_source', 'mapping-required-missing' );
 			$this->store_missing_category_guids_if_changed( $product_id, $manual_result['missing_guids'] );
+			$this->report_unmapped_categories( $product_id, $manual_result['missing_guids'] );
 			$fallback = $this->apply_missing_category_fallback( $product_id, $is_new_product, $policy, 0, $manual_result['missing_guids'] );
 
 			return array(
@@ -574,6 +726,7 @@ class Mobo_Core_Category_Sync {
 
 		if ( $mapping_required && ! empty( $missing_guids ) ) {
 			$this->update_post_meta_if_changed( $product_id, 'mobo_category_assign_source', 'mapping-required-missing' );
+			$this->report_unmapped_categories( $product_id, $missing_guids );
 			$fallback = $this->apply_missing_category_fallback( $product_id, $is_new_product, $policy, 0, $missing_guids );
 
 			return array(
@@ -635,6 +788,27 @@ class Mobo_Core_Category_Sync {
 	}
 
 
+
+	/**
+	 * F6: with "mapping required", a product whose Source category has no manual
+	 * mapping stays in its fallback category; report each such GUID once
+	 * (category_unmapped, resolved when the mapping is saved).
+	 *
+	 * @param int   $product_id Product ID.
+	 * @param array $guids Unmapped Source category GUIDs.
+	 * @return void
+	 */
+	private function report_unmapped_categories( $product_id, $guids ) {
+		foreach ( array_values( array_unique( array_filter( array_map( 'strval', (array) $guids ), 'strlen' ) ) ) as $guid ) {
+			self::category_problem(
+				'category_unmapped',
+				$guid,
+				'دسته منبع نگاشت نشده است؛ محصول در دسته موقت ماند (نگاشت دسته‌بندی الزامی است)',
+				'Category mapping is required and Source category ' . $guid . ' has no manual mapping; product ' . absint( $product_id ) . ' kept its fallback category.',
+				array( 'productId' => absint( $product_id ) )
+			);
+		}
+	}
 
 	/**
 	 * Resolve only manual mappings for product assignment.
@@ -797,6 +971,11 @@ class Mobo_Core_Category_Sync {
 
 			/* A half-created Mobo term is owned by this workflow and may be fully repaired. */
 			if ( $incomplete ) {
+				/* F1: a term created under a disambiguated name keeps it (the plain name
+				 * belongs to another Source category's term with the same parent). */
+				if ( '1' === (string) get_term_meta( $term_id, 'mobo_name_disambiguated', true ) ) {
+					unset( $args['name'], $args['slug'] );
+				}
 				$updated_term = wp_update_term( $term_id, 'product_cat', $args );
 				if ( is_wp_error( $updated_term ) && isset( $args['slug'] ) ) {
 					$retry_args = $args;
@@ -949,6 +1128,47 @@ class Mobo_Core_Category_Sync {
 			}
 		}
 
+		/*
+		 * F1: the blocking term has the same name and parent but belongs to ANOTHER
+		 * Source category (its GUID differs), so it is never adopted. Before this
+		 * fix the GUID could never be created and kept the whole snapshot
+		 * incomplete. Create the term under a disambiguated name ("Name (2)") instead
+		 * of sharing one term between two Source categories (renames, hierarchy
+		 * repair and retirement of one would act on the other).
+		 */
+		$disambiguated_name = '';
+		if ( is_wp_error( $result ) && 'term_exists' === $result->get_error_code() ) {
+			$retry_args = $insert_args;
+			unset( $retry_args['slug'] );
+			for ( $n = 2; $n <= 9; $n++ ) {
+				$candidate = $term_title . ' (' . $n . ')';
+				$retry     = wp_insert_term( $candidate, 'product_cat', $retry_args );
+				if ( ! is_wp_error( $retry ) && ! empty( $retry['term_id'] ) ) {
+					$result             = $retry;
+					$disambiguated_name = $candidate;
+					break;
+				}
+				if ( ! is_wp_error( $retry ) || 'term_exists' !== $retry->get_error_code() ) {
+					break;
+				}
+			}
+			if ( '' === $disambiguated_name ) {
+				self::category_problem(
+					'category_term_conflict',
+					$category_guid,
+					'دسته منبع ساخته نشد: دسته‌ای با همین نام و والد متعلق به دسته منبع دیگری است',
+					'A product_cat term named "' . $term_title . '" under the same parent belongs to another Source category; no disambiguated name was free.',
+					array( 'parentTermId' => absint( $parent_term_id ) )
+				);
+				return array(
+					'term_id'  => 0,
+					'created'  => false,
+					'conflict' => true,
+					'error'    => 'A category with the same name and parent belongs to another Source category.',
+				);
+			}
+		}
+
 		if ( is_wp_error( $result ) || empty( $result['term_id'] ) ) {
 			return array(
 				'term_id' => 0,
@@ -958,6 +1178,23 @@ class Mobo_Core_Category_Sync {
 		}
 
 		$term_id = absint( $result['term_id'] );
+		if ( '' !== $disambiguated_name ) {
+			/* Later updates (incl. the identity repair below) keep the disambiguated name. */
+			$args['name'] = $disambiguated_name;
+			unset( $args['slug'] );
+			update_term_meta( $term_id, 'mobo_name_disambiguated', '1' );
+			self::category_problem(
+				'category_term_conflict',
+				$category_guid,
+				'دسته منبع با نام تفکیک‌شده ساخته شد: نام و والد آن با دسته منبع دیگری یکی است',
+				'Created as "' . $disambiguated_name . '" because "' . $term_title . '" under the same parent belongs to another Source category. Rename either category if needed.',
+				array( 'termId' => $term_id ),
+				0
+			);
+			if ( class_exists( 'Mobo_Core_Logger' ) ) {
+				Mobo_Core_Logger::warning( 'Mobo Core created a Source category under a disambiguated name (name/parent conflict).', array( 'termId' => $term_id, 'categoryGuid' => $category_guid, 'name' => $disambiguated_name ) );
+			}
+		}
 
 		/*
 		 * Establish a durable identity before any later step can fail. A newly
@@ -1066,6 +1303,13 @@ class Mobo_Core_Category_Sync {
 			}
 		}
 
+		/* F7: legacy category_guid term meta is Default-Connection identity (a non-
+		 * Default Connection must not adopt another Connection's term by GUID). */
+		if ( ! self::effective_connection_is_default() ) {
+			$this->term_id_by_guid_cache[ $category_guid ] = 0;
+			return 0;
+		}
+
 		$terms = get_terms(
 			array(
 				'taxonomy'   => 'product_cat',
@@ -1088,6 +1332,11 @@ class Mobo_Core_Category_Sync {
 
 		$term_id = absint( $terms[0]->term_id );
 		if ( $term_id > 0 && ! $include_retired && '1' === (string) get_term_meta( $term_id, 'mobo_category_retired', true ) ) {
+			$this->term_id_by_guid_cache[ $category_guid ] = 0;
+			return 0;
+		}
+		if ( $term_id > 0 && $this->category_map instanceof Mobo_Core_Category_Map && method_exists( $this->category_map, 'term_owned_by_other_connection' )
+			&& $this->category_map->term_owned_by_other_connection( $term_id ) ) {
 			$this->term_id_by_guid_cache[ $category_guid ] = 0;
 			return 0;
 		}
@@ -1182,8 +1431,7 @@ class Mobo_Core_Category_Sync {
 	 */
 	public static function request_category_sync( $guids ) {
 		$guids   = array_values( array_unique( array_filter( array_map( 'sanitize_text_field', is_array( $guids ) ? $guids : array() ), 'strlen' ) ) );
-		$current = get_option( self::SYNC_REQUEST_OPTION, array() );
-		$current = is_array( $current ) ? $current : array();
+		$current = self::get_category_sync_request();
 		$known   = isset( $current['guids'] ) && is_array( $current['guids'] ) ? $current['guids'] : array();
 		$new     = array_diff( $guids, $known );
 		$at      = absint( $current['at'] ?? 0 );
@@ -1191,7 +1439,7 @@ class Mobo_Core_Category_Sync {
 			return;
 		}
 		update_option(
-			self::SYNC_REQUEST_OPTION,
+			self::connection_option( self::SYNC_REQUEST_OPTION ),
 			array(
 				'at'    => time(),
 				'guids' => array_slice( array_values( array_unique( array_merge( $known, $guids ) ) ), -200 ),
@@ -1206,7 +1454,13 @@ class Mobo_Core_Category_Sync {
 	 * @return array
 	 */
 	public static function get_category_sync_request() {
-		$current = get_option( self::SYNC_REQUEST_OPTION, array() );
+		$option  = self::connection_option( self::SYNC_REQUEST_OPTION );
+		$current = get_option( $option, array() );
+		/* F7: a request written by an older build (global option) belongs to the Default Connection. */
+		if ( ( ! is_array( $current ) || empty( $current ) ) && self::SYNC_REQUEST_OPTION !== $option
+			&& self::effective_connection_is_default() ) {
+			$current = get_option( self::SYNC_REQUEST_OPTION, array() );
+		}
 		return is_array( $current ) ? $current : array();
 	}
 
@@ -1220,7 +1474,10 @@ class Mobo_Core_Category_Sync {
 	public static function clear_category_sync_request( $applied_at ) {
 		$current = self::get_category_sync_request();
 		if ( ! empty( $current ) && absint( $current['at'] ?? 0 ) <= absint( $applied_at ) ) {
-			delete_option( self::SYNC_REQUEST_OPTION );
+			delete_option( self::connection_option( self::SYNC_REQUEST_OPTION ) );
+			if ( self::effective_connection_is_default() ) {
+				delete_option( self::SYNC_REQUEST_OPTION );
+			}
 		}
 	}
 
@@ -1459,7 +1716,10 @@ class Mobo_Core_Category_Sync {
 			global $wpdb;
 			$table = Mobo_Core_Category_Map::table_name();
 			$in    = implode( ',', array_map( 'absint', $current ) );
-			$rows  = $wpdb->get_results( "SELECT manual_term_id, synced_term_id FROM {$table} WHERE manual_term_id IN ({$in}) OR synced_term_id IN ({$in})", ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- integer IDs only.
+			/* F7: only this Connection's map rows make a term Mobo-owned for this product. */
+			$cid   = class_exists( 'Mobo_Core_Connection_Context' ) ? absint( Mobo_Core_Connection_Context::get_effective_connection_id() ) : 0;
+			$scope = $cid > 0 ? ' AND connection_id = ' . $cid : '';
+			$rows  = $wpdb->get_results( "SELECT manual_term_id, synced_term_id FROM {$table} WHERE ( manual_term_id IN ({$in}) OR synced_term_id IN ({$in}) ){$scope}", ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- integer IDs only.
 			foreach ( is_array( $rows ) ? $rows : array() as $row ) {
 				$owned[] = absint( $row['manual_term_id'] );
 				$owned[] = absint( $row['synced_term_id'] );

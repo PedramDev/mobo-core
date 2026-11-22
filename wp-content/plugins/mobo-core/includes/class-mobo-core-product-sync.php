@@ -4804,10 +4804,10 @@ class Mobo_Core_Product_Sync {
 		}
 		$early_at = absint( $early_request['at'] ?? 0 );
 		$early_last = max( absint( Mobo_Core_Settings::get( 'mobo_core_categories_last_sync_at', 0 ) ), absint( Mobo_Core_Settings::get( 'mobo_core_categories_mapping_loaded_at', 0 ) ) );
-		$early_attempt = absint( get_option( 'mobo_core_category_early_refresh_attempt_at', 0 ) );
+		$early_attempt = class_exists( 'Mobo_Core_Category_Sync' ) ? Mobo_Core_Category_Sync::early_refresh_attempt_at() : 0;
 		$early_due = $early_at > 0 && $early_at > $early_last && ( time() - $early_last ) >= 300 && ( time() - $early_attempt ) >= 300;
-		if ( $early_due ) {
-			update_option( 'mobo_core_category_early_refresh_attempt_at', time(), false );
+		if ( $early_due && class_exists( 'Mobo_Core_Category_Sync' ) ) {
+			Mobo_Core_Category_Sync::mark_early_refresh_attempt();
 		}
 
 		if ( ! $force && ! $this->rules->should_update_categories() && $early_due && Mobo_Core_Settings::enabled( 'mobo_core_category_mapping_enabled', '1' ) ) {
