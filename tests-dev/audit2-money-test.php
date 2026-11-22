@@ -533,6 +533,36 @@ check( false === call( $cv, 'remote_details_match_order_items', $mo2, $portal_qt
 check( false !== strpos( $src, "if ( ! \$this->remote_details_match_order_items( \$order, \$state['details'] ?? array() ) ) {" ), 'discovery from the token alone requires the match before persisting the remote id' );
 
 /* ------------------------------------------------------------------ */
+echo "\n[10b] live money path (10.34.78): a paid remote order with other lines is never adopted\n";
+$cv = new $V();
+check( 'match' === call( $cv, 'remote_details_lines_verdict', $mo2, $portal_json ), 'same lines -> match' );
+check( 'mismatch' === call( $cv, 'remote_details_lines_verdict', $mo2, $portal_other ), "the other site's lines -> mismatch" );
+check( 'unverified' === call( $cv, 'remote_details_lines_verdict', $mo2, array( 'success' => true, 'details' => array( 'id' => 900, 'paid' => true ) ) ), 'no readable lines -> unverified (not a mismatch)' );
+$mm = new WC_Order( 2811, array( 7 => $it2 ), array( '_mobo_order_submit_status' => 'uncertain', '_mobo_order_pending_remote_id' => 900172, '_mobo_order_last_error_code' => 'post_checkout_mismatch' ) );
+$GLOBALS['orders'][2811] = $mm;
+check( true === call( $cv, 'order_remote_lines_known_mismatch', $mm, 900172 ), 'uncertain with post_checkout_mismatch (before the marker existed) -> known mismatch' );
+$mk = new WC_Order( 2812, array( 7 => $it2 ), array( '_mobo_order_remote_lines_mismatch' => 900180, '_mobo_order_last_error_code' => 'order_reconcile_payment_inconclusive' ) );
+check( true === call( $cv, 'order_remote_lines_known_mismatch', $mk, 900180 ) && false === call( $cv, 'order_remote_lines_known_mismatch', $mk, 900181 ), '...the marker names that remote order only' );
+$mt = new WC_Order( 2813, array( 7 => $it2 ), array( '_mobo_order_last_error_code' => 'wallet_payment_timeout' ) );
+check( false === call( $cv, 'order_remote_lines_known_mismatch', $mt, 900200 ), 'a wallet timeout is not a known mismatch (pay-then-re-check still adopts it)' );
+Mobo_Core_Problem_Report::$log = array();
+$held = call( $cv, 'hold_paid_remote_order_mismatch', $mm, 900172, 'mismatch' );
+$rec  = array_values( array_filter( Mobo_Core_Problem_Report::$log, function ( $e ) { return 'record' === $e[0] && 'order_paid_remote_mismatch' === $e[1]; } ) );
+check( is_wp_error( $held ) && 'mobo_core_order_reconciliation_lines_mismatch' === $held->get_error_code(), 'paid remote order with other lines -> refused (WP_Error), not success' );
+check( 'uncertain' === $mm->get_meta( '_mobo_order_submit_status' ) && '' === $mm->get_meta( '_mobo_order_id' ) && 'yes' !== $mm->get_meta( '_mobo_order_submitted' ), '...the order stays uncertain: not recorded as bought, no new Checkout' );
+check( 900172 === absint( $mm->get_meta( '_mobo_order_remote_lines_mismatch' ) ) && 'paid_remote_order_mismatch' === $mm->get_meta( '_mobo_order_last_error_code' ) && 'yes' === $mm->get_meta( '_mobo_order_requires_review' ), '...marker + code + review flag' );
+check( 1 === count( $rec ) && '2811' === $rec[0][2], '...problem registry: order_paid_remote_mismatch for this order' );
+check( 1 === count( $mm->notes ) && false !== strpos( $mm->notes[0], 'سفارش را در موبو لغو کردم' ), '...one note telling the admin to cancel/refund it on the Source' );
+call( $cv, 'hold_paid_remote_order_mismatch', $mm, 900172, 'mismatch' );
+check( 1 === count( $mm->notes ), '...no note spam on the automatic re-reads' );
+check( in_array( 'order_paid_remote_mismatch', Mobo_Core_Checkout_Validator::ORDER_PROBLEM_CODES, true ), '...resolved with the other order dead ends (e.g. after "I cancelled it on the Source")' );
+$guard_at   = strpos( $src, "if ( 'mismatch' === \$verdict || ( 'match' !== \$verdict && \$this->order_remote_lines_known_mismatch( \$order, \$remote_id ) ) ) {" );
+$success_at = strpos( $src, "\$payment_json = array( 'success' => true, 'paid' => true, 'id' => \$remote_id, 'reconciled' => true );" );
+check( false !== $guard_at && false !== $success_at && $guard_at < $success_at, 'reconcile (automatic and the admin re-check) checks the lines before recording success' );
+check( false !== strpos( $src, "\$order->update_meta_data( '_mobo_order_remote_lines_mismatch', absint( \$pre_payment_mobo_order_id ) );" ), 'B2-4 post_checkout_mismatch records which remote order differs' );
+check( false !== strpos( $src, "if ( \$this->order_remote_lines_known_mismatch( \$order, \$pending_remote_order_id ) ) {" ), 'the order box no longer says "pay it in the Source panel" for that order' );
+
+/* ------------------------------------------------------------------ */
 echo "\n[11] M3 rejected-Checkout retries are bounded whatever reasons alternate\n";
 $GLOBALS['opts'] = array();
 $cv = new $V();
