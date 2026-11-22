@@ -554,6 +554,17 @@ class Mobo_Core_Price_Calculator {
 			$sale_price    = $rounded[1];
 		}
 
+		/* E4: rounding (or a tiny converted amount) must never hand WooCommerce a
+		 * zero price, which it sells for free. A non-positive sale is dropped; a
+		 * non-positive regular price makes the object unavailable (visible, data
+		 * kept, not purchasable), exactly like a missing Source price. */
+		if ( null !== $regular_price && $regular_price <= 0 ) {
+			return self::unavailable_price_pair( 'calculated-price-not-positive' );
+		}
+		if ( '' !== $sale_price && (float) $sale_price <= 0 ) {
+			$sale_price = '';
+		}
+
 		$pair = array(
 			'regular_price' => null === $regular_price ? null : wc_format_decimal( $regular_price ),
 			'sale_price'    => '' === $sale_price ? '' : wc_format_decimal( $sale_price ),
@@ -589,6 +600,16 @@ class Mobo_Core_Price_Calculator {
 				'error'         => isset( $filtered_pair['error'] ) ? sanitize_text_field( (string) $filtered_pair['error'] ) : '',
 				'policy_type'   => $pair['policy_type'],
 			);
+
+		/* E4: the same zero-price guard applies to whatever a filter returned. */
+		if ( empty( $final_pair['error'] ) && null !== $final_pair['regular_price'] && '' !== (string) $final_pair['regular_price']
+			&& is_numeric( $final_pair['regular_price'] ) && (float) $final_pair['regular_price'] <= 0 ) {
+			return self::unavailable_price_pair( 'calculated-price-not-positive' );
+		}
+		if ( empty( $final_pair['error'] ) && '' !== (string) $final_pair['sale_price']
+			&& is_numeric( $final_pair['sale_price'] ) && (float) $final_pair['sale_price'] <= 0 ) {
+			$final_pair['sale_price'] = '';
+		}
 
 		/*
 		 * Compatibility filters are allowed to modify the pair, but the final pair
