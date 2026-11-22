@@ -10849,8 +10849,8 @@ class Mobo_Core_Product_Sync {
 					'object_type' => 'product',
 					'object_id'   => (string) $object_id,
 					'remote_guid' => $guid,
-					'title'       => $block ? 'جهش غیرعادی قیمت منبع؛ قیمت قبلی نگه داشته شد و چون زیر قیمت تمام‌شده بود فروش موقتاً بسته شد. تأیید یا نگه‌داشتن: موبو ← بازیابی Revision ← قیمت‌های نگه‌داشته‌شده' : 'جهش غیرعادی قیمت منبع؛ قیمت قبلی تا تأیید مدیر نگه داشته شد. تأیید یا نگه‌داشتن: موبو ← بازیابی Revision ← قیمت‌های نگه‌داشته‌شده',
-					'detail'      => sprintf( 'previous=%s incoming=%s%s', (string) $previous, (string) $incoming, $fleet ? ' (fleet-shaped jump)' : '' ),
+					'title'       => $block ? 'جهش غیرعادی قیمت منبع؛ قیمت قبلی نگه داشته شد و فروش تا تأیید مدیر بسته است' : 'جهش غیرعادی قیمت منبع؛ قیمت قبلی تا تأیید مدیر نگه داشته شد',
+					'detail'      => sprintf( 'previous=%s incoming=%s%s — تأیید یا نگه‌داشتن: موبو ← بازیابی Revision ← قیمت‌های نگه‌داشته‌شده', (string) $previous, (string) $incoming, $fleet ? ' (fleet-shaped jump)' : '' ),
 					'data'        => array( 'previous' => (string) $previous, 'incoming' => (string) $incoming, 'fleet' => (bool) $fleet, 'blocked' => (bool) $block, 'parentId' => $parent_id ),
 				)
 			);

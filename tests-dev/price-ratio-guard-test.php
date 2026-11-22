@@ -99,5 +99,15 @@ $rr = (string) file_get_contents( $inc . 'class-mobo-core-revision-recovery.php'
 check( false !== strpos( $rr, 'array_key_exists( $option, $alloptions )' ), 'audit3 #2: alloptions dropped only for a still-autoloaded option' );
 check( false !== strpos( $src, "if ( '' === \$retirement_held ) {\n\t\t\t\t\t/* Audit3 #3" ), 'audit3 #3: rebuild sale block kept while retirement is held' );
 
+// Audit3: problem titles are cut without splitting a UTF-8 character (a byte
+// cut made the strict INSERT fail and the problem was silently never recorded).
+$prs = (string) file_get_contents( $inc . 'class-mobo-core-problem-report.php' );
+$cs  = strpos( $prs, 'public static function cut(' );
+eval( 'class T_PR { ' . substr( $prs, $cs, strpos( $prs, "\n\t}\n", $cs ) - $cs ) . "\n\t}\n}" );
+$long = str_repeat( 'جهش غیرعادی قیمت منبع؛ ', 20 );
+$cut  = T_PR::cut( $long, 190 );
+check( strlen( $cut ) <= 190 && strlen( $cut ) >= 180 && 1 === preg_match( '//u', $cut ), 'audit3: problem title cut stays valid UTF-8 within 190 bytes' );
+check( false !== strpos( $prs, "self::cut( sanitize_text_field( (string) ( \$args['title'] ?? \$code ) ), 190 )" ), 'audit3: build_row uses the safe cut' );
+
 echo "{$checks} checks, {$failures} failure(s)\n";
 exit( $failures > 0 ? 1 : 0 );

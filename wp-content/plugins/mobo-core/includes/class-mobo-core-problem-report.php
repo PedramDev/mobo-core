@@ -210,6 +210,27 @@ final class Mobo_Core_Problem_Report {
 	 * @param array  $args Args.
 	 * @return array|null
 	 */
+	/**
+	 * Audit3: cut to at most $bytes bytes without splitting a UTF-8 character.
+	 * A byte substr() of a long Persian title produced invalid UTF-8, the strict
+	 * INSERT failed and the problem was silently never recorded.
+	 *
+	 * @param string $value Value.
+	 * @param int    $bytes Max bytes.
+	 * @return string
+	 */
+	public static function cut( $value, $bytes ) {
+		$value = (string) $value;
+		if ( strlen( $value ) <= $bytes ) {
+			return $value;
+		}
+		if ( function_exists( 'mb_strcut' ) ) {
+			return (string) mb_strcut( $value, 0, $bytes, 'UTF-8' );
+		}
+		$cut = substr( $value, 0, $bytes );
+		return (string) preg_replace( '/[\xC0-\xFF][\x80-\xBF]*$/', '', $cut );
+	}
+
 	public static function build_row( $code, $args ) {
 		$code = substr( sanitize_key( (string) $code ), 0, 64 );
 		if ( '' === $code ) {
@@ -232,8 +253,8 @@ final class Mobo_Core_Problem_Report {
 			'object_id'     => $object_id,
 			'object_key'    => $object_key,
 			'remote_guid'   => $remote_guid,
-			'title'         => substr( sanitize_text_field( (string) ( $args['title'] ?? $code ) ), 0, 190 ),
-			'detail'        => substr( self::scrub_string( self::textarea( (string) ( $args['detail'] ?? '' ) ) ), 0, 1000 ),
+			'title'         => self::cut( sanitize_text_field( (string) ( $args['title'] ?? $code ) ), 190 ),
+			'detail'        => self::cut( self::scrub_string( self::textarea( (string) ( $args['detail'] ?? '' ) ) ), 1000 ),
 			'data_json'     => self::encode_data( isset( $args['data'] ) && is_array( $args['data'] ) ? $args['data'] : array() ),
 		);
 	}
@@ -268,7 +289,7 @@ final class Mobo_Core_Problem_Report {
 			} elseif ( is_bool( $value ) || is_int( $value ) || is_float( $value ) || null === $value ) {
 				$out[ $k ] = $value;
 			} else {
-				$out[ $k ] = substr( self::scrub_string( (string) $value ), 0, 300 );
+				$out[ $k ] = self::cut( self::scrub_string( (string) $value ), 300 );
 			}
 			if ( count( $out ) >= 40 ) {
 				break;
