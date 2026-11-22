@@ -43,6 +43,8 @@ foreach ( array( 'skipped', 'authoritativeSnapshotIncomplete', 'needFullSnapshot
 	check( ! T_PS::result_completes_snapshot( array( 'deleteFile' => true, $flag => true ) ), "{$flag} is incomplete" );
 }
 check( T_PS::result_completes_snapshot( array( 'deleteFile' => true, 'retirementHeld' => '' ) ), 'empty retirementHeld is fine' );
+check( ! T_PS::result_completes_snapshot( array( 'deleteFile' => true, 'healthSkipped' => true, 'skippedBecause' => 'parent_trashed' ) ), 'Lower: last variant page skipped because the owner is a trashed copy never answers' );
+check( ! T_PS::result_completes_snapshot( array( 'deleteFile' => true, 'healthSkipped' => true, 'skippedBecause' => 'product_trashed' ) ), 'Lower: product skipped as trashed never answers' );
 
 // Gap map.
 $now  = 2000000000;

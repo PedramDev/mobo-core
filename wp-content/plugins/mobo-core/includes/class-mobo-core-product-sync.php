@@ -3480,6 +3480,11 @@ class Mobo_Core_Product_Sync {
 				return false;
 			}
 		}
+		/* Lower: a resend acknowledged as "skipped trashed" (the identity owner is a
+		 * trashed copy) applied nothing; it never answers the request. */
+		if ( isset( $data['skippedBecause'] ) && in_array( (string) $data['skippedBecause'], array( 'product_trashed', 'parent_trashed' ), true ) ) {
+			return false;
+		}
 		return true;
 	}
 
