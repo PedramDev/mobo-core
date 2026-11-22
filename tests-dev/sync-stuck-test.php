@@ -5,8 +5,9 @@
  *  [1] Product_Type_Policy: a failed Variable read-back gets ONE targeted
  *      repair (term rewrite / type-cache drop) and full evidence; a filter that
  *      overrides the type is reported as a plugin conflict naming the callback.
- *  [2] Retry classification: the type-conversion wording is transient; the
- *      migration step only unfreezes runs stopped by retryable product errors.
+ *  [2] Retry classification: the type-conversion wording is transient.
+ *      Inherited 10.33.67 runs are expired by batch A (not unfrozen here); a run
+ *      stopped by a run-level error is reported to the problem registry.
  *  [3] Detector "Mobo product with variants still Simple and incomplete"
  *      (real SQL on SQLite).
  *  [4] Manual sync never freezes on one product: lastError stays empty,
@@ -125,22 +126,31 @@ echo "\n[2] retry classification\n";
 $store = file_get_contents( $inc . 'class-mobo-core-sync-event-store.php' );
 check( false !== strpos( $store, "'durably saved', 'did not persist'," ), 'event store: type-conversion read-back failures get the long transient retry' );
 $mig = file_get_contents( $inc . 'class-mobo-core-migration.php' );
-$fn  = substr( $mig, strpos( $mig, 'public static function is_retryable_product_sync_error' ) );
-$fn  = substr( $fn, 0, strpos( $fn, "\n\t}\n" ) + 3 );
-eval( 'final class T_Mig { ' . $fn . ' }' );
-foreach ( array(
-	'WooCommerce variable product could not be durably saved after type conversion.' => true,
-	'WooCommerce simple product conversion did not persist successfully.'           => true,
-	'Product ordering watermark could not be persisted.'                             => true,
-	'Could not durably initialize the variation seen-set.'                           => true,
-	'خطا در پردازش تنوع محصول.'                                                      => true,
-	'Repair parent identity conflicts: 2 unresolved product(s).'                      => false,
-	'Repair integrity service is unavailable.'                                       => false,
-	''                                                                               => false,
-) as $msg => $want ) {
-	check( $want === T_Mig::is_retryable_product_sync_error( $msg ), ( $want ? 'unfreezes: ' : 'stays frozen: ' ) . ( '' === $msg ? '(empty)' : $msg ) );
-}
-check( 2 === substr_count( $mig, 'self::apply_103477_unfreeze_inherited_sync_run();' ) && false === strpos( substr( $mig, strpos( $mig, 'function apply_103477_unfreeze_inherited_sync_run' ), 800 ), 'version_compare' ), 'unfreeze step runs on both migration paths, without a version gate (10.33.67 sites)' );
+check( false === strpos( $mig, 'unfreeze_inherited_sync_run' ), 'no batch H unfreeze of inherited 10.33.67 runs: batch A expires them and hands their products to targeted convergence' );
+
+echo "\n[2b] a run stopped by a run-level error is reported once and resolved when it clears\n";
+eval( 'final class Mobo_Core_Problem_Report { public static $log = array(); public static function record( $c, $a ) { self::$log[] = array( "record", $c, $a ); return "x"; } public static function resolve( $c, $k, $cid = 0 ) { self::$log[] = array( "resolve", $c, (string) $k ); return 1; } }' );
+$ps_src = file_get_contents( $inc . 'class-mobo-core-product-sync.php' );
+$fn     = substr( $ps_src, strpos( $ps_src, "\tprivate function report_sync_run_stop( &\$state ) {" ) );
+$fn     = substr( $fn, 0, strpos( $fn, "\n\t}\n" ) + 3 );
+eval( 'final class T_Run { const RUN_STOP_PROBLEM = "sync_run_stopped"; public function go( &$s ) { $this->report_sync_run_stop( $s ); } ' . $fn . ' }' );
+$run   = new T_Run();
+$state = array( 'status' => 'running', 'syncId' => 's1', 'repairMode' => true, 'lastError' => 'Repair integrity service is unavailable.', 'currentProductGuid' => 'g-1', 'currentProductId' => 7 );
+$run->go( $state );
+$run->go( $state );
+$log = Mobo_Core_Problem_Report::$log;
+check( 1 === count( $log ) && 'record' === $log[0][0] && 'sync_run_stopped' === $log[0][1] && 'queue' === $log[0][2]['scope'] && 'sync' === $log[0][2]['object_type'] && ! isset( $log[0][2]['object_id'] ) && 1 === $state['runStopReported'], 'stopped run -> one sync_run_stopped item (site-level, scope queue), not one per checkpoint' );
+check( 'g-1' === $log[0][2]['data']['currentProductGuid'] && 's1' === $log[0][2]['data']['syncId'] && 'Repair integrity service is unavailable.' === $log[0][2]['detail'], '...with the run, its current product and the error' );
+$state['lastError'] = '';
+$run->go( $state );
+check( 2 === count( Mobo_Core_Problem_Report::$log ) && array( 'resolve', 'sync_run_stopped', 'site' ) === Mobo_Core_Problem_Report::$log[1] && ! isset( $state['runStopReported'] ), 'error cleared (resume / integrity slice ok) -> resolved' );
+$state = array( 'status' => 'cancelled', 'lastError' => 'x', 'runStopReported' => 1 );
+$run->go( $state );
+check( 3 === count( Mobo_Core_Problem_Report::$log ) && 'resolve' === Mobo_Core_Problem_Report::$log[2][0], 'run cancelled/expired -> resolved even with a leftover lastError' );
+$state = array( 'status' => 'needs_attention', 'lastError' => 'Repair parent identity conflicts: 2 unresolved product(s).', 'repairParentConflictCount' => 2 );
+$run->go( $state );
+check( 4 === count( Mobo_Core_Problem_Report::$log ) && 2 === Mobo_Core_Problem_Report::$log[3][2]['data']['repairParentConflictCount'], 'Repair ending with unresolved parent conflicts -> reported' );
+check( false !== strpos( $ps_src, "\t\t\$this->report_sync_run_stop( \$state );\n\t\t\$state['updatedAt'] = time();" ) && false !== strpos( $ps_src, "/* A new generation replaces whatever stopped run was reported. */\n\t\t\tMobo_Core_Problem_Report::resolve( self::RUN_STOP_PROBLEM, 'site' );" ), 'wired into save_manual_sync_state() (every checkpoint) and resolved on a new start' );
 
 /* ------------------------------------------------------------------ */
 echo "\n[3] detector: Mobo variable product still Simple and incomplete (SQLite)\n";

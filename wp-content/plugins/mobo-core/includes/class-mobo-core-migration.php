@@ -164,7 +164,6 @@ class Mobo_Core_Migration {
 		self::apply_103353_health_snapshot_real_cron_ownership( $previous_version );
 		self::apply_103354_health_legacy_cron_cleanup( $previous_version );
 		self::apply_103357_failed_variant_checkpoint_recovery( $previous_version );
-		self::apply_103477_unfreeze_inherited_sync_run();
 		self::apply_103358_image_prune_queue_schedule( $previous_version );
 		self::apply_103353_convergence_residue_selfheal_schedule( $previous_version );
 		self::apply_103454_convergence_residue_selfheal_schedule( $previous_version );
@@ -297,7 +296,6 @@ class Mobo_Core_Migration {
 		self::apply_103353_health_snapshot_real_cron_ownership( $current );
 		self::apply_103354_health_legacy_cron_cleanup( $current );
 		self::apply_103357_failed_variant_checkpoint_recovery( $current );
-		self::apply_103477_unfreeze_inherited_sync_run();
 		self::apply_103358_image_prune_queue_schedule( $current );
 		self::apply_103353_convergence_residue_selfheal_schedule( $current );
 		self::apply_103454_convergence_residue_selfheal_schedule( $current );
@@ -4306,87 +4304,6 @@ class Mobo_Core_Migration {
 	 * @param string $previous_version Previously stored plugin DB version.
 	 * @return void
 	 */
-	/**
-	 * Batch H: unfreeze a Sync/Repair inherited from an older release that
-	 * stopped on a product-level, retryable error. Not version-gated (the
-	 * 10.33.57 step above never runs for 10.33.67 sites). The current product's
-	 * variant pages are rewound, the message moves to lastItemError and the run
-	 * continues; the bounded isolate path of this release then retries the
-	 * product a few times and marks it failed instead of freezing again.
-	 *
-	 * @return bool Whether a run was unfrozen.
-	 */
-	public static function apply_103477_unfreeze_inherited_sync_run() {
-		$state = ( class_exists( 'Mobo_Core_State_Store' ) && Mobo_Core_State_Store::is_available() )
-			? Mobo_Core_State_Store::get( 'sync_state', array() )
-			: get_option( 'mobo_core_sync_state', array() );
-		if ( ! is_array( $state ) || empty( $state ) ) {
-			return false;
-		}
-		if ( ! in_array( sanitize_key( (string) ( $state['status'] ?? '' ) ), array( 'running', 'waiting_for_portal' ), true ) ) {
-			return false;
-		}
-		$error = trim( (string) ( $state['lastError'] ?? '' ) );
-		if ( '' === $error || ! self::is_retryable_product_sync_error( $error ) ) {
-			return false;
-		}
-		if ( class_exists( 'Mobo_Core_Lock' ) && Mobo_Core_Lock::is_locked( 'manual_sync' ) ) {
-			return false;
-		}
-
-		$now = time();
-		$state['lastItemError']                = substr( sanitize_text_field( $error ), 0, 300 );
-		$state['lastItemErrorGuid']            = sanitize_text_field( (string) ( $state['currentProductGuid'] ?? '' ) );
-		$state['variantPage']                  = 1;
-		$state['currentVariantCursor']         = 0;
-		$state['currentVariantTotalCount']     = 0;
-		$state['currentVariantTotalPages']     = 0;
-		$state['currentVariantProcessedPages'] = 0;
-		$state['lastError']                    = '';
-		$state['transientRetryCount']          = 0;
-		$state['lastTransientError']           = '';
-		$state['nextRetryAt']                  = 0;
-		$state['staleRecoveryCount']           = absint( $state['staleRecoveryCount'] ?? 0 ) + 1;
-		$state['lastStaleRecoveryAt']          = $now;
-		$state['lastStaleRecoveryReason']      = 'upgrade-unfreeze-retryable-error';
-		$state['lastMessage']                  = 'همگام‌سازی‌ای که با خطای یک محصول متوقف مانده بود پس از ارتقای افزونه ادامه داده می‌شود؛ محصول مشکل‌دار چند بار دوباره امتحان و در صورت تکرار به‌عنوان ناموفق علامت می‌خورد.';
-		$state['updatedAt']                    = $now;
-
-		if ( class_exists( 'Mobo_Core_State_Store' ) && Mobo_Core_State_Store::is_available() ) {
-			Mobo_Core_State_Store::set( 'sync_state', $state );
-		} elseif ( class_exists( 'Mobo_Core_Durable_State_Policy' ) ) {
-			Mobo_Core_Durable_State_Policy::update_option_verified( 'mobo_core_sync_state', $state, false );
-		} else {
-			update_option( 'mobo_core_sync_state', $state, false );
-		}
-		if ( class_exists( 'Mobo_Core_Logger' ) ) {
-			Mobo_Core_Logger::warning( 'Inherited Sync/Repair frozen by a retryable product error was resumed after the upgrade.', array( 'error' => $state['lastItemError'] ) );
-		}
-		return true;
-	}
-
-	/**
-	 * Pure: product-level errors that are safe to retry (and isolate).
-	 *
-	 * @param string $error lastError.
-	 * @return bool
-	 */
-	public static function is_retryable_product_sync_error( $error ) {
-		$original = trim( (string) $error );
-		/* ASCII-only lowercasing: PHP 7.4 strtolower() is locale-dependent and
-		 * can corrupt UTF-8 (Persian) bytes. */
-		$error = strtr( $original, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz' );
-		if ( '' === $error ) {
-			return false;
-		}
-		foreach ( array( 'durably saved', 'did not persist', 'ordering watermark could not be persisted', 'variation seen-set', 'product upsert failed', 'خطا در پردازش تنوع محصول', 'could not be persisted', 'could not be saved' ) as $needle ) {
-			if ( false !== strpos( $error, $needle ) ) {
-				return true;
-			}
-		}
-		return class_exists( 'Mobo_Core_Sync_Event_Store' ) && method_exists( 'Mobo_Core_Sync_Event_Store', 'is_transient_failure' ) && Mobo_Core_Sync_Event_Store::is_transient_failure( $error );
-	}
-
 	private static function apply_103357_failed_variant_checkpoint_recovery( $previous_version ) {
 		$previous_version = trim( (string) $previous_version );
 		if ( '' !== $previous_version && version_compare( $previous_version, '10.33.57', '>=' ) ) {

@@ -229,6 +229,8 @@ final class Mobo_Core_Parent_Identity_Fence {
 }
 
 class Mobo_Core_Product_Sync {
+	/** Problem-registry code of a Sync/Repair stopped by a run-level error. */
+	const RUN_STOP_PROBLEM = 'sync_run_stopped';
 
 	const STATE_OPTION = 'mobo_core_sync_state'; // legacy migration source only
 	const STATE_KEY    = 'sync_state';
@@ -325,6 +327,10 @@ class Mobo_Core_Product_Sync {
 	private function start_manual_sync_unlocked( $sync_id = '', $source = 'admin', $repair_mode = false ) {
 		if ( class_exists( 'Mobo_Core_Upgrade_Coordinator' ) && Mobo_Core_Upgrade_Coordinator::is_active() ) {
 			return $this->result( false, 'شروع Sync تا پایان آپدیت افزونه متوقف است.', array_merge( $this->get_manual_sync_status(), array( 'pausedForUpgrade' => true, 'upgradeBarrier' => Mobo_Core_Upgrade_Coordinator::get_status() ) ) );
+		}
+		if ( class_exists( 'Mobo_Core_Problem_Report' ) ) {
+			/* A new generation replaces whatever stopped run was reported. */
+			Mobo_Core_Problem_Report::resolve( self::RUN_STOP_PROBLEM, 'site' );
 		}
 
 		if ( class_exists( 'Mobo_Core_Lock' ) ) {
@@ -4964,6 +4970,54 @@ class Mobo_Core_Product_Sync {
 		return null;
 	}
 
+	/**
+	 * Problem registry: a run stopped by a run-level lastError (repair integrity,
+	 * unresolved parent conflicts, or a run inherited frozen from an older
+	 * release) is reported once (flag in the state) and resolved as soon as the
+	 * error clears or the run ends. Product-level failures never stop the run
+	 * (they are reported as product_isolated).
+	 *
+	 * @param array $state Sync state about to be saved (flag updated in place).
+	 * @return void
+	 */
+	private function report_sync_run_stop( &$state ) {
+		if ( ! class_exists( 'Mobo_Core_Problem_Report' ) ) {
+			return;
+		}
+		$status  = sanitize_key( (string) ( $state['status'] ?? '' ) );
+		$error   = trim( (string) ( $state['lastError'] ?? '' ) );
+		$stopped = '' !== $error && in_array( $status, array( 'running', 'waiting_for_portal', 'needs_attention' ), true );
+		if ( $stopped && empty( $state['runStopReported'] ) ) {
+			Mobo_Core_Problem_Report::record(
+				self::RUN_STOP_PROBLEM,
+				array(
+					'severity'    => 'error',
+					'scope'       => 'queue',
+					'object_type' => 'sync',
+					'title'       => 'همگام‌سازی/Repair محصولات با خطا متوقف شد و منتظر بررسی است',
+					'detail'      => $error,
+					'data'        => array(
+						'status'                    => $status,
+						'syncId'                    => sanitize_text_field( (string) ( $state['syncId'] ?? '' ) ),
+						'repairMode'                => ! empty( $state['repairMode'] ),
+						'startedPluginVersion'      => sanitize_text_field( (string) ( $state['startedPluginVersion'] ?? '' ) ),
+						'repairIntegrityComplete'   => ! empty( $state['repairIntegrityComplete'] ),
+						'postSyncIntegrityPhase'    => sanitize_key( (string) ( $state['postSyncIntegrityPhase'] ?? '' ) ),
+						'repairParentConflictCount' => absint( $state['repairParentConflictCount'] ?? 0 ),
+						'processedProducts'         => absint( $state['processedProducts'] ?? 0 ),
+						'productTotalCount'         => absint( $state['productTotalCount'] ?? 0 ),
+						'currentProductGuid'        => sanitize_text_field( (string) ( $state['currentProductGuid'] ?? '' ) ),
+						'currentProductId'          => absint( $state['currentProductId'] ?? 0 ),
+					),
+				)
+			);
+			$state['runStopReported'] = 1;
+		} elseif ( ! $stopped && ! empty( $state['runStopReported'] ) ) {
+			Mobo_Core_Problem_Report::resolve( self::RUN_STOP_PROBLEM, 'site' );
+			unset( $state['runStopReported'] );
+		}
+	}
+
 	private function save_manual_sync_state( $state ) {
 		if ( ! is_array( $state ) ) {
 			return false;
@@ -5018,6 +5072,7 @@ class Mobo_Core_Product_Sync {
 			$state['lastMessage'] = sprintf( 'Repair سایر مراحل را پیمود، اما %d محصول دارای تعارض والد Variant است؛ تکمیل Repair تأیید نشد.', absint( $state['repairParentConflictCount'] ) );
 		}
 
+		$this->report_sync_run_stop( $state );
 		$state['updatedAt'] = time();
 
 		if ( $this->checkpoint_coalescing ) {
