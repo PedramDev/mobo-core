@@ -158,6 +158,16 @@ final class Mobo_Core_Quarantine_Sale_Guard {
 			}
 			$scanned++;
 			$post_id  = absint( $post_id );
+			/* E5: a WPML/Polylang translation of its owner is not a copy. Never take it
+			 * off sale; one this guard blocked earlier is restored. */
+			$owner = self::owner_id( $entry );
+			if ( $owner > 0 && class_exists( 'Mobo_Core_Translation_Groups' ) && Mobo_Core_Translation_Groups::are_translations( $post_id, $owner ) ) {
+				if ( self::is_sale_blocked( $post_id ) ) {
+					if ( self::restore_after_reprobe( $post_id ) ) { $out['restored']++; }
+					$done++;
+				}
+				continue;
+			}
 			$decision = self::decide( $entry, (string) get_post_status( $post_id ), self::is_sale_blocked( $post_id ), $stamped );
 			if ( 'block' === $decision ) {
 				if ( self::block( $post_id ) ) { $out['blocked']++; }
@@ -301,7 +311,45 @@ final class Mobo_Core_Quarantine_Sale_Guard {
 			}
 		}
 		delete_post_meta( $post_id, self::META_PREV_VISIBILITY );
-		self::log( 'Quarantine released by the migration re-probe; catalog visibility restored, stock waits for the next Source update.', array( 'postId' => $post_id ) );
+		/* E8: the out-of-stock overlay is kept until fresh Source stock and price
+		 * arrive; ask for that snapshot instead of waiting for an unrelated update. */
+		$requested = self::request_source_snapshot( $post_id );
+		self::log( 'Quarantine released by the migration re-probe; catalog visibility restored, stock waits for the next Source update.', array( 'postId' => $post_id, 'snapshotRequested' => $requested ) );
+		return true;
+	}
+
+	/**
+	 * E8: mark the product "behind" in Sync Health so targeted convergence fetches
+	 * a fresh Source snapshot (stock + price together). Variations request their
+	 * parent product. Fails quietly: the overlay stays safe either way.
+	 *
+	 * @param int $post_id Product or variation id.
+	 * @return bool Whether a snapshot was requested.
+	 */
+	public static function request_source_snapshot( $post_id ) {
+		$post_id = absint( $post_id );
+		if ( $post_id <= 0 || ! class_exists( 'Mobo_Core_Sync_Health' ) || ! method_exists( 'Mobo_Core_Sync_Health', 'mark_behind' ) ) {
+			return false;
+		}
+		$product_id = $post_id;
+		if ( function_exists( 'get_post_type' ) && 'product_variation' === get_post_type( $post_id ) && function_exists( 'wp_get_post_parent_id' ) ) {
+			$product_id = absint( wp_get_post_parent_id( $post_id ) );
+		}
+		if ( $product_id <= 0 ) {
+			return false;
+		}
+		$guid = '';
+		if ( class_exists( 'Mobo_Core_Product_State_Repository' ) ) {
+			$row  = ( new Mobo_Core_Product_State_Repository() )->get_by_woo_product_id( $product_id );
+			$guid = is_array( $row ) ? sanitize_text_field( (string) ( $row['product_guid'] ?? '' ) ) : '';
+		}
+		if ( '' === $guid ) {
+			$guid = sanitize_text_field( (string) get_post_meta( $product_id, 'product_guid', true ) );
+		}
+		if ( '' === $guid ) {
+			return false;
+		}
+		Mobo_Core_Sync_Health::mark_behind( $guid, $product_id );
 		return true;
 	}
 

@@ -648,6 +648,7 @@ final class Mobo_Core_Migration_Quarantine {
 			'parent_identity_conflict'           => 'شناسه محصول مادر ناسازگار است',
 			'parent_quarantined'                 => 'محصول مادر علامت‌گذاری شده است',
 			'identity_owned_by_other_object'     => 'این شناسه متعلق به محصول دیگری است (مثلاً محصول کپی‌شده)',
+			'translation_of_other_object'        => 'ترجمهٔ همین محصول (WPML/Polylang)؛ کپی نیست و از فروش خارج نمی‌شود',
 			'identity_duplicate'                 => 'چند محصول با یک شناسه موبو',
 			'map_conflict'                       => 'تعارض در نگاشت محصول',
 			'autodraft_with_identity'            => 'پیش‌نویس خودکار دارای شناسه موبو',

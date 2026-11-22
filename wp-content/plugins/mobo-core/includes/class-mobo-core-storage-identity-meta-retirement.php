@@ -427,7 +427,9 @@ final class Mobo_Core_Storage_Identity_Meta_Retirement {
 					$owner=self::guid_owned_by_other_object('product',$guid,$post_id);
 					if(null===$owner){self::record_state_error($state,'identity_owner_read_'.$post_id,'proof-error');return array('complete'=>false);}
 					if($owner>0){
-						if(self::proof_mark($post_id,'identity_owned_by_other_object','#'.$owner,$proof_marked)){continue;}
+						/* E5: a WPML/Polylang translation shares the GUID by design: keep its rows, no copy. */
+						$owner_reason=(class_exists('Mobo_Core_Translation_Groups')&&Mobo_Core_Translation_Groups::are_translations($post_id,$owner))?'translation_of_other_object':'identity_owned_by_other_object';
+						if(self::proof_mark($post_id,$owner_reason,'#'.$owner,$proof_marked)){continue;}
 						self::record_state_error($state,'product_identity_conflict_'.$post_id,'proof-blocked');return array('complete'=>false);
 					}
 					$mirrored=Mobo_Core_Storage_Bridge::mirror_product_legacy_state($guid,$post_id,null);
@@ -488,7 +490,9 @@ final class Mobo_Core_Storage_Identity_Meta_Retirement {
 					$owner=self::guid_owned_by_other_object('variation',$guid,$post_id);
 					if(null===$owner){self::record_state_error($state,'identity_owner_read_'.$post_id,'proof-error');return array('complete'=>false);}
 					if($owner>0){
-						if(self::proof_mark($post_id,'identity_owned_by_other_object','#'.$owner,$proof_marked)){continue;}
+						/* E5: a WPML/Polylang translation shares the GUID by design: keep its rows, no copy. */
+						$owner_reason=(class_exists('Mobo_Core_Translation_Groups')&&Mobo_Core_Translation_Groups::are_translations($post_id,$owner))?'translation_of_other_object':'identity_owned_by_other_object';
+						if(self::proof_mark($post_id,$owner_reason,'#'.$owner,$proof_marked)){continue;}
 						self::record_state_error($state,'variation_identity_conflict_'.$post_id,'proof-blocked');return array('complete'=>false);
 					}
 					$mirrored=Mobo_Core_Storage_Bridge::mirror_variant_legacy_state($guid,$post_id,$product_guid,null);
