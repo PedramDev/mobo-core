@@ -26,6 +26,9 @@ if ( ! defined( 'ABSPATH' ) ) {
 // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 class Mobo_Core_Migration {
 
+	/** Rows per ownership-adoption UPDATE (short MyISAM table locks). */
+	const OWNERSHIP_CHUNK = 2000;
+
 	/** Shared-host-safe fallback mutex when connection-scoped MySQL locks are unavailable. */
 	const MIGRATION_LOCK_OPTION = 'mobo_core_migration_request_lock_v1';
 
@@ -1575,9 +1578,7 @@ class Mobo_Core_Migration {
 
 		if ( class_exists( 'Mobo_Core_Sync_Event_Store' ) && Mobo_Core_Sync_Event_Store::table_exists() ) {
 			$table = Mobo_Core_Sync_Event_Store::table_name();
-			$updated = $wpdb->query( $wpdb->prepare( "UPDATE {$table} SET connection_id = %d WHERE connection_id = 0", $default_id ) );
-			if ( false === $updated ) {
-				update_option( 'mobo_core_103412_connection_migration_error', 'Existing webhook events could not be assigned to Default Connection.', false );
+			if ( ! self::assign_unowned_rows_chunked( '`' . str_replace( '`', '``', (string) $table ) . '`', (string) $table, $default_id, 'mobo_core_103412_connection_migration_error' ) ) {
 				return false;
 			}
 			$unowned = absint( $wpdb->get_var( "SELECT COUNT(*) FROM {$table} WHERE connection_id = 0" ) );
@@ -1762,9 +1763,7 @@ class Mobo_Core_Migration {
 				update_option( 'mobo_core_103414_connection_ownership_error', 'Required Connection ownership column is missing or inaccessible: ' . (string) $table . '.connection_id.', false );
 				return false;
 			}
-			$updated = $wpdb->query( $wpdb->prepare( "UPDATE {$quoted} SET connection_id = %d WHERE connection_id = 0", $default_id ) );
-			if ( false === $updated ) {
-				update_option( 'mobo_core_103414_connection_ownership_error', 'Could not assign legacy rows in ' . (string) $table . '; database query failed.', false );
+			if ( ! self::assign_unowned_rows_chunked( $quoted, (string) $table, $default_id ) ) {
 				return false;
 			}
 		}
@@ -1792,6 +1791,35 @@ class Mobo_Core_Migration {
 		update_option( 'mobo_core_103414_connection_ownership_ready', time(), false );
 		update_option( 'mobo_core_103414_connection_ownership_default_id', $default_id, false );
 		delete_option( 'mobo_core_103414_connection_ownership_error' );
+		return true;
+	}
+
+	/**
+	 * Assign connection_id = 0 rows of one table to the Default Connection in
+	 * bounded chunks. One unbounded UPDATE locks a whole MyISAM table (8-9 Mobo
+	 * tables on customer sites) for the full statement; bounded chunks keep each
+	 * lock short. When the request runs out of time the pass stops and the next
+	 * attempt resumes (the predicate is connection_id = 0, so it is idempotent).
+	 *
+	 * @param string $quoted Backtick-quoted table.
+	 * @param string $table Plain table name (messages).
+	 * @param int    $default_id Default Connection id.
+	 * @param string $error_option Option that receives the failure/deferral reason.
+	 * @return bool True when no unowned row is left to assign in this pass.
+	 */
+	private static function assign_unowned_rows_chunked( $quoted, $table, $default_id, $error_option = 'mobo_core_103414_connection_ownership_error' ) {
+		global $wpdb;
+		do {
+			$updated = $wpdb->query( $wpdb->prepare( "UPDATE {$quoted} SET connection_id = %d WHERE connection_id = 0 LIMIT %d", absint( $default_id ), self::OWNERSHIP_CHUNK ) );
+			if ( false === $updated ) {
+				update_option( $error_option, 'Could not assign legacy rows in ' . $table . '; database query failed.', false );
+				return false;
+			}
+			if ( absint( $updated ) >= self::OWNERSHIP_CHUNK && class_exists( 'Mobo_Core_Request_Deadline' ) && ! Mobo_Core_Request_Deadline::has_time( 3.0 ) ) {
+				update_option( $error_option, 'Ownership assignment of ' . $table . ' continues in the next request (chunked).', false );
+				return false;
+			}
+		} while ( absint( $updated ) >= self::OWNERSHIP_CHUNK );
 		return true;
 	}
 
@@ -4261,7 +4289,6 @@ class Mobo_Core_Migration {
 				'mobo_core_update_products',
 				'mobo_core_update_variants',
 				'mobo_core_process_queued_mobo_orders',
-				'mobo_core_queue_mobo_order_submission',
 				'mobo_core_read_webhook_interval',
 				'mobo_core_sync_products_24_event',
 				'mobo_core_sync_products_event',
@@ -4279,14 +4306,44 @@ class Mobo_Core_Migration {
 		 */
 		$hooks = apply_filters( 'mobo_core_legacy_cron_hooks', $hooks );
 
+		/* wp_clear_scheduled_hook( $hook ) only removes events whose args match
+		 * (none by default); legacy events scheduled WITH arguments survived. Drop
+		 * the whole hook bucket from the cron option in one write instead, the
+		 * same way Maintenance does, and leave every other event untouched. */
+		$wanted = array();
 		foreach ( $hooks as $hook ) {
 			$hook = sanitize_key( (string) $hook );
-
-			if ( '' === $hook ) {
+			if ( '' !== $hook ) {
+				$wanted[ $hook ] = true;
+			}
+		}
+		if ( empty( $wanted ) ) {
+			return;
+		}
+		$cron = get_option( 'cron', array() );
+		if ( ! is_array( $cron ) ) {
+			foreach ( array_keys( $wanted ) as $hook ) {
+				wp_clear_scheduled_hook( $hook );
+			}
+			return;
+		}
+		$removed = 0;
+		foreach ( $cron as $timestamp => $events ) {
+			if ( 'version' === $timestamp || ! is_array( $events ) ) {
 				continue;
 			}
-
-			wp_clear_scheduled_hook( $hook );
+			foreach ( array_keys( $events ) as $hook ) {
+				if ( isset( $wanted[ (string) $hook ] ) ) {
+					$removed += is_array( $events[ $hook ] ) ? count( $events[ $hook ] ) : 1;
+					unset( $cron[ $timestamp ][ $hook ] );
+				}
+			}
+			if ( empty( $cron[ $timestamp ] ) ) {
+				unset( $cron[ $timestamp ] );
+			}
+		}
+		if ( $removed > 0 ) {
+			update_option( 'cron', $cron );
 		}
 	}
 

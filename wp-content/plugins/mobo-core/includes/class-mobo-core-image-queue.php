@@ -971,6 +971,50 @@ class Mobo_Core_Image_Queue {
 		return $changed;
 	}
 
+	/** @var array<int,bool> Connections whose lease-less rows were reclaimed in this request. */
+	private static $leaseless_reclaimed = array();
+
+	/**
+	 * Same rule as the event queue (NULL_LOCK_STALE_SECONDS): a 'processing'
+	 * row without a lease that did not change for 15 minutes belongs to a worker
+	 * that died (or to an older plugin version that never wrote a lease). Its
+	 * lease is set to an already-expired time, so every existing claim path picks
+	 * it up exactly like an expired lease. Once per request and Connection,
+	 * bounded, index-backed (status_locked_id).
+	 *
+	 * @return int Rows made claimable.
+	 */
+	public function reclaim_leaseless_processing() {
+		global $wpdb;
+		$connection_id = self::connection_id();
+		if ( $connection_id <= 0 || isset( self::$leaseless_reclaimed[ $connection_id ] ) || ! self::table_exists() ) {
+			return 0;
+		}
+		self::$leaseless_reclaimed[ $connection_id ] = true;
+		$table   = self::table_name();
+		$cutoff  = gmdate( 'Y-m-d H:i:s', time() - 900 );
+		$expired = gmdate( 'Y-m-d H:i:s', time() - 1 );
+		$updated = $wpdb->query(
+			$wpdb->prepare(
+				"UPDATE {$table} SET locked_until = %s
+				WHERE connection_id = %d AND status = 'processing' AND locked_until IS NULL AND updated_at < %s
+				LIMIT 200",
+				$expired,
+				$connection_id,
+				$cutoff
+			)
+		);
+		if ( false !== $updated && absint( $updated ) > 0 ) {
+			self::invalidate_summary_cache();
+		}
+		return false === $updated ? 0 : absint( $updated );
+	}
+
+	/** Test hook. @return void */
+	public static function reset_leaseless_reclaim_cache() {
+		self::$leaseless_reclaimed = array();
+	}
+
 	/**
 	 * Bulk-claim due image rows for the dedicated image worker.
 	 *
@@ -987,6 +1031,7 @@ class Mobo_Core_Image_Queue {
 		if ( ! self::table_exists() ) {
 			return array();
 		}
+		$this->reclaim_leaseless_processing();
 
 		$table = self::table_name();
 		$now   = current_time( 'mysql', true );
@@ -1256,6 +1301,7 @@ class Mobo_Core_Image_Queue {
 		if ( ! self::table_exists() ) {
 			return array();
 		}
+		$this->reclaim_leaseless_processing();
 
 		$table = self::table_name();
 		$now   = current_time( 'mysql', true );

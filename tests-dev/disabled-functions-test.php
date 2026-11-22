@@ -324,6 +324,7 @@ $suites = array(
 	 * event retry policy, environment fallbacks (memory helpers, UTC parsing). */
 	'image-storage-resilience-test.php' => array(),
 	'sync-event-retry-test.php'         => array(),
+	'queue-backlog-test.php'            => array(), // batch C: backlog dedupe, retry expiry, image reclaim.
 	'environment-gaps-test.php'         => array( 'exec' ), // the harness spawns the mobo-cron.php child with exec().
 	/* Data health scanner/repairs: deadline/memory guards, random ids, file probes. */
 	'data-health-test.php'              => array(),

@@ -771,7 +771,10 @@ class Mobo_Core_Health_Reporter {
 					continue;
 				}
 				$pending += absint( isset( $summary['pendingCount'] ) ? $summary['pendingCount'] : 0 );
-				$failed  += absint( isset( $summary['actionableFailedCount'] ) ? $summary['actionableFailedCount'] : ( isset( $summary['failedCount'] ) ? $summary['failedCount'] : 0 ) );
+				/* Current failures only: actionable, recent and not expired. Inherited
+				 * 10.33.67 history (old/expired/superseded rows) is not a delivery
+				 * health problem; it stays visible in the admin queue view. */
+				$failed  += absint( isset( $summary['recentActionableFailedCount'] ) ? $summary['recentActionableFailedCount'] : ( isset( $summary['actionableFailedCount'] ) ? $summary['actionableFailedCount'] : ( isset( $summary['failedCount'] ) ? $summary['failedCount'] : 0 ) ) );
 
 				$candidate = isset( $summary['oldestPendingAt'] ) ? (string) $summary['oldestPendingAt'] : '';
 				if ( '' !== $candidate && ( '' === $oldest_at || strcmp( $candidate, $oldest_at ) < 0 ) ) {
@@ -1507,14 +1510,21 @@ class Mobo_Core_Health_Reporter {
 			return null;
 		}
 
+		/* Only Mobo's own Action Scheduler group counts: failures of WooCommerce,
+		 * other plugins or inherited history must not lower Mobo's delivery health.
+		 * Failed actions are never purged, so only the last 7 days count. */
 		$args = array(
 			'status'   => $status,
+			'group'    => 'mobo-core',
 			'per_page' => 50,
 		);
 
 		if ( $past_due ) {
 			$args['date']         = gmdate( 'Y-m-d H:i:s' );
 			$args['date_compare'] = '<=';
+		} elseif ( 'failed' === $status ) {
+			$args['date']         = gmdate( 'Y-m-d H:i:s', time() - 7 * 86400 );
+			$args['date_compare'] = '>=';
 		}
 
 		try {
