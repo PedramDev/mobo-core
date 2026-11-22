@@ -134,7 +134,7 @@ $e = $attempt( function () use ( $validator, $mixed, $body ) { $validator->valid
 unset( $GLOBALS['mobo_test_options']['mobo_core_mixed_cart_policy'] );
 mobo_assert( $e instanceof $RE, 'mixed Mobo/non-Mobo order stopped with a Store API RouteException (not a plain Exception)' );
 mobo_assert( $e instanceof $RE && 400 === $e->getCode() && 'mobo_core_checkout_order_scope' === $e->getErrorCode(), 'HTTP 400, stable error code (was HTTP 500 unknown_server_error)' );
-mobo_assert( $e instanceof Exception && false !== strpos( $e->getMessage(), 'موبو' ), 'shopper sees the Persian reason' );
+mobo_assert( $e instanceof Exception && 1 === preg_match( '/[\x{0600}-\x{06FF}]/u', $e->getMessage() ) && false === strpos( $e->getMessage(), 'موبو' ) && false === stripos( $e->getMessage(), 'connection' ), 'shopper sees a plain Persian reason (no supplier name, no jargon)' );
 
 echo "Destination = the address submitted in the POST\n";
 Mobo_Core_Checkout_Preflight::$calls = array();

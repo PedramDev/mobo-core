@@ -310,6 +310,16 @@ final class Mobo_Core_Connection_Settings {
 	}
 
 	/** @return mixed */
+	/** @var bool B2-9: the last read in this request hit a database error. */
+	private static $last_read_failed = false;
+
+	/** Whether a read failed since the last reset (and reset the flag). @return bool */
+	public static function consume_read_failure() {
+		$failed = self::$last_read_failed;
+		self::$last_read_failed = false;
+		return $failed;
+	}
+
 	public static function get( $connection_id, $key, $fallback = null ) {
 		global $wpdb;
 		$id  = self::effective_connection_id( $connection_id );
@@ -320,6 +330,12 @@ final class Mobo_Core_Connection_Settings {
 		if ( isset( self::$missing_cache[ $cache_key ] ) ) { return $fallback; }
 		$value = $wpdb->get_var( $wpdb->prepare( 'SELECT setting_value FROM ' . self::table_name() . ' WHERE connection_id = %d AND setting_key = %s LIMIT 1', $id, $key ) );
 		if ( null === $value ) {
+			/* B2-9: a failed read is UNKNOWN, not "missing": never cache it, and let
+			 * callers that must not lose work (order queueing) detect it. */
+			if ( ! empty( $wpdb->last_error ) ) {
+				self::$last_read_failed = true;
+				return $fallback;
+			}
 			self::$missing_cache[ $cache_key ] = true;
 			return $fallback;
 		}

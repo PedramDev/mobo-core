@@ -423,9 +423,107 @@ $r = call( $cv, 'maybe_hold_legacy_stale_queued_orders' );
 check( 0 === $r['held'] && 'queued' === $GLOBALS['orders'][1306]->get_meta( '_mobo_order_submit_status' ), 'never runs twice (later orders are handled by the age guard at submission)' );
 
 check( false !== strpos( $src, "if ( 'admin_manual_retry' !== \$trigger && \$this->order_exceeds_auto_submit_age( \$order ) ) {" ) && strpos( $src, 'order_exceeds_auto_submit_age( $order ) ) {' ) < strpos( $src, "\$order->update_meta_data( '_mobo_order_submit_status', 'running' );" ), 'age guard sits in submit_order_to_mobo() before the running checkpoint: every automatic path (queue, legacy meta queue, recovery sweep, migration/update catch-ups) is covered' );
-check( false !== strpos( $src, "array( 'failed', 'aborted', 'price_review', 'blocked_clone', 'held_stale', 'dismissed_stale' )" ), 'processor never revives held/dismissed old orders from a queue row' );
+check( false !== strpos( $src, "array( 'failed', 'aborted', 'price_review', 'blocked_clone', 'held_stale', 'dismissed_stale', 'held_refunded' )" ), 'processor never revives held/dismissed old orders from a queue row' );
 check( false !== strpos( $src, "min( self::RECOVERY_SWEEP_MAX_AGE_DAYS * DAY_IN_SECONDS, \$this->max_auto_submit_age_seconds() )" ), 'recovery sweep never looks past the age limit' );
 check( false !== strpos( $src, "check_admin_referer( \$action . '_' . \$order_id );" ) && false !== strpos( $src, "current_user_can( 'manage_woocommerce' )" ) && false !== strpos( $src, "'_mobo_order_stale_override', array( 'userId' => get_current_user_id(), 'at' => time() )" ), 'admin send/dismiss: capability, per-order nonce, audited override' );
+
+/* ------------------------------------------------------------------ */
+echo "\n[12] batch B2: money and lost-purchase paths\n";
+final class Mobo_Core_Network_Resilience {
+	public static $calls = array();
+	public static function record_failure( $d, $f ) { self::$calls[] = 'failure:' . ( $f['status'] ?? '' ); return true; }
+	public static function record_success( $d ) { self::$calls[] = 'success'; return true; }
+	public static function classify_http_status( $code, $ra = '' ) { return array( 'status' => $code ); }
+}
+$cv = new $V();
+foreach ( array( 400 => array(), 401 => array(), 404 => array(), 409 => array(), 500 => array( 'failure:500' ), 503 => array( 'failure:503' ), 429 => array( 'failure:429' ), 408 => array( 'failure:408' ), 200 => array( 'success' ) ) as $code => $want ) {
+	Mobo_Core_Network_Resilience::$calls = array();
+	call( $cv, 'record_storefront_http_status', $code, '' );
+	check( $want === Mobo_Core_Network_Resilience::$calls, "B2-1: HTTP $code -> " . ( empty( $want ) ? 'circuit untouched (normal business reply)' : implode( ',', $want ) ) );
+}
+foreach ( array( 'login_failed', 'cart_clear_failed', 'cart_snapshot_failed', 'cart_lock_busy', 'cart_add_transport', 'money_contract_pending', 'connection_not_provisioned' ) as $c ) {
+	check( false !== strpos( $src, "defer_mobo_order_submission( \$order, '$c'" ), "B2-1/item 6: $c is deferred with backoff, never terminal 'failed'" );
+}
+foreach ( array( 'login_failed', 'cart_clear_failed', 'cart_snapshot_failed', 'cart_lock_failed' ) as $c ) {
+	check( false === strpos( $src, "fail_mobo_order_submission( \$order, '$c'" ), "B2-1: no terminal failure for $c" );
+}
+check( strpos( $src, "'cart_snapshot_failed', 'خواندن" ) < strpos( $src, "persist_order_remote_checkpoint( \$order, 'checkout_prepared'" ), 'every new deferral happens before the first remote checkpoint (no Source order can exist yet)' );
+check( false !== strpos( $src, "if ( ! empty( \$money_status['requiresReprovision'] ) ) {" ), 'item 6: only a not-yet-provisioned contract defers; a real unit incompatibility still fails for the administrator' );
+
+$m = call( $cv, 'persian_submission_message', 'login_failed', 'Mobo storefront HTTP transport failed.' );
+check( 'ورود به حساب موبو انجام نشد (login_failed)' === $m, 'admin text: Persian label + code, English detail kept out of the note (' . $m . ')' );
+$m = call( $cv, 'persian_submission_message', 'order_currency_mismatch', 'ارز ثبت‌شده روی سفارش با ارز فعلی فروشگاه یکسان نیست؛ خرید موبو متوقف شد.' );
+check( false !== strpos( $m, '(order_currency_mismatch)' ) && false !== strpos( $m, ' — ' ), 'a Persian detail is appended' );
+check( false !== strpos( call( $cv, 'persian_submission_message', 'something_new', '' ), '(something_new)' ), 'unknown codes still get a Persian label and the code' );
+
+/* B2-4 post-Checkout verification */
+$items_v = array( array( 'portalVariantId' => 77, 'quantity' => 2 ), array( 'portalVariantId' => 78, 'quantity' => 1 ) );
+$snap    = array( 'cart' => array( 'total' => '300000', 'items' => array( array( 'product' => array( 'variant' => array( 'id' => 77, 'price' => '100000' ) ), 'quantity' => 2 ), array( 'product' => array( 'variant' => array( 'id' => 78, 'price' => '100000' ) ), 'quantity' => 1 ) ) ) );
+$ship    = array( 'shippings' => array( array( 'id' => 5, 'price' => '20000' ) ) );
+$line    = static function ( $vid, $qty, $price ) { return array( 'product' => array( 'variant' => array( 'id' => $vid, 'price' => $price ) ), 'quantity' => $qty ); };
+$ok      = call( $cv, 'verify_payment_details_against_snapshot', array( 'total' => '320000', 'items' => array( $line( 77, 2, '100000' ), $line( 78, 1, '100000' ) ) ), $snap, $items_v, 5, $ship );
+check( '' === $ok['mismatch'] && $ok['linesChecked'] && $ok['totalChecked'], 'identical lines, total = cart + shipping -> pay' );
+$r = call( $cv, 'verify_payment_details_against_snapshot', array( 'items' => array( $line( 77, 3, '100000' ), $line( 78, 1, '100000' ) ) ), $snap, $items_v, 5, $ship );
+check( 0 === strpos( $r['mismatch'], 'quantity_differs' ), 'shared-cart interference: quantity changed -> Wallet not sent' );
+$r = call( $cv, 'verify_payment_details_against_snapshot', array( 'items' => array( $line( 77, 2, '100000' ), $line( 78, 1, '100000' ), $line( 99, 1, '5000' ) ) ), $snap, $items_v, 5, $ship );
+check( 'items_differ' === $r['mismatch'], 'foreign item added to the shared cart -> Wallet not sent' );
+$r = call( $cv, 'verify_payment_details_against_snapshot', array( 'items' => array( $line( 77, 2, '110000' ), $line( 78, 1, '100000' ) ) ), $snap, $items_v, 5, $ship );
+check( 0 === strpos( $r['mismatch'], 'price_increased' ), 're-priced at Checkout -> Wallet not sent' );
+$r = call( $cv, 'verify_payment_details_against_snapshot', array( 'items' => array( $line( 77, 2, '90000' ), $line( 78, 1, '100000' ) ) ), $snap, $items_v, 5, $ship );
+check( '' === $r['mismatch'], 'cheaper at Checkout -> pay' );
+$r = call( $cv, 'verify_payment_details_against_snapshot', array( 'total' => '350001' ), $snap, $items_v, 5, $ship );
+check( 'total_exceeds_verified_cart_plus_shipping' === $r['mismatch'], 'total above cart + shipping -> Wallet not sent' );
+$r = call( $cv, 'verify_payment_details_against_snapshot', array( 'id' => 9 ), $snap, $items_v, 5, $ship );
+check( '' === $r['mismatch'] && ! $r['linesChecked'] && ! $r['totalChecked'], 'Details without lines/total: nothing to compare (logged as unverified)' );
+check( strpos( $src, 'verify_payment_details_against_snapshot( $payment_details, $snapshot, $items, $shipping_id, $shippings_json )' ) < strpos( $src, "'cart_wallet_payment' ), \$payment_payload" ), 'check runs before the Wallet POST' );
+
+/* B2-5 restore detector */
+$tmp = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'mobo-cb-' . getmypid();
+@mkdir( $tmp );
+function wp_upload_dir( $a = null, $b = false ) { return array( 'basedir' => $GLOBALS['tmpdir'], 'error' => false ); }
+function wp_mkdir_p( $d ) { return is_dir( $d ) || mkdir( $d, 0777, true ); }
+function trailingslashit( $s ) { return rtrim( $s, '/\\' ) . '/'; }
+function wp_generate_uuid4() { return bin2hex( random_bytes( 16 ) ); }
+$GLOBALS['tmpdir'] = $tmp;
+$GLOBALS['opts'] = array();
+$cv = new $V();
+call( $cv, 'record_submission_in_ledger', 4001, 9001 );
+call( $cv, 'record_submission_in_ledger', 4002, 9002 );
+check( 9001 === call( $cv, 'ledger_mobo_order_id', 4001 ) && 2 === (int) $GLOBALS['opts'][ Mobo_Core_Checkout_Validator::LEDGER_SEQ_OPTION ], 'successful purchases are written to the ledger outside the database (and the DB sequence)' );
+check( false === call( $cv, 'restore_hold_active' ), 'database in step with the ledger -> no hold' );
+$GLOBALS['opts'][ Mobo_Core_Checkout_Validator::LEDGER_SEQ_OPTION ] = 1; // DB restored from an older backup
+check( true === call( $cv, 'restore_hold_active' ) && false !== get_option( Mobo_Core_Checkout_Validator::RESTORE_HOLD_OPTION, false ), 'database behind the ledger (restored from backup) -> all automatic purchases paused' );
+check( false !== strpos( $src, "\$result['status']    = 'restore_hold';" ) && false !== strpos( $src, "'already_bought_per_ledger'" ), 'processor pauses; an order recorded in the ledger is never bought again (not even by a manual retry)' );
+array_map( 'unlink', glob( $tmp . '/mobo-core/order-payment-guards/*' ) ?: array() );
+
+/* B2-2 paid statuses */
+$po = new WC_Order( 4101, array() );
+$po->status = 'completed';
+check( false === call( $cv, 'order_status_allows_submission', $po ), 'completed by the administrator (manual) -> never auto-bought' );
+$po->meta['_mobo_order_paid_trigger'] = 'payment_complete';
+check( true === call( $cv, 'order_status_allows_submission', $po ), 'completed by a payment (auto-complete plugin) and never sent -> bought' );
+$po->status = 'processing';
+check( true === call( $cv, 'order_status_allows_submission', $po ), 'processing -> bought (unchanged)' );
+check( false !== strpos( $src, "add_action( 'woocommerce_payment_complete', array( \$this, 'handle_payment_complete' ), 20, 1 );" ), 'queued on woocommerce_payment_complete' );
+check( false !== strpos( $src, "'aborted' === sanitize_key( (string) \$order_object->get_meta( '_mobo_order_submit_status', true ) )" ), 'a return to processing clears "aborted" (no remote evidence only)' );
+
+/* B2-3 refunds */
+check( false !== strpos( $src, "(float) \$line_item->get_quantity() + ( method_exists( \$order, 'get_qty_refunded_for_item' ) ? (float) \$order->get_qty_refunded_for_item( \$item_id ) : 0.0 )" ), 'purchase quantity is net of refunded units' );
+check( false !== strpos( $src, "(float) \$order->get_total_refunded() > 0" ) && strpos( $src, 'get_total_refunded() > 0' ) < strpos( $src, "\$order->update_meta_data( '_mobo_order_submit_status', 'running' );" ), 'a (partly) refunded order is held for review before any purchase (automatic triggers)' );
+
+/* B2-6 .. 11 wiring */
+check( false !== strpos( $src, 'return $this->irreversible_request ? max( $timeout, 30 ) : $timeout;' ), 'B2-6: Checkout/Wallet use a >= 30 s timeout' );
+check( false !== strpos( $src, '$remote_id = $this->discover_remote_order_id_from_token( $order, $token );' ), 'B2-6: token-only uncertain orders discover the remote id (read-only)' );
+check( false !== strpos( $src, '$this->schedule_uncertain_reconciliation_retry( $order, $reconciled );' ), 'B2-6: reconciliation retried with backoff after a breaker window, bounded' );
+check( false !== strpos( $src, "if ( \$pending_remote_id <= 0 && '' !== \$pending_token && class_exists( 'Mobo_Core_Connection_Context' ) ) {" ), 'B2-6: admin "verified absent" retry looks the order up by token before any new Checkout' );
+check( false !== strpos( $src, "'payment_guard_present'" ), 'B2-8: a leftover payment guard marks the order uncertain (retry button) instead of an endless silent uncertain' );
+check( false !== strpos( $src, "time() + 60 );\n\t\t\t\t}\n\t\t\t\tcontinue;" ), 'B2-8: busy rows get a backoff and stop holding the head of the queue' );
+check( false !== strpos( file_get_contents( $inc . 'class-mobo-core-connection-settings.php' ), 'self::$last_read_failed = true;' ) && false !== strpos( $src, "'status_processing_settings_read_failed'" ), 'B2-9: a settings read error is not cached as "off"; the order keeps a queue entry' );
+check( false !== strpos( $src, "'mobo_core_order_submission_superseded', 'این سفارش هم‌زمان توسط اجرای دیگری در موبو ثبت شد.'" ), 'B2-10: a second runner no longer reports success' );
+check( false !== strpos( $src, "'ارسال دستی به موبو انجام نشد: ' . \$this->persian_submission_message(" ), 'B2-10: admin retry errors leave a note' );
+check( false !== strpos( $src, "static \$in_owner_context = false;" ), "B2-10: admin \"in queue\" check uses the order's Connection" );
+check( false !== strpos( $src, "add_action( 'woocommerce_order_refunded', array( \$this, 'handle_order_refunded' ), 20, 2 );" ) && false !== strpos( $src, "'cancelled', 'refunded' ), true ) ) {\n\t\t\t\$this->flag_sent_order_changed_after_submission(" ), 'B2-11: cancel/refund after submission -> review flag + cancel note' );
+check( false !== strpos( file_get_contents( $inc . 'class-mobo-core-health-reporter.php' ), "'orderSubmissionOutcomes' => get_option( 'mobo_core_order_outcome_counters', array() )" ), 'B2-1: outcome counters reported in health' );
 
 echo PHP_EOL . ( $failures ? "FAILED: $failures of $checks" : "ALL $checks CHECKS PASSED" ) . PHP_EOL;
 exit( $failures ? 1 : 0 );
