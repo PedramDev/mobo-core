@@ -86,5 +86,12 @@ ok( false !== $a && false !== $b && $b < $c, 'mobo-core.php registers the guard 
 $src = (string) file_get_contents( $inc . 'class-mobo-core-platform-guard.php' );
 ok( false !== strpos( $src, 'PHP 64-بیتی' ) && false !== strpos( $src, "'platform_php_32bit'" ) && false !== strpos( $src, 'catch ( Throwable $e )' ), 'Persian notice; problem item recorded defensively' );
 
+/* Live finding (a3 simulation): the Health read cache answered 200 "ok" from a snapshot
+ * stored before the host became unsupported, hiding platform-unsupported. */
+$rc = (string) file_get_contents( $inc . 'class-mobo-core-health-read-cache.php' );
+$sv = substr( $rc, strpos( $rc, 'public static function serve_health_snapshot' ), 700 );
+$cp = substr( $rc, strpos( $rc, 'public static function capture_health_snapshot' ), 300 );
+ok( false !== strpos( $sv, 'if ( self::platform_unsupported() ) {' ) && false !== strpos( $cp, 'if ( self::platform_unsupported() ) {' ), 'health read cache neither serves nor stores snapshots in unsupported mode' );
+
 echo "\n" . $GLOBALS['t_pass'] . ' assertions passed, ' . $GLOBALS['t_fail'] . " failed\n";
 exit( $GLOBALS['t_fail'] > 0 ? 1 : 0 );
