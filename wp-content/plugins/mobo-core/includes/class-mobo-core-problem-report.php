@@ -1,0 +1,441 @@
+<?php
+/**
+ * Problem registry: everything the plugin cannot fix (or does not know how to
+ * fix) is recorded here and reported to the Backend for the same Connection
+ * and site (health payload section "problems", schemaVersion 1), so the owner
+ * can plan a fix.
+ *
+ * - record( $code, $args ) / resolve( $code, $object_key ).
+ * - Stable id = sha1( code | connection_id | object_type | object key ), where
+ *   the object key is the remote GUID when known, else the local object id.
+ *   Re-recording the same problem only bumps attempts and lastSeenAt.
+ * - Own small table, created on first use. Every write is best effort: a DB
+ *   error / full disk never raises; the record is dropped silently.
+ * - Bounded: at most MAX_ITEMS rows; the oldest resolved rows go first, then
+ *   the oldest open "info", then the oldest open "warn" ("error" rows stay).
+ * - data: bounded key/values (<= 2 KB JSON) without personal data: keys that
+ *   look like names, phones, addresses or e-mails are dropped and e-mail /
+ *   phone-like values are redacted. Orders are referenced by id only.
+ *
+ * PHP 7.4 compatible.
+ */
+
+if ( ! defined( 'ABSPATH' ) ) {
+	exit;
+}
+
+// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+final class Mobo_Core_Problem_Report {
+
+	const SCHEMA_VERSION    = 1;
+	const TABLE_VERSION     = '1';
+	const TABLE_OPTION      = 'mobo_core_problem_report_table';
+	const MAX_ITEMS         = 500;
+	const MAX_REPORT_ITEMS  = 200;
+	const MAX_DATA_BYTES    = 2048;
+
+	const SEVERITIES = array( 'info', 'warn', 'error' );
+	const SCOPES     = array( 'product', 'variation', 'order', 'queue', 'migration', 'storage', 'config', 'plugin_conflict' );
+
+	/** @var bool|null */
+	private static $table_ready = null;
+	/** @var array<int,array> */
+	private static $connection_cache = array();
+	/** @var int */
+	private static $writes = 0;
+
+	/** @return string */
+	public static function table_name() {
+		global $wpdb;
+		return $wpdb->prefix . 'mobo_problem_reports';
+	}
+
+	/**
+	 * Record (or re-record) one problem. Never throws.
+	 *
+	 * @param string $code Stable machine code (e.g. product_type_not_persisted).
+	 * @param array  $args severity, scope, object_type, object_id, remote_guid,
+	 *                     title (short Persian), detail (technical), data, connection_id.
+	 * @return string Problem id ('' when it could not be stored).
+	 */
+	public static function record( $code, $args = array() ) {
+		try {
+			$row = self::build_row( $code, is_array( $args ) ? $args : array() );
+			if ( null === $row || ! self::ensure_table() ) {
+				return '';
+			}
+			global $wpdb;
+			$table = self::table_name();
+			$now   = gmdate( 'Y-m-d H:i:s' );
+			$sql   = $wpdb->prepare(
+				"INSERT INTO {$table} (id, code, severity, scope, connection_id, object_type, object_id, object_key, remote_guid, title, detail, data_json, attempts, first_seen_at, last_seen_at, status, resolved_at)
+				VALUES (%s, %s, %s, %s, %d, %s, %s, %s, %s, %s, %s, %s, 1, %s, %s, 'open', NULL)
+				ON DUPLICATE KEY UPDATE severity = VALUES(severity), scope = VALUES(scope), title = VALUES(title), detail = VALUES(detail), data_json = VALUES(data_json),
+					attempts = attempts + 1, last_seen_at = VALUES(last_seen_at), status = 'open', resolved_at = NULL",
+				$row['id'], $row['code'], $row['severity'], $row['scope'], $row['connection_id'], $row['object_type'], $row['object_id'], $row['object_key'],
+				$row['remote_guid'], $row['title'], $row['detail'], $row['data_json'], $now, $now
+			);
+			$ok = self::quiet_query( $sql );
+			if ( false === $ok ) {
+				return '';
+			}
+			self::$writes++;
+			if ( 1 === absint( $ok ) || 0 === self::$writes % 25 ) {
+				self::enforce_cap();
+			}
+			return $row['id'];
+		} catch ( Throwable $e ) {
+			return '';
+		}
+	}
+
+	/**
+	 * Resolve open problems of one code for one object (GUID or local id).
+	 *
+	 * @param string     $code Code.
+	 * @param string|int $object_key Remote GUID or local object id.
+	 * @param int        $connection_id Connection (0 = effective).
+	 * @return int Rows resolved.
+	 */
+	public static function resolve( $code, $object_key, $connection_id = 0 ) {
+		try {
+			$code       = sanitize_key( (string) $code );
+			$object_key = substr( sanitize_text_field( (string) $object_key ), 0, 191 );
+			if ( '' === $code || '' === $object_key || ! self::table_exists_cached() ) {
+				return 0;
+			}
+			global $wpdb;
+			$table = self::table_name();
+			$cid   = $connection_id > 0 ? absint( $connection_id ) : self::effective_connection_id();
+			$done  = self::quiet_query(
+				$wpdb->prepare(
+					"UPDATE {$table} SET status = 'resolved', resolved_at = %s WHERE code = %s AND connection_id = %d AND status = 'open' AND ( object_key = %s OR object_id = %s OR remote_guid = %s )",
+					gmdate( 'Y-m-d H:i:s' ),
+					$code,
+					$cid,
+					$object_key,
+					$object_key,
+					$object_key
+				)
+			);
+			return false === $done ? 0 : absint( $done );
+		} catch ( Throwable $e ) {
+			return 0;
+		}
+	}
+
+	/**
+	 * Health payload section "problems" (schemaVersion 1).
+	 *
+	 * @return array
+	 */
+	public static function health_payload() {
+		$out = array( 'schemaVersion' => self::SCHEMA_VERSION, 'generatedAt' => gmdate( 'c' ), 'totalOpen' => 0, 'byCode' => array(), 'items' => array() );
+		try {
+			if ( ! self::table_exists_cached() ) {
+				return $out;
+			}
+			global $wpdb;
+			$table   = self::table_name();
+			$prev    = $wpdb->suppress_errors( true );
+			$counts  = $wpdb->get_results( "SELECT code, COUNT(*) AS n FROM {$table} WHERE status = 'open' GROUP BY code", ARRAY_A );
+			$rows    = $wpdb->get_results( $wpdb->prepare( "SELECT * FROM {$table} WHERE status = 'open' ORDER BY last_seen_at DESC, id ASC LIMIT %d", self::MAX_REPORT_ITEMS ), ARRAY_A );
+			$wpdb->suppress_errors( $prev );
+			foreach ( is_array( $counts ) ? $counts : array() as $c ) {
+				$out['byCode'][ (string) $c['code'] ] = absint( $c['n'] );
+				$out['totalOpen'] += absint( $c['n'] );
+			}
+			foreach ( is_array( $rows ) ? $rows : array() as $r ) {
+				$out['items'][] = self::row_to_item( $r );
+			}
+		} catch ( Throwable $e ) {
+			unset( $e );
+		}
+		return $out;
+	}
+
+	/**
+	 * Open problems for the admin list.
+	 *
+	 * @param int $limit Limit.
+	 * @return array
+	 */
+	public static function open_items( $limit = 100 ) {
+		try {
+			if ( ! self::table_exists_cached() ) {
+				return array();
+			}
+			global $wpdb;
+			$prev = $wpdb->suppress_errors( true );
+			$rows = $wpdb->get_results( $wpdb->prepare( 'SELECT * FROM ' . self::table_name() . " WHERE status = 'open' ORDER BY last_seen_at DESC LIMIT %d", max( 1, min( 500, absint( $limit ) ) ) ), ARRAY_A );
+			$wpdb->suppress_errors( $prev );
+			return array_map( array( __CLASS__, 'row_to_item' ), is_array( $rows ) ? $rows : array() );
+		} catch ( Throwable $e ) {
+			return array();
+		}
+	}
+
+	/** Read-only admin list «مشکلات حل‌نشده» (rendered inside the existing health page). */
+	public static function render_admin_list() {
+		$items = self::open_items( 100 );
+		echo '<div class="mobo-card"><div class="mobo-card-head"><h2>مشکلات حل‌نشده</h2><p>مواردی که افزونه نتوانست خودکار اصلاح کند. همین فهرست برای پنل موبو هم گزارش می‌شود.</p></div>';
+		if ( empty( $items ) ) {
+			echo '<p>موردی ثبت نشده است.</p></div>';
+			return;
+		}
+		echo '<table class="widefat striped"><thead><tr><th>مشکل</th><th>کد</th><th>مورد</th><th>تعداد</th><th>آخرین بار</th></tr></thead><tbody>';
+		foreach ( $items as $item ) {
+			$link = '';
+			$id   = absint( $item['objectId'] );
+			if ( $id > 0 && in_array( $item['objectType'], array( 'product', 'variation' ), true ) && function_exists( 'get_edit_post_link' ) ) {
+				$url  = get_edit_post_link( 'variation' === $item['objectType'] ? ( function_exists( 'wp_get_post_parent_id' ) ? ( wp_get_post_parent_id( $id ) ?: $id ) : $id ) : $id );
+				$link = $url ? '<a href="' . esc_url( $url ) . '">#' . $id . '</a>' : '#' . $id;
+			} elseif ( $id > 0 && 'order' === $item['objectType'] && function_exists( 'wc_get_order' ) ) {
+				$order = wc_get_order( $id );
+				$link  = $order ? '<a href="' . esc_url( $order->get_edit_order_url() ) . '">سفارش #' . $id . '</a>' : 'سفارش #' . $id;
+			} elseif ( '' !== $item['remoteGuid'] ) {
+				$link = esc_html( $item['remoteGuid'] );
+			}
+			echo '<tr><td>' . esc_html( $item['title'] ) . '</td><td><code>' . esc_html( $item['code'] ) . '</code></td><td>' . $link . '</td><td>' . absint( $item['attempts'] ) . '</td><td>' . esc_html( $item['lastSeenAt'] ) . '</td></tr>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- $link built from escaped parts.
+		}
+		echo '</tbody></table></div>';
+	}
+
+	/* ------------------------------------------------------------------ */
+
+	/**
+	 * Pure: normalize one record into a storable row (null when invalid).
+	 *
+	 * @param string $code Code.
+	 * @param array  $args Args.
+	 * @return array|null
+	 */
+	public static function build_row( $code, $args ) {
+		$code = substr( sanitize_key( (string) $code ), 0, 64 );
+		if ( '' === $code ) {
+			return null;
+		}
+		$severity    = in_array( $args['severity'] ?? '', self::SEVERITIES, true ) ? $args['severity'] : 'warn';
+		$scope       = in_array( $args['scope'] ?? '', self::SCOPES, true ) ? $args['scope'] : 'product';
+		$object_type = substr( sanitize_key( (string) ( $args['object_type'] ?? $scope ) ), 0, 32 );
+		$object_id   = substr( sanitize_text_field( (string) ( $args['object_id'] ?? '' ) ), 0, 64 );
+		$remote_guid = substr( sanitize_text_field( (string) ( $args['remote_guid'] ?? '' ) ), 0, 191 );
+		$object_key  = '' !== $remote_guid ? $remote_guid : ( '' !== $object_id ? $object_id : 'site' );
+		$cid         = isset( $args['connection_id'] ) && absint( $args['connection_id'] ) > 0 ? absint( $args['connection_id'] ) : self::effective_connection_id();
+		return array(
+			'id'            => sha1( $code . '|' . $cid . '|' . $object_type . '|' . $object_key ),
+			'code'          => $code,
+			'severity'      => $severity,
+			'scope'         => $scope,
+			'connection_id' => $cid,
+			'object_type'   => $object_type,
+			'object_id'     => $object_id,
+			'object_key'    => $object_key,
+			'remote_guid'   => $remote_guid,
+			'title'         => substr( sanitize_text_field( (string) ( $args['title'] ?? $code ) ), 0, 190 ),
+			'detail'        => substr( self::scrub_string( self::textarea( (string) ( $args['detail'] ?? '' ) ) ), 0, 1000 ),
+			'data_json'     => self::encode_data( isset( $args['data'] ) && is_array( $args['data'] ) ? $args['data'] : array() ),
+		);
+	}
+
+	/**
+	 * Pure: personal-data-free, bounded JSON of the data map.
+	 *
+	 * @param array $data Data.
+	 * @return string
+	 */
+	public static function encode_data( $data ) {
+		$clean = self::scrub_data( $data, 0 );
+		$json  = function_exists( 'wp_json_encode' ) ? wp_json_encode( $clean ) : json_encode( $clean );
+		while ( is_string( $json ) && strlen( $json ) > self::MAX_DATA_BYTES && ! empty( $clean ) ) {
+			array_pop( $clean ); // never the marker: it is added only to the encoded copy
+			$copy      = $clean + array( '_truncated' => true );
+			$json      = function_exists( 'wp_json_encode' ) ? wp_json_encode( $copy ) : json_encode( $copy );
+		}
+		return is_string( $json ) && strlen( $json ) <= self::MAX_DATA_BYTES ? $json : '{"_truncated":true}';
+	}
+
+	/** Pure: drop personal keys, redact personal-looking values, bound depth/length. */
+	private static function scrub_data( $data, $depth ) {
+		$out = array();
+		foreach ( (array) $data as $key => $value ) {
+			$k = (string) $key;
+			if ( preg_match( '/name|phone|mobile|tel|email|e_mail|address|addr|street|city|postcode|post_code|zip|national|customer|billing|shipping_(first|last|addr|city|phone)|recipient|ip_?address/i', $k ) && ! preg_match( '/^(product|variant|variation|attribute|option|class|callback|filter|file|host|source|provider|code|type|stage)[_a-z]*name$/i', $k ) ) {
+				continue;
+			}
+			if ( is_array( $value ) ) {
+				$out[ $k ] = $depth < 2 ? self::scrub_data( array_slice( $value, 0, 20, true ), $depth + 1 ) : '[array]';
+			} elseif ( is_bool( $value ) || is_int( $value ) || is_float( $value ) || null === $value ) {
+				$out[ $k ] = $value;
+			} else {
+				$out[ $k ] = substr( self::scrub_string( (string) $value ), 0, 300 );
+			}
+			if ( count( $out ) >= 40 ) {
+				break;
+			}
+		}
+		return $out;
+	}
+
+	/** Pure: redact e-mail addresses and phone-like numbers in free text. */
+	public static function scrub_string( $text ) {
+		$text = preg_replace( '/[A-Z0-9._%+\-]+@[A-Z0-9.\-]+\.[A-Z]{2,}/i', '[email]', (string) $text );
+		$text = preg_replace( '/(?<![\d\-])(?:\+?98|0098|0)?9\d{9}(?!\d)/', '[phone]', (string) $text );
+		return (string) $text;
+	}
+
+	/** Row -> schema item. */
+	private static function row_to_item( $r ) {
+		$cid  = absint( $r['connection_id'] ?? 0 );
+		$conn = self::connection_meta( $cid );
+		$data = json_decode( (string) ( $r['data_json'] ?? '' ), true );
+		$ts   = static function ( $v ) {
+			return ( null === $v || '' === (string) $v ) ? null : gmdate( 'c', strtotime( (string) $v . ' UTC' ) );
+		};
+		return array(
+			'id'           => (string) $r['id'],
+			'code'         => (string) $r['code'],
+			'severity'     => (string) $r['severity'],
+			'scope'        => (string) $r['scope'],
+			'connectionId' => $cid,
+			'providerKey'  => $conn['providerKey'],
+			'sourceKey'    => $conn['sourceKey'],
+			'objectType'   => (string) $r['object_type'],
+			'objectId'     => (string) $r['object_id'],
+			'remoteGuid'   => (string) $r['remote_guid'],
+			'title'        => (string) $r['title'],
+			'detail'       => (string) $r['detail'],
+			'data'         => is_array( $data ) ? $data : array(),
+			'attempts'     => absint( $r['attempts'] ),
+			'firstSeenAt'  => $ts( $r['first_seen_at'] ?? null ),
+			'lastSeenAt'   => $ts( $r['last_seen_at'] ?? null ),
+			'status'       => 'resolved' === (string) $r['status'] ? 'resolved' : 'open',
+			'resolvedAt'   => $ts( $r['resolved_at'] ?? null ),
+		);
+	}
+
+	/** Keep the table bounded (resolved first, then info, then warn; errors stay). */
+	private static function enforce_cap() {
+		global $wpdb;
+		$table = self::table_name();
+		foreach ( array( "status = 'resolved'", "status = 'open' AND severity = 'info'", "status = 'open' AND severity = 'warn'" ) as $where ) {
+			$total = absint( $wpdb->get_var( "SELECT COUNT(*) FROM {$table}" ) );
+			$excess = $total - self::MAX_ITEMS;
+			if ( $excess <= 0 ) {
+				return;
+			}
+			$ids = $wpdb->get_col( $wpdb->prepare( "SELECT id FROM {$table} WHERE {$where} ORDER BY COALESCE(resolved_at, last_seen_at) ASC, last_seen_at ASC LIMIT %d", $excess ) );
+			if ( ! empty( $ids ) ) {
+				$placeholders = implode( ',', array_fill( 0, count( $ids ), '%s' ) );
+				self::quiet_query( $wpdb->prepare( "DELETE FROM {$table} WHERE id IN ({$placeholders})", $ids ) );
+			}
+		}
+	}
+
+	/** Create the table once (best effort). @return bool */
+	private static function ensure_table() {
+		if ( self::table_exists_cached() ) {
+			return true;
+		}
+		global $wpdb;
+		if ( ! isset( $wpdb ) || ! is_object( $wpdb ) ) {
+			return false;
+		}
+		try {
+			$table   = self::table_name();
+			$collate = class_exists( 'Mobo_Core_Database_Charset' ) && method_exists( 'Mobo_Core_Database_Charset', 'schema_charset_collate' ) ? Mobo_Core_Database_Charset::schema_charset_collate() : ( method_exists( $wpdb, 'get_charset_collate' ) ? $wpdb->get_charset_collate() : '' );
+			self::quiet_query(
+				"CREATE TABLE IF NOT EXISTS {$table} (
+					id char(40) NOT NULL,
+					code varchar(64) NOT NULL,
+					severity varchar(8) NOT NULL DEFAULT 'warn',
+					scope varchar(32) NOT NULL DEFAULT 'product',
+					connection_id bigint(20) unsigned NOT NULL DEFAULT 0,
+					object_type varchar(32) NOT NULL DEFAULT '',
+					object_id varchar(64) NOT NULL DEFAULT '',
+					object_key varchar(191) NOT NULL DEFAULT '',
+					remote_guid varchar(191) NOT NULL DEFAULT '',
+					title varchar(190) NOT NULL DEFAULT '',
+					detail text NULL,
+					data_json text NULL,
+					attempts int(10) unsigned NOT NULL DEFAULT 1,
+					first_seen_at datetime NOT NULL,
+					last_seen_at datetime NOT NULL,
+					status varchar(10) NOT NULL DEFAULT 'open',
+					resolved_at datetime NULL,
+					PRIMARY KEY  (id),
+					KEY status_seen (status, last_seen_at),
+					KEY code_object (code, connection_id, object_key)
+				) {$collate}"
+			);
+			self::$table_ready = null;
+			$ready = self::table_exists_cached();
+			if ( $ready && function_exists( 'update_option' ) ) {
+				update_option( self::TABLE_OPTION, self::TABLE_VERSION, false );
+			}
+			return $ready;
+		} catch ( Throwable $e ) {
+			return false;
+		}
+	}
+
+	/** @return bool */
+	private static function table_exists_cached() {
+		if ( null !== self::$table_ready ) {
+			return self::$table_ready;
+		}
+		global $wpdb;
+		if ( ! isset( $wpdb ) || ! is_object( $wpdb ) ) {
+			return false;
+		}
+		$table = self::table_name();
+		$prev  = $wpdb->suppress_errors( true );
+		$found = $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $table ) ) );
+		$wpdb->suppress_errors( $prev );
+		self::$table_ready = ( $table === $found );
+		return self::$table_ready;
+	}
+
+	/** Run a write with DB errors suppressed (never prints, never throws). @return int|false */
+	private static function quiet_query( $sql ) {
+		global $wpdb;
+		$prev = $wpdb->suppress_errors( true );
+		try {
+			$result = $wpdb->query( $sql );
+		} catch ( Throwable $e ) {
+			$result = false;
+		}
+		$wpdb->suppress_errors( $prev );
+		return $result;
+	}
+
+	/** @return int */
+	private static function effective_connection_id() {
+		return class_exists( 'Mobo_Core_Connection_Context' ) ? absint( Mobo_Core_Connection_Context::get_effective_connection_id() ) : 0;
+	}
+
+	/** @return array{providerKey:string,sourceKey:string} */
+	private static function connection_meta( $cid ) {
+		if ( ! isset( self::$connection_cache[ $cid ] ) ) {
+			$row = $cid > 0 && class_exists( 'Mobo_Core_Connection_Repository' ) && method_exists( 'Mobo_Core_Connection_Repository', 'get_by_id' ) ? Mobo_Core_Connection_Repository::get_by_id( $cid ) : null;
+			self::$connection_cache[ $cid ] = array(
+				'providerKey' => is_array( $row ) ? sanitize_key( (string) ( $row['provider_key'] ?? '' ) ) : '',
+				'sourceKey'   => is_array( $row ) ? sanitize_key( (string) ( $row['source_key'] ?? '' ) ) : '',
+			);
+		}
+		return self::$connection_cache[ $cid ];
+	}
+
+	/** sanitize_textarea_field() when WordPress is loaded, a plain strip otherwise. */
+	private static function textarea( $text ) {
+		return function_exists( 'sanitize_textarea_field' ) ? sanitize_textarea_field( $text ) : trim( strip_tags( (string) $text ) );
+	}
+
+	/** Test hook. */
+	public static function reset_cache() {
+		self::$table_ready      = null;
+		self::$connection_cache = array();
+		self::$writes           = 0;
+	}
+}
+
