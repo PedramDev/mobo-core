@@ -116,6 +116,9 @@ class Mobo_Core_Health_Reporter {
 			'pluginBuildFingerprint'=> class_exists( 'Mobo_Core_Remote_Updater' ) ? Mobo_Core_Remote_Updater::get_build_fingerprint() : '',
 			'capabilities'          => self::capabilities(),
 			'needFullSnapshotProducts' => self::full_snapshot_requests(),
+			/* Batch A: stale skips, Backend resets, watermark resets and products stuck
+			 * waiting for Variants (R1), so the Backend can show and repair them. */
+			'revisionRecovery'      => self::revision_recovery(),
 			'webhookCredential'      => $webhook_auth,
 			'moneyContract'          => class_exists( 'Mobo_Core_Money_Policy' ) ? Mobo_Core_Money_Policy::compatibility_status( 0, true ) : array( 'compatible' => false, 'code' => 'money_policy_unavailable', 'requiresReprovision' => true ),
 			'licenseInstallation'   => class_exists( 'Mobo_Core_Portal_Request_Signer' ) ? Mobo_Core_Portal_Request_Signer::get_status() : array( 'identityReady' => false, 'opensslAvailable' => function_exists( 'openssl_sign' ) ),
@@ -390,7 +393,35 @@ class Mobo_Core_Health_Reporter {
 	 * @return array
 	 */
 	public static function capabilities() {
-		return array( 'product-delta-v1', 'webhook-batch-v1' );
+		return array( 'product-delta-v1', 'webhook-batch-v1', 'revision-recovery-v1' );
+	}
+
+	/**
+	 * Batch A: the product-recovery fields of the Health body, computed live (cheap:
+	 * two options + the awaiting-Variants query). Overlaid on cached snapshots.
+	 *
+	 * @return array
+	 */
+	public static function live_recovery_fields() {
+		if ( ! class_exists( 'Mobo_Core_Revision_Recovery' ) ) {
+			return array();
+		}
+		return array(
+			'needFullSnapshotProducts' => self::full_snapshot_requests(),
+			'revisionRecovery'         => self::revision_recovery(),
+		);
+	}
+
+	/** @return array */
+	private static function revision_recovery() {
+		if ( ! class_exists( 'Mobo_Core_Revision_Recovery' ) ) {
+			return array();
+		}
+		try {
+			return Mobo_Core_Revision_Recovery::health_payload();
+		} catch ( Throwable $e ) {
+			return array( 'error' => 'unavailable' );
+		}
 	}
 
 	/**
@@ -421,6 +452,16 @@ class Mobo_Core_Health_Reporter {
 				Mobo_Core_Settings::update( 'mobo_core_delta_full_snapshot_requests', array_slice( $requests, -200, null, true ), false );
 				Mobo_Core_Settings::update( Mobo_Core_Product_Delta::QUARANTINED_SKIPS_OPTION, $split['remaining'], false );
 			}
+		}
+		if ( class_exists( 'Mobo_Core_Revision_Recovery' ) ) {
+			/* Batch A: R1 timeout sweep, then report each open request once (again
+			 * after 30 minutes while unanswered) instead of on every report for 24h. */
+			try {
+				Mobo_Core_Revision_Recovery::sweep_awaiting_variants();
+			} catch ( Throwable $e ) {
+				unset( $e );
+			}
+			return Mobo_Core_Revision_Recovery::requests_for_report( time() );
 		}
 		$cutoff = time() - DAY_IN_SECONDS;
 		$out    = array();

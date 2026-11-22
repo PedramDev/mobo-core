@@ -960,6 +960,8 @@ add_action(
 		if ( is_admin() ) {
 			$variation_fields = new Mobo_Core_Variation_Fields();
 			$variation_fields->init();
+			/* Batch A: per-product Revision reset / resync and R1 release. */
+			Mobo_Core_Revision_Recovery_Admin::init();
 		}
 
 		/*

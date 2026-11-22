@@ -95,6 +95,11 @@ final class Mobo_Core_Product_Type_Policy {
 		$saved_id = 0;
 		try {
 			$typed    = 'variable' === $target_type ? new WC_Product_Variable( $product_id ) : new WC_Product_Simple( $product_id );
+			/* A2-4: a variable parent is never stock-managed at parent level; the
+			 * former Simple product's quantity must not become the parent stock. */
+			if ( 'variable' === $target_type && class_exists( 'Mobo_Core_Source_Visibility' ) ) {
+				Mobo_Core_Source_Visibility::make_variable_parent_unmanaged( $typed );
+			}
 			$saved_id = absint( $typed->save() );
 		} catch ( Throwable $e ) {
 			$code = 'variable' === $target_type ? 'mobo_core_variable_product_save_exception' : 'mobo_core_simple_product_save_exception';

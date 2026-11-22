@@ -56,6 +56,8 @@ final class Mobo_Core_Source_Visibility {
 	 * creates in that state; released by release_awaiting_variants(). Existing
 	 * products are never flagged. */
 	const META_AWAITING_VARIANTS = '_mobo_awaiting_variants';
+	/** Batch A: when the product started waiting (local time; the post date is the Source publish date). */
+	const META_AWAITING_VARIANTS_SINCE = '_mobo_awaiting_variants_since';
 
 	/** @var bool */
 	private static $initialized = false;
@@ -399,6 +401,7 @@ final class Mobo_Core_Source_Visibility {
 			return false;
 		}
 		$product->update_meta_data( self::META_AWAITING_VARIANTS, '1' );
+		$product->update_meta_data( self::META_AWAITING_VARIANTS_SINCE, (string) time() );
 		return true;
 	}
 
@@ -422,6 +425,7 @@ final class Mobo_Core_Source_Visibility {
 			return false;
 		}
 		delete_post_meta( $post_id, self::META_AWAITING_VARIANTS );
+		delete_post_meta( $post_id, self::META_AWAITING_VARIANTS_SINCE );
 		$product = function_exists( 'wc_get_product' ) ? wc_get_product( $post_id ) : null;
 		if ( ! $product instanceof WC_Product ) {
 			return true;
@@ -429,6 +433,9 @@ final class Mobo_Core_Source_Visibility {
 		/* The object may have been loaded with the flag still in its meta cache. */
 		if ( '' !== (string) $product->get_meta( self::META_AWAITING_VARIANTS, true, 'edit' ) ) {
 			$product->delete_meta_data( self::META_AWAITING_VARIANTS );
+		}
+		if ( '' !== (string) $product->get_meta( self::META_AWAITING_VARIANTS_SINCE, true, 'edit' ) ) {
+			$product->delete_meta_data( self::META_AWAITING_VARIANTS_SINCE );
 		}
 		$variable    = method_exists( $product, 'is_type' ) && $product->is_type( 'variable' );
 		$purchasable = $variable
@@ -439,6 +446,7 @@ final class Mobo_Core_Source_Visibility {
 			self::sync_persisted_stock( $post_id, true );
 		} else {
 			self::forget_natural_stock( $product );
+			self::make_variable_parent_unmanaged( $product );
 			$product->save();
 		}
 		self::log( 'info', 'R1: product left the awaiting-Variants state.', array( 'productId' => $post_id, 'restored' => $purchasable ) );
@@ -450,6 +458,15 @@ final class Mobo_Core_Source_Visibility {
 	 * @return bool
 	 */
 	private static function converge_stock_object( $product ) {
+		/* A2-4: a variable parent never carries its own stock (nor the overlay): its
+		 * children do, and WooCommerce derives the parent status from them. */
+		if ( method_exists( $product, 'is_type' ) && $product->is_type( 'variable' ) ) {
+			$changed = self::make_variable_parent_unmanaged( $product );
+			if ( $changed ) {
+				$product->save();
+			}
+			return $changed;
+		}
 		$changed = self::is_blocked( $product ) ? self::block_stock( $product ) : self::restore_stock( $product );
 		if ( $changed ) {
 			$product->save();
@@ -479,6 +496,39 @@ final class Mobo_Core_Source_Visibility {
 	 * @param WC_Product $product Product.
 	 * @return bool
 	 */
+	/**
+	 * A2-4: variable parents are never stock-managed at parent level. A managed
+	 * parent makes WooCommerce derive the parent status from the parent quantity
+	 * (a restocked variation could leave it out of stock / hidden, and the reverse)
+	 * and lets a variation without its own stock inherit the parent's summed stock
+	 * and become purchasable ("unknown stock is not purchasable" broken). Variation
+	 * stock is authoritative; saving the unmanaged parent derives its status from
+	 * the children. In memory; the caller saves.
+	 *
+	 * @param WC_Product $product Product.
+	 * @return bool Changed.
+	 */
+	public static function make_variable_parent_unmanaged( $product ) {
+		if ( ! is_object( $product ) || ! method_exists( $product, 'is_type' ) || ! $product->is_type( 'variable' ) ) {
+			return false;
+		}
+		$changed = false;
+		if ( (bool) $product->get_manage_stock( 'edit' ) ) {
+			$product->set_manage_stock( false );
+			$changed = true;
+		}
+		$qty = $product->get_stock_quantity( 'edit' );
+		if ( null !== $qty && '' !== $qty ) {
+			$product->set_stock_quantity( '' );
+			$changed = true;
+		}
+		if ( 'no' !== (string) $product->get_backorders( 'edit' ) ) {
+			$product->set_backorders( 'no' );
+			$changed = true;
+		}
+		return self::forget_natural_stock( $product ) || $changed;
+	}
+
 	public static function forget_natural_stock( $product ) {
 		$changed = false;
 		foreach ( array( self::META_STOCK_BLOCKED, self::META_NATURAL_MANAGE, self::META_NATURAL_QTY, self::META_NATURAL_STATUS ) as $key ) {

@@ -95,22 +95,39 @@ final class Mobo_Core_Ordering_Policy {
 	 * @return int
 	 */
 	public static function extract_numeric_revision_from_sources( ...$sources ) {
-		foreach ( $sources as $source ) {
-			if ( ! is_array( $source ) ) {
-				continue;
-			}
-			foreach ( self::$ordering_keys as $key ) {
-				$value = self::array_value( $source, $key, '' );
-				if ( ! is_scalar( $value ) ) {
+		/* Explicit revision keys at ANY level win over a generic "version" field of
+		 * the product item: a Source product "version" must never become the
+		 * ordering watermark when the envelope carries the Backend revision. */
+		foreach ( self::key_passes() as $keys ) {
+			foreach ( $sources as $source ) {
+				if ( ! is_array( $source ) ) {
 					continue;
 				}
-				$value = trim( (string) $value );
-				if ( '' !== $value && ctype_digit( $value ) ) {
-					return absint( $value );
+				foreach ( $keys as $key ) {
+					$value = self::array_value( $source, $key, '' );
+					if ( ! is_scalar( $value ) ) {
+						continue;
+					}
+					$value = trim( (string) $value );
+					if ( '' !== $value && ctype_digit( $value ) ) {
+						return absint( $value );
+					}
 				}
 			}
 		}
 		return 0;
+	}
+
+	/**
+	 * Key priority passes: explicit revision keys first, generic version keys last.
+	 *
+	 * @return array<int,array<int,string>>
+	 */
+	private static function key_passes() {
+		return array(
+			array( 'sourceRevision', 'revision', 'eventVersion', '_moboEventVersion' ),
+			array( 'version', 'entityVersion' ),
+		);
 	}
 
 	/**
@@ -120,18 +137,20 @@ final class Mobo_Core_Ordering_Policy {
 	 * @return string
 	 */
 	public static function extract_version_from_sources( ...$sources ) {
-		foreach ( $sources as $source ) {
-			if ( ! is_array( $source ) ) {
-				continue;
-			}
-			foreach ( self::$ordering_keys as $key ) {
-				$value = self::array_value( $source, $key, '' );
-				if ( ! is_scalar( $value ) ) {
+		foreach ( self::key_passes() as $keys ) {
+			foreach ( $sources as $source ) {
+				if ( ! is_array( $source ) ) {
 					continue;
 				}
-				$value = sanitize_text_field( trim( (string) $value ) );
-				if ( '' !== $value ) {
-					return $value;
+				foreach ( $keys as $key ) {
+					$value = self::array_value( $source, $key, '' );
+					if ( ! is_scalar( $value ) ) {
+						continue;
+					}
+					$value = sanitize_text_field( trim( (string) $value ) );
+					if ( '' !== $value ) {
+						return $value;
+					}
 				}
 			}
 		}

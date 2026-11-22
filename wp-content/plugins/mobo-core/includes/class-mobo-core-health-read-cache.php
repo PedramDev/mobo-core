@@ -202,6 +202,9 @@ final class Mobo_Core_Health_Read_Cache {
 		}
 
 		$age = max( 0, time() - absint( $snapshot['generatedAt'] ) );
+		/* Batch A: product Revision recovery must not wait for a full snapshot
+		 * refresh (a busy runner defers it for many minutes). */
+		$snapshot = self::with_live_recovery_fields( $snapshot );
 
 		if ( $age <= 120 ) {
 			$response = self::snapshot_to_response( $snapshot, false );
@@ -216,6 +219,39 @@ final class Mobo_Core_Health_Read_Cache {
 		self::schedule_near_refresh();
 		$response = self::snapshot_to_response( $snapshot, true );
 		return $response instanceof WP_REST_Response ? $response : $dispatch_result;
+	}
+
+	/**
+	 * Batch A: overlay the cheap, live product-recovery fields (open full-snapshot
+	 * requests, revisionRecovery) on a cached Health body, so the Backend sees a
+	 * request at its next pull even while the full snapshot refresh is deferred.
+	 *
+	 * @param array $snapshot Stored snapshot.
+	 * @return array
+	 */
+	public static function with_live_recovery_fields( $snapshot ) {
+		if ( ! is_array( $snapshot ) || ! isset( $snapshot['body'] ) || ! is_array( $snapshot['body'] )
+			|| ! class_exists( 'Mobo_Core_Health_Reporter' ) || ! method_exists( 'Mobo_Core_Health_Reporter', 'live_recovery_fields' ) ) {
+			return $snapshot;
+		}
+		try {
+			$live = Mobo_Core_Health_Reporter::live_recovery_fields();
+		} catch ( Throwable $e ) {
+			return $snapshot;
+		}
+		if ( ! is_array( $live ) || empty( $live ) ) {
+			return $snapshot;
+		}
+		if ( isset( $snapshot['body']['data'] ) && is_array( $snapshot['body']['data'] ) ) {
+			foreach ( $live as $key => $value ) {
+				$snapshot['body']['data'][ $key ] = $value;
+			}
+		} else {
+			foreach ( $live as $key => $value ) {
+				$snapshot['body'][ $key ] = $value;
+			}
+		}
+		return $snapshot;
 	}
 
 	/**
@@ -558,7 +594,7 @@ final class Mobo_Core_Health_Read_Cache {
 	 * Return a last-good operational Sync Health result. Ordinary page reads do
 	 * not run the full Product Map scan once a snapshot exists.
 	 */
-	public static function get_sync_health_operational_snapshot( $limit ) {
+	public static function get_sync_health_operational_snapshot( $limit, $max_age = 0 ) {
 		$limit = max( 1, absint( $limit ) );
 		$key   = self::connection_cache_key( self::sync_key( self::SYNC_TRANSIENT_PREFIX, $limit ) );
 
@@ -581,7 +617,14 @@ final class Mobo_Core_Health_Read_Cache {
 			self::schedule_sync_refresh( $limit );
 		}
 
-		return $wrapper['result'];
+		/* A2-8: decisions (targeted convergence) must not act on an old snapshot. */
+		if ( absint( $max_age ) > 0 && $age > absint( $max_age ) ) {
+			return null;
+		}
+
+		$result = $wrapper['result'];
+		$result['snapshotGeneratedAt'] = $generated;
+		return $result;
 	}
 
 	public static function store_sync_health_operational_snapshot( $limit, $result ) {

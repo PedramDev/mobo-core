@@ -44,7 +44,7 @@ final class Mobo_Core_Product_Delta {
 	}
 
 	/**
-	 * Record one accepted-but-not-applied delta of a quarantined object (bounded 200).
+	 * Record one accepted-but-not-applied delta of a quarantined object (bounded 5000).
 	 *
 	 * @param string $guid       Product GUID.
 	 * @param int    $product_id Local quarantined object id (product or variation; 0 when unknown).
@@ -61,8 +61,9 @@ final class Mobo_Core_Product_Delta {
 		$rows = is_array( $rows ) ? $rows : array();
 		unset( $rows[ $guid ] );
 		$rows[ $guid ] = array( 'at' => time(), 'productId' => absint( $product_id ), 'revision' => absint( $revision ), 'reason' => sanitize_key( (string) $reason ) );
-		if ( count( $rows ) > 200 ) {
-			$rows = array_slice( $rows, -200, null, true );
+		/* A2-5: durable; only copies are still skipped, so the list stays small. */
+		if ( count( $rows ) > 5000 ) {
+			$rows = array_slice( $rows, -5000, null, true );
 		}
 		Mobo_Core_Settings::update( self::QUARANTINED_SKIPS_OPTION, $rows, false );
 	}

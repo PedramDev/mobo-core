@@ -1152,6 +1152,7 @@ class Mobo_Core_Webhook_Queue {
 					}
 					$failed++;
 					$messages[] = 'یک event وب‌هوک منقضی شد و failed شد.';
+					self::after_terminal_failure( $event_id );
 					continue;
 				}
 
@@ -1372,6 +1373,7 @@ class Mobo_Core_Webhook_Queue {
 					$messages[] = 'ثبت retry/failure event به دلیل از دست رفتن claim یا خطای DB انجام نشد.';
 					break;
 				}
+				self::after_terminal_failure( $event_id );
 
 				/*
 				 * process_item_safely() converts thrown product/variation validation
@@ -2614,5 +2616,25 @@ class Mobo_Core_Webhook_Queue {
 		}
 
 		return ! empty( $value );
+	}
+
+	/**
+	 * Batch A (1b): after a committed failure transition. A terminal failure of the
+	 * newest ProductUpdated/UpdateVariant row of a product supersedes its older
+	 * pending rows, marks the product for convergence and requests one
+	 * authoritative full snapshot (Mobo_Core_Revision_Recovery). Never throws.
+	 *
+	 * @param int $event_id Queue row ID.
+	 * @return void
+	 */
+	private static function after_terminal_failure( $event_id ) {
+		if ( ! class_exists( 'Mobo_Core_Revision_Recovery' ) ) {
+			return;
+		}
+		try {
+			Mobo_Core_Revision_Recovery::after_queue_failure( $event_id );
+		} catch ( Throwable $e ) {
+			unset( $e );
+		}
 	}
 }

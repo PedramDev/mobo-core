@@ -608,6 +608,15 @@ class Mobo_Core_Sync_Event_Store {
 			return 0;
 		}
 
+		/* Batch A: an authoritative delivery (Backend "authoritative" flag on the
+		 * stored page, or a full snapshot this site asked for) must reach the
+		 * processor even when its version is older than / equal to a retained row
+		 * (Backend reset, needFullSnapshot answer, money-contract resend); it only
+		 * supersedes older pending rows. The processor decides and reports. */
+		$new_payload   = json_decode( $new_payload_json, true );
+		$product_guid  = 'product' === $entity_type ? $entity_guid : ( is_array( $new_payload ) ? sanitize_text_field( (string) $this->get_value( $new_payload, 'productId', '' ) ) : '' );
+		$authoritative = class_exists( 'Mobo_Core_Revision_Recovery' ) && is_array( $new_payload ) && Mobo_Core_Revision_Recovery::is_authoritative( $new_payload, $product_guid );
+
 		$ids_to_supersede = array();
 		foreach ( $candidates as $candidate ) {
 			$old_id      = absint( isset( $candidate['id'] ) ? $candidate['id'] : 0 );
@@ -616,7 +625,25 @@ class Mobo_Core_Sync_Event_Store {
 			$old_payload_json = (string) ( isset( $candidate['payload_json'] ) ? $candidate['payload_json'] : '' );
 			$comparison  = $this->compare_event_versions( $new_version, $old_version );
 
+			if ( $authoritative && null !== $comparison && $comparison <= 0 ) {
+				if ( $old_id > 0 && 'pending' === $old_status && $this->payload_supersedes_delta( $new_payload, $old_payload_json ) ) {
+					$ids_to_supersede[] = $old_id;
+				}
+				continue;
+			}
+
+			/* A revision far below a retained row is a Backend reset, not a late event:
+			 * let the processor apply and report it (see Mobo_Core_Revision_Recovery). */
+			if ( null !== $comparison && $comparison < 0 && class_exists( 'Mobo_Core_Revision_Recovery' ) && ctype_digit( $new_version ) && ctype_digit( $old_version )
+				&& Mobo_Core_Revision_Recovery::is_full_snapshot( $new_payload ) && Mobo_Core_Revision_Recovery::looks_like_backend_reset( (int) $new_version, (int) $old_version ) ) {
+				continue;
+			}
+
 			if ( null !== $comparison && $comparison < 0 ) {
+				/* Batch A: never silent; recorded + one authoritative full snapshot asked. */
+				if ( class_exists( 'Mobo_Core_Revision_Recovery' ) && '' !== $product_guid ) {
+					Mobo_Core_Revision_Recovery::record_stale_skip( $product_guid, 0, 'enqueue', ctype_digit( $new_version ) ? (int) $new_version : 0, ctype_digit( $old_version ) ? (int) $old_version : 0, 'older_event_version' );
+				}
 				/* The just-arrived row is stale. Retire it, preserving the newer pending row. */
 				$progress = wp_json_encode(
 					array(
@@ -660,6 +687,10 @@ class Mobo_Core_Sync_Event_Store {
 						),
 						JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES
 					);
+					/* Batch A: never a silent freeze; the answer is applied as authoritative. */
+					if ( class_exists( 'Mobo_Core_Revision_Recovery' ) && '' !== $product_guid ) {
+						Mobo_Core_Revision_Recovery::request_full_snapshot( $product_guid, 0, 'equal_version_conflict' );
+					}
 					$wpdb->update(
 						$table,
 						array(
@@ -716,8 +747,11 @@ class Mobo_Core_Sync_Event_Store {
 			}
 
 			/* Only still-pending rows may be physically superseded. Processing, done
-			 * and failed rows remain immutable evidence for recovery/diagnostics. */
-			if ( $old_id > 0 && 'pending' === $old_status ) {
+			 * and failed rows remain immutable evidence for recovery/diagnostics.
+			 * A2-3: a pending product-delta-v1 row carries variant changes that a
+			 * ProductUpdated without the full variant set does not; superseding it
+			 * lost them while the Backend counted them delivered. */
+			if ( $old_id > 0 && 'pending' === $old_status && $this->payload_supersedes_delta( $new_payload, $old_payload_json ) ) {
 				$ids_to_supersede[] = $old_id;
 			}
 		}
@@ -774,6 +808,36 @@ class Mobo_Core_Sync_Event_Store {
 	 * @param string $right_json Right payload JSON.
 	 * @return bool
 	 */
+	/**
+	 * A2-3: whether a new payload may supersede an older pending row. A pending
+	 * product-delta-v1 row is only superseded by a payload that carries the full
+	 * variant set (a ProductUpdated with a variants list); a product-only
+	 * ProductUpdated never replaces it.
+	 *
+	 * @param array|null $new_payload Decoded new payload.
+	 * @param string     $old_payload_json Older row payload JSON.
+	 * @return bool
+	 */
+	private function payload_supersedes_delta( $new_payload, $old_payload_json ) {
+		if ( ! class_exists( 'Mobo_Core_Product_Delta' ) ) {
+			return true;
+		}
+		$old = json_decode( (string) $old_payload_json, true );
+		if ( ! is_array( $old ) || ! Mobo_Core_Product_Delta::is_delta( $old ) ) {
+			return true;
+		}
+		if ( ! is_array( $new_payload ) || Mobo_Core_Product_Delta::is_delta( $new_payload ) ) {
+			return false;
+		}
+		$items = $this->get_value( $new_payload, 'data', array() );
+		if ( is_array( $items ) && ! $this->is_list_array( $items ) ) {
+			$nested = $this->get_value( $items, 'data', null );
+			$items  = is_array( $nested ) ? $nested : array( $items );
+		}
+		$item = is_array( $items ) && isset( $items[0] ) && is_array( $items[0] ) ? $items[0] : array();
+		return isset( $item['variants'] ) && is_array( $item['variants'] ) && array() !== $item['variants'];
+	}
+
 	private function event_payloads_equivalent( $left_json, $right_json ) {
 		$left  = json_decode( (string) $left_json, true );
 		$right = json_decode( (string) $right_json, true );
