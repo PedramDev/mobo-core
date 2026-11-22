@@ -3376,7 +3376,59 @@ class Mobo_Core_Checkout_Validator {
 		$timeout = Mobo_Core_Settings::get_int( 'mobo_core_checkout_mobo_timeout_seconds', 8, 2, 20 );
 		/* B2-6: Checkout and Wallet are irreversible; a short client timeout turns
 		 * a slow but successful call into an "uncertain" order. */
-		return $this->irreversible_request ? max( $timeout, 30 ) : $timeout;
+		if ( ! $this->irreversible_request ) {
+			return $timeout;
+		}
+		return self::irreversible_timeout( max( $timeout, 30 ) );
+	}
+
+	/**
+	 * Live money-path finding: with max_execution_time = 30 (common on shared
+	 * hosts, wall clock on Windows / FastCGI request timeouts) a slow Checkout
+	 * killed PHP in the middle of the irreversible call, leaving the order
+	 * "running" until the 10 min stale quarantine. Extend the PHP limit before
+	 * Checkout/Wallet; when the host refuses set_time_limit(), keep the call
+	 * inside the remaining request budget minus a margin for the reconciliation
+	 * that follows an ambiguous answer.
+	 *
+	 * @param int $want Desired timeout seconds.
+	 * @return int
+	 */
+	private static function irreversible_timeout( $want ) {
+		$want = max( 5, absint( $want ) );
+		if ( class_exists( 'Mobo_Core_Environment' ) && Mobo_Core_Environment::try_set_time_limit( $want + 90 ) ) {
+			return $want;
+		}
+		$limit = class_exists( 'Mobo_Core_Environment' ) ? absint( Mobo_Core_Environment::ini( 'max_execution_time', '0' ) ) : 0;
+		if ( $limit <= 0 ) {
+			return $want;
+		}
+		$started   = isset( $_SERVER['REQUEST_TIME_FLOAT'] ) ? (float) $_SERVER['REQUEST_TIME_FLOAT'] : microtime( true ); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput -- numeric server timestamp.
+		$remaining = ( $started + $limit ) - microtime( true ) - 10.0;
+		return max( 5, min( $want, (int) floor( $remaining ) ) );
+	}
+
+	/**
+	 * Live money-path finding (two sites on one Source account): a Checkout that
+	 * the Source explicitly rejects (non-ambiguous 4xx, or success=false) created
+	 * no remote order - the checkpoint is already cleared, exactly as before a
+	 * manual retry. Another site's cart rebuild on the shared Source cart causes
+	 * exactly this, so retry automatically with backoff (3 times) before the order
+	 * goes to the administrator as failed.
+	 *
+	 * @param WC_Order $order Order.
+	 * @param string   $code Code.
+	 * @param string   $message Source message.
+	 * @return WP_Error
+	 */
+	private function defer_or_fail_rejected_checkout( $order, $code, $message ) {
+		$code  = sanitize_key( (string) $code );
+		$same  = $code === sanitize_key( (string) $order->get_meta( '_mobo_order_submit_defer_reason', true ) );
+		$count = $same ? absint( $order->get_meta( '_mobo_order_submit_defer_count', true ) ) : 0;
+		if ( $count < 3 ) {
+			return $this->defer_mobo_order_submission( $order, $code, 'منبع ثبت سفارش را نپذیرفت؛ سفارشی در منبع ساخته نشد و خرید خودکار دوباره امتحان می‌شود: ' . sanitize_text_field( (string) $message ), array( 'remoteSideEffectsStarted' => true, 'checkoutRejected' => true ) );
+		}
+		return $this->fail_mobo_order_submission( $order, $code, $message );
 	}
 
 	/** @var bool B2-6: the current Source request is Checkout or Wallet payment. */
@@ -7382,7 +7434,7 @@ class Mobo_Core_Checkout_Validator {
 			if ( is_wp_error( $checkout ) ) {
 				if ( ! $this->order_request_error_is_ambiguous( $checkout ) ) {
 					$this->clear_order_remote_checkpoint( $order, false );
-					return $this->fail_mobo_order_submission( $order, 'checkout_failed', $checkout->get_error_message() );
+					return $this->defer_or_fail_rejected_checkout( $order, 'checkout_failed', $checkout->get_error_message() );
 				}
 				$checkout_needs_positive_reconcile = true;
 			}
@@ -7407,7 +7459,7 @@ class Mobo_Core_Checkout_Validator {
 							'Mobo checkout explicitly rejected the order.',
 						) );
 						$this->clear_order_remote_checkpoint( $order, false );
-						return $this->fail_mobo_order_submission( $order, 'checkout_not_success', sanitize_text_field( $message ) );
+						return $this->defer_or_fail_rejected_checkout( $order, 'checkout_not_success', sanitize_text_field( $message ) );
 					}
 				}
 			}
