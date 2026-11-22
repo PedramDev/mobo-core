@@ -128,13 +128,15 @@ final class Mobo_Core_Platform_Guard {
 		if ( ! self::table_exists( $map ) ) {
 			return false;
 		}
-		/* The 10.34 map index is (connection_id, wp_post_id): give it the connection
-		 * ids so it is used. A 10.33 map has a plain wp_post_id index. */
+		/* The 10.34 map index is (connection_id, wp_post_id): give it every
+		 * connection id present IN THE MAP (0 and ids of removed Connections
+		 * included) so it is used and nothing is missed. Unknown (10.33 map without
+		 * the column, or a failed read) -> the plain wp_post_id query. */
 		$cids = self::connection_ids();
 		if ( null === $cids ) {
 			$hit = $wpdb->get_var( $wpdb->prepare( "SELECT 1 FROM {$map} WHERE wp_post_id = %d LIMIT 1", $id ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- internal table.
 		} elseif ( empty( $cids ) ) {
-			return false;
+			return false; /* the map is empty */
 		} else {
 			$in  = implode( ',', array_map( 'absint', $cids ) );
 			$hit = $wpdb->get_var( $wpdb->prepare( "SELECT 1 FROM {$map} WHERE connection_id IN ({$in}) AND wp_post_id = %d LIMIT 1", $id ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- internal table, integer list.
@@ -146,8 +148,11 @@ final class Mobo_Core_Platform_Guard {
 	private static $connection_ids = false;
 
 	/**
-	 * Connection ids present in the map (10.34 schema), or null for a 10.33 map
-	 * without a connection_id column. One query per request.
+	 * Audit-5: every connection_id present in the map itself (an index-only
+	 * DISTINCT on the (connection_id, ...) prefix), so rows at connection_id=0 or
+	 * of a removed Connection are found too. Null = unknown (10.33 map without a
+	 * connection_id column, or a failed read): caller uses the plain query.
+	 * One query per request.
 	 *
 	 * @return array<int>|null
 	 */
@@ -156,14 +161,19 @@ final class Mobo_Core_Platform_Guard {
 		if ( false !== self::$connection_ids ) {
 			return self::$connection_ids;
 		}
-		$connections = $wpdb->prefix . 'mobo_connections';
-		if ( ! self::table_exists( $connections ) ) {
+		if ( ! self::table_exists( $wpdb->prefix . 'mobo_connections' ) ) {
+			return self::$connection_ids = null; /* 10.33 map */
+		}
+		$map  = $wpdb->prefix . 'mobo_product_map';
+		$prev = $wpdb->suppress_errors( true );
+		$wpdb->last_error = '';
+		$ids  = $wpdb->get_col( "SELECT DISTINCT connection_id FROM {$map}" ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- internal table.
+		$failed = '' !== (string) $wpdb->last_error || ! is_array( $ids );
+		$wpdb->suppress_errors( $prev );
+		if ( $failed ) {
 			return self::$connection_ids = null;
 		}
-		$prev = $wpdb->suppress_errors( true );
-		$ids  = $wpdb->get_col( "SELECT id FROM {$connections}" ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- internal table.
-		$wpdb->suppress_errors( $prev );
-		return self::$connection_ids = array_values( array_filter( array_map( 'absint', is_array( $ids ) ? $ids : array() ) ) );
+		return self::$connection_ids = array_values( array_unique( array_map( 'absint', $ids ) ) );
 	}
 
 	/** @return bool */

@@ -33,6 +33,9 @@ final class Mobo_Core_Revision_Intake {
 	const MARKER_CAP      = 500;
 	const MARKER_MAX_AGE  = 604800; // 7 days
 	const CLEANUP_OPTION  = 'mobo_core_revision_intake_placeholder_cleanup';
+	const CLEANUP_FAILS   = 'mobo_core_revision_intake_placeholder_cleanup_failures';
+	const CLEANUP_MAX_FAILS = 5;
+	const CAS_TRIES       = 6;
 
 	/**
 	 * Pure: revision and product targets of a webhook payload.
@@ -163,9 +166,50 @@ final class Mobo_Core_Revision_Intake {
 		return $markers;
 	}
 
-	/** @return void */
+	/** @return bool */
 	private static function add_markers( $connection_id, $missing, $now ) {
-		update_option( self::MARKER_OPTION, self::merge_markers( get_option( self::MARKER_OPTION, array() ), $connection_id, $missing, $now ), false );
+		return self::update_markers(
+			static function ( $markers ) use ( $connection_id, $missing, $now ) {
+				return self::merge_markers( $markers, $connection_id, $missing, $now );
+			}
+		);
+	}
+
+	/**
+	 * Audit-5: compare-and-swap update of the marker option, so concurrent
+	 * webhooks cannot lose each other's markers (read-modify-write race). The
+	 * UPDATE only succeeds when the stored value is still the one we read.
+	 *
+	 * @param callable $mutate array => array.
+	 * @return bool
+	 */
+	private static function update_markers( $mutate ) {
+		global $wpdb;
+		for ( $try = 0; $try < self::CAS_TRIES; $try++ ) {
+			$wpdb->last_error = '';
+			$raw = $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s LIMIT 1", self::MARKER_OPTION ) );
+			if ( '' !== (string) $wpdb->last_error ) {
+				return false;
+			}
+			$current = null === $raw ? array() : maybe_unserialize( $raw );
+			$next    = call_user_func( $mutate, is_array( $current ) ? $current : array() );
+			$encoded = maybe_serialize( $next );
+			if ( null === $raw ) {
+				$inserted = $wpdb->query( $wpdb->prepare( "INSERT IGNORE INTO {$wpdb->options} (option_name, option_value, autoload) VALUES (%s, %s, 'no')", self::MARKER_OPTION, $encoded ) );
+				$ok = false !== $inserted && $inserted > 0;
+			} else {
+				$updated = $wpdb->query( $wpdb->prepare( "UPDATE {$wpdb->options} SET option_value = %s WHERE option_name = %s AND option_value = %s", $encoded, self::MARKER_OPTION, $raw ) );
+				$ok = false !== $updated && ( $updated > 0 || $encoded === $raw );
+			}
+			if ( function_exists( 'wp_cache_delete' ) ) {
+				wp_cache_delete( self::MARKER_OPTION, 'options' );
+				wp_cache_delete( 'notoptions', 'options' );
+			}
+			if ( $ok ) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/** @return array cid|guid => [rev, at] */
@@ -191,35 +235,91 @@ final class Mobo_Core_Revision_Intake {
 		global $wpdb;
 		$table = Mobo_Core_Product_State_Repository::table_name();
 		$where = "woo_product_id IS NULL AND portal_product_id IS NULL AND simple_variant_guid IS NULL AND applied_revision = 0 AND product_seen_revision_present = 0 AND product_applied_revision_present = 0 AND variant_seen_revision_present = 0 AND variant_applied_revision_present = 0 AND product_source_hash = '' AND applied_hash = '' AND last_applied_at IS NULL";
-		$removed = 0;
+		$removed  = 0;
+		$finished = false;
 		for ( $i = 0; $i < 20; $i++ ) {
 			$wpdb->last_error = '';
 			$rows = $wpdb->get_results( "SELECT id, connection_id, product_guid, desired_revision, last_received_at FROM {$table} WHERE {$where} LIMIT 200", ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- internal table, constant predicate.
 			if ( '' !== (string) $wpdb->last_error || ! is_array( $rows ) ) {
-				return $removed; /* retried next build/pass; option not set */
+				return self::cleanup_failed( $removed );
 			}
 			if ( empty( $rows ) ) {
+				$finished = true; /* audit-5: done only when nothing is left */
 				break;
 			}
-			$ids     = array();
-			$markers = get_option( self::MARKER_OPTION, array() );
+			$ids = array();
 			foreach ( $rows as $r ) {
-				/* Keep the original receive time: an old placeholder is not "fresh". */
-				$at      = strtotime( (string) $r['last_received_at'] . ' UTC' );
-				$markers = self::merge_markers( $markers, absint( $r['connection_id'] ), array( (string) $r['product_guid'] => absint( $r['desired_revision'] ) ), false !== $at && $at > 0 ? $at : time() );
-				$ids[]   = absint( $r['id'] );
+				$ids[] = absint( $r['id'] );
 			}
-			update_option( self::MARKER_OPTION, $markers, false );
+			/* Merge inside the CAS mutation so concurrent intake markers survive. */
+			$merge_rows = static function ( $markers ) use ( $rows ) {
+				foreach ( $rows as $r ) {
+					/* Keep the original receive time: an old placeholder is not "fresh". */
+					$at      = strtotime( (string) $r['last_received_at'] . ' UTC' );
+					$markers = self::merge_markers( $markers, absint( $r['connection_id'] ), array( (string) $r['product_guid'] => absint( $r['desired_revision'] ) ), false !== $at && $at > 0 ? $at : time() );
+				}
+				return $markers;
+			};
+			if ( ! self::update_markers( $merge_rows ) ) {
+				return self::cleanup_failed( $removed ); /* never delete a row whose marker was not stored */
+			}
 			$ph = implode( ',', array_fill( 0, count( $ids ), '%d' ) );
 			$deleted = $wpdb->query( $wpdb->prepare( "DELETE FROM {$table} WHERE id IN ({$ph}) AND {$where}", $ids ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- internal table, constant predicate.
 			if ( false === $deleted ) {
-				return $removed;
+				return self::cleanup_failed( $removed );
 			}
 			$removed += absint( $deleted );
 		}
+		if ( ! $finished ) {
+			return $removed; /* more rows left: the next deferred pass continues */
+		}
 		update_option( self::CLEANUP_OPTION, defined( 'MOBO_CORE_VERSION' ) ? MOBO_CORE_VERSION : '', false );
+		delete_option( self::CLEANUP_FAILS );
 		if ( $removed > 0 && class_exists( 'Mobo_Core_Storage_Row_Cache' ) && method_exists( 'Mobo_Core_Storage_Row_Cache', 'flush_all' ) ) {
 			Mobo_Core_Storage_Row_Cache::flush_all();
+		}
+		return $removed;
+	}
+
+	/**
+	 * Pure (audit-5): stop retrying after this many failed cleanup runs.
+	 *
+	 * @param int $failures Failed runs so far (including this one).
+	 * @return bool
+	 */
+	public static function cleanup_should_give_up( $failures ) {
+		return absint( $failures ) >= self::CLEANUP_MAX_FAILS;
+	}
+
+	/**
+	 * A failed cleanup run: after CLEANUP_MAX_FAILS the step is stamped done (so
+	 * later deferred repairs are not blocked forever) and reported as a problem.
+	 *
+	 * @param int $removed Rows removed in this run.
+	 * @return int
+	 */
+	private static function cleanup_failed( $removed ) {
+		$failures = absint( get_option( self::CLEANUP_FAILS, 0 ) ) + 1;
+		update_option( self::CLEANUP_FAILS, $failures, false );
+		if ( self::cleanup_should_give_up( $failures ) ) {
+			update_option( self::CLEANUP_OPTION, defined( 'MOBO_CORE_VERSION' ) ? MOBO_CORE_VERSION : '', false );
+			if ( class_exists( 'Mobo_Core_Problem_Report' ) ) {
+				try {
+					Mobo_Core_Problem_Report::record(
+						'intake_placeholder_cleanup_failed',
+						array(
+							'severity'    => 'warn',
+							'scope'       => 'storage',
+							'object_type' => 'site',
+							'object_id'   => 'site',
+							'title'       => 'پاک‌سازی ردیف‌های موقت ذخیره‌سازی محصول انجام نشد',
+							'detail'      => 'Placeholder Custom product rows from an earlier build could not be removed after ' . $failures . ' attempts.',
+						)
+					);
+				} catch ( Throwable $e ) {
+					unset( $e );
+				}
+			}
 		}
 		return $removed;
 	}

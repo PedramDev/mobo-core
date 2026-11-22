@@ -286,6 +286,13 @@ final class Mobo_Core_Migration_Kick {
 			if ( $state['available'] && class_exists( 'Mobo_Core_Webhook_Queue' ) ) {
 				$queue = new Mobo_Core_Webhook_Queue();
 				$q     = $queue->get_installation_status();
+				/* Audit-5: a failed SQL read does not throw; get_summary() reports
+				 * readFailed with zeros. Unknown is not zero. */
+				if ( ! empty( $q['tableMetricsReadFailed'] ) || ( isset( $q['tableMetricsAvailable'] ) && false === $q['tableMetricsAvailable'] ) ) {
+					$state['available'] = false;
+					$state['error']     = 'queue_metrics_read_failed';
+					$q = array();
+				}
 				$state['pendingEvents'] = absint( $q['pendingTableEvents'] ?? 0 ) + absint( $q['processingTableEvents'] ?? 0 );
 				$state['dueEvents']     = absint( $q['dueTableEvents'] ?? 0 );
 				$state['failedEvents']  = absint( $q['failedTableEvents'] ?? 0 );

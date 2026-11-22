@@ -23,8 +23,8 @@ final class T_WPDB {
 	public function suppress_errors( $s = true ) { return false; }
 	public function esc_like( $s ) { return addcslashes( $s, '_%\\' ); }
 	public function prepare( $q, ...$a ) { $i = 0; return preg_replace_callback( '/%[sd]/', function ( $m ) use ( &$i, $a ) { $v = $a[ $i++ ]; return '%d' === $m[0] ? (string) (int) $v : "'" . $v . "'"; }, $q ); }
-	public $last_q = '';
-	public function get_col( $q ) { $this->queries++; if ( false !== strpos( $q, 'FROM wp_mobo_connections' ) ) { return array( '1' ); } return $this->tables; }
+	public $last_q = ''; public $map_cids = array( '1', '0' ); public $distinct_fails = false; public $last_error = '';
+	public function get_col( $q ) { $this->queries++; if ( false !== strpos( $q, 'SELECT DISTINCT connection_id FROM wp_mobo_product_map' ) ) { if ( $this->distinct_fails ) { $this->last_error = 'boom'; return null; } return $this->map_cids; } return $this->tables; }
 	public function get_var( $q ) { $this->queries++; $this->last_q = $q; foreach ( $this->rows as $table => $ids ) { foreach ( $ids as $id ) { if ( false !== strpos( $q, "FROM {$table} " ) && preg_match( '/= ' . $id . ' LIMIT/', $q ) ) { return '1'; } } } return null; }
 }
 $GLOBALS['wpdb'] = new T_WPDB();
@@ -80,7 +80,11 @@ foreach ( array( 'cache' => array(), 'tables' => null, 'connection_ids' => false
 $GLOBALS['wpdb']->tables = array( 'wp_mobo_product_map', 'wp_mobo_products', 'wp_mobo_variants', 'wp_mobo_connections' );
 $GLOBALS['wpdb']->rows   = array( 'wp_mobo_product_map' => array( 50 ) );
 $GLOBALS['t_meta'][50] = array();
-ok( false === $G::filter_purchasable( true, new T_Product( 50 ) ) && false !== strpos( $GLOBALS['wpdb']->last_q, 'connection_id IN (1) AND wp_post_id = 50' ), 'map-only ownership found with connection_id IN (...) (indexed lookup, Custom tables checked first)' );
+ok( false === $G::filter_purchasable( true, new T_Product( 50 ) ) && false !== strpos( $GLOBALS['wpdb']->last_q, 'connection_id IN (1,0) AND wp_post_id = 50' ), 'map-only ownership found with connection_id IN (...) (indexed lookup over every connection id in the map, 0 included)' );
+foreach ( array( 'cache' => array(), 'tables' => null, 'connection_ids' => false ) as $prop => $val ) { $pp = $r->getProperty( $prop ); $pp->setAccessible( true ); $pp->setValue( null, $val ); }
+$GLOBALS['wpdb']->distinct_fails = true;
+ok( false === $G::filter_purchasable( true, new T_Product( 50 ) ) && false !== strpos( $GLOBALS['wpdb']->last_q, 'WHERE wp_post_id = 50' ) && false === strpos( $GLOBALS['wpdb']->last_q, 'connection_id IN' ), 'connection ids unreadable -> plain wp_post_id query: a Mobo product is never left purchasable' );
+$GLOBALS['wpdb']->distinct_fails = false; $GLOBALS['wpdb']->last_error = '';
 
 echo "\n[registration + wiring]\n";
 $G::register();
