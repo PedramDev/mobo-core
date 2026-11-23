@@ -32,6 +32,7 @@ function current_time( $type, $gmt = 0 ) { return gmdate( 'Y-m-d H:i:s', $GLOBAL
 function get_option( $k, $d = false ) { return array_key_exists( $k, $GLOBALS['t_options'] ) ? $GLOBALS['t_options'][ $k ] : $d; }
 function update_option( $k, $v, $a = null ) { $GLOBALS['t_options'][ $k ] = $v; return true; }
 function apply_filters( $hook, $value ) { return $value; }
+function delete_option( $k ) { unset( $GLOBALS['t_options'][ $k ] ); return true; }
 function add_filter() { return true; }
 function add_action() { return true; }
 final class Mobo_Core_Settings {
@@ -59,7 +60,7 @@ $S = 'Mobo_Core_Image_Sync';
 echo "\n[1] units start only when they fit (a download needs at least 8 s)\n";
 check( 0 === $S::units_that_fit( 4.0, 3.1, 10 ), 'kick tail (4 s left): no unit starts' );
 check( 0 === $S::units_that_fit( 6.6, 3.1, 10 ), 'kick slice (6.6 s left): no unit (its download would get < 8 s and burn a retry)' );
-check( 1 === $S::units_that_fit( 10.0, 3.1, 10 ), '10 s left: one unit (8 s download window + margins)' );
+check( 1 === $S::units_that_fit( 11.0, 3.1, 10 ), '11 s left: one unit (1 s lookup + 8 s download window + margins)' );
 check( 2 === $S::units_that_fit( 25.0, 3.1, 10 ), 'real-cron slice (25 s): 2 units (each reserves a full 8 s download window), not the configured 10' );
 check( 1 === $S::units_that_fit( 25.0, 3.1, 1 ), 'never more than requested' );
 $old_total = 10 * 3.1;
@@ -136,18 +137,24 @@ check( true === $S::pass_unit_fits(), 'refresh queue gate: a 10 s estimate in a 
 $S::set_pass_deadline( 0 );
 
 echo "\n[8] final review: decay only when the estimate blocks, at most once per slice\n";
-check( false === $S::estimate_blocks( 6.0, 24.0, 10.0 ), 'refused late in the slice (6 of 24 s left): not the estimate -> no decay' );
-check( true === $S::estimate_blocks( 14.0, 24.0, 10.0 ), 'refused with more than half the slice left: the estimate blocks -> decay' );
-check( true === $S::estimate_blocks( 2.0, 8.0, 10.0 ), 'the estimate alone exceeds the whole slice: decay' );
-check( false === $S::estimate_blocks( 20.0, 0.0, 10.0 ), 'no slice information: no decay' );
+/* decay2 #3: decay only when the floor would admit a unit and the estimate refuses it
+ * (a fast lookup host: floor 9 s, estimate 10 s). */
+update_option( $S::LOOKUP_ESTIMATE_OPTION, 0.01 );
+check( false === $S::estimate_blocks( 6.0, 24.0, 10.0 ), 'refused late in the slice (6 s left): the floor blocks, not the estimate -> no decay' );
+check( true === $S::estimate_blocks( 10.5, 24.0, 10.0 ), 'floor admits (9 s) but the 10 s estimate refuses -> decay' );
+check( false === $S::estimate_blocks( 20.0, 24.0, 10.0 ), 'it fits -> no decay' );
 update_option( $S::ITEM_ESTIMATE_OPTION, 10.0 );
 $S::set_pass_deadline( microtime( true ) + 20.0, 24.0 );
-$d1 = $S::maybe_decay_item_estimate( 14.0, 24.0 );
-$d2 = $S::maybe_decay_item_estimate( 14.0, 24.0 );
+$d1 = $S::maybe_decay_item_estimate( 10.5, 24.0 );
+$d2 = $S::maybe_decay_item_estimate( 10.5, 24.0 );
 check( true === $d1 && false === $d2 && 8.0 === $S::item_estimate(), 'at most one decay per slice' );
 $S::set_pass_deadline( microtime( true ) + 20.0, 24.0 );
-check( true === $S::maybe_decay_item_estimate( 14.0, 24.0 ), 'a new slice may decay again' );
+check( false === $S::maybe_decay_item_estimate( 10.5, 24.0 ), 'a new slice: the decayed 8 s estimate no longer blocks -> no further decay' );
+update_option( $S::ITEM_ESTIMATE_OPTION, 10.0 );
+$S::set_pass_deadline( microtime( true ) + 20.0, 24.0 );
+check( true === $S::maybe_decay_item_estimate( 10.5, 24.0 ), 'a new slice where the estimate blocks again may decay again' );
 $S::set_pass_deadline( 0 );
+update_option( $S::LOOKUP_ESTIMATE_OPTION, 1.0 );
 /* Model: real unit time 10 s, 24 s slices; the image stage is reached with varying time left
  * (image stages run late). Compare the old rule (decay on every refused pass) with the new one. */
 $arrivals = array( 20, 6, 14, 3, 24, 9, 18, 5, 22, 7, 16, 4, 24, 11, 19, 2, 21, 8, 13, 6 );
@@ -188,12 +195,54 @@ check( 0 === substr_count( $src, '					self::decay_item_estimate();' ) && 3 === 
 $pre = substr( $src, strpos( $src, 'if ( $fit <= 0 ) {' ), 400 );
 check( false !== strpos( $pre, '$queue->has_due()' ) && strpos( $pre, '$queue->has_due()' ) < strpos( $pre, 'maybe_decay_item_estimate' ), 'pre-claim: decays only after confirming rows are due' );
 check( false !== strpos( $src, 'self::$decayed_in_slice = false; /* a new slice (or none) */' ), 'the once-per-slice flag resets with every slice' );
-check( false !== strpos( $src, 'if ( null !== $slice_left && self::capped_timeout( 15, $slice_left ) < self::MIN_DOWNLOAD_SECONDS ) {' ) && false !== strpos( $src, '$this->rate_deferred_until = time() + 1;' ), 'a download that would get < 8 s is deferred without consuming a retry (attempt given back)' );
-$unit = strpos( $src, '/* Final review: a real unit starts here' );
-check( false !== $unit && $unit > strpos( $src, 'Mobo_Core_Product_Exclusions::is_local_product_excluded( $product_id ) ) {' ) && false !== strpos( $src, '$unit_seconds / $units_started' ), 'units are counted and timed only after the cheap skips (bad id, missing product, lock miss, excluded)' );
+check( false !== strpos( $src, 'if ( null !== $slice_left && self::capped_timeout( 15, $slice_left ) < self::download_floor() ) {' ) && false !== strpos( $src, '$this->rate_deferred_until = time() + 1;' ), 'a download that would get < 8 s is deferred without consuming a retry (attempt given back)' );
+$unit = strpos( $src, '/* Review (decay2) #4: a real unit starts only here' );
+check( false !== $unit && $unit > strpos( $src, '! $queue->begin_attempt_if_current( $id, $try_count, $product_id, $image_guid, $url, $claim_token ) ) {' ) && false !== strpos( $src, '$unit_seconds / $units_started' ), 'units are counted and timed only after begin_attempt_if_current succeeds (host breaker, rate gate, attempt misses are not units)' );
+check( false !== strpos( $src, '/* Review (decay2) #4: a deferred download is not a unit. */' ), '  ... and a deferred download undoes its count' );
 check( false !== strpos( $cron, 'Mobo_Core_Image_Sync::set_pass_deadline( $deadline, max( 0.0, $deadline - $started_at ) );' ), 'the runner passes the slice length' );
 $yield = substr( $cron, strpos( $cron, 'if ( $urgent_webhook_yield ) {' ), 400 );
 check( false !== strpos( $yield, 'Mobo_Core_Request_Deadline::set_stage_deadline( $deadline );' ), 'the webhook-yield early return restores the slice deadline' );
+
+echo "\n[10] decay2: images never starve on short slices\n";
+check( array( 'slices' => 1, 'since' => 1000 ) === $S::next_starved_state( array( 'slices' => 0, 'since' => 0 ), 0, true, 1000 ), 'a slice with due images and no unit counts' );
+check( array( 'slices' => 3, 'since' => 1000 ) === $S::next_starved_state( array( 'slices' => 2, 'since' => 1000 ), 0, true, 1300 ), '  ... keeps the first "since"' );
+check( array( 'slices' => 0, 'since' => 0 ) === $S::next_starved_state( array( 'slices' => 5, 'since' => 1000 ), 1, true, 1300 ), 'any started unit resets it' );
+check( array( 'slices' => 0, 'since' => 0 ) === $S::next_starved_state( array( 'slices' => 5, 'since' => 1000 ), 0, false, 1300 ), 'no backlog: not starved' );
+/* end_slice() over the real queue (two due rows left from [5]). */
+delete_option( $S::STARVED_OPTION_PREFIX . '1' );
+for ( $i = 0; $i < 3; $i++ ) { $S::set_pass_deadline( microtime( true ) + 8.0, 8.0 ); $S::end_slice(); }
+check( 3 === $S::starved_state()['slices'] && true === $S::import_starved(), 'three kick slices with due images and no unit -> starved' );
+$S::set_pass_deadline( microtime( true ) + 7.9, 8.0 );
+check( true === $S::starved_mode_active(), 'the next slice runs in starved mode' );
+check( 5.0 === $S::download_floor() && 1.5 === $S::http_margin(), '  one unit with the old 5 s download floor' );
+check( 1 === $S::units_that_fit( 7.9, 3.0, 5 ), '  a kick slice (7.9 s left) starts exactly one unit' );
+check( 5 === $S::capped_timeout( 15, 6.9 ), '  its download gets 5 s after a 1 s lookup' );
+$sp = new ReflectionProperty( $S, 'slice_units_started' ); $sp->setAccessible( true ); $sp->setValue( null, 1 );
+check( 8.0 === $S::download_floor() && 0 === $S::units_that_fit( 7.9, 3.0, 5 ), '  after that unit the normal 8 s floor applies again' );
+$S::end_slice();
+check( 0 === $S::starved_state()['slices'] && false === $S::import_starved(), 'a started unit clears the starvation' );
+$S::set_pass_deadline( 0 );
+check( false === $S::starved_mode_active(), 'starved mode ends with the slice' );
+check( 0 === $S::units_that_fit( 7.9, 3.0, 5 ), 'not starved: a kick slice starts no unit (8 s floor)' );
+
+echo "\n[11] decay2: the gate reserves the lookup\n";
+check( 1 === $S::units_that_fit( 13.0, 3.1, 1, 8.0, 2.0, 3.0 ) && 0 === $S::units_that_fit( 12.0, 3.1, 1, 8.0, 2.0, 3.0 ), 'a 3 s lookup host needs 13 s (lookup + 8 s download + margins), not 10 s' );
+check( 3.0 === $S::next_lookup_estimate( 1.0, 5.0 ) && $S::LOOKUP_ESTIMATE_MAX === $S::next_lookup_estimate( 6.0, 99 ), 'lookup estimate: EWMA, capped' );
+check( false !== strpos( $src, '$this->lookup_sum += microtime( true ) - $this->resolve_t0;' ) && false !== strpos( $src, 'self::next_lookup_estimate( self::lookup_estimate(), $this->lookup_sum / $this->lookup_n )' ), 'the lookup time is measured up to the download point and learned' );
+
+echo "\n[12] decay2: wiring\n";
+check( false !== strpos( $cron, "self::set_stage( 'image-starved-first' );" ) && false !== strpos( $cron, '$aggregate[\'imageStarvedFirst\'] = $starved_sync->process_queue( 1, $deadline );' ), 'starved mode runs the image stage first with the full slice' );
+check( false !== strpos( $cron, 'Mobo_Core_Image_Sync::end_slice(); /* review (decay2) #1: starvation tracking */' ), 'every slice updates the starvation state' );
+$fin = substr( $cron, strpos( $cron, '			} finally {
+				if ( method_exists( \'Mobo_Core_Request_Deadline\', \'set_stage_deadline\' ) ) {' ), 300 );
+check( false !== strpos( $fin, 'Mobo_Core_Request_Deadline::set_stage_deadline( $deadline ); /* decay2 #5 */' ), 'the product stage restores the slice deadline in finally' );
+$kick = (string) file_get_contents( $inc . 'class-mobo-core-migration-kick.php' );
+check( false !== strpos( $kick, 'const BUDGET_IMAGE_STARVED = 14;' ) && false !== strpos( $kick, 'min( self::kick_budget_cap(), floor( Mobo_Core_Request_Deadline::remaining() - 1.0 ) )' ), 'kick-only hosts: a 14 s runner pass while images starve' );
+check( false !== strpos( $kick, '|| $state[\'convergencePending\'] || $state[\'imagesDue\'] ||' ),'kick: due images are runner work (a kick-only host keeps importing after the webhook queue drained)' );
+check( false !== strpos( $src, "'image_import_starved'," ) && false !== strpos( $src, "Mobo_Core_Problem_Report::resolve( 'image_import_starved', 'site' );" ), 'a persisting starvation raises image_import_starved; recovery resolves it' );
+check( false !== strpos( $src, 'if ( $attachment_id <= 0 && $this->last_rate_deferral_until() > 0 ) {
+				break;
+			}' ), 'direct image path: a deferred download stops the chunk without counting the image' );
 
 echo PHP_EOL . $checks . ' checks, ' . $failures . ' failure(s) on PHP ' . PHP_VERSION . PHP_EOL;
 exit( 0 === $failures ? 0 : 1 );
