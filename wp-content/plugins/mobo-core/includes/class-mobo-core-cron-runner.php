@@ -1053,6 +1053,24 @@ class Mobo_Core_Cron_Runner {
 		}
 
 		/*
+		 * Stuck-variable detector on the cron path (every 5 min, bounded), before the
+		 * Health snapshot, so resolved problems clear within minutes and the Health
+		 * report the Backend reads is current (it used to refresh on admin pages only).
+		 */
+		if ( class_exists( 'Mobo_Core_Stuck_Variable_Detector' ) && method_exists( 'Mobo_Core_Stuck_Variable_Detector', 'maybe_refresh_from_runner' )
+			&& ! ( class_exists( 'Mobo_Core_Upgrade_Coordinator' ) && Mobo_Core_Upgrade_Coordinator::is_active() )
+			&& $this->has_time_remaining( $deadline, (float) $config['safetyMarginSeconds'] + 2.0 )
+			&& $this->has_memory_headroom( $config ) ) {
+			self::set_stage( 'stuck-variable-detector' );
+			try {
+				$aggregate['stuckVariableDetector'] = Mobo_Core_Stuck_Variable_Detector::maybe_refresh_from_runner() ? 'refreshed' : 'not-due';
+			} catch ( Throwable $e ) {
+				$aggregate['stuckVariableDetector'] = $this->exception_result( 'stuck-variable-detector-exception', $e );
+			}
+			self::set_stage( 'runner-start' );
+		}
+
+		/*
 		 * 10.34.78: a stale or outdated Health snapshot is rebuilt FIRST. The
 		 * leftover-budget refresh below never runs on a shop whose slices always
 		 * use their whole budget, and the Backend (rollout canary, upgrade gate)

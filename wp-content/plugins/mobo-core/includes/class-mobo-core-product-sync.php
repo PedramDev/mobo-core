@@ -771,6 +771,27 @@ class Mobo_Core_Product_Sync {
 		}
 	}
 
+	/**
+	 * Admin/result message for an incomplete category snapshot. A snapshot held
+	 * by the shrink guard (empty or sharply smaller list) says so and why,
+	 * instead of "0 invalid rows".
+	 *
+	 * @param array  $result Category sync result (held, skipped, active).
+	 * @param string $tail   Trailing sentence.
+	 * @return string
+	 */
+	public static function category_snapshot_message( $result, $tail ) {
+		$result = is_array( $result ) ? $result : array();
+		if ( ! empty( $result['held'] ) ) {
+			return sprintf(
+				'به‌روزرسانی دسته‌بندی‌ها توسط محافظ کاهش ناگهانی نگه داشته شد: فهرست دسته‌بندی منبع %d مورد داشت که خالی یا خیلی کوچک‌تر از دسته‌بندی‌های فعال فعلی است. چیزی حذف یا بازنشسته نشد؛ اگر همین فهرست دوباره و حداقل ۱۰ دقیقه بعد دیده شود، اعمال می‌شود. %s',
+				absint( $result['active'] ?? 0 ),
+				(string) $tail
+			);
+		}
+		return sprintf( 'Snapshot دسته‌بندی ناقص بود؛ %d ردیف نامعتبر یا حل‌نشده بود. %s', absint( $result['skipped'] ?? 0 ), (string) $tail );
+	}
+
 	public function start_targeted_convergence_recovery( $source = 'post-upgrade-convergence', $deadline = 0.0 ) {
 		if ( class_exists( 'Mobo_Core_Upgrade_Coordinator' ) && Mobo_Core_Upgrade_Coordinator::is_active() ) {
 			return $this->result( false, 'Targeted convergence recovery is deferred until the upgrade barrier is released.', array_merge( $this->get_manual_sync_status(), array( 'pausedForUpgrade' => true ) ) );
@@ -5339,7 +5360,7 @@ class Mobo_Core_Product_Sync {
 		if ( empty( $category_result['complete'] ) || absint( $category_result['skipped'] ) > 0 ) {
 			return $this->result(
 				false,
-				sprintf( 'Snapshot دسته‌بندی برای نگاشت ناقص بود؛ %d ردیف نامعتبر یا حل‌نشده بود و زمان موفقیت جلو نرفت.', absint( $category_result['skipped'] ) ),
+				self::category_snapshot_message( $category_result, 'زمان موفقیت جلو نرفت.' ),
 				array(
 					'skipped'      => false,
 					'synced'       => false,
@@ -5473,7 +5494,7 @@ class Mobo_Core_Product_Sync {
 		if ( empty( $category_result['complete'] ) || absint( $category_result['skipped'] ) > 0 ) {
 			return $this->result(
 				false,
-				sprintf( 'Snapshot دسته‌بندی ناقص بود؛ %d ردیف نامعتبر یا حل‌نشده بود. زمان آخرین Sync موفق تغییر نکرد.', absint( $category_result['skipped'] ) ),
+				self::category_snapshot_message( $category_result, 'زمان آخرین Sync موفق تغییر نکرد.' ),
 				array(
 					'skipped'       => false,
 					'synced'        => false,
