@@ -659,5 +659,28 @@ check( 10.0 === $H::SCAN_PERSIST_SECONDS, '#4 scan state persisted every 10 s (a
 /* #5 */
 check( false !== strpos( $rc, "'generatedAt'   => absint( \$generated_at ) > 0 ? min( time(), absint( \$generated_at ) ) : time()," ) && false !== strpos( $rc, "\$started = absint( \$result['scanStartedAt'] ?? 0 );" ) && false !== strpos( $rc, 'if ( $pub_age > 60 ) {' ), '#5 paged snapshots carry generatedAt = scan start (max-age checks stay honest); refreshes follow publishedAt' );
 
+echo "\n[review 2]\n";
+$CR = 'Mobo_Core_Cron_Runner';
+check( true === $CR::convergence_should_yield( true, 0 ) && true === $CR::convergence_should_yield( true, 2 ), 'convergence yields to due paid orders for up to 3 slices in a row' );
+check( false === $CR::convergence_should_yield( true, 3 ), '  ... then runs even if an order row stays due (no starvation)' );
+check( false === $CR::convergence_should_yield( false, 0 ), '  ... and never yields without due orders' );
+$crs = (string) file_get_contents( $inc_dir . 'class-mobo-core-cron-runner.php' );
+check( false !== strpos( $crs, '&& ! $this->convergence_yields_to_orders()' ) && false !== strpos( $crs, 'delete_option( self::CONVERGENCE_YIELD_OPTION );' ), '  wiring: counted per skipped slice, reset when the stage runs' );
+$after_product = substr( $crs, strpos( $crs, 'Mobo_Core_Request_Deadline::set_stage_deadline( $product_deadline );' ) );
+check( false !== strpos( $after_product, "/* Review: the product stage set its own deadline; restore the slice deadline. */" ) && false !== strpos( $after_product, 'Mobo_Core_Request_Deadline::set_stage_deadline( $deadline );' ), 'stage deadline restored to the slice deadline after the product stage' );
+$shs = (string) file_get_contents( $inc_dir . 'class-mobo-core-sync-health.php' );
+check( false !== strpos( $shs, 'if ( 1 === (int) $chunk || microtime( true ) - $last_persist >= self::SCAN_PERSIST_SECONDS ) {' ), 'with a 1-row chunk every row is persisted (the stall logic marks the row that kills the request)' );
+/* Behaviour: a died-at-cursor state runs with chunk 1 and persists after each row. */
+$GLOBALS['__store'] = array( 'raw' => array(), 'opt' => array() );
+$GLOBALS['wpdb']->map_rows = scan_rows( 5 );
+update_option( $H::SCAN_STATE_OPTION_PREFIX . '1', array( 'connectionId' => 1, 'limit' => 20, 'startedAt' => time(), 'cursor' => 0, 'chunk' => 4, 'stalls' => 0, 'inflight' => array( 'startCursor' => 0, 'at' => time() - 40 ),
+	'operational' => array( 'currentProducts' => 0, 'monitoredProducts' => 0, 'excludedByPolicy' => 0, 'converged' => 0, 'activeRetryOwner' => 0, 'terminalUpstreamInvalid' => 0, 'unownedConvergenceGap' => 0, 'unverifiedHealthGap' => 0, 'needsAttention' => 0, 'needsVerification' => 0, 'notFullyConverged' => 0, 'historicalHealthResidue' => 0, 'historicalNonLive' => 0, 'historicalExcluded' => 0 ),
+	'lists' => array( 'unownedRows' => array(), 'verificationRows' => array(), 'activeRetryRows' => array(), 'terminalRows' => array() ) ) );
+$writes_before = $GLOBALS['wpdb']->option_writes ?? null;
+$pp = $H::run_operational_scan_page( 20, microtime( true ) + 30, 200, 1 );
+$st = get_option( $H::SCAN_STATE_OPTION_PREFIX . '1' );
+check( 1 === $pp['processed'] && 2 === absint( $st['cursor'] ?? 0 ), 'after a death the next slice runs a 1-row chunk and persists its cursor' );
+$GLOBALS['wpdb']->map_rows = array();
+
 echo "\n" . $GLOBALS['__pass'] . ' passed, ' . $GLOBALS['__fail'] . " failed (PHP " . PHP_VERSION . ")\n";
 exit( $GLOBALS['__fail'] > 0 ? 1 : 0 );

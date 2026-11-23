@@ -1243,7 +1243,9 @@ global $wpdb;
 				$cursor = max( $cursor, absint( $row['map_id'] ?? 0 ) );
 				$out['processed']++;
 				$done_in_chunk++;
-				if ( microtime( true ) - $last_persist >= self::SCAN_PERSIST_SECONDS ) {
+				/* Review: with a 1-row chunk (after a death) persist every row, so the
+				 * stall logic marks the row that really kills the request. */
+				if ( 1 === (int) $chunk || microtime( true ) - $last_persist >= self::SCAN_PERSIST_SECONDS ) {
 					/* Incremental durable cursor: a hard kill loses at most a few seconds. */
 					$state['cursor'] = $cursor; $state['operational'] = $operational; $state['lists'] = $lists; $state['updatedAt'] = time();
 					$state['inflight'] = array( 'startCursor' => $cursor, 'at' => time() );
