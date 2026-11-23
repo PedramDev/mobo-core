@@ -1,0 +1,106 @@
+<?php
+/**
+ * Review (Backend, HIGH): the reported migration progressFingerprint hashed the
+ * COMPACT worker snapshot, which drops every cursor and counter. Long
+ * single-status phases (proof-running, physical-cleanup, reconciling,
+ * normalizing, release repairs, seed) kept the fingerprint and progressAt frozen
+ * for > 90 min while really progressing, so the Backend gate could fail the
+ * site as migration_stalled and auto-stop the rollout.
+ *
+ *  [1] a long phase with an advancing cursor -> the fingerprint (and
+ *      progressAt) changes on every step; no step -> no change;
+ *  [2] every cursor and counter of the full progress fingerprint moves it;
+ *  [3] the kick response carries backfill + progressFingerprint (compact_pass
+ *      and state()).
+ *
+ * Run: php tests-dev/progress-fingerprint-test.php   (PHP 7.4 and 8.x)
+ */
+
+require __DIR__ . '/pricing-test-stubs.php';
+if ( ! defined( 'MOBO_CORE_VERSION' ) ) { define( 'MOBO_CORE_VERSION', '10.34.99' ); }
+if ( ! function_exists( 'wp_json_encode' ) ) { function wp_json_encode( $v ) { return json_encode( $v ); } }
+
+/** Retirement worker stand-ins: one long single-status phase whose cursors advance. */
+abstract class T_Worker {
+	public static $state = array();
+	public static function get_status() { return static::$state; }
+}
+final class Mobo_Core_Storage_Operational_Meta_Retirement extends T_Worker { public static $state = array(); }
+final class Mobo_Core_Storage_Identity_Meta_Retirement extends T_Worker { public static $state = array(); }
+final class Mobo_Core_Storage_Entity_Meta_Retirement extends T_Worker { public static $state = array(); }
+
+require_once $t_inc . 'class-mobo-core-migration-quarantine.php';
+require_once $t_inc . 'class-mobo-core-migration.php';
+$save = new ReflectionMethod( 'Mobo_Core_Migration', 'save_migration_status_snapshot' ); $save->setAccessible( true );
+$MQ   = 'Mobo_Core_Migration_Quarantine';
+$step = static function () use ( $save ) {
+	$workers = array(
+		'operational' => Mobo_Core_Storage_Operational_Meta_Retirement::$state,
+		'identity'    => Mobo_Core_Storage_Identity_Meta_Retirement::$state,
+		'entity'      => Mobo_Core_Storage_Entity_Meta_Retirement::$state,
+	);
+	$save->invoke( null, $workers );
+	return Mobo_Core_Migration_Quarantine::status_snapshot();
+};
+$backdate = static function () use ( $MQ ) { $s = $MQ::status_snapshot(); $s['progressAt'] = 1000; $s['updatedAt'] = 1000; update_option( $MQ::STATUS_OPTION, $s ); };
+
+echo "[1] a long single-status phase with an advancing cursor\n";
+t_reset();
+update_option( 'mobo_core_db_version', '10.33.67' );
+Mobo_Core_Storage_Operational_Meta_Retirement::$state = array( 'status' => 'proof-running', 'proofCursor' => 0, 'cleanedRows' => 0, 'complete' => false );
+Mobo_Core_Storage_Identity_Meta_Retirement::$state    = array( 'status' => 'pending' );
+Mobo_Core_Storage_Entity_Meta_Retirement::$state      = array( 'status' => 'pending' );
+$prints = array(); $moved = 0;
+$snap = $step();
+for ( $i = 1; $i <= 6; $i++ ) {
+	$backdate();
+	Mobo_Core_Storage_Operational_Meta_Retirement::$state['proofCursor'] += 100; // 100 rows per step, same status
+	$snap = $step();
+	$prints[] = $snap['progressFingerprint'];
+	if ( $snap['progressAt'] > 1000 ) { $moved++; }
+}
+t_check( 6 === count( array_unique( $prints ) ), 'proof-running at 100 rows/step: the fingerprint changes on every step (6 distinct over 6 steps)' );
+t_same( 6, $moved, '...and progressAt moves on every step (the Backend never sees a false stall)' );
+t_same( 'proof-running', $snap['workers']['operational']['status'], '...while the status itself never changed' );
+t_check( true === $snap['progressFingerprintCoversCursors'], 'capability flag progressFingerprintCoversCursors=true in the snapshot (health: databaseMigration.snapshot)' );
+$backdate();
+$same = $step();
+t_check( 1000 === $same['progressAt'] && $same['progressFingerprint'] === end( $prints ), 'a step with no advance keeps the fingerprint and progressAt (a real stall stays visible)' );
+
+echo "\n[2] every cursor and counter moves it\n";
+$probe = static function ( $mutate, $label ) use ( $step, $backdate ) {
+	$before = $step()['progressFingerprint'];
+	$backdate();
+	$mutate();
+	$after = $step();
+	t_check( $after['progressFingerprint'] !== $before && $after['progressAt'] > 1000, $label );
+};
+$probe( static function () { Mobo_Core_Storage_Operational_Meta_Retirement::$state['status'] = 'physical-cleanup'; }, 'phase change' );
+$probe( static function () { Mobo_Core_Storage_Operational_Meta_Retirement::$state['cleanedRows'] += 2000; }, 'physical-cleanup: cleanedRows +2000' );
+$probe( static function () { Mobo_Core_Storage_Operational_Meta_Retirement::$state['cleanupCursor'] = 5000; }, 'cleanupCursor' );
+$probe( static function () { Mobo_Core_Storage_Identity_Meta_Retirement::$state['reconcileCursor'] = 77; }, 'reconciling: reconcileCursor' );
+$probe( static function () { Mobo_Core_Storage_Entity_Meta_Retirement::$state['copyCursor'] = 9; }, 'copyCursor' );
+$probe( static function () { Mobo_Core_Storage_Operational_Meta_Retirement::$state['backfillCursor'] = 674512; }, 'backfillCursor' );
+$probe( static function () { update_option( 'mobo_core_103353_convergence_residue_selfheal_cursor', 4242 ); }, 'release repair: convergence cursor' );
+$probe( static function () { update_option( 'mobo_core_103454_singleton_meta_dedupe_cursor', 99 ); }, 'release repair: singleton dedupe cursor' );
+$probe( static function () { update_option( 'mobo_core_product_map_product_cursor', 1234 ); }, 'seed: product cursor' );
+$probe( static function () { update_option( 'mobo_core_product_map_variation_cursor', 4321 ); }, 'seed: variation cursor' );
+$before = $step()['progressFingerprint'];
+$backdate();
+Mobo_Core_Storage_Operational_Meta_Retirement::$state['stateRevision'] = 999; // a pure revision bump is not progress
+t_same( $before, $step()['progressFingerprint'], 'a pure stateRevision bump is not progress' );
+
+echo "\n[3] the kick response carries backfill and progressFingerprint\n";
+$src = file_get_contents( $t_inc . 'class-mobo-core-migration-kick.php' );
+$cp  = substr( $src, strpos( $src, 'private static function compact_pass(' ), 1600 );
+t_check( false !== strpos( $cp, "'backfill'            => self::compact_backfill(" ) && false !== strpos( $cp, "'progressFingerprint' => \$progress['progressFingerprint']," ) && false !== strpos( $cp, "'progressAt'          => \$progress['progressAt']," ), 'compact_pass(): backfill, progressFingerprint, progressAt' );
+$cb  = substr( $src, strpos( $src, 'private static function compact_backfill(' ), 1600 );
+foreach ( array( 'status', 'systemic', 'blocked', 'quarantined', 'gaps', 'nextRetryAt' ) as $key ) {
+	t_check( false !== strpos( $cb, "'{$key}'" ), '...backfill.' . $key );
+}
+$st = substr( $src, strpos( $src, 'public static function state()' ), 1400 );
+t_check( false !== strpos( $st, "'backfill'          => self::compact_backfill()," ) && false !== strpos( $st, 'array_merge( $state, self::progress_view() )' ), 'state() (also in 423 runner-busy answers): backfill, progressFingerprint, progressAt' );
+$mg  = file_get_contents( $t_inc . 'class-mobo-core-migration.php' );
+t_check( false !== strpos( $mg, "'progressSource'     => md5( self::migration_progress_fingerprint( false ) )," ), 'the snapshot fingerprint is fed by the full progress fingerprint (all cursors, no state revision)' );
+
+t_done();
