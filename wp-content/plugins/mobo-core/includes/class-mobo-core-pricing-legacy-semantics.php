@@ -86,8 +86,8 @@ final class Mobo_Core_Pricing_Legacy_Semantics {
 	}
 
 	/**
-	 * Pure: dynamic-price rows whose benefit reads differently under the two
-	 * semantics.
+	 * Pure: ACTIVE dynamic-price rows whose benefit reads differently under the
+	 * two semantics (an inactive row prices nothing).
 	 *
 	 * @param string $json mobo_dynamic_price JSON.
 	 * @return array<int,array{row:int,benefit:string,legacy:float,new:float,type:string}>
@@ -97,6 +97,9 @@ final class Mobo_Core_Pricing_Legacy_Semantics {
 		$out  = array();
 		foreach ( is_array( $rows ) ? $rows : array() as $index => $row ) {
 			if ( ! is_array( $row ) || ! isset( $row['benefit'] ) ) {
+				continue;
+			}
+			if ( ! isset( $row['is_active'] ) || 'true' !== strtolower( trim( (string) $row['is_active'] ) ) ) {
 				continue;
 			}
 			$legacy = self::legacy_benefit_value( $row['benefit'] );
@@ -147,21 +150,74 @@ final class Mobo_Core_Pricing_Legacy_Semantics {
 	}
 
 	/**
-	 * Every stored mobo_dynamic_price value (installation option + each
-	 * Connection's settings row).
+	 * Every stored mobo_dynamic_price value that actually prices products: the
+	 * installation option and each Connection's settings row, only in a scope
+	 * whose mobo_price_type is dynamic-price. A Connection without its own price
+	 * type follows the installation option (the 10.33.x value it inherits).
 	 *
 	 * @return string[]
 	 */
 	private static function stored_dynamic_rules() {
 		global $wpdb;
-		$values = array( (string) get_option( 'mobo_dynamic_price', '[]' ) );
+		$install_type = sanitize_key( (string) get_option( 'mobo_price_type', 'static-price' ) );
+		$values       = array();
+		if ( 'dynamic-price' === $install_type ) {
+			$values[] = (string) get_option( 'mobo_dynamic_price', '[]' );
+		}
 		if ( is_object( $wpdb ) && class_exists( 'Mobo_Core_Connection_Settings' ) && Mobo_Core_Connection_Settings::table_exists() ) {
-			$rows = $wpdb->get_col( $wpdb->prepare( 'SELECT setting_value FROM ' . Mobo_Core_Connection_Settings::table_name() . ' WHERE setting_key = %s LIMIT 50', 'mobo_dynamic_price' ) );
-			foreach ( is_array( $rows ) ? $rows : array() as $value ) {
-				$values[] = (string) maybe_unserialize( $value );
+			$rows = $wpdb->get_results( $wpdb->prepare( 'SELECT connection_id, setting_key, setting_value FROM ' . Mobo_Core_Connection_Settings::table_name() . ' WHERE setting_key IN (%s,%s) LIMIT 200', 'mobo_dynamic_price', 'mobo_price_type' ), ARRAY_A );
+			$scopes = array();
+			foreach ( is_array( $rows ) ? $rows : array() as $row ) {
+				if ( is_array( $row ) && isset( $row['connection_id'], $row['setting_key'] ) ) {
+					$scopes[ absint( $row['connection_id'] ) ][ (string) $row['setting_key'] ] = maybe_unserialize( $row['setting_value'] ?? '' );
+				}
+			}
+			foreach ( $scopes as $scope ) {
+				if ( ! isset( $scope['mobo_dynamic_price'] ) ) {
+					continue;
+				}
+				$type = isset( $scope['mobo_price_type'] ) ? sanitize_key( (string) $scope['mobo_price_type'] ) : $install_type;
+				if ( 'dynamic-price' === $type ) {
+					$values[] = (string) $scope['mobo_dynamic_price'];
+				}
 			}
 		}
 		return array_values( array_unique( $values ) );
+	}
+
+	/**
+	 * Q23 follow-up: an upgraded store whose active dynamic rules now read
+	 * differently re-prices its catalog once through the existing Reprice queue
+	 * (otherwise it shows mixed prices until the next full Source sync). Retried
+	 * (10 min apart) while the queue cannot start; never for unaffected stores.
+	 *
+	 * @return bool Whether a Reprice run was started now.
+	 */
+	public static function maybe_queue_reprice() {
+		$state = self::state();
+		if ( empty( $state['repricePending'] ) || ! empty( $state['repriceQueuedAt'] ) || empty( $state['decimalRows'] ) ) {
+			return false;
+		}
+		if ( time() - absint( $state['repriceTriedAt'] ?? 0 ) < 600 ) {
+			return false;
+		}
+		$state['repriceTriedAt'] = time();
+		$started                 = false;
+		if ( class_exists( 'Mobo_Core_Reprice_Queue' ) && class_exists( 'Mobo_Core_Lock' ) && class_exists( 'Mobo_Core_Legacy_Rules' ) ) {
+			try {
+				$result  = ( new Mobo_Core_Reprice_Queue() )->start( 'pricing_semantics' );
+				$started = is_array( $result ) && ! empty( $result['success'] );
+			} catch ( Throwable $e ) {
+				$started = false;
+			}
+		}
+		if ( $started ) {
+			$state['repriceQueuedAt'] = time();
+			$state['repricePending']  = 0;
+		}
+		update_option( self::OPTION, $state, false );
+		self::$state = $state;
+		return $started;
 	}
 
 	/**
@@ -195,10 +251,13 @@ final class Mobo_Core_Pricing_Legacy_Semantics {
 			'adoptedAt'           => time(),
 			'precedenceAffected'  => $affected,
 			'decimalRows'         => array_slice( $differing, 0, 20 ),
+			/* Q23 follow-up: affected stores re-price once (Reprice queue). */
+			'repricePending'      => empty( $differing ) ? 0 : 1,
 		);
 		update_option( self::OPTION, $state, false );
 		self::$state = $state;
 		self::report();
+		self::maybe_queue_reprice();
 	}
 
 	/** Problem report while a legacy semantics with affected data is active. */
@@ -382,6 +441,7 @@ final class Mobo_Core_Pricing_Legacy_Semantics {
 			return;
 		}
 		self::maybe_reevaluate();
+		self::maybe_queue_reprice();
 		$state = self::state();
 		$items = array();
 		$count = absint( $state['precedenceAffected']['count'] ?? 0 );

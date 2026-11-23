@@ -148,18 +148,28 @@ final class Mobo_Core_Dynamic_Price_Rules {
 	 * Owner decision Q23: a benefit applies exactly as written ("12.5" = 12.5 %).
 	 * Robust parsing for static and percentage benefits:
 	 *  - Persian (U+06F0-06F9) and Arabic (U+0660-0669) digits -> Latin;
+	 *  - a leading/trailing "%" / "٪", currency word (تومان, ریال, toman, rial,
+	 *    IRT, IRR) and spaces are ignored;
 	 *  - thousands separators removed: "," "٬" (U+066C) "،" (U+060C) and spaces;
-	 *  - decimal point: "." or "٫" (U+066B);
+	 *  - decimal point: "." or "٫" (U+066B); for a PERCENTAGE also "/" (the
+	 *    Persian decimal slash: "12/5" = 12.5);
 	 *  - a STATIC amount with exactly three digits after a single "." and no other
-	 *    separator ("50.000") is read as thousands (50000) and flagged ambiguous.
+	 *    separator ("50.000") is read as thousands (50000) and flagged ambiguous;
+	 *  - a negative value means 0 (never negative), flagged 'negative';
+	 *  - any other leftover character: the digits-only value (the 10.33.67
+	 *    reading, with Persian digits understood), flagged 'unrecognized' - never
+	 *    a silent 0.
 	 *
 	 * @param mixed  $raw  Stored benefit.
 	 * @param string $type static|percentage.
-	 * @return array{value:float,ambiguous:bool}
+	 * @return array{value:float,ambiguous:bool,problem:string}
 	 */
 	public static function parse_benefit( $raw, $type = 'static' ) {
+		$result = static function ( $value, $ambiguous = false, $problem = '' ) {
+			return array( 'value' => max( 0.0, (float) $value ), 'ambiguous' => (bool) $ambiguous, 'problem' => (string) $problem );
+		};
 		if ( is_int( $raw ) || is_float( $raw ) ) {
-			return array( 'value' => max( 0.0, (float) $raw ), 'ambiguous' => false );
+			return $raw < 0 ? $result( 0.0, false, 'negative' ) : $result( $raw );
 		}
 		$text = trim( (string) $raw );
 		$text = strtr(
@@ -167,9 +177,21 @@ final class Mobo_Core_Dynamic_Price_Rules {
 			array(
 				'۰' => '0', '۱' => '1', '۲' => '2', '۳' => '3', '۴' => '4', '۵' => '5', '۶' => '6', '۷' => '7', '۸' => '8', '۹' => '9',
 				'٠' => '0', '١' => '1', '٢' => '2', '٣' => '3', '٤' => '4', '٥' => '5', '٦' => '6', '٧' => '7', '٨' => '8', '٩' => '9',
-				'٫' => '.',
+				'٫' => '.', "\u{2212}" => '-',
 			)
 		);
+		/* "12%", "50000 تومان", "IRT 50,000": unit marks at either end. */
+		$unit = '(?:[\s\x{00A0}\x{200C}%٪]|تومان|تومن|ریال|tomans?|rials?|irt|irr)+';
+		$text = (string) preg_replace( '/^' . $unit . '|' . $unit . '$/iu', '', $text );
+		if ( '' === $text ) {
+			return $result( 0.0 );
+		}
+		if ( '-' === substr( $text, 0, 1 ) ) {
+			return $result( 0.0, false, 'negative' );
+		}
+		if ( 'percentage' === $type ) {
+			$text = str_replace( '/', '.', $text );
+		}
 		$had_separator = 1 === preg_match( '/[,٬،\s\x{00A0}\x{200C}]/u', $text );
 		$text          = (string) preg_replace( '/[,٬،\s\x{00A0}\x{200C}]/u', '', $text );
 		$ambiguous     = false;
@@ -180,9 +202,10 @@ final class Mobo_Core_Dynamic_Price_Rules {
 			/* "1.250.000": several dot groups of three can only be thousands. */
 			$text = str_replace( '.', '', $text );
 		}
-		if ( '' === $text || ! is_numeric( $text ) || 1 !== preg_match( '/^\d*\.?\d*$/', $text ) ) {
-			return array( 'value' => 0.0, 'ambiguous' => false );
+		if ( '' !== $text && is_numeric( $text ) && 1 === preg_match( '/^\d*\.?\d*$/', $text ) ) {
+			return $result( (float) $text, $ambiguous );
 		}
-		return array( 'value' => max( 0.0, (float) $text ), 'ambiguous' => $ambiguous );
+		$digits = (string) preg_replace( '/[^0-9]/', '', $text );
+		return $result( '' === $digits ? 0.0 : (float) $digits, false, 'unrecognized' );
 	}
 }
