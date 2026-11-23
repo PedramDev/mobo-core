@@ -4579,6 +4579,22 @@ class Mobo_Core_Product_Sync {
 			Mobo_Core_Revision_Recovery::clear_absence( $product_guid, 'variants' );
 		}
 
+		/* Attribute guard: names that sanitize to empty or collide (Persian spelling),
+		 * colliding/unbuildable values and duplicate selections are held BEFORE the
+		 * topology crash marker and any parent mutation (a held page must not leave
+		 * mobo_sync_incomplete=1 behind, which convergence would re-target forever).
+		 * A page never RELEASES a hold: only a complete authoritative generation in
+		 * which no page was held does, in the finalize block below. Page 1 of an
+		 * authoritative snapshot starts a fresh generation. */
+		$page_problems = $this->variant_page_attribute_problems( $desired_attributes, $variants );
+		if ( ! empty( $page_problems ) ) {
+			$this->hold_attribute_problems( $product_id, $product_guid, $page_problems, 'variants', $topology_authoritative ? $sync_id : '' );
+			return $this->result( true, 'Variant attribute names/values collide or cannot be built in WooCommerce; the product is held (not sold) and reported, nothing was merged.', array( 'deleteFile' => true, 'productGuid' => $product_guid, 'productId' => $product_id, 'healthSkipped' => true, 'skippedBecause' => 'attribute_hold' ) );
+		}
+		if ( $topology_authoritative && 1 === max( 1, absint( $this->get_value( $payload, 'pageNumber', 1 ) ) ) ) {
+			$this->forget_held_generation( $product_id, $sync_id );
+		}
+
 		if ( $topology_authoritative ) {
 			if ( ! $this->persist_post_meta_verified( $product_id, 'mobo_sync_incomplete', '1' ) || ! $this->upsert_product_map( $product_guid, $product_id, true ) ) {
 				return $this->result( false, 'Authoritative Variant topology crash marker could not be persisted before mutation.', array( 'deleteFile' => false, 'productGuid' => $product_guid, 'retryable' => true ) );
@@ -4605,19 +4621,6 @@ class Mobo_Core_Product_Sync {
 		}
 
 		$parent_mutated = false;
-
-		/* Attribute guard: names that sanitize to empty or collide (WooCommerce key or
-		 * Persian spelling), colliding/unbuildable values and duplicate selections are
-		 * held BEFORE any parent topology/attribute mutation (they used to be merged
-		 * into the parent, e.g. as a nameless attribute, and then fail identity
-		 * verification five times). A clean page releases a hold set by variant pages
-		 * and requests a full snapshot so the product reconciles. */
-		$page_problems = $this->variant_page_attribute_problems( $desired_attributes, $variants );
-		if ( ! empty( $page_problems ) ) {
-			$this->hold_attribute_problems( $product_id, $product_guid, $page_problems, 'variants' );
-			return $this->result( true, 'Variant attribute names/values collide or cannot be built in WooCommerce; the product is held (not sold) and reported, nothing was merged.', array( 'deleteFile' => true, 'productGuid' => $product_guid, 'productId' => $product_id, 'healthSkipped' => true, 'skippedBecause' => 'attribute_hold' ) );
-		}
-		$this->release_attribute_hold( $product_id, 'variants', $product_guid );
 
 		/* G4: same hold as ProductUpdated (A2-11). An explicit empty attribute set
 		 * on a variable product with live variations would orphan them. Hold it
@@ -4831,7 +4834,7 @@ class Mobo_Core_Product_Sync {
 		}
 		$attribute_problems = Mobo_Core_Variation_Identity_Policy::value_problems( $page_values, $this->postmeta_supports_supplementary() );
 		if ( ! empty( $attribute_problems ) ) {
-			$this->hold_attribute_problems( $product_id, $product_guid, $attribute_problems, 'variants' );
+			$this->hold_attribute_problems( $product_id, $product_guid, $attribute_problems, 'variants', $topology_authoritative ? $sync_id : '' );
 			return $this->result( true, 'Variant attribute values collide or cannot be built in WooCommerce; the product is held (not sold) and reported, nothing was merged.', array( 'deleteFile' => true, 'productGuid' => $product_guid, 'productId' => $product_id, 'healthSkipped' => true, 'skippedBecause' => 'attribute_hold' ) );
 		}
 
@@ -4958,12 +4961,17 @@ class Mobo_Core_Product_Sync {
 			} catch ( RuntimeException $variation_error ) {
 				/* Attribute guard: an identity/attribute verification failure caused by an
 				 * attribute problem goes straight to the attribute hold (one problem, no
-				 * retry storm). Any other failure keeps the normal retry path. */
-				$identity_problems = $this->identity_failure_attribute_problems( $product_id, $variant_data, $desired_attributes, $variants );
+				 * retry storm). Parent/identity conflicts and durable-write failures are
+				 * never consumed as an attribute hold: they keep their own handling. */
+				if ( $variation_error instanceof Mobo_Core_Variation_Parent_Conflict || $variation_error instanceof Mobo_Core_Parent_Identity_Conflict
+					|| self::is_durable_write_failure( $variation_error ) ) {
+					throw $variation_error;
+				}
+				$identity_problems = $this->identity_failure_attribute_problems( $product_id, $variant_data, $desired_attributes, $variants, $topology_authoritative );
 				if ( empty( $identity_problems ) ) {
 					throw $variation_error;
 				}
-				$this->hold_attribute_problems( $product_id, $product_guid, $identity_problems, 'variants' );
+				$this->hold_attribute_problems( $product_id, $product_guid, $identity_problems, 'variants', $topology_authoritative ? $sync_id : '' );
 				return $this->result( true, 'Variation identity could not be verified because of an attribute problem; the product is held (not sold) and reported instead of retrying.', array( 'deleteFile' => true, 'productGuid' => $product_guid, 'productId' => $product_id, 'healthSkipped' => true, 'skippedBecause' => 'attribute_hold', 'identityError' => sanitize_text_field( $variation_error->getMessage() ) ) );
 			}
 			$variation_id     = is_array( $variation_result ) && isset( $variation_result['id'] ) ? absint( $variation_result['id'] ) : absint( $variation_result );
@@ -5032,6 +5040,16 @@ class Mobo_Core_Product_Sync {
 			$snapshot_complete      = ( 0 === $expected_variant_total && $is_last_page )
 				|| ( $expected_variant_total > 0 && $seen_variant_count >= $expected_variant_total );
 
+			/* Attribute guard (data safety): a generation in which any page was held is
+			 * never complete: the held page's variants were never marked seen, so
+			 * finalize_missing_variants() would retire them (e.g. totalCount=0 + last page). */
+			$generation_held = $this->generation_was_held( $product_id, $sync_id );
+			if ( $snapshot_complete && $generation_held ) {
+				$snapshot_complete = false;
+				update_post_meta( $product_id, '_mobo_missing_variants_finalize_skipped_at', gmdate( 'c' ) );
+				update_post_meta( $product_id, '_mobo_missing_variants_finalize_reason', 'attribute_hold_in_generation' );
+			}
+
 			/* A2-1: an empty authoritative Variant snapshot would retire every live
 			 * variation. One empty read never does: it needs a confirming empty read
 			 * at least 10 minutes later; until then the product is marked behind. */
@@ -5067,6 +5085,12 @@ class Mobo_Core_Product_Sync {
 					return $this->result( false, $finalize_result->get_error_message(), array( 'deleteFile' => false, 'productGuid' => $product_guid, 'retryable' => true ) );
 				}
 				$deleted_missing_variants = absint( $finalize_result );
+				/* Attribute guard: the only place a variants hold is released: a complete
+				 * authoritative generation in which no page was held. No snapshot request
+				 * (this generation IS the reconciliation; asking again would loop). */
+				if ( ! $generation_held ) {
+					$this->release_attribute_hold( $product_id, 'variants', $product_guid, false );
+				}
 				if ( '' === $retirement_held ) {
 					/* Audit3 #3: while retirement of the old variations is held, they still
 					 * exist and act as "Any": the rebuild and its sale block stay. */
@@ -11619,7 +11643,7 @@ class Mobo_Core_Product_Sync {
 	 * @param array $variants Page variants.
 	 * @return array Problems ([] = not an attribute problem).
 	 */
-	private function identity_failure_attribute_problems( $product_id, $variant_data, $desired_attributes, $variants ) {
+	private function identity_failure_attribute_problems( $product_id, $variant_data, $desired_attributes, $variants, $authoritative = false ) {
 		$problems = $this->variant_page_attribute_problems( $desired_attributes, $variants );
 		if ( ! empty( $problems ) ) {
 			return $problems;
@@ -11629,7 +11653,10 @@ class Mobo_Core_Product_Sync {
 		if ( is_wp_error( $row_check ) ) {
 			return array( array( 'reason' => 'identity_unverifiable', 'attribute' => '', 'values' => array( $row_check->get_error_message() ) ) );
 		}
-		$parent = function_exists( 'wc_get_product' ) ? wc_get_product( absint( $product_id ) ) : null;
+		/* Parent completeness only on authoritative pages: on a delta the parent may
+		 * legitimately lag (structure change in flight); consuming that event as a hold
+		 * would lose it. */
+		$parent = $authoritative && function_exists( 'wc_get_product' ) ? wc_get_product( absint( $product_id ) ) : null;
 		if ( $parent instanceof WC_Product ) {
 			$complete = $this->validate_variation_attribute_completeness( $parent, $this->normalize_variation_attributes( $raw ) );
 			if ( is_wp_error( $complete ) ) {
@@ -11639,14 +11666,79 @@ class Mobo_Core_Product_Sync {
 		return array();
 	}
 
+	/** Durable-write failures of upsert_variation (not attribute problems). @return bool */
+	private static function is_durable_write_failure( $error ) {
+		return $error instanceof Throwable
+			&& (bool) preg_match( '/^(Could not (durably|verify|commit|finalize)|WooCommerce variation save returned no durable)/', (string) $error->getMessage() );
+	}
+
+	/**
+	 * Attribute hold state: {origins: {product|variants: {reasons, at}}, heldSyncIds: [...],
+	 * reasons, at}. Older holds ({reasons, at, origin?}) are read as one origin.
+	 *
+	 * @param int $product_id Product id.
+	 * @return array|null Null when there is no hold.
+	 */
+	private function read_attribute_hold( $product_id ) {
+		$stored = absint( $product_id ) > 0 ? (string) get_post_meta( absint( $product_id ), self::ATTRIBUTE_HOLD_META, true ) : '';
+		if ( '' === $stored ) {
+			return null;
+		}
+		$hold = json_decode( $stored, true );
+		$hold = is_array( $hold ) ? $hold : array();
+		if ( ! isset( $hold['origins'] ) || ! is_array( $hold['origins'] ) ) {
+			$legacy_origin = isset( $hold['origin'] ) && 'variants' === $hold['origin'] ? 'variants' : ( isset( $hold['origin'] ) ? 'product' : 'legacy' );
+			$hold['origins'] = array( $legacy_origin => array( 'reasons' => (array) ( $hold['reasons'] ?? array() ), 'at' => absint( $hold['at'] ?? time() ) ) );
+		}
+		$hold['heldSyncIds'] = array_values( array_filter( array_map( 'strval', (array) ( $hold['heldSyncIds'] ?? array() ) ), 'strlen' ) );
+		return $hold;
+	}
+
+	/** @return void */
+	private function write_attribute_hold( $product_id, $hold ) {
+		$reasons = array();
+		foreach ( (array) $hold['origins'] as $origin ) {
+			$reasons = array_merge( $reasons, (array) ( $origin['reasons'] ?? array() ) );
+		}
+		$hold['reasons'] = array_values( array_unique( $reasons ) );
+		$hold['at']      = time();
+		unset( $hold['origin'] );
+		update_post_meta( absint( $product_id ), self::ATTRIBUTE_HOLD_META, wp_json_encode( $hold ) );
+	}
+
+	/** Attribute guard: was any page of this authoritative generation held? @return bool */
+	private function generation_was_held( $product_id, $sync_id ) {
+		$hold = $this->read_attribute_hold( $product_id );
+		return null !== $hold && '' !== (string) $sync_id && in_array( (string) $sync_id, $hold['heldSyncIds'], true );
+	}
+
+	/** Attribute guard: page 1 of an authoritative snapshot starts this generation afresh. @return void */
+	private function forget_held_generation( $product_id, $sync_id ) {
+		$hold = $this->read_attribute_hold( $product_id );
+		if ( null === $hold || '' === (string) $sync_id || ! in_array( (string) $sync_id, $hold['heldSyncIds'], true ) ) {
+			return;
+		}
+		$hold['heldSyncIds'] = array_values( array_diff( $hold['heldSyncIds'], array( (string) $sync_id ) ) );
+		$this->write_attribute_hold( $product_id, $hold );
+	}
+
 	/** Mapping audit: hold the product (not sold) and report it. @return void */
-	private function hold_attribute_problems( $product_id, $product_guid, $problems, $origin = 'product' ) {
+	private function hold_attribute_problems( $product_id, $product_guid, $problems, $origin = 'product', $sync_id = '' ) {
 		$product_id = absint( $product_id );
 		$reasons    = array_values( array_unique( array_map( function ( $p ) { return (string) $p['reason']; }, (array) $problems ) ) );
 		if ( $product_id > 0 ) {
-			/* origin: which event kind set the hold; only a clean event of the same kind
-			 * releases it (a clean ProductUpdated does not prove the variants are clean). */
-			update_post_meta( $product_id, self::ATTRIBUTE_HOLD_META, wp_json_encode( array( 'reasons' => $reasons, 'at' => time(), 'origin' => 'variants' === $origin ? 'variants' : 'product' ) ) );
+			/* Origins are kept side by side (a variants hold never overwrites a product
+			 * hold); each is released only by its own kind of clean delivery. A variants
+			 * hold records the authoritative generation (syncId) that was held. */
+			$origin = 'variants' === $origin ? 'variants' : 'product';
+			$hold   = $this->read_attribute_hold( $product_id );
+			$hold   = null === $hold ? array( 'origins' => array(), 'heldSyncIds' => array() ) : $hold;
+			$hold['origins'][ $origin ] = array( 'reasons' => $reasons, 'at' => time() );
+			if ( 'variants' === $origin && '' !== (string) $sync_id && ! in_array( (string) $sync_id, $hold['heldSyncIds'], true ) ) {
+				$hold['heldSyncIds'][] = (string) $sync_id;
+				$hold['heldSyncIds']   = array_slice( $hold['heldSyncIds'], -20 );
+			}
+			$this->write_attribute_hold( $product_id, $hold );
 			if ( function_exists( 'wc_delete_product_transients' ) ) {
 				wc_delete_product_transients( $product_id );
 			}
@@ -11673,25 +11765,40 @@ class Mobo_Core_Product_Sync {
 	}
 
 	/**
-	 * Attribute guard: a clean delivery of the kind that set the hold releases it
-	 * (a hold from before this build has no origin and is released by either), the
-	 * product is sellable again, and a full snapshot is requested so every variant
-	 * page is re-delivered and the variations are recreated / updated.
+	 * Attribute guard: release ONE origin of the hold. 'product': a clean
+	 * ProductUpdated (then a full snapshot is requested so the variants are
+	 * re-delivered). 'variants': only from the finalize block of a complete
+	 * authoritative generation in which no page was held (no snapshot request).
+	 * A hold from before this build (no origin) is released by either. The product
+	 * is sellable again only when no origin is left.
 	 *
 	 * @param int    $product_id Product id.
 	 * @param string $origin product|variants.
-	 * @param string $product_guid Product GUID (full snapshot request).
-	 * @return bool Released.
+	 * @param string $product_guid Product GUID.
+	 * @param bool   $request_snapshot Request a full snapshot when the hold is gone.
+	 * @return bool Fully released.
 	 */
-	private function release_attribute_hold( $product_id, $origin = '', $product_guid = '' ) {
+	private function release_attribute_hold( $product_id, $origin = '', $product_guid = '', $request_snapshot = true ) {
 		$product_id = absint( $product_id );
-		$stored     = $product_id > 0 ? (string) get_post_meta( $product_id, self::ATTRIBUTE_HOLD_META, true ) : '';
-		if ( '' === $stored ) {
+		$hold       = $this->read_attribute_hold( $product_id );
+		if ( null === $hold ) {
 			return false;
 		}
-		$hold = json_decode( $stored, true );
-		$held_origin = is_array( $hold ) && isset( $hold['origin'] ) ? (string) $hold['origin'] : '';
-		if ( '' !== $origin && '' !== $held_origin && $held_origin !== $origin ) {
+		$touched = false;
+		foreach ( array( $origin, 'legacy' ) as $key ) {
+			if ( '' !== (string) $key && isset( $hold['origins'][ $key ] ) ) {
+				unset( $hold['origins'][ $key ] );
+				$touched = true;
+			}
+		}
+		if ( 'variants' === $origin ) {
+			$hold['heldSyncIds'] = array();
+		}
+		if ( ! $touched ) {
+			return false;
+		}
+		if ( ! empty( $hold['origins'] ) ) {
+			$this->write_attribute_hold( $product_id, $hold ); /* the other origin still holds the product */
 			return false;
 		}
 		delete_post_meta( $product_id, self::ATTRIBUTE_HOLD_META );
@@ -11704,11 +11811,11 @@ class Mobo_Core_Product_Sync {
 				Mobo_Core_Problem_Report::resolve( 'product_attribute_hold', (string) $product_guid );
 			}
 		}
-		if ( '' !== (string) $product_guid && class_exists( 'Mobo_Core_Revision_Recovery' ) ) {
+		if ( $request_snapshot && '' !== (string) $product_guid && class_exists( 'Mobo_Core_Revision_Recovery' ) ) {
 			Mobo_Core_Revision_Recovery::request_full_snapshot( (string) $product_guid, $product_id, 'attribute_hold_released' );
 		}
 		if ( class_exists( 'Mobo_Core_Logger' ) ) {
-			Mobo_Core_Logger::warning( 'Attribute hold released by a clean Source delivery; a full snapshot was requested to reconcile the variants.', array( 'productId' => $product_id, 'origin' => $origin ) );
+			Mobo_Core_Logger::warning( 'Attribute hold released by a clean Source delivery.', array( 'productId' => $product_id, 'origin' => $origin, 'snapshotRequested' => $request_snapshot ) );
 		}
 		return true;
 	}

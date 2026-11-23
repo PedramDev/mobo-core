@@ -50,7 +50,8 @@ $fabric_1    = 'جنس پارچه';
 $fabric_2    = 'جنس  پارچه';                 // double space
 
 echo "Persian name collisions (finding 4)\n";
-check( 'name_collision' === ( $P::name_problems( array( $color_zwnj, $color_join ) )[0]['reason'] ?? '' ), 'ZWNJ vs joined: same WooCommerce key -> held (was merged)' );
+check( array() === $P::name_problems( array( $color_zwnj, $color_join ) ), 'ZWNJ vs joined across variants: same WooCommerce key = same attribute (not held)' );
+check( 'name_collision' === ( $P::name_problems( array( $color_zwnj, $color_join ), true )[0]['reason'] ?? '' ), 'ZWNJ vs joined as two product attribute rows: WooCommerce would merge them -> held' );
 check( 'name_collision' === ( $P::name_problems( array( $color_zwnj, $color_space ) )[0]['reason'] ?? '' ), 'ZWNJ vs space: same spelling -> held' );
 check( 'name_collision' === ( $P::name_problems( array( $size_fa, $size_ar ) )[0]['reason'] ?? '' ), 'Arabic vs Persian yeh -> held' );
 check( 'name_collision' === ( $P::name_problems( array( $quality_fa, $quality_ar ) )[0]['reason'] ?? '' ), 'Arabic vs Persian kaf -> held' );
@@ -75,11 +76,11 @@ $ps = (string) file_get_contents( $inc . 'class-mobo-core-product-sync.php' );
 $pre  = strpos( $ps, '$page_problems = $this->variant_page_attribute_problems( $desired_attributes, $variants );' );
 $topo = strpos( $ps, '$structure_changed = $this->product_attribute_structure_changed( $product, $desired_attributes );' );
 check( false !== $pre && false !== $topo && $pre < $topo, 'page pre-check runs before any parent attribute/topology mutation (no nameless merge)' );
-check( false !== strpos( $ps, "\$this->release_attribute_hold( \$product_id, 'variants', \$product_guid );" ), 'a clean variant page releases a variants hold (finding 3: it was never released)' );
+check( false !== strpos( $ps, "\$this->release_attribute_hold( \$product_id, 'variants', \$product_guid, false );" ) && 2 === substr_count( $ps, '$this->release_attribute_hold(' ), 'a variants hold is released only from the finalize block (plus the ProductUpdated product origin)' );
 check( false !== strpos( $ps, "\$this->release_attribute_hold( \$existing_product_id, 'product', \$product_guid );" ), 'a clean ProductUpdated releases a product hold' );
 check( false !== strpos( $ps, "Mobo_Core_Revision_Recovery::request_full_snapshot( (string) \$product_guid, \$product_id, 'attribute_hold_released' );" ), 'release requests a full snapshot so the variants reconcile' );
-check( false !== strpos( $ps, "if ( '' !== \$origin && '' !== \$held_origin && \$held_origin !== \$origin ) {" ), 'release is scoped by the origin that set the hold' );
-check( false !== strpos( $ps, '} catch ( RuntimeException $variation_error ) {' ) && false !== strpos( $ps, '$identity_problems = $this->identity_failure_attribute_problems( $product_id, $variant_data, $desired_attributes, $variants );' ) && false !== strpos( $ps, 'throw $variation_error;' ), 'identity failures from attribute problems go to the hold; others rethrow (normal retry)' );
+check( false !== strpos( $ps, "\$hold['origins'][ \$origin ] = array( 'reasons' => \$reasons, 'at' => time() );" ), 'origins are kept side by side; a release removes only its own origin' );
+check( false !== strpos( $ps, '} catch ( RuntimeException $variation_error ) {' ) && false !== strpos( $ps, '$identity_problems = $this->identity_failure_attribute_problems( $product_id, $variant_data, $desired_attributes, $variants, $topology_authoritative );' ) && false !== strpos( $ps, 'throw $variation_error;' ), 'identity failures from attribute problems go to the hold; others rethrow (normal retry)' );
 check( 2 === substr_count( $ps, "if ( '' === \$name || '' === sanitize_title( \$name ) ) {" ), 'both attribute builders refuse a nameless attribute' );
 check( false !== strpos( $ps, "Mobo_Core_Variation_Identity_Policy::name_problems( \$names, true )" ) && false !== strpos( $ps, "Mobo_Core_Variation_Identity_Policy::duplicate_selection_problems( \$selections )" ), 'product rows and variant pages check names and duplicate selections' );
 

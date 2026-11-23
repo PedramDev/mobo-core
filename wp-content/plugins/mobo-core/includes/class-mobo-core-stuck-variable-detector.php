@@ -45,6 +45,7 @@ final class Mobo_Core_Stuck_Variable_Detector {
 			WHERE p.post_type = 'product' AND p.post_status NOT IN ('trash','auto-draft')
 			  AND ( m.sync_incomplete = 1 OR EXISTS ( SELECT 1 FROM {$p}postmeta i WHERE i.post_id = p.ID AND i.meta_key = 'mobo_sync_incomplete' AND i.meta_value = '1' ) )
 			  AND NOT EXISTS ( SELECT 1 FROM {$p}posts v WHERE v.post_parent = p.ID AND v.post_type = 'product_variation' AND v.post_status <> 'trash' )
+			  AND NOT EXISTS ( SELECT 1 FROM {$p}postmeta h WHERE h.post_id = p.ID AND h.meta_key = '_mbcore_attribute_hold' AND h.meta_value <> '' )
 			  AND ( EXISTS ( SELECT 1 FROM {$p}postmeta a WHERE a.post_id = p.ID AND a.meta_key = '_product_attributes' AND a.meta_value LIKE '%is_variation\";i:1%' )
 			     OR EXISTS ( SELECT 1 FROM {$p}mobo_product_map vm WHERE vm.object_type = 'variation' AND vm.parent_remote_guid = m.remote_guid ) )
 			ORDER BY p.ID ASC LIMIT {$limit}";
