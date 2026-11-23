@@ -403,7 +403,9 @@ final class Mobo_Core_Problem_Wiring {
 		}
 		$table = Mobo_Core_Storage_Schema::table_name( 'products' );
 		$prev  = $wpdb->suppress_errors( true );
-		$rows  = $wpdb->get_results( $wpdb->prepare( "SELECT woo_product_id id, product_guid g FROM {$table} WHERE sync_incomplete = 1 AND updated_at < %s ORDER BY updated_at ASC LIMIT %d", gmdate( 'Y-m-d H:i:s', time() - self::INCOMPLETE_AFTER ), self::SWEEP_LIMIT ), ARRAY_A );
+		/* An attribute-held product is reported as product_attribute_hold (not sold); the
+		 * incomplete marker its held generation leaves behind is not a second problem. */
+		$rows  = $wpdb->get_results( $wpdb->prepare( "SELECT woo_product_id id, product_guid g FROM {$table} WHERE sync_incomplete = 1 AND updated_at < %s AND NOT EXISTS ( SELECT 1 FROM {$wpdb->postmeta} h WHERE h.post_id = woo_product_id AND h.meta_key = '_mbcore_attribute_hold' AND h.meta_value <> '' ) ORDER BY updated_at ASC LIMIT %d", gmdate( 'Y-m-d H:i:s', time() - self::INCOMPLETE_AFTER ), self::SWEEP_LIMIT ), ARRAY_A );
 		$wpdb->suppress_errors( $prev );
 		$open = array();
 		foreach ( (array) $rows as $row ) {
@@ -414,7 +416,7 @@ final class Mobo_Core_Problem_Wiring {
 			$id = (string) ( $item['objectId'] ?? '' );
 			if ( '' !== $id && ! isset( $open[ $id ] ) ) {
 				$still = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$table} WHERE woo_product_id = %d AND sync_incomplete = 1", absint( $id ) ) );
-				if ( 0 === $still ) {
+				if ( 0 === $still || '' !== (string) get_post_meta( absint( $id ), '_mbcore_attribute_hold', true ) ) {
 					self::resolve( 'product_sync_incomplete', $id );
 				}
 			}

@@ -71,6 +71,14 @@ final class Mobo_Core_Attribute_Hold {
 	const SWEEP_LIMIT = 20;
 	/** Prefix of the syncId used when a snapshot carries none. */
 	const FALLBACK_PREFIX = 'no-sync-id-';
+	/** Owning Connection of a held product (the sweep handles only its context's products). */
+	const CONN_META = '_mbcore_attr_hold_conn';
+	/** At most this many rechecks per product per day may be brought forward by clean events. */
+	const CLEAN_DAILY_CAP = 4;
+	/** Holds from older builds are first rechecked within CLEAN_DELAY + 0..JITTER seconds. */
+	const LEGACY_JITTER = 1800;
+	/** CAS attempts of one hold write. */
+	const CAS_ATTEMPTS = 5;
 
 	/* ================================================================ pure */
 
@@ -92,6 +100,13 @@ final class Mobo_Core_Attribute_Hold {
 			'releasePending'         => 0,
 			'releasePendingSyncId'   => '',
 			'releasePendingRevision' => 0,
+			/* The last recheck answer since the previous backoff reset came back held. */
+			'answerHeld'             => 0,
+			/* The current recheckDueAt was brought forward by a clean event. */
+			'dueByClean'             => 0,
+			/* Rechecks brought forward by clean events (rolling day, CLEAN_DAILY_CAP). */
+			'cleanRequests'          => array(),
+			'connectionId'           => 0,
 		);
 	}
 
@@ -144,14 +159,19 @@ final class Mobo_Core_Attribute_Hold {
 		$hold['releasePendingSyncId']   = sanitize_text_field( (string) $hold['releasePendingSyncId'] );
 		$hold['releasePendingRevision'] = absint( $hold['releasePendingRevision'] );
 		$hold['recheckDueAt']           = absint( $hold['recheckDueAt'] );
+		$hold['answerHeld']             = absint( $hold['answerHeld'] ) > 0 ? 1 : 0;
+		$hold['dueByClean']             = absint( $hold['dueByClean'] ) > 0 ? 1 : 0;
+		$hold['cleanRequests']          = self::recent_requests( $hold['cleanRequests'], $now );
+		$hold['connectionId']           = absint( $hold['connectionId'] );
 		if ( 0 === $hold['lastProblemAt'] ) {
 			foreach ( $origins as $origin ) {
 				$hold['lastProblemAt'] = max( $hold['lastProblemAt'], absint( $origin['at'] ) );
 			}
 		}
 		if ( 0 === $hold['recheckDueAt'] ) {
-			/* A hold from an older build was never scheduled: recheck soon. */
-			$hold['recheckDueAt'] = absint( $now ) + self::CLEAN_DELAY;
+			/* A hold from an older build was never scheduled: recheck soon, spread over
+			 * LEGACY_JITTER (deterministic per record) so an upgrade causes no burst. */
+			$hold['recheckDueAt'] = absint( $now ) + self::CLEAN_DELAY + self::jitter( $raw );
 		}
 		$hold['reasons'] = self::union_reasons( $origins );
 		$taints          = array();
@@ -170,6 +190,11 @@ final class Mobo_Core_Attribute_Hold {
 			$hold['_taints'] = $taints;
 		}
 		return $hold;
+	}
+
+	/** Pure: 0..LEGACY_JITTER seconds, stable for one stored record. @return int */
+	public static function jitter( $raw ) {
+		return absint( crc32( (string) wp_json_encode( $raw ) ) ) % ( self::LEGACY_JITTER + 1 );
 	}
 
 	/** @return array */
@@ -248,6 +273,11 @@ final class Mobo_Core_Attribute_Hold {
 		}
 		$hold['lastProblemRevision'] = max( absint( $hold['lastProblemRevision'] ), absint( $revision ) );
 		$hold['lastProblemAt']       = absint( $now );
+		if ( absint( $hold['lastRequestAt'] ) > 0 ) {
+			/* A problem after a recheck request: the answer (or what came since) is still
+			 * held. Clean events no longer reset the backoff until a clean answer arrives. */
+			$hold['answerHeld'] = 1;
+		}
 		if ( $new || 0 === absint( $hold['recheckDueAt'] ) ) {
 			$hold['backoffStep']  = 0;
 			$hold['recheckDueAt'] = absint( $now ) + self::interval( 0 );
@@ -268,14 +298,35 @@ final class Mobo_Core_Attribute_Hold {
 		if ( ! is_array( $hold ) ) {
 			return $hold;
 		}
-		$hold['backoffStep'] = 0;
+		/* An unrelated clean event (price/stock delta, ProductUpdated) must not defeat
+		 * the backoff of a persistent problem: once a recheck answer came back held,
+		 * only a clean answer re-enables the reset; and at most CLEAN_DAILY_CAP rechecks
+		 * a day are brought forward by clean events. */
+		if ( ! empty( $hold['answerHeld'] ) ) {
+			return $hold;
+		}
+		if ( count( self::recent_requests( isset( $hold['cleanRequests'] ) ? $hold['cleanRequests'] : array(), $now ) ) >= self::CLEAN_DAILY_CAP ) {
+			return $hold;
+		}
 		/* Only ever brings the recheck EARLIER (a stream of clean events must not keep
 		 * pushing it out), never sooner than MIN_GAP after the previous request. */
 		$current = absint( $hold['recheckDueAt'] );
 		$soon    = absint( $now ) + self::CLEAN_DELAY;
 		$due     = $current > 0 ? min( $current, $soon ) : $soon;
-		$due     = max( $due, absint( $hold['lastRequestAt'] ) + self::MIN_GAP );
-		$hold['recheckDueAt'] = self::cap_due( $hold, $due, $now );
+		$due     = self::cap_due( $hold, max( $due, absint( $hold['lastRequestAt'] ) + self::MIN_GAP ), $now );
+		if ( $current <= 0 || $due < $current ) {
+			$hold['backoffStep']  = 0;
+			$hold['recheckDueAt'] = $due;
+			$hold['dueByClean']   = 1;
+		}
+		return $hold;
+	}
+
+	/** Pure: a clean authoritative page arrived (a clean answer): clean events may reset again. @return array */
+	public static function on_clean_answer( $hold ) {
+		if ( is_array( $hold ) ) {
+			$hold['answerHeld'] = 0;
+		}
 		return $hold;
 	}
 
@@ -285,9 +336,27 @@ final class Mobo_Core_Attribute_Hold {
 		$requests              = self::recent_requests( isset( $hold['requests'] ) ? $hold['requests'] : array(), $now );
 		$requests[]            = absint( $now );
 		$hold['requests']      = self::recent_requests( $requests, $now );
+		if ( ! empty( $hold['dueByClean'] ) ) {
+			$clean                 = self::recent_requests( isset( $hold['cleanRequests'] ) ? $hold['cleanRequests'] : array(), $now );
+			$clean[]               = absint( $now );
+			$hold['cleanRequests'] = self::recent_requests( $clean, $now );
+		}
+		$hold['dueByClean']    = 0;
 		$hold['backoffStep']   = min( self::MAX_STEP, absint( $hold['backoffStep'] ) + 1 );
 		$hold['recheckDueAt']  = self::cap_due( $hold, absint( $now ) + self::interval( $hold['backoffStep'] ), $now );
 		return $hold;
+	}
+
+	/**
+	 * Pure: page-ledger key of a generation. The shared fallback syncId (snapshots
+	 * without one) is split per delivery by its revision, so pages of different
+	 * snapshots never complete each other.
+	 *
+	 * @return string
+	 */
+	public static function ledger_key( $sync_id, $revision = 0 ) {
+		$sync = (string) $sync_id;
+		return self::is_fallback_sync( $sync ) ? $sync . '@' . absint( $revision ) : $sync;
 	}
 
 	/** Pure: is this the shared syncId of snapshots that carry none? @return bool */
@@ -411,26 +480,102 @@ final class Mobo_Core_Attribute_Hold {
 
 	/* ============================================================ storage */
 
+	/** Fresh raw hold meta (the object cache is bypassed: CAS compares the DB value). @return string */
+	private static function raw( $product_id ) {
+		wp_cache_delete( absint( $product_id ), 'post_meta' );
+		return (string) get_post_meta( absint( $product_id ), self::META, true );
+	}
+
+	/** @return array|null */
+	private static function decode( $raw, $now ) {
+		if ( '' === (string) $raw ) {
+			return null;
+		}
+		$decoded = json_decode( (string) $raw, true );
+		return self::normalize( is_array( $decoded ) ? $decoded : false, $now );
+	}
+
+	/**
+	 * Read-modify-write of the hold with compare-and-swap: the mutator always sees the
+	 * value currently stored, and the write (update_post_meta with the previous value,
+	 * add_post_meta unique, delete_post_meta with the previous value) only lands if
+	 * nobody changed it meanwhile; otherwise it is re-read and re-applied. No writer
+	 * can overwrite a concurrent hold / origin / cancelled release with a stale copy.
+	 *
+	 * @param int      $product_id Product id.
+	 * @param callable $mutator    function( array|null $hold ): array (write) | null (delete the hold) | false (no change).
+	 * @return array {ok: bool, changed: bool, hold: array|null (the value now stored)}
+	 */
+	public static function mutate( $product_id, $mutator ) {
+		$product_id = absint( $product_id );
+		if ( $product_id <= 0 ) {
+			return array( 'ok' => false, 'changed' => false, 'hold' => null );
+		}
+		for ( $attempt = 0; $attempt < self::CAS_ATTEMPTS; $attempt++ ) {
+			$raw    = self::raw( $product_id );
+			$hold   = self::decode( $raw, time() );
+			$taints = is_array( $hold ) && ! empty( $hold['_taints'] ) ? $hold['_taints'] : array();
+			if ( is_array( $hold ) ) {
+				unset( $hold['_taints'] );
+			}
+			$next = call_user_func( $mutator, $hold );
+			if ( false === $next ) {
+				return array( 'ok' => true, 'changed' => false, 'hold' => $hold );
+			}
+			if ( null === $next ) {
+				if ( '' === $raw ) {
+					return array( 'ok' => true, 'changed' => false, 'hold' => null );
+				}
+				delete_post_meta( $product_id, self::META, $raw );
+				if ( '' === self::raw( $product_id ) ) {
+					delete_post_meta( $product_id, self::DUE_META );
+					delete_post_meta( $product_id, self::LEDGER_META );
+					delete_post_meta( $product_id, self::CONN_META );
+					return array( 'ok' => true, 'changed' => true, 'hold' => null );
+				}
+				continue;
+			}
+			unset( $next['_taints'] );
+			$next['reasons'] = self::union_reasons( $next['origins'] );
+			$json            = (string) wp_json_encode( $next );
+			if ( $json !== $raw ) {
+				if ( '' === $raw ) {
+					add_post_meta( $product_id, self::META, $json, true );
+				} else {
+					update_post_meta( $product_id, self::META, $json, $raw );
+				}
+				if ( self::raw( $product_id ) !== $json ) {
+					continue; /* changed concurrently (or not stored): re-read, re-apply */
+				}
+			}
+			update_post_meta( $product_id, self::DUE_META, (string) absint( $next['recheckDueAt'] ) );
+			if ( absint( $next['connectionId'] ) > 0 ) {
+				update_post_meta( $product_id, self::CONN_META, (string) absint( $next['connectionId'] ) );
+			}
+			foreach ( $taints as $sync ) {
+				self::taint( $product_id, $sync );
+			}
+			return array( 'ok' => true, 'changed' => $json !== $raw, 'hold' => $next );
+		}
+		return array( 'ok' => false, 'changed' => false, 'hold' => self::decode( self::raw( $product_id ), time() ) );
+	}
+
 	/** @return array|null */
 	public static function read( $product_id ) {
 		$product_id = absint( $product_id );
 		if ( $product_id <= 0 ) {
 			return null;
 		}
-		$stored = (string) get_post_meta( $product_id, self::META, true );
-		if ( '' === $stored ) {
+		$raw = self::raw( $product_id );
+		if ( '' === $raw ) {
 			return null;
 		}
-		$decoded = json_decode( $stored, true );
+		$decoded = json_decode( $raw, true );
 		$hold    = self::normalize( is_array( $decoded ) ? $decoded : false, time() );
-		if ( ! empty( $hold['_taints'] ) ) {
-			foreach ( $hold['_taints'] as $sync ) {
-				self::taint( $product_id, $sync );
-			}
-			unset( $hold['_taints'] );
-			self::write( $product_id, $hold );
-		} elseif ( ! is_array( $decoded ) || ! isset( $decoded['recheckDueAt'] ) ) {
-			self::write( $product_id, $hold ); /* older format: schedule it */
+		if ( ! empty( $hold['_taints'] ) || ! is_array( $decoded ) || ! isset( $decoded['recheckDueAt'] ) ) {
+			/* Older format: store it canonically (old page marks become taints, scheduled). */
+			$result = self::mutate( $product_id, static function ( $current ) { return null === $current ? false : $current; } );
+			return $result['hold'];
 		}
 		unset( $hold['_taints'] );
 		return $hold;
@@ -438,20 +583,20 @@ final class Mobo_Core_Attribute_Hold {
 
 	/** @return bool */
 	public static function exists( $product_id ) {
-		return absint( $product_id ) > 0 && '' !== (string) get_post_meta( absint( $product_id ), self::META, true );
+		return absint( $product_id ) > 0 && '' !== self::raw( $product_id );
 	}
 
-	/** @return bool */
+	/**
+	 * Replace the stored hold as a whole (admin / tests). Normal writers use mutate().
+	 *
+	 * @return bool
+	 */
 	public static function write( $product_id, $hold ) {
-		$product_id = absint( $product_id );
-		if ( $product_id <= 0 || ! is_array( $hold ) ) {
+		if ( ! is_array( $hold ) ) {
 			return false;
 		}
-		unset( $hold['_taints'] );
-		$hold['reasons'] = self::union_reasons( $hold['origins'] );
-		$ok              = (bool) update_post_meta( $product_id, self::META, wp_json_encode( $hold ) ) || (string) get_post_meta( $product_id, self::META, true ) === wp_json_encode( $hold );
-		update_post_meta( $product_id, self::DUE_META, (string) absint( $hold['recheckDueAt'] ) );
-		return $ok;
+		$result = self::mutate( $product_id, static function () use ( $hold ) { return $hold; } );
+		return $result['ok'];
 	}
 
 	/** @return array syncId => time */
@@ -465,28 +610,56 @@ final class Mobo_Core_Attribute_Hold {
 		return '' !== (string) $sync_id && array_key_exists( (string) $sync_id, self::taints( $product_id ) );
 	}
 
-	/** A problem on an authoritative page taints its generation. @return void */
+	/**
+	 * A problem on an authoritative page taints its generation (CAS on the taint list,
+	 * verified: the caller keeps the page for a retry when the taint did not stick).
+	 *
+	 * @return bool The generation is tainted now.
+	 */
 	public static function taint( $product_id, $sync_id ) {
 		$product_id = absint( $product_id );
 		if ( $product_id <= 0 || '' === (string) $sync_id ) {
-			return;
+			return false;
 		}
-		update_post_meta( $product_id, self::TAINT_META, wp_json_encode( self::taint_add( self::taints( $product_id ), $sync_id, time() ) ) );
-		/* The generation's page ledger restarts: only pages seen clean AFTER the
-		 * problem count towards lifting a fallback-syncId taint. */
+		for ( $attempt = 0; $attempt < self::CAS_ATTEMPTS && ! self::is_tainted_fresh( $product_id, $sync_id ); $attempt++ ) {
+			$raw     = (string) get_post_meta( $product_id, self::TAINT_META, true );
+			$decoded = json_decode( $raw, true );
+			$next    = (string) wp_json_encode( self::taint_add( is_array( $decoded ) ? $decoded : array(), $sync_id, time() ) );
+			if ( '' === $raw ) {
+				add_post_meta( $product_id, self::TAINT_META, $next, true );
+			} else {
+				update_post_meta( $product_id, self::TAINT_META, $next, $raw );
+			}
+		}
+		/* The generation's page ledgers restart: only pages seen clean AFTER the problem
+		 * count towards lifting a fallback-syncId taint. */
 		$ledger = self::ledger( $product_id );
-		if ( isset( $ledger[ (string) $sync_id ] ) ) {
-			unset( $ledger[ (string) $sync_id ] );
-			update_post_meta( $product_id, self::LEDGER_META, wp_json_encode( $ledger ) );
+		$kept   = array();
+		foreach ( $ledger as $key => $entry ) {
+			if ( (string) $key !== (string) $sync_id && 0 !== strpos( (string) $key, (string) $sync_id . '@' ) ) {
+				$kept[ $key ] = $entry;
+			}
 		}
+		if ( count( $kept ) !== count( $ledger ) ) {
+			update_post_meta( $product_id, self::LEDGER_META, wp_json_encode( $kept ) );
+		}
+		return self::is_tainted_fresh( $product_id, $sync_id );
+	}
+
+	/** @return bool */
+	private static function is_tainted_fresh( $product_id, $sync_id ) {
+		wp_cache_delete( absint( $product_id ), 'post_meta' );
+		return self::is_tainted( $product_id, $sync_id );
 	}
 
 	/** Lift a fallback-syncId taint (all its pages were seen clean since). @return void */
 	public static function untaint( $product_id, $sync_id ) {
-		$taints = self::taints( $product_id );
-		if ( array_key_exists( (string) $sync_id, $taints ) ) {
+		for ( $attempt = 0; $attempt < self::CAS_ATTEMPTS && self::is_tainted_fresh( $product_id, $sync_id ); $attempt++ ) {
+			$raw    = (string) get_post_meta( absint( $product_id ), self::TAINT_META, true );
+			$taints = json_decode( $raw, true );
+			$taints = is_array( $taints ) ? $taints : array();
 			unset( $taints[ (string) $sync_id ] );
-			update_post_meta( absint( $product_id ), self::TAINT_META, wp_json_encode( $taints ) );
+			update_post_meta( absint( $product_id ), self::TAINT_META, wp_json_encode( $taints ), $raw );
 		}
 	}
 
@@ -498,38 +671,63 @@ final class Mobo_Core_Attribute_Hold {
 
 	/**
 	 * Record a clean authoritative page (only while it matters: the product is held
-	 * or the generation is tainted).
+	 * or the generation is tainted). A clean page is also a clean answer: clean events
+	 * may reset the recheck backoff again.
 	 *
 	 * @return void
 	 */
-	public static function note_clean_page( $product_id, $sync_id, $page, $is_last, $single ) {
+	public static function note_clean_page( $product_id, $sync_id, $page, $is_last, $single, $revision = 0 ) {
 		$product_id = absint( $product_id );
-		if ( $product_id <= 0 || '' === (string) $sync_id || ( ! self::exists( $product_id ) && ! self::is_tainted( $product_id, $sync_id ) ) ) {
+		$held       = self::exists( $product_id );
+		if ( $product_id <= 0 || '' === (string) $sync_id || ( ! $held && ! self::is_tainted( $product_id, $sync_id ) ) ) {
 			return;
 		}
-		update_post_meta( $product_id, self::LEDGER_META, wp_json_encode( self::ledger_note( self::ledger( $product_id ), $sync_id, $page, $is_last, $single, time() ) ) );
+		update_post_meta( $product_id, self::LEDGER_META, wp_json_encode( self::ledger_note( self::ledger( $product_id ), self::ledger_key( $sync_id, $revision ), $page, $is_last, $single, time() ) ) );
+		if ( $held ) {
+			self::mutate( $product_id, static function ( $hold ) { return is_array( $hold ) && ! empty( $hold['answerHeld'] ) ? self::on_clean_answer( $hold ) : false; } );
+		}
 	}
 
 	/**
 	 * Finalize gate: may this generation be finalized? A tainted generation never is,
-	 * except a fallback-syncId one whose pages 1..last were all seen clean since its
-	 * taint (that taint is lifted here).
+	 * except a fallback-syncId one whose pages 1..last of THIS delivery (revision) were
+	 * all seen clean since its taint (that taint is lifted here).
 	 *
 	 * @return bool
 	 */
-	public static function generation_finalizable( $product_id, $sync_id ) {
+	public static function generation_finalizable( $product_id, $sync_id, $revision = 0 ) {
 		if ( ! self::is_tainted( $product_id, $sync_id ) ) {
 			return true;
 		}
-		if ( self::is_fallback_sync( $sync_id ) && 'ok' === self::ledger_complete( self::ledger( $product_id ), $sync_id ) ) {
+		if ( self::is_fallback_sync( $sync_id ) && 'ok' === self::ledger_complete( self::ledger( $product_id ), self::ledger_key( $sync_id, $revision ) ) ) {
 			self::untaint( $product_id, $sync_id );
 			return true;
 		}
 		return false;
 	}
 
+	/** @return int Connection of the current request context (0 when unknown). */
+	private static function current_connection_id() {
+		return class_exists( 'Mobo_Core_Connection_Context' ) && method_exists( 'Mobo_Core_Connection_Context', 'get_effective_connection_id' )
+			? absint( Mobo_Core_Connection_Context::get_effective_connection_id() )
+			: 0;
+	}
+
+	/** @return int Owning Connection of a product (0 when unknown). */
+	public static function owner_connection_id( $product_id ) {
+		$stored = absint( get_post_meta( absint( $product_id ), self::CONN_META, true ) );
+		if ( $stored > 0 ) {
+			return $stored;
+		}
+		return class_exists( 'Mobo_Core_Product_Pricing_Policy' ) && method_exists( 'Mobo_Core_Product_Pricing_Policy', 'owner_connection_id' )
+			? absint( Mobo_Core_Product_Pricing_Policy::owner_connection_id( absint( $product_id ) ) )
+			: 0;
+	}
+
 	/**
-	 * Hold the product (not sold) and report it.
+	 * Hold the product (not sold) and report it. Returns false when the hold (or the
+	 * generation taint) could not be stored: the caller keeps the page for a retry,
+	 * so a later page can never retire variants of a page that was consumed unheld.
 	 *
 	 * @param int    $product_id   Local product id (0 = not created yet: report only).
 	 * @param string $product_guid Product GUID (the report key).
@@ -537,17 +735,28 @@ final class Mobo_Core_Attribute_Hold {
 	 * @param string $origin       product|variants.
 	 * @param string $sync_id      Generation of an authoritative page ('' for deltas).
 	 * @param int    $revision     Revision of the held event.
-	 * @return void
+	 * @return bool Stored.
 	 */
 	public static function hold( $product_id, $product_guid, $problems, $origin, $sync_id = '', $revision = 0 ) {
 		$product_id = absint( $product_id );
 		$reasons    = array_values( array_unique( array_map( function ( $p ) { return (string) ( is_array( $p ) && isset( $p['reason'] ) ? $p['reason'] : 'unknown' ); }, (array) $problems ) ) );
+		$ok         = true;
 		if ( $product_id > 0 ) {
-			$hold = self::on_problem( self::read( $product_id ), $origin, $reasons, $sync_id, $revision, $product_guid, time() );
-			self::write( $product_id, $hold );
+			$connection = self::current_connection_id();
 			if ( 'variants' === $origin && '' !== (string) $sync_id ) {
-				self::taint( $product_id, $sync_id );
+				$ok = self::taint( $product_id, $sync_id );
 			}
+			$result = self::mutate(
+				$product_id,
+				static function ( $hold ) use ( $origin, $reasons, $sync_id, $revision, $product_guid, $connection ) {
+					$next = self::on_problem( $hold, $origin, $reasons, $sync_id, $revision, $product_guid, time() );
+					if ( $connection > 0 ) {
+						$next['connectionId'] = $connection;
+					}
+					return $next;
+				}
+			);
+			$ok = $ok && $result['ok'];
 			if ( function_exists( 'wc_delete_product_transients' ) ) {
 				wc_delete_product_transients( $product_id );
 			}
@@ -572,14 +781,12 @@ final class Mobo_Core_Attribute_Hold {
 				)
 			);
 		}
+		return $ok;
 	}
 
-	/** A clean event while held: reset the backoff, recheck within minutes. @return void */
+	/** A clean event while held: may bring the recheck forward (see on_clean_event). @return void */
 	public static function clean_event( $product_id ) {
-		$hold = self::read( $product_id );
-		if ( null !== $hold ) {
-			self::write( $product_id, self::on_clean_event( $hold, time() ) );
-		}
+		self::mutate( $product_id, static function ( $hold ) { return null === $hold ? false : self::on_clean_event( $hold, time() ); } );
 	}
 
 	/**
@@ -590,24 +797,33 @@ final class Mobo_Core_Attribute_Hold {
 	 * @return bool
 	 */
 	public static function product_clean( $product_id, $product_guid, $request_snapshot = true ) {
-		$hold = self::read( $product_id );
-		if ( null === $hold ) {
-			return false;
-		}
-		if ( ! isset( $hold['origins']['product'] ) ) {
-			self::write( $product_id, self::on_clean_event( $hold, time() ) );
-			return self::maybe_release( $product_id, $product_guid );
-		}
-		unset( $hold['origins']['product'] );
-		if ( empty( $hold['origins'] ) ) {
-			self::release( $product_id, $product_guid, 'product' );
+		$emptied = false;
+		$result  = self::mutate(
+			$product_id,
+			static function ( $hold ) use ( &$emptied ) {
+				$emptied = false;
+				if ( null === $hold ) {
+					return false;
+				}
+				if ( ! isset( $hold['origins']['product'] ) ) {
+					return self::on_clean_event( $hold, time() );
+				}
+				unset( $hold['origins']['product'] );
+				if ( empty( $hold['origins'] ) ) {
+					$emptied = true;
+					return null;
+				}
+				return self::on_clean_event( $hold, time() );
+			}
+		);
+		if ( $emptied && $result['ok'] && $result['changed'] ) {
+			self::after_release( $product_id, $product_guid, 'product' );
 			if ( $request_snapshot && '' !== (string) $product_guid && class_exists( 'Mobo_Core_Revision_Recovery' ) ) {
 				/* The variants were not re-checked while the product was held. */
 				Mobo_Core_Revision_Recovery::request_full_snapshot( (string) $product_guid, absint( $product_id ), 'attribute_hold_released' );
 			}
 			return true;
 		}
-		self::write( $product_id, self::on_clean_event( $hold, time() ) );
 		return self::maybe_release( $product_id, $product_guid );
 	}
 
@@ -615,49 +831,87 @@ final class Mobo_Core_Attribute_Hold {
 	 * Decision of a complete, finalized authoritative generation (or a complete
 	 * authoritative simple snapshot): record the release durably or ask again.
 	 *
-	 * @param array $g {syncId, tainted, retirementHeld, evidence, revision}.
+	 * @param array $g {syncId, tainted, retirementHeld, evidence, revision, adminScope}.
 	 * @return string release | request_again | none
 	 */
 	public static function generation_completed( $product_id, $g ) {
-		$hold = self::read( $product_id );
-		if ( null === $hold ) {
-			return 'none';
-		}
 		if ( ! isset( $g['evidence'] ) ) {
-			$g['evidence'] = self::ledger_complete( self::ledger( $product_id ), isset( $g['syncId'] ) ? $g['syncId'] : '' );
+			$g['evidence'] = self::ledger_complete( self::ledger( $product_id ), self::ledger_key( isset( $g['syncId'] ) ? $g['syncId'] : '', isset( $g['revision'] ) ? $g['revision'] : 0 ) );
 		}
-		$decision = self::release_decision( $hold, $g );
-		if ( 'release' === $decision ) {
-			$hold['releasePending']         = time();
-			$hold['releasePendingSyncId']   = sanitize_text_field( (string) ( isset( $g['syncId'] ) ? $g['syncId'] : '' ) );
-			$hold['releasePendingRevision'] = absint( isset( $g['revision'] ) ? $g['revision'] : 0 );
-			self::write( $product_id, $hold );
-		} elseif ( 'request_again' === $decision ) {
-			self::write( $product_id, self::on_clean_event( $hold, time() ) );
-		}
+		$decision = 'none';
+		self::mutate(
+			$product_id,
+			static function ( $hold ) use ( $g, &$decision ) {
+				$decision = null === $hold ? 'none' : self::release_decision( $hold, $g );
+				if ( 'release' === $decision ) {
+					$hold['releasePending']         = time();
+					$hold['releasePendingSyncId']   = sanitize_text_field( (string) ( isset( $g['syncId'] ) ? $g['syncId'] : '' ) );
+					$hold['releasePendingRevision'] = absint( isset( $g['revision'] ) ? $g['revision'] : 0 );
+					return $hold;
+				}
+				return 'request_again' === $decision ? self::on_clean_event( $hold, time() ) : false;
+			}
+		);
 		return $decision;
 	}
 
 	/**
-	 * Complete a pending release once the completion marker is clear.
+	 * Complete a pending release once the completion marker is clear. Decided on the
+	 * value stored at that moment (CAS): a concurrent problem (which cancels the
+	 * pending release), a product origin, or a taint of the releasing generation keep
+	 * the product held.
 	 *
 	 * @return bool Released now.
 	 */
 	public static function maybe_release( $product_id, $product_guid = '' ) {
-		$hold = self::read( $product_id );
-		if ( ! self::release_ready( $hold, (string) get_post_meta( absint( $product_id ), 'mobo_sync_incomplete', true ) ) ) {
+		$product_id = absint( $product_id );
+		wp_cache_delete( $product_id, 'post_meta' );
+		$marker   = (string) get_post_meta( $product_id, 'mobo_sync_incomplete', true );
+		$released = false;
+		$guid     = (string) $product_guid;
+		$result   = self::mutate(
+			$product_id,
+			static function ( $hold ) use ( $product_id, $marker, &$released, &$guid ) {
+				$released = false;
+				if ( ! self::release_ready( $hold, $marker ) ) {
+					return false;
+				}
+				if ( '' !== (string) $hold['releasePendingSyncId'] && self::is_tainted( $product_id, $hold['releasePendingSyncId'] ) ) {
+					return false;
+				}
+				if ( '' === $guid ) {
+					$guid = (string) $hold['guid'];
+				}
+				$released = true;
+				return null;
+			}
+		);
+		if ( ! $released || ! $result['ok'] || ! $result['changed'] ) {
 			return false;
 		}
-		self::release( $product_id, '' !== (string) $product_guid ? $product_guid : $hold['guid'], 'generation' );
+		self::after_release( $product_id, $guid, 'generation' );
 		return true;
 	}
 
-	/** Release the hold: sellable again, report closed. Taints are kept. @return void */
+	/**
+	 * Remove the hold unconditionally (product trashed / deleted / excluded, admin).
+	 * Taints are kept.
+	 *
+	 * @return void
+	 */
 	public static function release( $product_id, $product_guid, $why = '' ) {
+		$result = self::mutate( $product_id, static function () { return null; } );
+		if ( $result['ok'] ) {
+			self::after_release( $product_id, $product_guid, $why );
+		}
+	}
+
+	/** What follows a removed hold: sellable again, recheck/ledger gone, report closed. @return void */
+	private static function after_release( $product_id, $product_guid, $why ) {
 		$product_id = absint( $product_id );
-		delete_post_meta( $product_id, self::META );
 		delete_post_meta( $product_id, self::DUE_META );
 		delete_post_meta( $product_id, self::LEDGER_META );
+		delete_post_meta( $product_id, self::CONN_META );
 		if ( function_exists( 'wc_delete_product_transients' ) ) {
 			wc_delete_product_transients( $product_id );
 		}
@@ -668,7 +922,7 @@ final class Mobo_Core_Attribute_Hold {
 			Mobo_Core_Revision_Recovery::answer_open_request( (string) $product_guid, 'attribute_hold_recheck' );
 		}
 		if ( class_exists( 'Mobo_Core_Logger' ) ) {
-			Mobo_Core_Logger::warning( 'Attribute hold released by a clean Source delivery.', array( 'productId' => $product_id, 'by' => (string) $why ) );
+			Mobo_Core_Logger::warning( 'Attribute hold released.', array( 'productId' => $product_id, 'by' => (string) $why ) );
 		}
 	}
 
@@ -685,28 +939,45 @@ final class Mobo_Core_Attribute_Hold {
 		}
 	}
 
+	/** A held product that is gone (deleted / trashed) or excluded from sync is never rechecked. @return bool */
+	public static function product_gone( $product_id ) {
+		$post = function_exists( 'get_post' ) ? get_post( absint( $product_id ) ) : null;
+		if ( ! $post || 'product' !== $post->post_type || 'trash' === $post->post_status ) {
+			return true;
+		}
+		return class_exists( 'Mobo_Core_Product_Exclusions' ) && method_exists( 'Mobo_Core_Product_Exclusions', 'is_local_product_excluded' )
+			&& Mobo_Core_Product_Exclusions::is_local_product_excluded( absint( $product_id ) );
+	}
+
 	/* =============================================================== cron */
 
 	/**
-	 * Bounded cron sweep: completes pending releases and sends due rechecks (full
-	 * snapshot requests with backoff). Also schedules holds from older builds.
+	 * Bounded cron sweep (runs once per Connection, inside its context): completes
+	 * pending releases and sends due rechecks (full snapshot requests with backoff)
+	 * for the held products OF THE CURRENT CONNECTION only, each under its product
+	 * lock (skipped when busy). Holds of trashed / deleted / excluded products are
+	 * dropped and their report closed. Also schedules holds from older builds.
 	 *
 	 * @param int $limit Products per run.
-	 * @return array {checked, requested, released}
+	 * @return array {checked, requested, released, dropped, busy, foreign}
 	 */
 	public static function sweep( $limit = self::SWEEP_LIMIT ) {
 		global $wpdb;
-		$out = array( 'checked' => 0, 'requested' => 0, 'released' => 0 );
+		$out = array( 'checked' => 0, 'requested' => 0, 'released' => 0, 'dropped' => 0, 'busy' => 0, 'foreign' => 0 );
 		if ( ! isset( $wpdb ) || ! is_object( $wpdb ) ) {
 			return $out;
 		}
-		$limit = max( 1, min( 100, absint( $limit ) ) );
-		$now   = time();
-		$ids   = $wpdb->get_col(
+		$limit      = max( 1, min( 100, absint( $limit ) ) );
+		$now        = time();
+		$connection = self::current_connection_id();
+		$ids        = $wpdb->get_col(
 			$wpdb->prepare(
-				"SELECT post_id FROM {$wpdb->postmeta} WHERE meta_key = %s AND CAST(meta_value AS UNSIGNED) <= %d ORDER BY CAST(meta_value AS UNSIGNED) ASC LIMIT %d",
+				"SELECT d.post_id FROM {$wpdb->postmeta} d LEFT JOIN {$wpdb->postmeta} c ON c.post_id = d.post_id AND c.meta_key = %s WHERE d.meta_key = %s AND CAST(d.meta_value AS UNSIGNED) <= %d AND ( %d = 0 OR c.meta_id IS NULL OR c.meta_value = %s ) ORDER BY CAST(d.meta_value AS UNSIGNED) ASC LIMIT %d",
+				self::CONN_META,
 				self::DUE_META,
 				$now,
+				$connection,
+				(string) $connection,
 				$limit
 			)
 		);
@@ -731,17 +1002,47 @@ final class Mobo_Core_Attribute_Hold {
 			$hold = self::read( $product_id );
 			if ( null === $hold ) {
 				delete_post_meta( $product_id, self::DUE_META );
+				delete_post_meta( $product_id, self::CONN_META );
 				continue;
 			}
-			if ( self::maybe_release( $product_id, $hold['guid'] ) ) {
-				$out['released']++;
+			$owner = absint( $hold['connectionId'] ) > 0 ? absint( $hold['connectionId'] ) : self::owner_connection_id( $product_id );
+			if ( $owner > 0 && '' === (string) get_post_meta( $product_id, self::CONN_META, true ) ) {
+				update_post_meta( $product_id, self::CONN_META, (string) $owner );
+			}
+			if ( $connection > 0 && $owner > 0 && $owner !== $connection ) {
+				$out['foreign']++; /* asked by its own Connection's sweep, never by this one */
 				continue;
 			}
-			if ( absint( $hold['recheckDueAt'] ) > time() ) {
-				continue; /* rescheduled by read() (older format) */
+			$guid = '' !== (string) $hold['guid'] ? (string) $hold['guid'] : self::guid_of( $product_id );
+			if ( self::product_gone( $product_id ) ) {
+				self::release( $product_id, $guid, 'product_gone' );
+				$out['dropped']++;
+				continue;
 			}
-			if ( self::request_recheck( $product_id, $hold ) ) {
-				$out['requested']++;
+			$lock = true;
+			if ( '' !== $guid && class_exists( 'Mobo_Core_Product_Concurrency' ) && method_exists( 'Mobo_Core_Product_Concurrency', 'acquire_product_lock' ) ) {
+				$lock = Mobo_Core_Product_Concurrency::acquire_product_lock( $guid, 0, 60 );
+				if ( false === $lock ) {
+					$out['busy']++; /* a delivery is applying this product: next tick */
+					continue;
+				}
+			}
+			try {
+				if ( self::maybe_release( $product_id, $guid ) ) {
+					$out['released']++;
+					continue;
+				}
+				$fresh = self::read( $product_id );
+				if ( null === $fresh || absint( $fresh['recheckDueAt'] ) > time() ) {
+					continue; /* released, or rescheduled meanwhile (older format, held event) */
+				}
+				if ( self::request_recheck( $product_id, $fresh ) ) {
+					$out['requested']++;
+				}
+			} finally {
+				if ( true !== $lock && class_exists( 'Mobo_Core_Product_Concurrency' ) ) {
+					Mobo_Core_Product_Concurrency::release_product_lock( $lock );
+				}
 			}
 		}
 		return $out;
@@ -756,12 +1057,20 @@ final class Mobo_Core_Attribute_Hold {
 		$now = time();
 		if ( '' === $guid || ! class_exists( 'Mobo_Core_Revision_Recovery' ) ) {
 			/* Nothing to ask: try again at the backoff interval (never a hot loop). */
-			self::write( $product_id, self::after_request( $hold, $now ) );
+			self::mutate( $product_id, static function ( $current ) use ( $now ) { return null === $current ? false : self::after_request( $current, $now ); } );
 			return false;
 		}
-		$hold['guid'] = $guid;
 		Mobo_Core_Revision_Recovery::request_full_snapshot( $guid, absint( $product_id ), 'attribute_hold_recheck', absint( $hold['lastProblemRevision'] ), true, 60 );
-		self::write( $product_id, self::after_request( $hold, $now ) );
+		self::mutate(
+			$product_id,
+			static function ( $current ) use ( $now, $guid ) {
+				if ( null === $current ) {
+					return false;
+				}
+				$current['guid'] = $guid;
+				return self::after_request( $current, $now );
+			}
+		);
 		return true;
 	}
 

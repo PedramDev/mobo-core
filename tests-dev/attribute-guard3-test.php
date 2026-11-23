@@ -27,8 +27,10 @@ function sanitize_text_field( $v ) { return trim( strip_tags( (string) $v ) ); }
 function sanitize_key( $v ) { return preg_replace( '/[^a-z0-9_\-]/', '', strtolower( (string) $v ) ); }
 function wp_json_encode( $v, $f = 0 ) { return json_encode( $v, $f ); }
 function get_post_meta( $id, $k, $s = false ) { return $GLOBALS['t_meta'][ $id ][ $k ] ?? ''; }
-function update_post_meta( $id, $k, $v ) { $GLOBALS['t_meta'][ $id ][ $k ] = $v; return true; }
-function delete_post_meta( $id, $k ) { unset( $GLOBALS['t_meta'][ $id ][ $k ] ); return true; }
+function update_post_meta( $id, $k, $v, $prev = '' ) { if ( '' !== $prev && ( $GLOBALS['t_meta'][ $id ][ $k ] ?? null ) !== $prev ) { return false; } $GLOBALS['t_meta'][ $id ][ $k ] = $v; return true; }
+function add_post_meta( $id, $k, $v, $unique = false ) { if ( $unique && isset( $GLOBALS['t_meta'][ $id ][ $k ] ) ) { return false; } $GLOBALS['t_meta'][ $id ][ $k ] = $v; return true; }
+function wp_cache_delete( $id, $g = '' ) { return true; }
+function delete_post_meta( $id, $k, $v = '' ) { if ( '' !== $v && ( $GLOBALS['t_meta'][ $id ][ $k ] ?? null ) !== $v ) { return false; } unset( $GLOBALS['t_meta'][ $id ][ $k ] ); return true; }
 class Mobo_Core_Problem_Report {
 	public static function record( $c, $a = array() ) { return 'id'; }
 	public static function resolve( $c, $k, $cid = 0 ) { return 1; }
@@ -113,7 +115,7 @@ check( false === $H::generation_finalizable( 23, 'gen-M' ) && null !== hold( 23 
 update_post_meta( 24, '_mbcore_attribute_hold', json_encode( array( 'origins' => array( 'variants' => array( 'reasons' => array( 'x' ), 'at' => 1 ) ), 'heldSyncIds' => array( 'old-gen' ), 'heldPages' => array( 'gen-N' => array( 2 ) ) ) ) );
 $H::read( 24 );
 check( false === $H::generation_finalizable( 24, 'old-gen' ) && false === $H::generation_finalizable( 24, 'gen-N' ) && ! isset( hold( 24 )['heldPages'] ), 'reading an intermediate-build hold turns its page marks into taints (never finalized, never expire)' );
-$skip = strpos( $src, '$attribute_hold_generation = ! Mobo_Core_Attribute_Hold::generation_finalizable( $product_id, $sync_id );' );
+$skip = strpos( $src, '$attribute_hold_generation = ! Mobo_Core_Attribute_Hold::generation_finalizable( $product_id, $sync_id, $source_revision );' );
 $fin  = strpos( $src, '$finalize_result = $this->finalize_missing_variants( $product, $product_guid, $sync_id );' );
 check( false !== $skip && false !== $fin && $skip < $fin, 'finalize consults the generation taint first' );
 
