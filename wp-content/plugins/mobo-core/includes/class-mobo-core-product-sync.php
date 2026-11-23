@@ -4606,8 +4606,11 @@ class Mobo_Core_Product_Sync {
 		}
 		if ( $topology_authoritative ) {
 			/* A clean authoritative page clears only ITS OWN held mark (a retried page 1
-			 * must not erase page 2's mark: finalize would retire page 2's variants). */
-			$this->clear_held_page( $product_id, $sync_id, $page_number );
+			 * must not erase page 2's mark: finalize would retire page 2's variants).
+			 * The clean LAST page also drops marks of pages beyond it (the snapshot has
+			 * fewer pages now, e.g. with the fallback syncId). */
+			$page_is_last = null === $is_last_page ? ! $this->to_bool( $has_more ) : $this->to_bool( $is_last_page );
+			$this->clear_held_page( $product_id, $sync_id, $page_number, $page_is_last );
 		} else {
 			/* A clean delta never releases a variants hold; it asks (throttled) for the
 			 * full snapshot that can. */
@@ -4741,10 +4744,8 @@ class Mobo_Core_Product_Sync {
 				}
 				/* Attribute guard: this complete authoritative (simple) snapshot passed the
 				 * page check: it releases a variants hold (e.g. the merchant fixed a collision
-				 * by removing the attribute). It never reaches the variable finalize block. */
-				if ( ! $this->generation_was_held( $product_id, $sync_id ) ) {
-					$this->release_attribute_hold( $product_id, 'variants', $product_guid, false );
-				}
+				 * by removing the attribute) once its completion writes below succeed. */
+				$simple_release_hold = ! $this->generation_was_held( $product_id, $sync_id );
 			}
 
 			if ( ( '' !== $source_version || $source_revision > 0 ) && ! $this->persist_ordering_watermarks( $product_id, 'variant', $source_version, $source_revision, true ) ) {
@@ -4759,6 +4760,10 @@ class Mobo_Core_Product_Sync {
 				return $this->result( false, 'Simple-product completion marker could not be persisted; event will retry.', array( 'deleteFile' => false, 'productGuid' => $product_guid, 'retryable' => true ) );
 			}
 			$this->release_awaiting_variants( $product_id );
+			if ( ! empty( $simple_release_hold ) ) {
+				/* Released only after the watermark, Product Map and completion marker are durable. */
+				$this->release_attribute_hold( $product_id, 'variants', $product_guid, false );
+			}
 
 			if ( ! empty( $payload['_moboWebhookForegroundContext'] ) && ! $this->mark_webhook_product_applied( $product_id ) ) {
 				$this->persist_post_meta_verified( $product_id, 'mobo_sync_incomplete', '1' );
@@ -5110,12 +5115,11 @@ class Mobo_Core_Product_Sync {
 					return $this->result( false, $finalize_result->get_error_message(), array( 'deleteFile' => false, 'productGuid' => $product_guid, 'retryable' => true ) );
 				}
 				$deleted_missing_variants = absint( $finalize_result );
-				/* Attribute guard: the only place a variants hold is released: a complete
-				 * authoritative generation in which no page was held. No snapshot request
-				 * (this generation IS the reconciliation; asking again would loop). */
-				if ( ! $generation_held ) {
-					$this->release_attribute_hold( $product_id, 'variants', $product_guid, false );
-				}
+				/* Attribute guard: a complete authoritative generation in which no page was
+				 * held releases the variants hold, after the final watermark / Product Map /
+				 * completion marker writes below succeed. No snapshot request (this
+				 * generation IS the reconciliation; asking again would loop). */
+				$release_variants_hold = ! $generation_held;
 				if ( '' === $retirement_held ) {
 					/* Audit3 #3: while retirement of the old variations is held, they still
 					 * exist and act as "Any": the rebuild and its sale block stay. */
@@ -5209,6 +5213,12 @@ class Mobo_Core_Product_Sync {
 			return $this->result( false, 'Variant webhook ordering fence could not be persisted; event will retry idempotently.', array( 'deleteFile' => false, 'productGuid' => $product_guid, 'productId' => $product_id, 'retryable' => true ) );
 		}
 
+		if ( ! empty( $release_variants_hold ) && ( $skipped > 0 || ! $is_last_page ) ) {
+			/* Attribute guard: a clean generation finalized, but this delivery does not reach
+			 * the completion writes that must precede the release: the hold stays; ask
+			 * (throttled) for the snapshot that can release it. */
+			$this->request_hold_snapshot( $product_id, $product_guid );
+		}
 		if ( $skipped > 0 || $authoritative_snapshot_incomplete ) {
 			$this->update_post_meta_if_changed( $product_id, 'mobo_sync_incomplete', '1' );
 			$this->upsert_product_map( $product_guid, $product_id, true );
@@ -5244,6 +5254,9 @@ class Mobo_Core_Product_Sync {
 				return $this->result( false, 'ثبت نهایی completion marker پس از Variant Sync ناموفق بود.', array( 'deleteFile' => false, 'productGuid' => $product_guid, 'retryable' => true ) );
 			}
 			$this->release_awaiting_variants( $product_id );
+			if ( ! empty( $release_variants_hold ) ) {
+				$this->release_attribute_hold( $product_id, 'variants', $product_guid, false );
+			}
 		}
 
 		if ( $stale_skipped > 0 && class_exists( 'Mobo_Core_Revision_Recovery' ) ) {
@@ -11744,26 +11757,37 @@ class Mobo_Core_Product_Sync {
 			$legacy_origin = isset( $hold['origin'] ) && 'variants' === $hold['origin'] ? 'variants' : ( isset( $hold['origin'] ) ? 'product' : 'legacy' );
 			$hold['origins'] = array( $legacy_origin => array( 'reasons' => (array) ( $hold['reasons'] ?? array() ), 'at' => absint( $hold['at'] ?? time() ) ) );
 		}
-		/* heldPages: syncId => held page numbers. A generation-level mark from the
-		 * previous format (heldSyncIds) becomes page 0: only a new generation clears it. */
+		/* heldPages: syncId => held page numbers; heldPagesAt: syncId => last mark time.
+		 * A generation-level mark from the previous format (heldSyncIds) becomes page 0
+		 * (a clean page 1 or a clean last page clears it). Marks older than
+		 * HELD_MARK_TTL are dropped so a stale mark can never block a product forever. */
 		$pages = isset( $hold['heldPages'] ) && is_array( $hold['heldPages'] ) ? $hold['heldPages'] : array();
+		$times = isset( $hold['heldPagesAt'] ) && is_array( $hold['heldPagesAt'] ) ? $hold['heldPagesAt'] : array();
 		foreach ( (array) ( $hold['heldSyncIds'] ?? array() ) as $legacy_sync ) {
 			if ( '' !== (string) $legacy_sync && ! isset( $pages[ (string) $legacy_sync ] ) ) {
 				$pages[ (string) $legacy_sync ] = array( 0 );
 			}
 		}
+		$fallback_at = absint( $hold['origins']['variants']['at'] ?? ( $hold['at'] ?? time() ) );
+		$now         = time();
 		foreach ( $pages as $sync => $list ) {
 			$list = array_values( array_unique( array_map( 'absint', (array) $list ) ) );
-			if ( empty( $list ) ) {
-				unset( $pages[ $sync ] );
+			$at   = absint( $times[ $sync ] ?? $fallback_at );
+			if ( empty( $list ) || ( $now - $at ) > self::HELD_MARK_TTL ) {
+				unset( $pages[ $sync ], $times[ $sync ] );
 			} else {
 				$pages[ $sync ] = $list;
+				$times[ $sync ] = $at;
 			}
 		}
-		$hold['heldPages'] = $pages;
+		$hold['heldPages']   = $pages;
+		$hold['heldPagesAt'] = array_intersect_key( $times, $pages );
 		unset( $hold['heldSyncIds'] );
 		return $hold;
 	}
+
+	/** Held page marks older than this never block finalize or the release. */
+	const HELD_MARK_TTL = 604800;
 
 	/** @return void */
 	private function write_attribute_hold( $product_id, $hold, $touch = true ) {
@@ -11785,16 +11809,39 @@ class Mobo_Core_Product_Sync {
 		return null !== $hold && '' !== (string) $sync_id && ! empty( $hold['heldPages'][ (string) $sync_id ] );
 	}
 
-	/** Attribute guard: a clean authoritative page N clears only page N of its generation. @return void */
-	private function clear_held_page( $product_id, $sync_id, $page ) {
+	/**
+	 * Attribute guard: a clean authoritative page N clears page N of its generation;
+	 * page 1 also clears a previous-format page-0 mark; the clean LAST page also clears
+	 * every mark beyond it (the snapshot now has fewer pages) and the page-0 mark.
+	 *
+	 * @return void
+	 */
+	private function clear_held_page( $product_id, $sync_id, $page, $is_last = false ) {
 		$hold = $this->read_attribute_hold( $product_id );
 		$sync = (string) $sync_id;
-		if ( null === $hold || '' === $sync || empty( $hold['heldPages'][ $sync ] ) || ! in_array( absint( $page ), $hold['heldPages'][ $sync ], true ) ) {
+		$page = absint( $page );
+		if ( null === $hold || '' === $sync || empty( $hold['heldPages'][ $sync ] ) ) {
 			return;
 		}
-		$hold['heldPages'][ $sync ] = array_values( array_diff( $hold['heldPages'][ $sync ], array( absint( $page ) ) ) );
-		if ( empty( $hold['heldPages'][ $sync ] ) ) {
-			unset( $hold['heldPages'][ $sync ] );
+		$before = $hold['heldPages'][ $sync ];
+		$after  = array_values(
+			array_filter(
+				$before,
+				static function ( $held ) use ( $page, $is_last ) {
+					if ( $held === $page || ( 0 === $held && ( 1 === $page || $is_last ) ) ) {
+						return false;
+					}
+					return ! ( $is_last && $held > $page );
+				}
+			)
+		);
+		if ( $after === $before ) {
+			return;
+		}
+		if ( empty( $after ) ) {
+			unset( $hold['heldPages'][ $sync ], $hold['heldPagesAt'][ $sync ] );
+		} else {
+			$hold['heldPages'][ $sync ] = $after;
 		}
 		$this->write_attribute_hold( $product_id, $hold, false );
 	}
@@ -11815,12 +11862,15 @@ class Mobo_Core_Product_Sync {
 				$sync = (string) $sync_id;
 				$list = isset( $hold['heldPages'][ $sync ] ) ? (array) $hold['heldPages'][ $sync ] : array();
 				$list[] = absint( $page );
-				$hold['heldPages'][ $sync ] = array_values( array_unique( array_map( 'absint', $list ) ) );
-				$hold['heldPages'] = array_slice( $hold['heldPages'], -20, null, true );
+				$hold['heldPages'][ $sync ]   = array_values( array_unique( array_map( 'absint', $list ) ) );
+				$hold['heldPagesAt'][ $sync ] = time();
+				$hold['heldPages']   = array_slice( $hold['heldPages'], -20, null, true );
+				$hold['heldPagesAt'] = array_intersect_key( (array) $hold['heldPagesAt'], $hold['heldPages'] );
 			}
 			$this->write_attribute_hold( $product_id, $hold );
-			if ( 'variants' === $origin && '' === (string) $sync_id ) {
-				/* A hold from a delta: only a full authoritative generation can release it. */
+			if ( 'variants' === $origin ) {
+				/* Only a full authoritative generation can release a variants hold: ask for
+				 * one (throttled), whether the hold came from a delta or a snapshot page. */
 				$this->request_hold_snapshot( $product_id, $product_guid );
 			}
 			if ( function_exists( 'wc_delete_product_transients' ) ) {
@@ -11876,9 +11926,15 @@ class Mobo_Core_Product_Sync {
 			}
 		}
 		if ( 'variants' === $origin ) {
-			$hold['heldPages'] = array();
+			$hold['heldPages']   = array();
+			$hold['heldPagesAt'] = array();
 		}
 		if ( ! $touched ) {
+			/* e.g. a clean ProductUpdated while only a variants origin holds the product:
+			 * nothing to release here, but ask for the snapshot that can (throttled). */
+			if ( isset( $hold['origins']['variants'] ) ) {
+				$this->request_hold_snapshot( $product_id, $product_guid );
+			}
 			return false;
 		}
 		if ( ! empty( $hold['origins'] ) ) {

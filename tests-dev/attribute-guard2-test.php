@@ -66,7 +66,7 @@ check( true === call( 'generation_was_held', 10, 'gen-A' ), 'generation gen-A is
 /* page 2 of gen-A is clean: the page code path has no release; finalize sees the held generation */
 check( null !== hold( 10 ), 'a clean page 2 does not release the hold (no page-level release exists)' );
 check( true === call( 'generation_was_held', 10, 'gen-A' ), 'gen-A stays held -> finalize skipped (no retirement), also with totalCount=0' );
-check( array() === $GLOBALS['t_snapshots'], 'no snapshot request from a page -> no hold/release loop' );
+check( array( 'attribute_hold_pending' ) === $GLOBALS['t_snapshots'], 'the held page asks once (throttled) for the snapshot that can release it' );
 
 echo "Single-variant webhook during a hold\n";
 /* a non-authoritative page never reaches finalize and never calls release */
@@ -74,6 +74,7 @@ check( null !== hold( 10 ), 'still held after a clean single-variant webhook' );
 
 echo "Complete clean generation releases the variants hold\n";
 call( 'clear_held_page', 10, 'gen-B', 1 );            // page 1 of a NEW generation (gen-B) is clean
+$GLOBALS['t_snapshots'] = array();
 check( false === call( 'generation_was_held', 10, 'gen-B' ), 'gen-B was never held' );
 check( true === call( 'release_attribute_hold', 10, 'variants', 'g10', false ), 'finalize of complete gen-B releases the variants hold' );
 check( null === hold( 10 ) && array() === $GLOBALS['t_snapshots'], 'hold gone, no snapshot request (this generation is the reconciliation)' );
@@ -89,6 +90,7 @@ call( 'hold_attribute_problems', 12, 'g12', $collision, 'variants', 'gen-C' );
 $h = hold( 12 );
 check( isset( $h['origins']['product'], $h['origins']['variants'] ), 'a variants hold does not overwrite the product hold' );
 check( false === call( 'release_attribute_hold', 12, 'variants', 'g12', false ) && isset( hold( 12 )['origins']['product'] ), 'releasing variants leaves the product hold (still not sold)' );
+$GLOBALS['t_snapshots'] = array();
 check( true === call( 'release_attribute_hold', 12, 'product', 'g12', true ) && null === hold( 12 ) && array( 'attribute_hold_released' ) === $GLOBALS['t_snapshots'], 'a clean ProductUpdated releases the last origin and asks for a full snapshot once' );
 $GLOBALS['t_meta'][13]['_mbcore_attribute_hold'] = wp_json_encode( array( 'reasons' => array( 'collision' ), 'at' => 1 ) ); // pre-origins hold
 check( true === call( 'release_attribute_hold', 13, 'variants', 'g13', false ) && null === hold( 13 ), 'a hold from before origins existed is released by either kind' );
