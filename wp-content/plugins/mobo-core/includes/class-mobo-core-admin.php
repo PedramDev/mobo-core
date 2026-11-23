@@ -12658,8 +12658,8 @@ https://source.example/products/test-product/
 	const CONNECTION_SCOPED_ADMIN_ACTIONS = array(
 		'mobo_core_start_sync', 'mobo_core_start_repair', 'mobo_core_resume_sync', 'mobo_core_reset_sync',
 		'mobo_core_sync_categories', 'mobo_core_quarantine_duplicate_products', 'mobo_core_sync_error_action',
-		'mobo_core_start_reprice', 'mobo_core_resume_reprice', 'mobo_core_reprice_recover', 'mobo_core_reprice_skip_item',
-		'mobo_core_start_recategorize', 'mobo_core_retry_failed_webhooks',
+		'mobo_core_start_reprice', 'mobo_core_resume_reprice', 'mobo_core_reprice_recover', 'mobo_core_reprice_skip_item', 'mobo_core_reset_reprice',
+		'mobo_core_start_recategorize', 'mobo_core_reset_recategorize', 'mobo_core_retry_failed_webhooks', 'mobo_core_data_health_step',
 		'mobo_core_start_image_refresh_automation', 'mobo_core_approve_image_refresh_delete_old', 'mobo_core_legacy_image_audit_run',
 		'mobo_core_save_product_pricing_override', 'mobo_core_data_health_apply', 'mobo_core_data_health_undo',
 		'mobo_core_resync_product', 'mobo_core_release_awaiting_product', 'mobo_core_price_holds', 'mobo_core_requeue_stuck_variable',

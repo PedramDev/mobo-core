@@ -1597,6 +1597,10 @@ class Mobo_Core_Cron_Runner {
 				if ( class_exists( 'Mobo_Core_Pricing_Legacy_Semantics' ) && method_exists( 'Mobo_Core_Pricing_Legacy_Semantics', 'maybe_queue_reprice' ) ) {
 					$round['pricingSemanticsReprice'] = Mobo_Core_Pricing_Legacy_Semantics::maybe_queue_reprice();
 				}
+				/* A category re-apply requested during the upgrade window starts now. */
+				if ( class_exists( 'Mobo_Core_Recategorize_Queue' ) && method_exists( 'Mobo_Core_Recategorize_Queue', 'maybe_start_deferred_reapply' ) ) {
+					$round['deferredCategoryReapply'] = Mobo_Core_Recategorize_Queue::maybe_start_deferred_reapply();
+				}
 			} catch ( Throwable $e ) {
 				$round['pricingSelfHealError'] = sanitize_key( get_class( $e ) );
 			}

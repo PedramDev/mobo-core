@@ -2177,7 +2177,14 @@ class Mobo_Core_Migration {
 		$rounds     = 0;
 		do {
 			$wpdb->last_error = '';
-			$updated = $wpdb->query( $wpdb->prepare( "UPDATE {$quoted} SET connection_id = %d WHERE connection_id = 0 ORDER BY id LIMIT %d", $default_id, self::OWNERSHIP_CHUNK ) );
+			/* An expected duplicate key (1062) must not be printed as a database
+			 * error (error_log, or WP_DEBUG_DISPLAY output inside REST JSON). */
+			$can_suppress = method_exists( $wpdb, 'suppress_errors' );
+			$suppressed   = $can_suppress ? $wpdb->suppress_errors( true ) : null;
+			$updated      = $wpdb->query( $wpdb->prepare( "UPDATE {$quoted} SET connection_id = %d WHERE connection_id = 0 ORDER BY id LIMIT %d", $default_id, self::OWNERSHIP_CHUNK ) );
+			if ( $can_suppress ) {
+				$wpdb->suppress_errors( $suppressed );
+			}
 			if ( false === $updated ) {
 				if ( ! self::is_duplicate_key_error() ) {
 					update_option( $error_option, 'Could not assign legacy rows in ' . $table . '; database query failed.', false );
@@ -2190,6 +2197,12 @@ class Mobo_Core_Migration {
 				$resolved = self::resolve_chunk_conflicts( $quoted, (string) $table, $default_id, $error_option );
 				if ( false === $resolved ) {
 					return false; // Reason recorded.
+				}
+				if ( self::$resolve_interrupted ) {
+					/* Deadline or memory reached inside the pair loop: the pairs resolved
+					 * so far are durable; the rest continues in the next request. */
+					update_option( $error_option, 'Ownership conflicts of ' . $table . ' continue in the next request (chunked).', false );
+					return false;
 				}
 				if ( 0 === $resolved ) {
 					update_option( $error_option, 'Could not assign legacy rows in ' . $table . ': a duplicate key was reported but no colliding row was found; retried in the next request.', false );
@@ -2207,6 +2220,22 @@ class Mobo_Core_Migration {
 				return false;
 			}
 		} while ( absint( $updated ) >= self::OWNERSHIP_CHUNK );
+		return true;
+	}
+
+	/** @var bool The last resolve round stopped early (deadline / memory). */
+	private static $resolve_interrupted = false;
+
+	/** @return bool Time and memory remain for one more conflict pair. */
+	private static function ownership_resolve_budget_ok() {
+		if ( class_exists( 'Mobo_Core_Request_Deadline' ) ) {
+			if ( ! Mobo_Core_Request_Deadline::has_time( 3.0 ) ) {
+				return false;
+			}
+			if ( method_exists( 'Mobo_Core_Request_Deadline', 'memory_pressure' ) && Mobo_Core_Request_Deadline::memory_pressure( 0.8 ) ) {
+				return false;
+			}
+		}
 		return true;
 	}
 
@@ -2327,6 +2356,7 @@ class Mobo_Core_Migration {
 			return 0;
 		}
 		$select = implode( ',', array_map( static function ( $c ) { return '`' . str_replace( '`', '``', $c ) . '`'; }, $meta['select'] ) );
+		self::$resolve_interrupted = false;
 		$resolved = 0;
 		$last_id  = 0;
 		$pages    = (int) ceil( self::OWNERSHIP_CHUNK / 500 );
@@ -2354,7 +2384,9 @@ class Mobo_Core_Migration {
 					}
 					$value = (string) $row[ $lead['column'] ];
 					$len   = function_exists( 'mb_strlen' ) ? mb_strlen( $value, 'UTF-8' ) : strlen( $value );
-					if ( $lead['sub'] > 0 && $len > $lead['sub'] ) {
+					/* A value of exactly the prefix length can collide with a longer
+					 * Default value too (the index compares only the prefix). */
+					if ( $lead['sub'] > 0 && $len >= $lead['sub'] ) {
 						$likes[ self::ownership_key_part( $value, $lead['sub'] ) ] = $wpdb->esc_like( function_exists( 'mb_substr' ) ? mb_substr( $value, 0, $lead['sub'], 'UTF-8' ) : substr( $value, 0, $lead['sub'] ) ) . '%';
 					} else {
 						$in[ $value ] = $value;
@@ -2394,6 +2426,10 @@ class Mobo_Core_Migration {
 					if ( null === $signature || ! isset( $index[ $signature ] ) ) {
 						continue;
 					}
+					if ( ! self::ownership_resolve_budget_ok() ) {
+						self::$resolve_interrupted = true;
+						return $resolved;
+					}
 					$outcome = self::resolve_ownership_pair( $quoted, (string) $table, $default_id, (string) $key_name, $key, $meta['kind'], $row, $index[ $signature ] );
 					if ( false === $outcome ) {
 						update_option( $error_option, 'Could not resolve an ownership conflict in ' . $table . '; database query failed.', false );
@@ -2423,10 +2459,14 @@ class Mobo_Core_Migration {
 	}
 
 	/**
-	 * 0 = unknown (no Woo id), 1 = a Woo id that is missing / trashed / of another
-	 * type / carries another GUID, 2 = a live Woo object with the same GUID.
+	 * 2 = a live Woo object with the same GUID; 1 = a Woo id whose object is
+	 * missing / trashed / of another type, or live without a GUID; 0 = unknown (no
+	 * Woo id); -1 = a live Woo object that carries ANOTHER GUID (it belongs to a
+	 * different Source object, so it ranks below unknown).
+	 * One direct, bounded query (no post/meta cache priming).
 	 */
 	private static function ownership_object_validity( $kind, $row ) {
+		global $wpdb;
 		if ( '' === $kind['object'] ) {
 			return 0;
 		}
@@ -2437,15 +2477,27 @@ class Mobo_Core_Migration {
 		$variation = 'variation' === (string) ( $row['object_type'] ?? '' );
 		$post_type = 'by_object_type' === $kind['post_type'] ? ( $variation ? 'product_variation' : 'product' ) : $kind['post_type'];
 		$meta_key  = 'by_object_type' === $kind['guid_meta'] ? ( $variation ? 'variant_guid' : 'product_guid' ) : $kind['guid_meta'];
-		if ( ! function_exists( 'get_post_type' ) || $post_type !== get_post_type( $id ) ) {
-			return 1;
+		$wpdb->last_error = '';
+		$found = $wpdb->get_row(
+			$wpdb->prepare(
+				"SELECT p.post_type, p.post_status, (SELECT pm.meta_value FROM {$wpdb->postmeta} pm WHERE pm.post_id = p.ID AND pm.meta_key = %s ORDER BY pm.meta_id ASC LIMIT 1) AS guid FROM {$wpdb->posts} p WHERE p.ID = %d LIMIT 1",
+				$meta_key,
+				$id
+			),
+			ARRAY_A
+		);
+		if ( '' !== trim( (string) $wpdb->last_error ) ) {
+			return 0; // Unreadable: treat as unknown, never as proof.
 		}
-		if ( in_array( (string) get_post_status( $id ), array( 'trash', 'auto-draft' ), true ) ) {
+		if ( ! is_array( $found ) || $post_type !== (string) $found['post_type'] || in_array( (string) $found['post_status'], array( 'trash', 'auto-draft' ), true ) ) {
 			return 1;
 		}
 		$guid = (string) ( $row[ $kind['guid_column'] ] ?? '' );
-		$meta = (string) get_post_meta( $id, $meta_key, true );
-		return '' !== $guid && '' !== $meta && 0 === strcasecmp( $guid, $meta ) ? 2 : 1;
+		$meta = (string) ( $found['guid'] ?? '' );
+		if ( '' === $meta ) {
+			return 1;
+		}
+		return '' !== $guid && 0 === strcasecmp( $guid, $meta ) ? 2 : -1;
 	}
 
 	/**
@@ -2462,9 +2514,9 @@ class Mobo_Core_Migration {
 	 */
 	private static function resolve_ownership_pair( $quoted, $table, $default_id, $key_name, $key, $kind, $legacy, $default ) {
 		global $wpdb;
-		$legacy_score  = self::ownership_object_validity( $kind, $legacy );
-		$default_score = self::ownership_object_validity( $kind, $default );
 		if ( ! empty( $key['secondary'] ) ) {
+			$legacy_score  = self::ownership_object_validity( $kind, $legacy );
+			$default_score = self::ownership_object_validity( $kind, $default );
 			$column = (string) $key['parts'][0]['column'];
 			$loser  = $legacy_score > $default_score ? $default : $legacy;
 			$ok     = $wpdb->query( $wpdb->prepare( 'UPDATE ' . $quoted . ' SET `' . str_replace( '`', '``', $column ) . '` = NULL WHERE id = %d', absint( $loser['id'] ) ) );
@@ -2481,6 +2533,9 @@ class Mobo_Core_Migration {
 			$ok = $wpdb->query( $wpdb->prepare( "DELETE FROM {$quoted} WHERE id = %d AND connection_id = 0", absint( $legacy['id'] ) ) );
 			return false === $ok ? false : 'legacy-deleted';
 		}
+		/* Only a differing pair is scored (two bounded lookups). */
+		$legacy_score  = self::ownership_object_validity( $kind, $legacy );
+		$default_score = self::ownership_object_validity( $kind, $default );
 		if ( $default_score > $legacy_score ) {
 			$ok = $wpdb->query( $wpdb->prepare( "DELETE FROM {$quoted} WHERE id = %d AND connection_id = 0", absint( $legacy['id'] ) ) );
 			if ( false === $ok ) {

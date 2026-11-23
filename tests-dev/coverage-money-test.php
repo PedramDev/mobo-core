@@ -619,7 +619,7 @@ $probe = static function ( $action, $writes, $ajax = false ) {
 	try { ( new T_Admin_Guard_Probe() )->guard_connection_scoped_admin_actions(); return 'pass'; } catch ( RuntimeException $e ) { return $e->getMessage(); } finally { $_REQUEST = array(); $GLOBALS['t_ajax'] = false; }
 };
 t_check( 0 === strpos( $probe( 'mobo_core_start_sync', false ), 'die:409:ارتقای پایگاه داده موبو هنوز در حال انجام است' ), 'upgrade window: manual sync start refused (409, Persian reason) before any handler runs' );
-foreach ( array( 'mobo_core_start_repair', 'mobo_core_sync_categories', 'mobo_core_start_reprice', 'mobo_core_data_health_apply', 'mobo_core_resync_product', 'mobo_core_price_holds' ) as $act ) {
+foreach ( array( 'mobo_core_start_repair', 'mobo_core_sync_categories', 'mobo_core_start_reprice', 'mobo_core_data_health_apply', 'mobo_core_resync_product', 'mobo_core_price_holds', 'mobo_core_reset_reprice', 'mobo_core_reset_recategorize' ) as $act ) {
 	t_check( 0 === strpos( $probe( $act, false ), 'die:409:' ), '...refused: ' . $act );
 }
 t_same( 'json:409:upgrade-in-progress', $probe( 'mobo_core_save_product_pricing_override', false, true ), '...AJAX pricing override refused with JSON 409' );
@@ -630,5 +630,15 @@ t_same( 'pass', $probe( 'mobo_core_start_sync', true ), 'after the migration (or
 Mobo_Core_Migration::$writes = true;
 t_check( false !== strpos( $adm6, "add_action( 'admin_init', array( \$this, 'guard_connection_scoped_admin_actions' ), 0 );" ), '...registered on admin_init priority 0 (admin-post and admin-ajax)' );
 t_check( false !== strpos( $adm6, "\$admin_fallback['stopReason'] = 'upgrade-in-progress';" ) && false !== strpos( $adm6, "\$image_queue_result['status'] = 'upgrade-in-progress';" ) && false !== strpos( $adm6, 'if ( $is_stale && self::connection_scoped_writes_allowed() ) {' ), 'status polls do no inline sync / image / Reprice work during the window' );
+
+echo "\n[14] review of conflict2: remaining admin gaps in the upgrade window\n";
+t_same( 'json:409:upgrade-in-progress', $probe( 'mobo_core_data_health_step', false, true ), 'data-health AJAX step (it continues an apply job) refused with JSON 409' );
+t_same( 'pass', $probe( 'mobo_core_data_health_step', true, true ), '...allowed after the migration' );
+Mobo_Core_Migration::$writes = true;
+$rq7 = file_get_contents( $t_inc . 'class-mobo-core-recategorize-queue.php' );
+$sp7 = substr( $rq7, strpos( $rq7, 'public static function maybe_start_pending_reapply(' ), 900 );
+t_check( false !== strpos( $sp7, '! Mobo_Core_Migration::connection_scoped_writes_allowed()' ) && false !== strpos( $sp7, 'update_option( self::DEFERRED_REAPPLY_OPTION,' ) && false !== strpos( $sp7, "'upgrade-in-progress'" ), 'category-mapping save during the window: the mapping is saved, the Recategorize re-apply is deferred (not started)' );
+$cr7 = file_get_contents( $t_inc . 'class-mobo-core-cron-runner.php' );
+t_check( false !== strpos( $cr7, "\$round['deferredCategoryReapply'] = Mobo_Core_Recategorize_Queue::maybe_start_deferred_reapply();" ), '...and the cron runner starts the deferred re-apply once writes are allowed' );
 
 t_done();

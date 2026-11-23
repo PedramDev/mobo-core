@@ -60,7 +60,15 @@ final class Mysqli_WPDB {
 		}, $q );
 	}
 	public function esc_like( $t ) { return addcslashes( $t, '_%\\' ); }
-	private function run( $q ) { $r = $this->l->query( $q ); $this->last_error = $r ? '' : (string) $this->l->error; return $r; }
+	public $suppress = false; public $printed = array(); public $post_lookups = 0;
+	public function suppress_errors( $s = true ) { $p = $this->suppress; $this->suppress = (bool) $s; return $p; }
+	private function run( $q ) {
+		if ( false !== strpos( $q, 'FROM wp_posts p WHERE p.ID' ) ) { $this->post_lookups++; }
+		$r = $this->l->query( $q ); $this->last_error = $r ? '' : (string) $this->l->error;
+		if ( ! $r && ! $this->suppress ) { $this->printed[] = $this->last_error; } // wpdb::print_error()
+		return $r;
+	}
+	public function get_row( $q, $o = null ) { $r = $this->run( $q ); if ( ! $r || true === $r ) { return null; } $row = $r->fetch_assoc(); return $row ? $row : null; }
 	public function query( $q ) { $r = $this->run( $q ); if ( false === $r ) { return false; } return true === $r ? $this->l->affected_rows : $r->num_rows; }
 	public function get_results( $q, $o = null ) { $r = $this->run( $q ); if ( ! $r || true === $r ) { return $r ? array() : null; } $out = array(); while ( $row = $r->fetch_assoc() ) { $out[] = $row; } return $out; }
 	public function get_col( $q ) { $r = $this->run( $q ); if ( ! $r || true === $r ) { return array(); } $out = array(); while ( $row = $r->fetch_row() ) { $out[] = $row[0]; } return $out; }
@@ -72,10 +80,21 @@ $GLOBALS['wpdb'] = $db;
 if ( ! function_exists( 'get_post_status' ) ) {
 	function get_post_status( $id ) { $p = get_post( $id ); return $p ? ( isset( $p->post_status ) ? $p->post_status : 'publish' ) : false; }
 }
+$link->query( 'CREATE TABLE wp_posts (ID bigint(20) unsigned NOT NULL, post_type varchar(20) NOT NULL, post_status varchar(20) NOT NULL, PRIMARY KEY (ID))' );
+$link->query( 'CREATE TABLE wp_postmeta (meta_id bigint(20) unsigned NOT NULL AUTO_INCREMENT, post_id bigint(20) unsigned NOT NULL, meta_key varchar(255) NULL, meta_value longtext NULL, PRIMARY KEY (meta_id), KEY post_id (post_id), KEY meta_key (meta_key(191)))' );
+/** A Woo post the conflict scoring reads with one direct query. */
 function t_post( $id, $type, $guid_key = '', $guid = '', $status = 'publish' ) {
-	$GLOBALS['t_posts'][ $id ] = new WP_Post( array( 'ID' => $id, 'post_type' => $type, 'post_parent' => 0 ) );
-	$GLOBALS['t_posts'][ $id ]->post_status = $status;
-	if ( '' !== $guid_key ) { $GLOBALS['t_meta'][ $id ][ $guid_key ] = $guid; }
+	$l = $GLOBALS['link']; $id = (int) $id;
+	$l->query( "DELETE FROM wp_posts WHERE ID = {$id}" );
+	$l->query( "DELETE FROM wp_postmeta WHERE post_id = {$id}" );
+	$l->query( "INSERT INTO wp_posts (ID, post_type, post_status) VALUES ({$id}, '" . $l->real_escape_string( $type ) . "', '" . $l->real_escape_string( $status ) . "')" );
+	if ( '' !== $guid_key ) { $l->query( "INSERT INTO wp_postmeta (post_id, meta_key, meta_value) VALUES ({$id}, '" . $l->real_escape_string( $guid_key ) . "', '" . $l->real_escape_string( $guid ) . "')" ); }
+}
+/** Request deadline / memory stand-in: has_time() turns false after $calls checks. */
+final class Mobo_Core_Request_Deadline {
+	public static $calls = -1; public static $pressure = false;
+	public static function has_time( $s = 0 ) { if ( self::$calls < 0 ) { return true; } return self::$calls-- > 0; }
+	public static function memory_pressure( $r = 0.75 ) { return self::$pressure; }
 }
 require_once $t_inc . 'class-mobo-core-migration.php';
 $assign  = new ReflectionMethod( 'Mobo_Core_Migration', 'assign_unowned_rows_chunked' ); $assign->setAccessible( true );
@@ -269,5 +288,52 @@ t_check( $done && $took < $budget, sprintf( 'assignment completed in %.2f s over
 t_same( '0', (string) $db->get_var( 'SELECT COUNT(*) FROM wp_mobo_product_map WHERE connection_id = 0' ), '...no unowned row is left' );
 t_same( '100000', (string) $db->get_var( 'SELECT COUNT(*) FROM wp_mobo_product_map' ), '...one row per object (the 60 legacy duplicates of the same posts dropped)' );
 t_same( '60', (string) $db->get_var( "SELECT COUNT(*) FROM wp_mobo_product_map WHERE last_hash = 'rt'" ), '...the 60 Default rows written during the window are kept' );
+
+echo "\n[5] review of conflict2: bounded rounds, no printed 1062, prefix boundary, scoring\n";
+/* 1062 is expected: never printed as a database error; the previous state is restored. */
+seed_map( $link );
+t_reset(); $GLOBALS['wpdb'] = $db; $db->printed = array(); $db->suppress = false;
+t_check( true === $assign->invoke( null, '`wp_mobo_product_map`', 'wp_mobo_product_map', 1 ), 'conflicts resolved' );
+t_check( array() === $db->printed && false === $db->suppress, 'the expected duplicate-key error is not printed (suppress_errors around the UPDATE) and the previous error mode is restored' );
+/* Only differing pairs are scored. */
+$db->post_lookups = 0;
+seed_map( $link );
+t_reset(); $GLOBALS['wpdb'] = $db;
+$assign->invoke( null, '`wp_mobo_product_map`', 'wp_mobo_product_map', 1 );
+t_same( 2, $db->post_lookups, '80 same-object pairs cost no post lookup; the one differing pair costs two (one direct query per row)' );
+/* Deadline reached inside the pair loop: partial result kept, the rest next request. */
+seed_map( $link );
+t_reset(); $GLOBALS['wpdb'] = $db;
+Mobo_Core_Request_Deadline::$calls = 10;
+$partial = $assign->invoke( null, '`wp_mobo_product_map`', 'wp_mobo_product_map', 1 );
+Mobo_Core_Request_Deadline::$calls = -1;
+$left = (int) $db->get_var( "SELECT COUNT(*) FROM wp_mobo_product_map WHERE connection_id = 0 AND remote_guid IN (SELECT remote_guid FROM (SELECT remote_guid FROM wp_mobo_product_map WHERE connection_id = 1) d)" );
+t_check( false === $partial && false !== strpos( (string) get_option( 'mobo_core_103414_connection_ownership_error' ), 'continue in the next request' ) && $left > 0 && $left < 81, sprintf( 'deadline inside the pair loop: stops with the partial count (%d conflicts left), "continues in the next request"', $left ) );
+t_check( true === $assign->invoke( null, '`wp_mobo_product_map`', 'wp_mobo_product_map', 1 ) && '0' === (string) $db->get_var( 'SELECT COUNT(*) FROM wp_mobo_product_map WHERE connection_id = 0' ), '...the next request completes it' );
+Mobo_Core_Request_Deadline::$pressure = true;
+seed_map( $link );
+t_reset(); $GLOBALS['wpdb'] = $db;
+t_check( false === $assign->invoke( null, '`wp_mobo_product_map`', 'wp_mobo_product_map', 1 ), 'memory pressure inside the pair loop also stops the round (retried next request)' );
+Mobo_Core_Request_Deadline::$pressure = false;
+/* Exactly the prefix length: 140 (product map) and 180 (storage) characters. */
+$link->query( 'TRUNCATE wp_mobo_product_map' );
+$p140 = str_repeat( 'b', 140 );
+$link->query( "INSERT INTO wp_mobo_product_map (connection_id,remote_guid,wp_post_id,object_type,created_at,updated_at) VALUES (0,'{$p140}',801,'product',NOW(),NOW()),(1,'{$p140}-longer',801,'product',NOW(),NOW())" );
+t_reset(); $GLOBALS['wpdb'] = $db;
+t_check( true === $assign->invoke( null, '`wp_mobo_product_map`', 'wp_mobo_product_map', 1 ) && '0' === (string) $db->get_var( 'SELECT COUNT(*) FROM wp_mobo_product_map WHERE connection_id = 0' ), 'a legacy GUID of exactly 140 characters colliding with a longer Default GUID is resolved (was: table blocked for good)' );
+$link->query( 'TRUNCATE wp_mobo_products' );
+$p180 = str_repeat( 'c', 180 );
+$link->query( "INSERT INTO wp_mobo_products (connection_id,product_guid,woo_product_id) VALUES (0,'{$p180}',811),(1,'{$p180}-x',812)" );
+t_reset(); $GLOBALS['wpdb'] = $db;
+t_check( true === $assign->invoke( null, '`wp_mobo_products`', 'wp_mobo_products', 1 ) && '0' === (string) $db->get_var( 'SELECT COUNT(*) FROM wp_mobo_products WHERE connection_id = 0' ), '...and exactly 180 characters on a storage table (product_guid(180))' );
+/* A live object carrying ANOTHER GUID ranks below unknown. */
+$link->query( 'TRUNCATE wp_mobo_products' );
+t_post( 821, 'product', 'product_guid', 'someone-else' );
+$link->query( "INSERT INTO wp_mobo_products (connection_id,product_guid,woo_product_id) VALUES (0,'p-other',821),(1,'p-other',NULL)" );
+t_reset(); $GLOBALS['wpdb'] = $db;
+t_check( true === $assign->invoke( null, '`wp_mobo_products`', 'wp_mobo_products', 1 ) && null === $db->get_var( "SELECT woo_product_id FROM wp_mobo_products WHERE product_guid = 'p-other'" ), 'review: the legacy row points at a live product of ANOTHER GUID (-1) -> the unknown Default row (0) is kept' );
+$mg5 = file_get_contents( $t_inc . 'class-mobo-core-migration.php' );
+$va  = substr( $mg5, strpos( $mg5, 'private static function ownership_object_validity(' ), 2200 );
+t_check( false === strpos( $va, 'get_post_meta(' ) && false !== strpos( $va, 'LIMIT 1) AS guid' ), 'the GUID is read with one direct SELECT ... LIMIT 1 (no full meta load)' );
 
 t_done();
