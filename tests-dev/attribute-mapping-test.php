@@ -61,7 +61,7 @@ $vr = (string) file_get_contents( $inc . 'class-mobo-core-variant-state-reposito
 check( false !== strpos( $ps, 'return $candidate > 0 && $this->signature_adoption_allowed( $candidate, $data ) ? $candidate : 0;' ), '#1: signature match goes through the adoption guard' );
 check( false !== strpos( $ps, 'Mobo_Core_Variation_Identity_Policy::canonical_map( $stored ) !== Mobo_Core_Variation_Identity_Policy::canonical_map( $incoming )' ), '#1: adoption needs exact canonical values' );
 check( false !== strpos( $ps, 'in_array( $owner_guid, $this->current_page_variant_guids, true )' ) && false !== strpos( $ps, 'absint( $this->find_variation_id_by_guid( $owner_guid ) ) !== $candidate' ), '#1: never adopt a sibling owned by a live variant (page or identity row)' );
-check( 3 === substr_count( $ps, 'hold_attribute_problems(' ), '#1/#3: held in ProductUpdated and UpdateVariant' );
+check( 5 === substr_count( $ps, 'hold_attribute_problems(' ), '#1/#3: held in ProductUpdated and UpdateVariant (+ attribute-guard pre-check and identity-failure routing)' );
 check( false !== strpos( $ps, "'product_attribute_hold'" ) && false !== strpos( $ps, "'skippedBecause' => 'attribute_hold'" ), '#1/#3: problem report + held page never answers' );
 check( 3 === substr_count( $ps, '$this->hold_structure_rebuild( $product_id, $product_guid ); /* mapping audit #2 */' ) && 2 === substr_count( $ps, '$this->release_structure_rebuild( $product_id ); /* mapping audit #2 */' ), '#2: structure change holds variation sales until the rebuild completes' );
 check( false !== strpos( $sv, 'self::attribute_hold_blocks( $product )' ) && false !== strpos( $sv, "'_mbcore_attr_structure_hold'" ), '#2: storefront blocks the held variations' );

@@ -63,6 +63,116 @@ final class Mobo_Core_Variation_Identity_Policy {
 	}
 
 	/**
+	 * Attribute-guard (pure): name key that treats visually equivalent Persian
+	 * spellings as one name: Arabic yeh/alef maksura -> Persian yeh, Arabic kaf ->
+	 * Persian keheh, ZWNJ -> space (a separator), ZWJ / soft hyphen / tatweel
+	 * removed, Persian/Arabic digits -> Latin, whitespace collapsed, case folded.
+	 *
+	 * @param mixed $name Raw attribute name.
+	 * @return string
+	 */
+	public static function name_fold_key( $name ) {
+		$v = self::canonical_value( $name );
+		$v = strtr(
+			$v,
+			array(
+				"\xD9\x8A" => "\xDB\x8C", // ي -> ی
+				"\xD9\x89" => "\xDB\x8C", // ى -> ی
+				"\xD9\x83" => "\xDA\xA9", // ك -> ک
+				"\xE2\x80\x8C" => ' ',    // ZWNJ -> separator
+				"\xE2\x80\x8D" => '',     // ZWJ
+				"\xC2\xAD" => '',         // soft hyphen
+				"\xD9\x80" => '',         // tatweel
+				'۰' => '0', '۱' => '1', '۲' => '2', '۳' => '3', '۴' => '4', '۵' => '5', '۶' => '6', '۷' => '7', '۸' => '8', '۹' => '9',
+				'٠' => '0', '١' => '1', '٢' => '2', '٣' => '3', '٤' => '4', '٥' => '5', '٦' => '6', '٧' => '7', '٨' => '8', '٩' => '9',
+			)
+		);
+		$v = preg_replace( '/\s+/u', ' ', $v );
+		$v = trim( null === $v ? '' : $v );
+		$v = function_exists( 'mb_strtolower' ) ? mb_strtolower( $v, 'UTF-8' ) : strtolower( $v );
+		return sanitize_title( $v );
+	}
+
+	/**
+	 * Attribute-guard (pure): problems of one product's attribute NAMES.
+	 * - empty_name: a non-empty name whose WooCommerce key (sanitize_title) is
+	 *   empty: it would become a nameless attribute / taxonomy;
+	 * - name_collision: two different names that WooCommerce would merge (same
+	 *   sanitize_title key) or that are the same name spelled differently (same
+	 *   name_fold_key: ZWNJ vs space, Arabic vs Persian yeh/kaf, spacing).
+	 * The same name repeated across variants is not a problem; with $rows_unique
+	 * (product attribute rows, or the rows of ONE variant) a repeated name is a
+	 * duplicate row that WooCommerce would merge, reported as name_collision.
+	 *
+	 * @param array $names Raw names.
+	 * @param bool  $rows_unique Each name must appear once.
+	 * @return array<int,array{reason:string,attribute:string,values:array}>
+	 */
+	public static function name_problems( $names, $rows_unique = false ) {
+		$problems = array();
+		$by_slug  = array();
+		$by_fold  = array();
+		$seen     = array();
+		foreach ( (array) $names as $raw ) {
+			$canonical = self::canonical_value( $raw );
+			if ( '' === $canonical ) {
+				continue;
+			}
+			if ( isset( $seen[ $canonical ] ) ) {
+				if ( $rows_unique ) {
+					$problems[] = array( 'reason' => 'name_collision', 'attribute' => $canonical, 'values' => array( $canonical, (string) $raw ) );
+				}
+				continue;
+			}
+			$seen[ $canonical ] = true;
+			$slug = sanitize_title( $canonical );
+			if ( '' === $slug ) {
+				$problems[] = array( 'reason' => 'empty_name', 'attribute' => $canonical, 'values' => array( $canonical ) );
+				continue;
+			}
+			$fold = self::name_fold_key( $canonical );
+			if ( isset( $by_slug[ $slug ] ) ) {
+				$problems[] = array( 'reason' => 'name_collision', 'attribute' => $by_slug[ $slug ], 'values' => array( $by_slug[ $slug ], $canonical ) );
+				continue;
+			}
+			if ( '' !== $fold && isset( $by_fold[ $fold ] ) ) {
+				$problems[] = array( 'reason' => 'name_collision', 'attribute' => $by_fold[ $fold ], 'values' => array( $by_fold[ $fold ], $canonical ) );
+				continue;
+			}
+			$by_slug[ $slug ] = $canonical;
+			if ( '' !== $fold ) {
+				$by_fold[ $fold ] = $canonical;
+			}
+		}
+		return $problems;
+	}
+
+	/**
+	 * Attribute-guard (pure): two Source variants of one page with the same
+	 * selection (identical WooCommerce attribute signature) would resolve to one
+	 * WooCommerce variation; the second save then fails identity verification.
+	 *
+	 * @param array $selections variant guid => normalized attribute map.
+	 * @return array<int,array{reason:string,attribute:string,values:array}>
+	 */
+	public static function duplicate_selection_problems( $selections ) {
+		$problems = array();
+		$by_signature = array();
+		foreach ( (array) $selections as $guid => $attributes ) {
+			$signature = self::attribute_signature( $attributes );
+			if ( '' === $signature ) {
+				continue;
+			}
+			if ( isset( $by_signature[ $signature ] ) ) {
+				$problems[] = array( 'reason' => 'duplicate_selection', 'attribute' => '', 'values' => array( (string) $by_signature[ $signature ], (string) $guid ) );
+				continue;
+			}
+			$by_signature[ $signature ] = $guid;
+		}
+		return $problems;
+	}
+
+	/**
 	 * Mapping audit #1/#3 (pure): problems of one product's attribute values.
 	 * - collision: two distinct canonical values with the same sanitize_title
 	 *   slug (WooCommerce cannot tell them apart: they would merge into one
