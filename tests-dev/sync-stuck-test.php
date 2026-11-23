@@ -159,7 +159,7 @@ $db = new Sqlite_Test_WPDB();
 $db->pdo->exec( 'CREATE TABLE wp_terms (term_id INTEGER PRIMARY KEY, slug TEXT)' );
 $db->pdo->exec( 'CREATE TABLE wp_term_taxonomy (term_taxonomy_id INTEGER PRIMARY KEY, term_id INTEGER, taxonomy TEXT)' );
 $db->pdo->exec( 'CREATE TABLE wp_term_relationships (object_id INTEGER, term_taxonomy_id INTEGER)' );
-$db->pdo->exec( 'CREATE TABLE wp_mobo_product_map (id INTEGER PRIMARY KEY, remote_guid TEXT, wp_post_id INTEGER, object_type TEXT, parent_remote_guid TEXT, sync_incomplete INTEGER)' );
+$db->pdo->exec( 'CREATE TABLE wp_mobo_product_map (id INTEGER PRIMARY KEY, connection_id INTEGER NOT NULL DEFAULT 0, remote_guid TEXT, wp_post_id INTEGER, object_type TEXT, parent_remote_guid TEXT, sync_incomplete INTEGER)' );
 $db->pdo->exec( "INSERT INTO wp_terms VALUES (1,'simple'),(2,'variable')" );
 $db->pdo->exec( "INSERT INTO wp_term_taxonomy VALUES (1,1,'product_type'),(2,2,'product_type')" );
 $add = static function ( $id, $type, $incomplete, $attr_var, $vars, $var_map ) use ( $db ) {
