@@ -674,15 +674,17 @@ class Mobo_Core_Revenue_Ledger {
 
 	/**
 	 * Add one ledger record to an internal summary state. A record without
-	 * costConverted (10.33.x: unconverted Source-unit cost) goes to the legacy
-	 * section only and never into the converted totals.
+	 * costConverted (10.33.x, and 10.34 builds that converted but did not flag it)
+	 * goes to the legacy section only when its Source unit differs from the order
+	 * currency, i.e. when an unconverted cost would actually be wrong. Same unit
+	 * (IRT -> IRT, most stores) or an unknown unit counts normally.
 	 *
 	 * @param array $state State (by reference).
 	 * @param array $record Ledger record.
 	 * @return void
 	 */
 	private function add_record_to_state( &$state, $record ) {
-		if ( empty( $record['costConverted'] ) ) {
+		if ( empty( $record['costConverted'] ) && $this->legacy_cost_unit_differs( $record ) ) {
 			$state['legacyCount']++;
 			$this->aggregate_record( $state['legacy'], $record );
 			return;
@@ -707,6 +709,30 @@ class Mobo_Core_Revenue_Ledger {
 		$state['recent'] = array_slice( $state['recent'], 0, self::RECENT_KEEP );
 	}
 
+	/** @var array Request-local Connection id => Source money unit. */
+	private $source_unit_cache = array();
+
+	/**
+	 * A flagless (pre-costConverted) record holds a possibly unconverted cost: it
+	 * is wrong only when the Source unit of its Connection needs a conversion to the
+	 * order currency (e.g. Source IRR, order IRT). Unknown unit = not different.
+	 *
+	 * @param array $record Ledger record.
+	 * @return bool
+	 */
+	private function legacy_cost_unit_differs( $record ) {
+		$connection_id = absint( $record['connectionId'] ?? 0 );
+		if ( ! array_key_exists( $connection_id, $this->source_unit_cache ) ) {
+			$this->source_unit_cache[ $connection_id ] = (string) $this->source_unit_for_connection( $connection_id );
+		}
+		$unit = $this->source_unit_cache[ $connection_id ];
+		if ( '' === trim( $unit ) ) {
+			return false;
+		}
+		$one = self::convert_cost_to_order_currency( 1.0, $unit, (string) ( $record['currency'] ?? '' ) );
+		return null === $one || abs( (float) $one - 1.0 ) > 0.000001;
+	}
+
 	/** @return array Public summary of an internal state. */
 	private function finalize_state( $state ) {
 		$recent = array();
@@ -725,7 +751,7 @@ class Mobo_Core_Revenue_Ledger {
 			'legacyUnconverted' => array(
 				'recordCount' => absint( $state['legacyCount'] ?? 0 ),
 				'totals'      => $this->finalize_aggregate( is_array( $state['legacy'] ?? null ) ? $state['legacy'] : array() ),
-				'note'        => 'Recorded before cost conversion: moboCost is in the Source money unit and grossProfit may be wrong. Not included in allTime/last30Days.',
+				'note'        => 'Recorded before cost conversion while the Source money unit differs from the order currency: moboCost is in the Source unit and grossProfit is wrong. Not included in allTime/last30Days.',
 			),
 		);
 	}

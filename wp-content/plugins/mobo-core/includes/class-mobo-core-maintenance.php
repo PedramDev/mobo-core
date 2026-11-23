@@ -303,8 +303,11 @@ class Mobo_Core_Maintenance {
 		 * counted as "blocked", which kept likelyRemaining=true (maintenance pinned to
 		 * the 5-minute catch-up interval forever) and stopped the pass before any
 		 * newer failed row could be cleaned. They are counted and reported once. */
-		$terminal_sql = "event_type='UpdateVariant' AND try_count >= 5 AND last_error LIKE 'Incomplete Mobo variant attributes.%%'"; // always used inside prepare(): %% is a literal %
-		$unpreservable_sql = $can_preserve ? "( {$terminal_sql} AND connection_id = 0 )" : "( {$terminal_sql} )";
+		/* COALESCE: last_error is NULLable (and older schemas may allow NULL in the
+		 * other columns). Without it NOT (... NULL ...) is NULL, so such rows were
+		 * neither cleaned nor counted. The predicate is now always TRUE or FALSE. */
+		$terminal_sql = "COALESCE(event_type, '')='UpdateVariant' AND COALESCE(try_count, 0) >= 5 AND COALESCE(last_error, '') LIKE 'Incomplete Mobo variant attributes.%%'"; // always used inside prepare(): %% is a literal %
+		$unpreservable_sql = $can_preserve ? "( {$terminal_sql} AND COALESCE(connection_id, 0) = 0 )" : "( {$terminal_sql} )";
 		$unpreservable = self::report_unpreservable_failed_events( $table, $cutoff, $unpreservable_sql );
 
 		while ( self::has_time( $deadline, 0.03 ) && $total < $max_rows ) {
