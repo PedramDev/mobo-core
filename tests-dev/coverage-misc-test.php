@@ -46,6 +46,17 @@ class Mobo_Core_Sync_Event_Store { public static function table_name() { return 
 class Mobo_Core_Sync_Health {
 	public static function preserve_terminal_update_variant_evidence( $payload, $version, $error, $type, $guid ) { $GLOBALS['t_preserved'][] = $payload; return true; }
 }
+class Mobo_Core_Money_Policy {
+	public static function get_source_contract( $connection_id = 0, $fresh = false ) {
+		$units = array( 0 => 'IRT', 5 => 'IRT', 6 => 'IRR' );
+		return array( 'unit' => $units[ absint( $connection_id ) ] ?? 'IRT' );
+	}
+	public static function normalize_unit( $unit ) {
+		$u = strtoupper( trim( (string) $unit ) );
+		$map = array( 'TOMAN' => 'IRT', 'RIAL' => 'IRR' );
+		return $map[ $u ] ?? $u;
+	}
+}
 class Mobo_Core_Settings {
 	public static function get( $k, $d = null ) { return array_key_exists( $k, $GLOBALS['t_options'] ) ? $GLOBALS['t_options'][ $k ] : $d; }
 	public static function update( $k, $v, $a = false ) { $GLOBALS['t_options'][ $k ] = $v; return true; }
@@ -94,15 +105,18 @@ $ins( 0, 'UpdateVariant', 6, 'Incomplete Mobo variant attributes. y', '{"big":2}
 $ins( 7, 'ProductUpdated', 1, 'boom', str_repeat( 'p', 5000 ) );
 $ins( 7, 'UpdateVariant', 5, 'Incomplete Mobo variant attributes. z', '{"keep":3}' ); // preservable terminal
 $ins( 8, 'ProductUpdated', 2, 'boom', str_repeat( 'q', 5000 ) );
+$wpdb->pdo->exec( "INSERT INTO wp_mobo_sync_events (connection_id, status, event_type, try_count, payload_json, last_error, updated_at) VALUES (0, 'failed', 'UpdateVariant', 6, 'x', NULL, '{$old}')" ); // NULL last_error, 5+ tries: NOT (TRUE AND TRUE AND NULL) was NULL -> skipped forever
+$wpdb->pdo->exec( "INSERT INTO wp_mobo_sync_events (connection_id, status, event_type, try_count, payload_json, last_error, updated_at) VALUES (NULL, 'failed', 'UpdateVariant', 5, 'x', 'Incomplete Mobo variant attributes. n', '{$old}')" ); // NULL owner: unpreservable
 $clean = new ReflectionMethod( 'Mobo_Core_Maintenance', 'cleanup_failed_sync_events' );
 $clean->setAccessible( true );
 $wpdb->queries = array();
 $GLOBALS['t_preserved'] = array();
 $r = $clean->invoke( null, 'wp_mobo_sync_events', '2025-01-01 00:00:00', 500, microtime( true ) + 5 );
-check( 3 === $r['deleted'], 'newer failed rows are cleaned although older unpreservable rows exist' );
-check( 2 === $r['unpreservable'] && 0 === $r['blocked'], 'unpreservable rows counted separately (not "blocked")' );
+check( 4 === $r['deleted'], 'newer failed rows are cleaned although older unpreservable rows exist (incl. a NULL last_error row)' );
+check( 3 === $r['unpreservable'] && 0 === $r['blocked'], 'unpreservable rows counted separately (not "blocked"), incl. a NULL connection_id row' );
 check( false === $r['likelyRemaining'], 'likelyRemaining false: maintenance is not pinned to the 5-minute catch-up' );
-check( 2 === absint( $wpdb->get_var( 'SELECT COUNT(*) FROM wp_mobo_sync_events' ) ), 'unpreservable rows are kept as evidence' );
+check( 3 === absint( $wpdb->get_var( 'SELECT COUNT(*) FROM wp_mobo_sync_events' ) ), 'unpreservable rows are kept as evidence' );
+check( 0 === absint( $wpdb->get_var( 'SELECT COUNT(*) FROM wp_mobo_sync_events WHERE last_error IS NULL' ) ), 'review: a failed row with NULL last_error is cleaned (NOT (... NULL ...) used to skip it)' );
 check( array( array( 'keep' => 3 ) ) === $GLOBALS['t_preserved'], 'preservable terminal evidence still preserved (payload loaded for it)' );
 $scan = array_values( array_filter( $wpdb->queries, static function ( $q ) { return 0 === strpos( ltrim( $q ), 'SELECT id, connection_id' ); } ) );
 check( ! empty( $scan ) && false === strpos( $scan[0], 'payload_json' ), 'the scan selects metadata only (no payload_json)' );
@@ -128,18 +142,19 @@ $rec = static function ( $id, $sales, $cost, $converted, $cid = 5, $at = null ) 
 };
 $add_order( 101, $rec( 101, 1000, 600, true ) );
 $add_order( 102, $rec( 102, 2000, 1500, true, 0 ), 6 );          // owner from order meta
-$add_order( 103, $rec( 103, 500, 4000, false ) );                 // 10.33.x: unconverted Source-unit cost
+$add_order( 103, $rec( 103, 5000, 4000, false ) );                // 10.33.67-shaped, Source IRT = order IRT: counts normally
+$add_order( 107, $rec( 107, 800, 5000, false, 6 ) );              // 10.33.67-shaped, Source IRR != order IRT: legacy (unconverted)
 $add_order( 104, $rec( 104, 9999, 1, true ), 0, 'shop_order', 'trash' );   // trashed: excluded
 $add_order( 105, $rec( 105, 7777, 1, true ), 0, 'shop_order_refund' );     // other type: excluded
 $ledger = new Mobo_Core_Revenue_Ledger();
 $GLOBALS['t_wc_get_order_calls'] = 0;
 $all = $ledger->get_summary( 0 );
-check( 'complete' === $all['summaryStatus'] && 2 === $all['recordCount'], 'installation summary: 2 converted records (trash / refunds excluded)' );
-check( 1 === count( $all['allTime'] ) && 3000.0 === $all['allTime'][0]['customerSales'] && 900.0 === $all['allTime'][0]['grossProfit'], 'converted totals only' );
-check( 1 === $all['legacyUnconverted']['recordCount'] && 4000.0 === $all['legacyUnconverted']['totals'][0]['moboCost'], 'legacy record reported separately (count + total), not mixed in' );
+check( 'complete' === $all['summaryStatus'] && 3 === $all['recordCount'], 'installation summary: 2 flagged + 1 flagless same-unit record (trash / refunds excluded)' );
+check( 1 === count( $all['allTime'] ) && 8000.0 === $all['allTime'][0]['customerSales'] && 1900.0 === $all['allTime'][0]['grossProfit'], 'review: a 10.33.67-shaped record with Source unit = order currency counts normally' );
+check( 1 === $all['legacyUnconverted']['recordCount'] && 5000.0 === $all['legacyUnconverted']['totals'][0]['moboCost'], 'review: only the flagless record whose Source unit (IRR) differs from the order currency (IRT) is legacy' );
 check( 0 === $GLOBALS['t_wc_get_order_calls'], 'no WC_Order loaded to build the summary' );
 $c6 = $ledger->get_summary( 6 );
-check( 1 === $c6['recordCount'] && 2000.0 === $c6['allTime'][0]['customerSales'], 'connection scope uses the order owner meta for records without connectionId' );
+check( 1 === $c6['recordCount'] && 2000.0 === $c6['allTime'][0]['customerSales'] && 1 === $c6['legacyUnconverted']['recordCount'], 'connection scope uses the order owner meta for records without connectionId' );
 $wpdb->queries = array();
 $apply = new ReflectionMethod( $ledger, 'apply_record_to_summary_cache' );
 $apply->setAccessible( true );
@@ -147,7 +162,7 @@ $apply->invoke( $ledger, $rec( 106, 3000, 1000, true ) );
 $queries_for_apply = count( $wpdb->queries );
 $all2 = $ledger->get_summary( 0 );
 check( 0 === $queries_for_apply && 0 === count( $wpdb->queries ), 'a new record updates the cached summary without any query (no rebuild)' );
-check( 3 === $all2['recordCount'] && 6000.0 === $all2['allTime'][0]['customerSales'] && 106 === $all2['recent'][0]['orderId'], 'incremental totals and recent list' );
+check( 4 === $all2['recordCount'] && 11000.0 === $all2['allTime'][0]['customerSales'] && 106 === $all2['recent'][0]['orderId'], 'incremental totals and recent list' );
 check( ! isset( $all2['recent'][0]['calculatedAtUnix'] ), 'internal sort key not exposed' );
 $rl_src = file_get_contents( $inc . 'class-mobo-core-revenue-ledger.php' );
 check( false !== strpos( $rl_src, "'costConverted'        => true," ) && false !== strpos( $rl_src, "'costUnit'" ), 'new records carry costUnit / costSourceUnit / costConverted' );
