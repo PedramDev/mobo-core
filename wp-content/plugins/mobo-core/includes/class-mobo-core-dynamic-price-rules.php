@@ -143,4 +143,46 @@ final class Mobo_Core_Dynamic_Price_Rules {
 		}
 		return null !== $below ? $below : $above;
 	}
+
+	/**
+	 * Owner decision Q23: a benefit applies exactly as written ("12.5" = 12.5 %).
+	 * Robust parsing for static and percentage benefits:
+	 *  - Persian (U+06F0-06F9) and Arabic (U+0660-0669) digits -> Latin;
+	 *  - thousands separators removed: "," "٬" (U+066C) "،" (U+060C) and spaces;
+	 *  - decimal point: "." or "٫" (U+066B);
+	 *  - a STATIC amount with exactly three digits after a single "." and no other
+	 *    separator ("50.000") is read as thousands (50000) and flagged ambiguous.
+	 *
+	 * @param mixed  $raw  Stored benefit.
+	 * @param string $type static|percentage.
+	 * @return array{value:float,ambiguous:bool}
+	 */
+	public static function parse_benefit( $raw, $type = 'static' ) {
+		if ( is_int( $raw ) || is_float( $raw ) ) {
+			return array( 'value' => max( 0.0, (float) $raw ), 'ambiguous' => false );
+		}
+		$text = trim( (string) $raw );
+		$text = strtr(
+			$text,
+			array(
+				'۰' => '0', '۱' => '1', '۲' => '2', '۳' => '3', '۴' => '4', '۵' => '5', '۶' => '6', '۷' => '7', '۸' => '8', '۹' => '9',
+				'٠' => '0', '١' => '1', '٢' => '2', '٣' => '3', '٤' => '4', '٥' => '5', '٦' => '6', '٧' => '7', '٨' => '8', '٩' => '9',
+				'٫' => '.',
+			)
+		);
+		$had_separator = 1 === preg_match( '/[,٬،\s\x{00A0}\x{200C}]/u', $text );
+		$text          = (string) preg_replace( '/[,٬،\s\x{00A0}\x{200C}]/u', '', $text );
+		$ambiguous     = false;
+		if ( 'percentage' !== $type && ! $had_separator && 1 === preg_match( '/^\d+\.\d{3}$/', $text ) ) {
+			$text      = str_replace( '.', '', $text );
+			$ambiguous = true;
+		} elseif ( 'percentage' !== $type && 1 === preg_match( '/^\d{1,3}(\.\d{3}){2,}$/', $text ) ) {
+			/* "1.250.000": several dot groups of three can only be thousands. */
+			$text = str_replace( '.', '', $text );
+		}
+		if ( '' === $text || ! is_numeric( $text ) || 1 !== preg_match( '/^\d*\.?\d*$/', $text ) ) {
+			return array( 'value' => 0.0, 'ambiguous' => false );
+		}
+		return array( 'value' => max( 0.0, (float) $text ), 'ambiguous' => $ambiguous );
+	}
 }

@@ -478,14 +478,12 @@ class Mobo_Core_Price_Calculator {
 				? sanitize_key( (string) $condition['benefit_type'] )
 				: 'static';
 
-			$benefit_raw = isset( $condition['benefit'] ) ? (string) $condition['benefit'] : '0';
-			if ( class_exists( 'Mobo_Core_Pricing_Legacy_Semantics' ) && Mobo_Core_Pricing_Legacy_Semantics::legacy_decimal_benefits() ) {
-				/* Coverage audit 2: upgraded store with decimal/separated benefits keeps
-				 * the 10.33.67 digits-only reading until the administrator confirms. */
-				$benefit_value = Mobo_Core_Pricing_Legacy_Semantics::legacy_benefit_value( $benefit_raw );
-			} else {
-				$benefit = function_exists( 'wc_format_decimal' ) ? wc_format_decimal( $benefit_raw, false ) : trim( $benefit_raw );
-				$benefit_value = is_numeric( $benefit ) ? max( 0, (float) $benefit ) : 0.0;
+			/* Owner decision Q23: the benefit applies exactly as written, for every
+			 * store (the 10.33.67 digits-only reading is gone). */
+			$parsed        = Mobo_Core_Dynamic_Price_Rules::parse_benefit( isset( $condition['benefit'] ) ? $condition['benefit'] : '0', $benefit_type );
+			$benefit_value = (float) $parsed['value'];
+			if ( ! empty( $parsed['ambiguous'] ) ) {
+				self::report_ambiguous_benefit( (string) $condition['benefit'] );
 			}
 
 			if ( 'static' === $benefit_type ) {
@@ -538,6 +536,38 @@ class Mobo_Core_Price_Calculator {
 	 * @param int $object_id Product/variation ID.
 	 * @return int|null
 	 */
+	/**
+	 * Q23: a static benefit like "50.000" was read as 50000 (thousands) - report
+	 * it once per distinct value so the merchant can write it unambiguously.
+	 *
+	 * @param string $raw Stored benefit.
+	 * @return void
+	 */
+	private static function report_ambiguous_benefit( $raw ) {
+		$key  = substr( sanitize_text_field( (string) $raw ), 0, 32 );
+		$done = get_option( 'mobo_core_ambiguous_benefits_reported', array() );
+		$done = is_array( $done ) ? $done : array();
+		if ( isset( $done[ $key ] ) || count( $done ) >= 50 ) {
+			return;
+		}
+		$done[ $key ] = time();
+		update_option( 'mobo_core_ambiguous_benefits_reported', $done, false );
+		if ( class_exists( 'Mobo_Core_Problem_Report' ) ) {
+			Mobo_Core_Problem_Report::record(
+				'pricing_rule_benefit_ambiguous',
+				array(
+					'severity'    => 'warn',
+					'scope'       => 'config',
+					'object_type' => 'site',
+					'object_id'   => 'benefit_' . md5( $key ),
+					'title'       => sprintf( 'سود ثابت «%s» در قیمت‌گذاری پویا مبهم است و %s در نظر گرفته شد؛ لطفاً آن را بدون نقطه بنویسید', $key, number_format( (float) str_replace( '.', '', $key ) ) ),
+					'detail'      => 'Static benefit with three digits after a single dot was read as thousands.',
+					'data'        => array( 'benefit' => $key ),
+				)
+			);
+		}
+	}
+
 	/** @var float Coverage audit 3: cost basis of the price being calculated. */
 	private $cost_basis = 0.0;
 	/** @var int Object whose price is being calculated. */

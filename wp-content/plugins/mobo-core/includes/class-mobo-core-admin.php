@@ -8032,7 +8032,7 @@ https://source.example/products/test-product/
 				}
 
 				$is_active = isset( $row['is_active'] ) ? (string) $row['is_active'] : 'false';
-				$benefit   = isset( $row['benefit'] ) ? (float) $row['benefit'] : 0;
+				$benefit   = isset( $row['benefit'] ) && class_exists( 'Mobo_Core_Dynamic_Price_Rules' ) ? (float) Mobo_Core_Dynamic_Price_Rules::parse_benefit( $row['benefit'], sanitize_key( (string) ( $row['benefit_type'] ?? 'static' ) ) )['value'] : ( isset( $row['benefit'] ) ? (float) $row['benefit'] : 0 );
 
 				if ( 'true' === $is_active && $benefit > 0 ) {
 					return '';
@@ -12770,7 +12770,8 @@ https://source.example/products/test-product/
 
 			$low     = $next_low;
 			$high    = isset( $row['high'] ) ? (float) $row['high'] : 0;
-			$benefit = isset( $row['benefit'] ) ? max( 0, (float) $row['benefit'] ) : 0;
+			/* Q23: "50,000", "۵۰٬۰۰۰", "۱۲٫۵" are saved as the numbers they mean. */
+			$benefit = isset( $row['benefit'] ) && class_exists( 'Mobo_Core_Dynamic_Price_Rules' ) ? (float) Mobo_Core_Dynamic_Price_Rules::parse_benefit( $row['benefit'], sanitize_key( (string) ( $row['benefit_type'] ?? 'static' ) ) )['value'] : ( isset( $row['benefit'] ) ? max( 0, (float) $row['benefit'] ) : 0 );
 
 			if ( $index === $last_index ) {
 				$high = $high > 0 ? max( $low, $high ) : 0;

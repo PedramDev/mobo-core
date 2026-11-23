@@ -5,13 +5,15 @@
  *
  *  - markup precedence: 10.33.67 let the parent's percentage override win over a
  *    variation's fixed add-on (mobo_additional_price); 10.34 reversed it;
- *  - dynamic-price benefits: 10.33.67 stripped every non-digit ("12.5" -> 125 %,
- *    "50,000" -> 50000); 10.34 reads a decimal ("12.5" -> 12.5 %).
+ *  - dynamic-price benefits: 10.33.67 stripped every non-digit ("12.5" -> 125 %).
  *
- * A store upgraded from 10.33.x keeps the 10.33.67 behaviour (flagged at the
- * upgrade) until an administrator explicitly opts in to the new semantics; the
- * affected products/rules are reported (admin notice + problem
- * pricing_rule_semantics_changed). Fresh installs use the new semantics.
+ * Markup precedence: a store upgraded from 10.33.x keeps the 10.33.67 order
+ * (flagged) until an administrator explicitly opts in (open owner question).
+ *
+ * Benefits (owner decision Q23): applied exactly as written for EVERY store.
+ * An upgraded store whose stored rules read differently gets a one-time Persian
+ * notice + problem per rule, and its price-policy hash gets a marker so the
+ * affected products are re-priced at once; other stores keep the identical hash.
  *
  * PHP 7.4 compatible.
  */
@@ -27,6 +29,7 @@ final class Mobo_Core_Pricing_Legacy_Semantics {
 	const PROBLEM_CODE  = 'pricing_rule_semantics_changed';
 	const KIND_PRECEDENCE = 'markupPrecedence';
 	const KIND_DECIMAL    = 'decimalBenefits';
+	const ACTION_DISMISS_BENEFIT = 'mobo_core_pricing_benefit_notice_dismiss';
 
 	/** @var array|null */
 	private static $state = null;
@@ -51,10 +54,9 @@ final class Mobo_Core_Pricing_Legacy_Semantics {
 		return ! empty( $state[ self::KIND_PRECEDENCE ] );
 	}
 
-	/** @return bool 10.33.67 benefit parsing (digits only). */
+	/** Q23: benefits always apply as written (kept for callers; always false). */
 	public static function legacy_decimal_benefits() {
-		$state = self::state();
-		return ! empty( $state[ self::KIND_DECIMAL ] );
+		return false;
 	}
 
 	/**
@@ -74,7 +76,11 @@ final class Mobo_Core_Pricing_Legacy_Semantics {
 	 * @param mixed $raw Stored benefit.
 	 * @return float
 	 */
-	public static function new_benefit_value( $raw ) {
+	public static function new_benefit_value( $raw, $type = 'static' ) {
+		if ( class_exists( 'Mobo_Core_Dynamic_Price_Rules' ) && method_exists( 'Mobo_Core_Dynamic_Price_Rules', 'parse_benefit' ) ) {
+			$parsed = Mobo_Core_Dynamic_Price_Rules::parse_benefit( $raw, $type );
+			return (float) $parsed['value'];
+		}
 		$value = function_exists( 'wc_format_decimal' ) ? wc_format_decimal( (string) $raw, false ) : trim( (string) $raw );
 		return is_numeric( $value ) ? max( 0.0, (float) $value ) : 0.0;
 	}
@@ -94,7 +100,7 @@ final class Mobo_Core_Pricing_Legacy_Semantics {
 				continue;
 			}
 			$legacy = self::legacy_benefit_value( $row['benefit'] );
-			$new    = self::new_benefit_value( $row['benefit'] );
+			$new    = self::new_benefit_value( $row['benefit'], sanitize_key( (string) ( $row['benefit_type'] ?? 'static' ) ) );
 			if ( abs( $legacy - $new ) > 0.000001 ) {
 				$out[] = array(
 					'row'     => (int) $index,
@@ -182,7 +188,9 @@ final class Mobo_Core_Pricing_Legacy_Semantics {
 			 * re-evaluated later; it never silently re-prices. */
 			self::KIND_PRECEDENCE => $unknown || absint( $affected['count'] ) > 0,
 			'dirty'               => $unknown ? 1 : 0,
-			self::KIND_DECIMAL    => ! empty( $differing ),
+			/* Q23: no legacy benefit reading any more; the rows that change are
+			 * announced once and re-priced (hash marker). */
+			self::KIND_DECIMAL    => false,
 			'from'                => sanitize_text_field( $previous_version ),
 			'adoptedAt'           => time(),
 			'precedenceAffected'  => $affected,
@@ -200,8 +208,9 @@ final class Mobo_Core_Pricing_Legacy_Semantics {
 		}
 		$state = self::state();
 		$precedence = ! empty( $state[ self::KIND_PRECEDENCE ] ) && absint( $state['precedenceAffected']['count'] ?? 0 ) > 0;
-		$decimal    = ! empty( $state[ self::KIND_DECIMAL ] );
-		if ( ! $precedence && ! $decimal ) {
+		$decimal    = false;
+		self::report_benefits_as_written();
+		if ( ! $precedence ) {
 			Mobo_Core_Problem_Report::resolve( self::PROBLEM_CODE, 'pricing_semantics' );
 			return;
 		}
@@ -212,7 +221,7 @@ final class Mobo_Core_Pricing_Legacy_Semantics {
 				'scope'       => 'config',
 				'object_type' => 'site',
 				'object_id'   => 'pricing_semantics',
-				'title'       => 'قواعد قیمت‌گذاری نسخه قبل برای قیمت‌های فعلی حفظ شد؛ برای استفاده از رفتار جدید، تأیید مدیر لازم است',
+				'title'       => 'ترتیب سود نسخه قبل برای قیمت‌های فعلی حفظ شد؛ برای استفاده از رفتار جدید، تأیید مدیر لازم است',
 				'detail'      => 'Pricing semantics changed in 10.34; the store keeps the 10.33.67 behaviour until an administrator opts in.',
 				'data'        => array(
 					'markupPrecedence'   => $precedence,
@@ -233,7 +242,7 @@ final class Mobo_Core_Pricing_Legacy_Semantics {
 	 * @return bool
 	 */
 	public static function opt_in( $kind ) {
-		if ( ! in_array( $kind, array( self::KIND_PRECEDENCE, self::KIND_DECIMAL ), true ) ) {
+		if ( self::KIND_PRECEDENCE !== $kind ) { // Q23: no decimal opt-in any more.
 			return false;
 		}
 		$state          = self::state();
@@ -257,13 +266,55 @@ final class Mobo_Core_Pricing_Legacy_Semantics {
 	public static function fingerprint_fragment() {
 		$state = self::state();
 		$out   = array();
-		foreach ( array( self::KIND_PRECEDENCE => 'newMarkupPrecedenceAt', self::KIND_DECIMAL => 'newDecimalBenefitsAt' ) as $kind => $key ) {
-			$at = absint( $state[ $kind . 'OptedInAt' ] ?? 0 );
-			if ( $at > 0 && empty( $state[ $kind ] ) ) {
-				$out[ $key ] = $at;
-			}
+		$at    = absint( $state[ self::KIND_PRECEDENCE . 'OptedInAt' ] ?? 0 );
+		if ( $at > 0 && empty( $state[ self::KIND_PRECEDENCE ] ) ) {
+			$out['newMarkupPrecedenceAt'] = $at;
+		}
+		/* Q23: only a store whose stored rules read differently now gets a marker,
+		 * so exactly its affected products are re-priced at once; every other
+		 * store keeps the identical hash (no catalog rewrite). */
+		if ( ! empty( $state['decimalRows'] ) ) {
+			$out['decimalBenefitsAsWritten'] = 1;
 		}
 		return $out;
+	}
+
+	/** @return string Persian line for one changed rule (Q23). */
+	public static function benefit_change_text( $row ) {
+		$fmt = static function ( $v ) {
+			$v = (float) $v;
+			return abs( $v - round( $v ) ) < 0.000001 ? number_format( $v ) : rtrim( rtrim( number_format( $v, 4, '.', ',' ), '0' ), '.' );
+		};
+		if ( 'percentage' === ( $row['type'] ?? '' ) ) {
+			return sprintf( 'درصد سود قاعده‌ی %s٪ قبلاً به‌اشتباه %s٪ اعمال می‌شد؛ از این نسخه همان %s٪ اعمال می‌شود', $fmt( $row['new'] ?? 0 ), $fmt( $row['legacy'] ?? 0 ), $fmt( $row['new'] ?? 0 ) );
+		}
+		return sprintf( 'سود ثابت قاعده‌ی %s قبلاً به‌اشتباه %s اعمال می‌شد؛ از این نسخه همان %s اعمال می‌شود', $fmt( $row['new'] ?? 0 ), $fmt( $row['legacy'] ?? 0 ), $fmt( $row['new'] ?? 0 ) );
+	}
+
+	/** Q23: one problem per changed rule (stable object id), recorded once. */
+	private static function report_benefits_as_written() {
+		$state = self::state();
+		$rows  = (array) ( $state['decimalRows'] ?? array() );
+		if ( empty( $rows ) || ! empty( $state['decimalReportedAt'] ) || ! class_exists( 'Mobo_Core_Problem_Report' ) ) {
+			return;
+		}
+		foreach ( $rows as $row ) {
+			Mobo_Core_Problem_Report::record(
+				'pricing_rule_benefit_as_written',
+				array(
+					'severity'    => 'info',
+					'scope'       => 'config',
+					'object_type' => 'site',
+					'object_id'   => 'benefit_row_' . absint( $row['row'] ?? 0 ) . '_' . md5( (string) ( $row['benefit'] ?? '' ) ),
+					'title'       => self::benefit_change_text( $row ),
+					'detail'      => 'Dynamic-price benefit now applies as written (owner decision Q23).',
+					'data'        => array( 'row' => absint( $row['row'] ?? 0 ), 'benefit' => (string) ( $row['benefit'] ?? '' ), 'previously' => (float) ( $row['legacy'] ?? 0 ), 'now' => (float) ( $row['new'] ?? 0 ) ),
+				)
+			);
+		}
+		$state['decimalReportedAt'] = time();
+		update_option( self::OPTION, $state, false );
+		self::$state = $state;
 	}
 
 	/** Review 3: a product's add-on/override changed -> re-evaluate later (cheap flag). */
@@ -322,6 +373,7 @@ final class Mobo_Core_Pricing_Legacy_Semantics {
 			add_action( $hook, array( __CLASS__, 'mark_dirty' ), 10, 3 );
 		}
 		add_action( 'admin_post_' . self::ACTION_OPT_IN, array( __CLASS__, 'handle_opt_in' ) );
+		add_action( 'admin_post_' . self::ACTION_DISMISS_BENEFIT, array( __CLASS__, 'handle_dismiss_benefit_notice' ) );
 	}
 
 	/** Persian admin notice with an explicit opt-in per semantics. */
@@ -337,9 +389,7 @@ final class Mobo_Core_Pricing_Legacy_Semantics {
 			$ids = array_slice( array_map( 'absint', (array) ( $state['precedenceAffected']['ids'] ?? array() ) ), 0, 10 );
 			$items[ self::KIND_PRECEDENCE ] = sprintf( 'برای %d تنوع، هم «سود ثابت تنوع» و هم «درصد سفارشی محصول مادر» تعریف شده است. مثل نسخه قبل، درصد محصول مادر اعمال می‌شود (شناسه‌ها: %s). در نسخه جدید سود ثابت تنوع اولویت دارد.', $count, implode( '، ', $ids ) );
 		}
-		if ( ! empty( $state[ self::KIND_DECIMAL ] ) ) {
-			$items[ self::KIND_DECIMAL ] = sprintf( '%d ردیف قیمت‌گذاری پویا مقدار سود اعشاری یا جداکننده‌دار دارد (مثلاً «12.5»). مثل نسخه قبل، فقط ارقام خوانده می‌شود («12.5» یعنی 125). در نسخه جدید همان «12.5» خوانده می‌شود.', count( (array) ( $state['decimalRows'] ?? array() ) ) );
-		}
+		self::render_benefit_notice( $state );
 		if ( empty( $items ) ) {
 			return;
 		}
@@ -351,6 +401,42 @@ final class Mobo_Core_Pricing_Legacy_Semantics {
 				. '<button type="submit" class="button">استفاده از رفتار جدید</button></form></li>';
 		}
 		echo '</ul></div>';
+	}
+
+	/**
+	 * Q23: one-time notice (until the administrator closes it) listing each rule
+	 * whose benefit now applies as written.
+	 *
+	 * @param array $state State.
+	 * @return void
+	 */
+	private static function render_benefit_notice( $state ) {
+		$rows = (array) ( $state['decimalRows'] ?? array() );
+		if ( empty( $rows ) || ! empty( $state['decimalNoticeDismissedAt'] ) ) {
+			return;
+		}
+		echo '<div class="notice notice-info"><p><strong>موبو: قیمت‌گذاری پویا اصلاح شد.</strong></p><ul>';
+		foreach ( array_slice( $rows, 0, 10 ) as $row ) {
+			echo '<li>' . esc_html( self::benefit_change_text( $row ) ) . '</li>';
+		}
+		echo '</ul><p>قیمت محصولات مربوط در اولین اجرای همگام‌سازی یا بازقیمت‌گذاری به‌روز می‌شود.</p>'
+			. '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '"><input type="hidden" name="action" value="' . esc_attr( self::ACTION_DISMISS_BENEFIT ) . '">'
+			. wp_nonce_field( self::ACTION_DISMISS_BENEFIT, '_wpnonce', true, false )
+			. '<button type="submit" class="button">متوجه شدم</button></form></div>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped above.
+	}
+
+	/** admin-post: close the one-time benefit notice. */
+	public static function handle_dismiss_benefit_notice() {
+		if ( ! current_user_can( 'manage_woocommerce' ) ) {
+			wp_die( 'دسترسی کافی ندارید.', '', array( 'response' => 403 ) );
+		}
+		check_admin_referer( self::ACTION_DISMISS_BENEFIT );
+		$state = self::state();
+		$state['decimalNoticeDismissedAt'] = time();
+		update_option( self::OPTION, $state, false );
+		self::$state = $state;
+		wp_safe_redirect( wp_get_referer() ? wp_get_referer() : admin_url() );
+		exit;
 	}
 
 	/** admin-post: explicit opt-in (manage_woocommerce + nonce). */

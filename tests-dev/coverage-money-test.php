@@ -103,17 +103,18 @@ $GLOBALS['wpdb'] = new Scan_WPDB();
 t_semantics( null );
 update_option( 'mobo_dynamic_price', $rules );
 Mobo_Core_Pricing_Legacy_Semantics::adopt_on_upgrade( '10.33.67' );
-t_check( Mobo_Core_Pricing_Legacy_Semantics::legacy_decimal_benefits() && 1 === count( Mobo_Core_Pricing_Legacy_Semantics::state()['decimalRows'] ), 'upgraded store with a decimal rule: legacy reading kept, the row reported' );
+t_check( false === Mobo_Core_Pricing_Legacy_Semantics::legacy_decimal_benefits() && 1 === count( Mobo_Core_Pricing_Legacy_Semantics::state()['decimalRows'] ), 'Q23: upgraded store with a decimal rule: NO legacy reading (applied as written), the changed row recorded' );
+t_same( array( 'decimalBenefitsAsWritten' => 1 ), Mobo_Core_Pricing_Legacy_Semantics::fingerprint_fragment(), 'Q23: only this store gets a hash marker -> its affected products are re-priced at once' );
 $GLOBALS['wpdb'] = $saved_wpdb;
 t_reset();
 t_semantics( array( 'decimalBenefits' => true ) );
 t_setting( 'mobo_price_type', 'dynamic-price' );
 t_setting( 'mobo_dynamic_price', json_encode( array( array( 'is_active' => 'true', 'low' => 0, 'high' => 0, 'benefit_type' => 'percentage', 'benefit' => '12.5' ) ) ) );
 $p = calc()->calculate_price_pair( 0, '1000000', null, 'product' );
-t_same( '2250000', $p['regular_price'], 'legacy flagged: 1,000,000 x 2.25 (the price the store already showed - no silent drop)' );
-Mobo_Core_Pricing_Legacy_Semantics::opt_in( 'decimalBenefits' );
+t_same( '1125000', $p['regular_price'], 'Q23: even with an old decimal flag stored, 12.5 is 12.5 % (1,000,000 x 1.125)' );
+t_check( false === Mobo_Core_Pricing_Legacy_Semantics::opt_in( 'decimalBenefits' ), 'Q23: there is no decimal opt-in any more' );
 $p = calc()->calculate_price_pair( 0, '1000000', null, 'product' );
-t_same( '1125000', $p['regular_price'], 'after confirming: 1,000,000 x 1.125 (correct semantics)' );
+t_same( '1125000', $p['regular_price'], 'Q23: as written' );
 t_semantics( null );
 $p = calc()->calculate_price_pair( 0, '1000000', null, 'product' );
 t_same( '1125000', $p['regular_price'], 'fresh install: correct semantics' );
@@ -296,5 +297,87 @@ Mobo_Core_Price_Calculator::flush_rounding_floor_report();
 $hits->setValue( null, array( 13 ) );
 Mobo_Core_Price_Calculator::flush_rounding_floor_report();
 t_same( 3, $GLOBALS['t_options']['mobo_core_rounding_floor_total']['count'], 'review2 6: rounding-floor report keeps a running total across runs' );
+
+echo "\n[9] owner decision Q23: benefits apply as written\n";
+$P = array( 'Mobo_Core_Dynamic_Price_Rules', 'parse_benefit' );
+foreach ( array(
+	array( '50,000', 'static', 50000.0, false ),
+	array( '۵۰٬۰۰۰', 'static', 50000.0, false ),
+	array( '٥٠،٠٠٠', 'static', 50000.0, false ),
+	array( '1 250 000', 'static', 1250000.0, false ),
+	array( '12.5', 'percentage', 12.5, false ),
+	array( '۱۲٫۵', 'percentage', 12.5, false ),
+	array( '12,5', 'percentage', 125.0, false ),
+	array( '50.000', 'static', 50000.0, true ),
+	array( '50.000', 'percentage', 50.0, false ),
+	array( '1.250.000', 'static', 1250000.0, false ),
+	array( '12.50', 'static', 12.5, false ),
+	array( 'abc', 'static', 0.0, false ),
+	array( 50000, 'static', 50000.0, false ),
+) as $c ) {
+	$r = call_user_func( $P, $c[0], $c[1] );
+	t_check( abs( $r['value'] - $c[2] ) < 0.000001 && $c[3] === $r['ambiguous'], sprintf( '"%s" (%s) -> %s%s', $c[0], $c[1], $c[2], $c[3] ? ' (ambiguous, reported once)' : '' ) );
+}
+t_reset();
+t_semantics( null );
+t_setting( 'mobo_price_type', 'dynamic-price' );
+t_setting( 'mobo_dynamic_price', json_encode( array( array( 'is_active' => 'true', 'low' => 0, 'high' => 0, 'benefit_type' => 'static', 'benefit' => '50.000' ) ) ) );
+$p = calc()->calculate_price_pair( 0, '1000000', null, 'product' );
+t_same( '1050000', $p['regular_price'], 'static "50.000" -> +50,000' );
+t_check( isset( $GLOBALS['t_options']['mobo_core_ambiguous_benefits_reported']['50.000'] ), '...reported once as ambiguous' );
+t_setting( 'mobo_dynamic_price', json_encode( array( array( 'is_active' => 'true', 'low' => 0, 'high' => 0, 'benefit_type' => 'static', 'benefit' => '۵۰٬۰۰۰' ) ) ) );
+$p = calc()->calculate_price_pair( 0, '1000000', null, 'product' );
+t_same( '1050000', $p['regular_price'], 'static "۵۰٬۰۰۰" -> +50,000 (was +0 in 10.33.67: Persian digits were stripped)' );
+t_setting( 'mobo_dynamic_price', json_encode( array( array( 'is_active' => 'true', 'low' => 0, 'high' => 0, 'benefit_type' => 'percentage', 'benefit' => '۱۲٫۵' ) ) ) );
+$p = calc()->calculate_price_pair( 0, '1000000', null, 'product' );
+t_same( '1125000', $p['regular_price'], 'percentage "۱۲٫۵" -> 12.5 %' );
+t_same( 'درصد سود قاعده‌ی 12.5٪ قبلاً به‌اشتباه 125٪ اعمال می‌شد؛ از این نسخه همان 12.5٪ اعمال می‌شود', Mobo_Core_Pricing_Legacy_Semantics::benefit_change_text( array( 'type' => 'percentage', 'legacy' => 125.0, 'new' => 12.5 ) ), 'Persian notice/problem text for a changed percentage rule' );
+$rows = Mobo_Core_Pricing_Legacy_Semantics::differing_benefit_rows( json_encode( array(
+	array( 'benefit_type' => 'static', 'benefit' => '50,000' ),
+	array( 'benefit_type' => 'static', 'benefit' => '50.000' ),
+	array( 'benefit_type' => 'percentage', 'benefit' => '12.5' ),
+	array( 'benefit_type' => 'static', 'benefit' => '۵۰٬۰۰۰' ),
+) ) );
+t_check( 2 === count( $rows ) && 2 === $rows[0]['row'] && 3 === $rows[1]['row'], 'only rules whose amount really changes are announced ("12.5" and "۵۰٬۰۰۰"; "50,000" and "50.000" stay 50,000)' );
+$saved_wpdb = $GLOBALS['wpdb'];
+$GLOBALS['wpdb'] = new Zero_WPDB();
+t_reset();
+$GLOBALS['wpdb'] = new Zero_WPDB();
+t_semantics( null );
+update_option( 'mobo_dynamic_price', json_encode( array( array( 'benefit_type' => 'static', 'benefit' => '50000' ) ) ) );
+Mobo_Core_Pricing_Legacy_Semantics::adopt_on_upgrade( '10.33.67' );
+t_same( array(), Mobo_Core_Pricing_Legacy_Semantics::fingerprint_fragment(), 'upgraded store without such rules keeps the identical hash (no catalog rewrite)' );
+$GLOBALS['wpdb'] = $saved_wpdb;
+$ls3 = file_get_contents( $t_inc . 'class-mobo-core-pricing-legacy-semantics.php' );
+t_check( false === strpos( $ls3, 'مثل نسخه قبل، فقط ارقام خوانده می‌شود' ) && false !== strpos( $ls3, "add_action( 'admin_post_' . self::ACTION_DISMISS_BENEFIT" ), 'decimal opt-in text removed; one-time notice with a close button' );
+$ad3 = file_get_contents( $t_inc . 'class-mobo-core-admin.php' );
+t_check( 2 === substr_count( $ad3, 'Mobo_Core_Dynamic_Price_Rules::parse_benefit( $row[\'benefit\']' ), 'the rule editor saves/validates benefits with the same parser' );
+
+echo "\n[10] hold rechecks rotate by order id, not by position\n";
+$R = array( 'Mobo_Core_Checkout_Validator', 'hold_rotation_slice' );
+$idx = array();
+foreach ( array( 105, 101, 110, 103, 120, 108 ) as $id ) { $idx[ $id ] = time(); } // insertion order != id order
+t_same( array( 101, 103, 105 ), call_user_func( $R, $idx, 0, 3 ), 'first pass: the smallest ids' );
+t_same( array( 108, 110, 120 ), call_user_func( $R, $idx, 105, 3 ), 'next pass: the ids after the last one visited' );
+t_same( array( 101, 103, 105 ), call_user_func( $R, $idx, 120, 3 ), 'after the largest id the rotation wraps' );
+/* Removed entries do not shift anything: pass 1 visits 101,103,105 and drops 101 and 103. */
+$after = 105; unset( $idx[101], $idx[103] );
+t_same( array( 108, 110, 120 ), call_user_func( $R, $idx, $after, 3 ), 'entries removed in a pass do not make the next ones wait (positional cursor skipped 108 and 110 here)' );
+/* A pass that stops before visiting anything keeps its start. */
+$cv_rot = file_get_contents( $t_inc . 'class-mobo-core-checkout-validator.php' );
+$ra4 = substr( $cv_rot, strpos( $cv_rot, 'private function recheck_address_holds()' ), 9000 );
+t_check( strpos( $ra4, '$visited++;' ) < strpos( $ra4, '$last_id = absint( $order_id );' ) && false !== strpos( $ra4, "if ( \$last_id > 0 ) {\n\t\t\tupdate_option( 'mobo_core_address_hold_after', \$last_id, false );" ) && false === strpos( $ra4, 'max( 1, $visited )' ), 'address recheck: the next start is the last order actually visited; a pass that visited nothing keeps its start' );
+t_same( array( 108, 110, 120 ), call_user_func( $R, $idx, $after, 3 ), '...so the same orders come first again (none skipped)' );
+t_check( false === strpos( $cv_rot, 'hold_recheck_cursor' ), 'no positional cursor is left in either recheck' );
+/* Every order is visited within ceil(n/size) passes, whatever is removed meanwhile. */
+$idx = array(); for ( $i = 1; $i <= 23; $i++ ) { $idx[ 1000 + $i * 7 ] = 1; }
+$seen = array(); $after = 0;
+for ( $pass = 0; $pass < 5; $pass++ ) {
+	$sl = call_user_func( $R, $idx, $after, 5 );
+	foreach ( $sl as $id ) { $seen[ $id ] = true; if ( 0 === $id % 2 ) { unset( $idx[ $id ] ); } }
+	$after = end( $sl );
+}
+t_same( 23, count( $seen ), '23 held orders, 5 per pass, even ids removed as they are visited: all 23 are visited in 5 passes' );
+t_same( array(), call_user_func( $R, array(), 0, 50 ), 'empty index: nothing to visit' );
 
 t_done();
