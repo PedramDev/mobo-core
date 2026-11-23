@@ -97,9 +97,11 @@ final class Mobo_Core_Variation_Identity_Policy {
 	 * Attribute-guard (pure): problems of one product's attribute NAMES.
 	 * - empty_name: a non-empty name whose WooCommerce key (sanitize_title) is
 	 *   empty: it would become a nameless attribute / taxonomy;
-	 * - name_collision: two different names that WooCommerce would merge (same
-	 *   sanitize_title key) or that are the same name spelled differently (same
-	 *   name_fold_key: ZWNJ vs space, Arabic vs Persian yeh/kaf, spacing).
+	 * - name_collision: names that are the same name spelled differently and get
+	 *   DIFFERENT WooCommerce keys (same name_fold_key: ZWNJ vs space, Arabic vs
+	 *   Persian yeh/kaf) — WooCommerce would show two look-alike attributes; with
+	 *   $rows_unique also two rows with the same key (WooCommerce would merge them).
+	 *   Without $rows_unique the same key is simply the same attribute.
 	 * The same name repeated across variants is not a problem; with $rows_unique
 	 * (product attribute rows, or the rows of ONE variant) a repeated name is a
 	 * duplicate row that WooCommerce would merge, reported as name_collision.
@@ -132,7 +134,12 @@ final class Mobo_Core_Variation_Identity_Policy {
 			}
 			$fold = self::name_fold_key( $canonical );
 			if ( isset( $by_slug[ $slug ] ) ) {
-				$problems[] = array( 'reason' => 'name_collision', 'attribute' => $by_slug[ $slug ], 'values' => array( $by_slug[ $slug ], $canonical ) );
+				/* Same WooCommerce key = the same attribute ("Color" / "color", "Size:" /
+				 * "Size") across variants: not a problem. Only two ROWS of one product (or
+				 * one variant) with the same key would be merged by WooCommerce. */
+				if ( $rows_unique ) {
+					$problems[] = array( 'reason' => 'name_collision', 'attribute' => $by_slug[ $slug ], 'values' => array( $by_slug[ $slug ], $canonical ) );
+				}
 				continue;
 			}
 			if ( '' !== $fold && isset( $by_fold[ $fold ] ) ) {
