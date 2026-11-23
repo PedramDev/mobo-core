@@ -124,20 +124,6 @@ final class Mobo_Core_Migration_Quarantine {
 	/** @return int[] */
 	public static function ids() { return array_map( 'absint', array_keys( self::all() ) ); }
 
-	/**
-	 * After the terminal fences, a MARKED (quarantined) object has no Custom row
-	 * but keeps its legacy rows (physical cleanup excludes it). Terminal reads
-	 * that miss Custom must then fall back to those retained legacy rows, so
-	 * runtime and checkout behave as before for it. Custom values still win
-	 * whenever they exist.
-	 *
-	 * @param int $post_id Woo object id.
-	 * @return bool
-	 */
-	public static function retains_legacy( $post_id ) {
-		return absint( $post_id ) > 0 && self::is_marked( $post_id );
-	}
-
 	/** @return bool */
 	public static function is_marked( $post_id ) {
 		$items = self::all();
@@ -711,6 +697,8 @@ final class Mobo_Core_Migration_Quarantine {
 			'cursor'      => absint( $health['cursor'] ?? 0 ),
 			'attempts'    => absint( $health['attempts'] ?? 0 ),
 			'nextRetryAt' => absint( $health['nextRetryAt'] ?? 0 ),
+			'blockedObject' => isset( $health['blockedObject'] ) && is_array( $health['blockedObject'] ) ? $health['blockedObject'] : null,
+			'excluded'    => absint( $health['excluded'] ?? 0 ),
 		);
 	}
 
@@ -739,8 +727,8 @@ final class Mobo_Core_Migration_Quarantine {
 		if ( isset( $copy['backfill'] ) && is_array( $copy['backfill'] ) ) {
 			/* Retries are not progress: drop the retry counters and the waiting
 			 * flags, and map every waiting status to one value. */
-			unset( $copy['backfill']['attempts'], $copy['backfill']['nextRetryAt'], $copy['backfill']['systemic'], $copy['backfill']['blocked'] );
-			$waiting = array( 'retry', 'retry-wait', 'retry-deadline', 'paused-systemic', 'blocked-systemic' );
+			unset( $copy['backfill']['attempts'], $copy['backfill']['nextRetryAt'], $copy['backfill']['systemic'], $copy['backfill']['blocked'], $copy['backfill']['blockedObject'] );
+			$waiting = array( 'retry', 'retry-wait', 'retry-deadline', 'blocked', 'paused-systemic', 'blocked-systemic' );
 			if ( in_array( (string) ( $copy['backfill']['status'] ?? '' ), $waiting, true ) ) {
 				$copy['backfill']['status'] = 'waiting';
 			}

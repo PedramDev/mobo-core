@@ -599,7 +599,7 @@ final class Mobo_Core_Migration_Kick {
 			}
 		}
 		if ( ! is_array( $backfill ) ) {
-			return array( 'status' => 'unavailable', 'systemic' => 0, 'blocked' => 0, 'degraded' => 0, 'quarantined' => 0, 'gaps' => 0, 'nextRetryAt' => 0 );
+			return array( 'status' => 'unavailable', 'systemic' => 0, 'blocked' => 0, 'degraded' => 0, 'quarantined' => 0, 'gaps' => 0, 'nextRetryAt' => 0, 'blockedObject' => null, 'excluded' => 0 );
 		}
 		return array(
 			'status'      => sanitize_key( (string) ( $backfill['status'] ?? '' ) ),
@@ -609,6 +609,8 @@ final class Mobo_Core_Migration_Kick {
 			'quarantined' => absint( $backfill['quarantined'] ?? 0 ),
 			'gaps'        => absint( $backfill['gaps'] ?? 0 ),
 			'nextRetryAt' => absint( $backfill['nextRetryAt'] ?? 0 ),
+			'blockedObject' => isset( $backfill['blockedObject'] ) && is_array( $backfill['blockedObject'] ) ? $backfill['blockedObject'] : null,
+			'excluded'    => absint( $backfill['excluded'] ?? 0 ),
 		);
 	}
 
