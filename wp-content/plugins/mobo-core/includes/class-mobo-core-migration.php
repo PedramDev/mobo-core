@@ -64,22 +64,15 @@ class Mobo_Core_Migration {
 	/* Bounds for the post-retirement convergence self-heal / singleton dedupe. */
 	const SELFHEAL_EVENT_SCAN_CAP     = 2000;
 	const SELFHEAL_PAYLOAD_LOOKUP_CAP = 100;
-	/* Converge-stale 2: the post-upgrade convergence waits for the deferred
-	 * release repairs, but never longer than this after its first wait, or
-	 * than this many consecutive residue-finalizer deferrals. */
+	/* Converge-simple: the post-upgrade convergence waits for the deferred
+	 * release repairs (above all the residue finalizer), but at most this long
+	 * after its first wait (one wall-clock cap; never reset by state flips). */
 	const CONVERGENCE_NORMALIZATION_WAIT_MAX  = 21600;
-	/* Converge-stale 3: time-based - continuous finalizer deferral for this long
-	 * (counted at most once per minute, i.e. once per slice). */
-	const CONVERGENCE_SELFHEAL_DEFERRED_MAX_SECONDS = 7200;
-	const SELFHEAL_DEFERRAL_STATE_OPTION      = 'mobo_core_103353_convergence_residue_selfheal_deferral';
-	const SELFHEAL_ORPHAN_STATE_OPTION        = 'mobo_core_103353_convergence_residue_selfheal_orphans';
-	const SELFHEAL_ORPHAN_MAP_CAP             = 20000;
-	const CONVERGENCE_WINDOW_OPTION           = 'mobo_core_103473_convergence_map_window';
-	const CONVERGENCE_PARTIAL_AFTER_OPTION    = 'mobo_core_103473_convergence_partial_after';
 	const CONVERGENCE_WAIT_STARTED_OPTION     = 'mobo_core_103473_convergence_wait_started_at';
 	const CONVERGENCE_NORMALIZED_AT_OPTION    = 'mobo_core_103473_convergence_normalized_at';
 	const CONVERGENCE_WAIT_BYPASS_OPTION      = 'mobo_core_103473_convergence_wait_bypassed';
-	const SELFHEAL_DEFERRALS_OPTION           = 'mobo_core_103353_convergence_residue_selfheal_deferrals';
+	const SELFHEAL_ORPHAN_STATE_OPTION        = 'mobo_core_103353_convergence_residue_selfheal_orphans';
+	const SELFHEAL_ORPHAN_MAP_CAP             = 20000;
 	const SINGLETON_DEDUPE_WINDOW     = 5000;
 	const ORDINARY_PASS_OPTION   = 'mobo_core_migration_last_ordinary_pass_at';
 	/* G U7: set when this DB connection path cannot hold MySQL session locks (proxy). */
@@ -1094,41 +1087,20 @@ class Mobo_Core_Migration {
 		 * state recorded before, so the scan only sees normalized live state. */
 		$now = time();
 		if ( self::deferred_release_repairs_pending() ) {
-			/* Converge-stale 2: the residue finalizer fails closed under a large
-			 * event backlog and its failed rows live 30 days, so the wait is
-			 * bounded; the reason is recorded. */
+			/* Converge-simple: one wall-clock cap from the first wait. After it the
+			 * normal full start runs (stale extra targets in that rare backlog case
+			 * are bounded load); the reason is recorded. */
 			$wait_started = absint( get_option( self::CONVERGENCE_WAIT_STARTED_OPTION, 0 ) );
 			if ( $wait_started <= 0 || $wait_started > $now ) {
 				$wait_started = $now;
 				update_option( self::CONVERGENCE_WAIT_STARTED_OPTION, $wait_started, false );
-				/* Converge-stale 3: deferrals before this wait do not count. */
-				delete_option( self::SELFHEAL_DEFERRAL_STATE_OPTION );
-				delete_option( self::SELFHEAL_DEFERRALS_OPTION );
 			}
-			$deferred_for = self::selfheal_continuous_deferral( get_option( self::SELFHEAL_DEFERRAL_STATE_OPTION, null ), $now );
-			$bypass       = self::convergence_wait_bypass( $now - $wait_started, $deferred_for );
-			if ( '' === $bypass ) {
+			if ( '' === self::convergence_wait_bypass( $now - $wait_started ) ) {
 				update_option( 'mobo_core_103473_post_upgrade_convergence_deferred_reason', 'awaiting-normalization', false );
 				update_option( 'mobo_core_103473_post_upgrade_convergence_deferred_at', $now, false );
 				return array( 'status' => 'awaiting-normalization' );
 			}
-			/* Converge-stale 3: incomplete-marked products the finalizer has not
-			 * examined yet (map id above its cursor) are left out of this round
-			 * and retried in later rounds (partial windows). */
-			$window = null;
-			if ( '1' === (string) get_option( 'mobo_core_103353_convergence_residue_selfheal_pending', '0' ) ) {
-				$after  = absint( get_option( self::CONVERGENCE_PARTIAL_AFTER_OPTION, 0 ) );
-				$upto   = absint( get_option( 'mobo_core_103353_convergence_residue_selfheal_cursor', 0 ) );
-				$window = array( 'after' => $after, 'upto' => $upto, 'bounded' => true, 'incompleteOnly' => false !== get_option( self::CONVERGENCE_PARTIAL_AFTER_OPTION, false ) );
-				if ( ! empty( $window['incompleteOnly'] ) && $upto <= $after ) {
-					update_option( 'mobo_core_103473_post_upgrade_convergence_deferred_reason', 'awaiting-normalization', false );
-					return array( 'status' => 'partial-waiting', 'detail' => array( 'after' => $after, 'selfhealCursor' => $upto ) );
-				}
-			}
-			update_option( self::CONVERGENCE_WAIT_BYPASS_OPTION, array( 'reason' => $bypass, 'at' => $now, 'waitedSeconds' => $now - $wait_started, 'selfhealDeferredSeconds' => $deferred_for, 'selfhealDeferredReason' => sanitize_key( (string) get_option( 'mobo_core_103353_convergence_residue_selfheal_deferred_reason', '' ) ), 'window' => $window ), false );
-		} elseif ( false !== get_option( self::CONVERGENCE_PARTIAL_AFTER_OPTION, false ) ) {
-			/* Final round after partial ones: the rest of the incomplete-marked products. */
-			$window = array( 'after' => absint( get_option( self::CONVERGENCE_PARTIAL_AFTER_OPTION, 0 ) ), 'upto' => 0, 'bounded' => false, 'incompleteOnly' => true );
+			update_option( self::CONVERGENCE_WAIT_BYPASS_OPTION, array( 'reason' => 'wait-timeout', 'at' => $now, 'waitedSeconds' => $now - $wait_started, 'selfhealPending' => '1' === (string) get_option( 'mobo_core_103353_convergence_residue_selfheal_pending', '0' ), 'selfhealDeferredReason' => sanitize_key( (string) get_option( 'mobo_core_103353_convergence_residue_selfheal_deferred_reason', '' ) ) ), false );
 		}
 		/* The first slice that may start marks the normalization time; a decision
 		 * scan started before it (e.g. a store updated mid-scan from a build
@@ -1153,18 +1125,10 @@ class Mobo_Core_Migration {
 			return $sync->start_targeted_convergence_recovery( 'post-upgrade-convergence', $deadline );
 		};
 		$start = null;
-		$window = isset( $window ) && is_array( $window ) ? $window : null;
-		if ( null !== $window ) {
-			update_option( self::CONVERGENCE_WINDOW_OPTION, $window, false );
+		if ( class_exists( 'Mobo_Core_Connection_Context' ) ) {
+			$start = Mobo_Core_Connection_Context::run( $default_id, $runner );
 		}
-		try {
-			if ( class_exists( 'Mobo_Core_Connection_Context' ) ) {
-				$start = Mobo_Core_Connection_Context::run( $default_id, $runner );
-			}
-			if ( null === $start ) { $start = $runner(); }
-		} finally {
-			delete_option( self::CONVERGENCE_WINDOW_OPTION );
-		}
+		if ( null === $start ) { $start = $runner(); }
 		if ( is_array( $start ) && ! empty( $start['data']['scanInProgress'] ) ) {
 			update_option( 'mobo_core_103473_post_upgrade_convergence_progress', array( 'at' => time(), 'scan' => $start['data']['scanProgress'] ?? array() ), false );
 			return array( 'status' => 'scan-in-progress', 'detail' => $start['data']['scanProgress'] ?? array() );
@@ -1172,82 +1136,30 @@ class Mobo_Core_Migration {
 		update_option( 'mobo_core_103473_post_upgrade_convergence_start_result', $start, false );
 		update_option( 'mobo_core_103473_post_upgrade_convergence_start_at', time(), false );
 		delete_option( 'mobo_core_103473_post_upgrade_convergence_progress' );
-		if ( is_array( $start ) && ! empty( $start['success'] ) && null !== $window && ! empty( $window['bounded'] ) ) {
-			/* A partial round: the next round starts after this window. While the
-			 * targeted run of an earlier round still owns Product Sync nothing moves. */
-			if ( ! empty( $start['data']['alreadyAccepted'] ) ) {
-				return array( 'status' => 'partial-running', 'detail' => $window );
-			}
-			update_option( self::CONVERGENCE_PARTIAL_AFTER_OPTION, absint( $window['upto'] ), false );
-			return array( 'status' => 'started-partial', 'detail' => array( 'targetCount' => absint( $start['data']['targetCount'] ?? 0 ), 'window' => $window ) );
-		}
-		if ( is_array( $start ) && ! empty( $start['success'] ) && null !== $window && ! empty( $start['data']['alreadyAccepted'] ) ) {
-			return array( 'status' => 'partial-running', 'detail' => $window );
-		}
 		if ( is_array( $start ) && ! empty( $start['success'] ) ) {
 			delete_option( 'mobo_core_103473_post_upgrade_convergence_pending' );
-			delete_option( self::CONVERGENCE_PARTIAL_AFTER_OPTION );
 			/* The next upgrade's convergence measures its own wait and normalization. */
 			delete_option( self::CONVERGENCE_WAIT_STARTED_OPTION );
 			delete_option( self::CONVERGENCE_NORMALIZED_AT_OPTION );
-			delete_option( 'mobo_core_103473_convergence_normalization_reset_at' );
+			/* Converge-simple: leftovers of the removed window/deferral machinery. */
+			foreach ( array( 'mobo_core_103473_convergence_normalization_reset_at', 'mobo_core_103473_convergence_map_window', 'mobo_core_103473_convergence_partial_after', 'mobo_core_103353_convergence_residue_selfheal_deferral', 'mobo_core_103353_convergence_residue_selfheal_deferrals' ) as $leftover ) {
+				delete_option( $leftover );
+			}
 			return array( 'status' => 'started', 'detail' => array( 'targetCount' => absint( $start['data']['targetCount'] ?? 0 ), 'alreadyAccepted' => ! empty( $start['data']['alreadyAccepted'] ) ) );
 		}
 		return array( 'status' => 'not-started', 'detail' => is_array( $start ) ? sanitize_text_field( (string) ( $start['message'] ?? '' ) ) : '' );
 	}
 
 	/**
-	 * Pure (converge-stale 2/3): why the normalization wait ends early: ''
-	 * (keep waiting), 'wait-timeout' (CONVERGENCE_NORMALIZATION_WAIT_MAX since
-	 * the first wait) or 'selfheal-deferred' (the finalizer has deferred
-	 * continuously for CONVERGENCE_SELFHEAL_DEFERRED_MAX_SECONDS).
+	 * Pure (converge-simple): 'wait-timeout' once the wait has lasted
+	 * CONVERGENCE_NORMALIZATION_WAIT_MAX (wall clock since the first wait),
+	 * else '' (keep waiting). Finalizer deferral counts play no part.
 	 *
-	 * @param int $waited_seconds   Seconds since the first wait.
-	 * @param int $deferred_seconds Seconds of continuous finalizer deferral.
+	 * @param int $waited_seconds Seconds since the first wait.
 	 * @return string
 	 */
-	public static function convergence_wait_bypass( $waited_seconds, $deferred_seconds ) {
-		if ( absint( $waited_seconds ) >= self::CONVERGENCE_NORMALIZATION_WAIT_MAX ) {
-			return 'wait-timeout';
-		}
-		if ( absint( $deferred_seconds ) >= self::CONVERGENCE_SELFHEAL_DEFERRED_MAX_SECONDS ) {
-			return 'selfheal-deferred';
-		}
-		return '';
-	}
-
-	/**
-	 * Converge-stale 3: record one finalizer deferral - the first deferral time,
-	 * and at most one counted deferral per minute (a slice may call the
-	 * finalizer many times).
-	 *
-	 * @param int $now Unix time.
-	 * @return void
-	 */
-	public static function note_selfheal_deferral( $now ) {
-		$now   = absint( $now );
-		$state = get_option( self::SELFHEAL_DEFERRAL_STATE_OPTION, null );
-		$state = is_array( $state ) ? $state : array( 'since' => $now, 'lastAt' => 0, 'slices' => 0 );
-		if ( $now - absint( $state['lastAt'] ?? 0 ) >= 60 ) {
-			$state['slices'] = absint( $state['slices'] ?? 0 ) + 1;
-			$state['lastAt'] = $now;
-			update_option( self::SELFHEAL_DEFERRAL_STATE_OPTION, $state, false );
-		}
-	}
-
-	/**
-	 * Pure (converge-stale 3): seconds of continuous finalizer deferral (0 unless
-	 * deferred in at least two slices and still deferring within 15 min).
-	 *
-	 * @param mixed $state Deferral state.
-	 * @param int   $now   Unix time.
-	 * @return int
-	 */
-	public static function selfheal_continuous_deferral( $state, $now ) {
-		if ( ! is_array( $state ) || absint( $state['since'] ?? 0 ) <= 0 || absint( $state['slices'] ?? 0 ) < 2 || absint( $now ) - absint( $state['lastAt'] ?? 0 ) > 900 ) {
-			return 0;
-		}
-		return max( 0, absint( $now ) - absint( $state['since'] ) );
+	public static function convergence_wait_bypass( $waited_seconds ) {
+		return absint( $waited_seconds ) >= self::CONVERGENCE_NORMALIZATION_WAIT_MAX ? 'wait-timeout' : '';
 	}
 
 	/**
@@ -5938,12 +5850,10 @@ class Mobo_Core_Migration {
 		$busy = self::residue_selfheal_busy_guids( $default_id, wp_list_pluck( $candidates, 'product_guid' ), $event_table, $product_table, $variant_table );
 		if ( null === $busy ) {
 			update_option( 'mobo_core_103353_convergence_residue_selfheal_deferred_reason', 'event-ownership-unresolved-or-backlog', false );
-			self::note_selfheal_deferral( time() );
+			update_option( 'mobo_core_103353_convergence_residue_selfheal_deferred_at', time(), false );
 			return false;
 		}
 		delete_option( 'mobo_core_103353_convergence_residue_selfheal_deferred_reason' );
-		delete_option( self::SELFHEAL_DEFERRAL_STATE_OPTION );
-		delete_option( self::SELFHEAL_DEFERRALS_OPTION );
 		$active_product_guids   = $busy['active'];
 		$terminal_product_guids = $busy['terminal'];
 
