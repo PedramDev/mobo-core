@@ -519,9 +519,9 @@ check( '' === $n->get_meta( '_mobo_order_paid_trigger' ) && '' === $n->get_meta(
 unset( $GLOBALS['auto_off'] );
 /* item 2: pending -> completed */
 $GLOBALS['logged_in'] = true;
-$pm = r9_order( 5003, 300 ); $pm->status = 'completed';
-$cv->handle_order_status_changed( 5003, 'pending', 'completed', $pm );
-check( 'held_completed_review' === $pm->get_meta( '_mobo_order_submit_status' ), 'pending -> completed by a shop manager (not the payment request) -> the one rule: review' );
+$pm_order = r9_order( 5003, 300 ); $pm_order->status = 'completed';
+$cv->handle_order_status_changed( 5003, 'pending', 'completed', $pm_order );
+check( 'held_completed_review' === $pm_order->get_meta( '_mobo_order_submit_status' ), 'pending -> completed by a shop manager (not the payment request) -> the one rule: review' );
 $GLOBALS['logged_in'] = false;
 $pr = r9_order( 5004, 5 ); $pr->status = 'completed';
 $cv->mark_payment_request( 5004 );

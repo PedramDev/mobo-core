@@ -548,7 +548,10 @@ class Mobo_Core_Checkout_Validator {
 		$item->update_meta_data( self::ITEM_META_PORTAL_VARIANT_ID, $is_mobo ? $portal_variant_id : 0 );
 		$item->update_meta_data( self::ITEM_META_SKU, $product instanceof WC_Product ? sanitize_text_field( (string) $product->get_sku() ) : '' );
 		$item->update_meta_data( self::ITEM_META_CONNECTION_ID, $is_mobo ? $connection_id : 0 );
-		if ( ! $is_mobo && $this->is_quarantined_mobo_line_item( $item ) ) {
+		if ( $this->is_backfill_excluded_object( $product_id, $variation_id ) || ( ! $is_mobo && $this->is_quarantined_mobo_line_item( $item ) ) ) {
+			/* Excluded from the custom-storage migration (off sale): an order that
+			 * reached it anyway (REST / admin-created orders skip is_purchasable)
+			 * goes to manual review, never to an automatic Source purchase. */
 			$item->update_meta_data( self::ITEM_META_QUARANTINED, 'yes' );
 		} elseif ( ! $is_mobo && $this->item_has_mobo_identity_hint( $parent_id, $variation_id ) ) {
 			$item->update_meta_data( self::ITEM_META_OWNER_PENDING, 'yes' );
@@ -601,6 +604,9 @@ class Mobo_Core_Checkout_Validator {
 		if ( 'yes' === (string) $item->get_meta( self::ITEM_META_QUARANTINED, true ) ) {
 			return true;
 		}
+		if ( $this->is_backfill_excluded_object( absint( $item->get_product_id() ), absint( $item->get_variation_id() ) ) ) {
+			return true;
+		}
 		if ( ! class_exists( 'Mobo_Core_Migration_Quarantine' ) || Mobo_Core_Migration_Quarantine::count() <= 0 ) {
 			return false;
 		}
@@ -608,6 +614,31 @@ class Mobo_Core_Checkout_Validator {
 		$product_id   = absint( $item->get_product_id() );
 		return ( $variation_id > 0 && Mobo_Core_Migration_Quarantine::is_marked( $variation_id ) )
 			|| ( $product_id > 0 && Mobo_Core_Migration_Quarantine::is_marked( $product_id ) );
+	}
+
+	/**
+	 * The product, the variation or the variation's parent carries the backfill
+	 * exclusion hold (Mobo_Core_Quarantine_Sale_Guard::hold_excluded()).
+	 *
+	 * @param int $product_id   Product id.
+	 * @param int $variation_id Variation id.
+	 * @return bool
+	 */
+	private function is_backfill_excluded_object( $product_id, $variation_id = 0 ) {
+		if ( ! function_exists( 'get_post_meta' ) ) {
+			return false;
+		}
+		$key = class_exists( 'Mobo_Core_Quarantine_Sale_Guard' ) && defined( 'Mobo_Core_Quarantine_Sale_Guard::META_EXCLUDED_HOLD' ) ? Mobo_Core_Quarantine_Sale_Guard::META_EXCLUDED_HOLD : '_mobo_backfill_excluded_hold';
+		$ids = array( absint( $variation_id ), absint( $product_id ) );
+		if ( absint( $variation_id ) > 0 && function_exists( 'wp_get_post_parent_id' ) ) {
+			$ids[] = absint( wp_get_post_parent_id( absint( $variation_id ) ) );
+		}
+		foreach ( array_unique( array_filter( $ids ) ) as $id ) {
+			if ( '1' === (string) get_post_meta( $id, $key, true ) ) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/**
@@ -7770,6 +7801,14 @@ class Mobo_Core_Checkout_Validator {
 			$product  = $line_item->get_product();
 			$name     = wp_strip_all_tags( $line_item->get_name() );
 			$identity = $this->get_order_line_item_identity( $line_item, $product );
+
+			/* Quarantined / backfill-excluded first: an excluded object can still be
+			 * Mobo-owned (ownership row) but must never be bought automatically. */
+			if ( 'yes' === (string) $line_item->get_meta( self::ITEM_META_QUARANTINED, true ) || $this->is_backfill_excluded_object( absint( $line_item->get_product_id() ), absint( $line_item->get_variation_id() ) ) ) {
+				$scope['quarantined']++;
+				$scope['nonMoboNames'][] = '' !== $name ? $name : 'محصول موبو در قرنطینه';
+				continue;
+			}
 
 			if ( ! empty( $identity['isMobo'] ) ) {
 				$connection_id = absint( $identity['connectionId'] ?? 0 );

@@ -84,16 +84,64 @@ t_check( false !== strpos( $hs, "'origin'      => self::problem_origin( \$produc
 
 echo "\n[4] incomplete / stuck-simple markers\n";
 $g = 1795000000;
-$at = static function ( $t ) { return gmdate( 'Y-m-d H:i:s', $t ); };
-t_same( 'preexisting', $P::marker_origin_with( $g, $at( $g - 86400 ), false ), 'marker older than the upgrade gap -> preexisting' );
-t_same( 'runtime', $P::marker_origin_with( $g, $at( $g + 600 ), false ), 'marker set after the gap, repairs done -> runtime' );
-t_same( 'preexisting', $P::marker_origin_with( $g, $at( $g + 600 ), true ), 'marker after the gap but the release residue repairs are still pending -> preexisting' );
-t_same( 'runtime', $P::marker_origin_with( 0, $at( $g - 86400 ), true ), 'no upgrade recorded -> runtime' );
-t_same( 'runtime', $P::marker_origin_with( $g, '', false ), 'unknown marker time, repairs done -> runtime' );
+$F = static function ( $o ) { return $o; };
+/* 10.33.67 stores have no Custom Storage: the backfill writes every Custom row after the gap. */
+t_same( 'preexisting', $P::marker_origin_from( $g, false, array( 'legacyUpdated' => $g - 86400, 'legacyIncomplete' => true, 'customCreated' => $g + 3600, 'customUpdated' => $g + 3600, 'postCreated' => $g - 86400 * 90 ) ), 'legacy Product Map row carries the incomplete marker from before the gap -> preexisting (the Custom row times are the backfill\'s)' );
+t_same( 'preexisting', $P::marker_origin_from( $g, false, array( 'customCreated' => $g + 3600, 'customUpdated' => $g + 3650, 'postCreated' => $g - 86400 * 90 ) ), 'a Custom row created after the gap (by the backfill) for a product that existed before it, untouched since -> preexisting (legacy row already retired)' );
+t_same( 'runtime', $P::marker_origin_from( $g, false, array( 'customCreated' => $g + 3600, 'customUpdated' => $g + 86400, 'postCreated' => $g - 86400 * 90 ) ), '...but written again by a later sync -> runtime' );
+t_same( 'runtime', $P::marker_origin_from( $g, false, array( 'customCreated' => $g + 3600, 'customUpdated' => $g + 3600, 'postCreated' => $g + 600 ) ), 'a product created after the gap -> runtime' );
+t_same( 'runtime', $P::marker_origin_from( $g, false, array( 'legacyUpdated' => $g + 600, 'legacyIncomplete' => true, 'customCreated' => $g + 600, 'customUpdated' => $g + 7200, 'postCreated' => $g - 86400 ) ), 'legacy marker written after the gap (dual write of a runtime sync) -> runtime' );
+t_same( 'runtime', $P::marker_origin_from( $g, false, array( 'legacyUpdated' => $g - 86400, 'legacyIncomplete' => false, 'customCreated' => $g + 600, 'customUpdated' => $g + 7200, 'postCreated' => $g - 86400 ) ), 'legacy row without the marker, Custom row written later -> runtime' );
+t_same( 'preexisting', $P::marker_origin_from( $g, true, array() ), 'release residue repairs pending -> preexisting' );
+t_same( 'runtime', $P::marker_origin_from( 0, true, array( 'legacyUpdated' => 1, 'legacyIncomplete' => true ) ), 'no upgrade recorded -> runtime' );
+t_same( 'runtime', $P::marker_origin_from( $g, false, array() ), 'nothing known -> runtime' );
+
+/* Plumbing: the facts come from the Custom row, the legacy Product Map row and the post. */
+if ( ! defined( 'ARRAY_A' ) ) { define( 'ARRAY_A', 'ARRAY_A' ); }
+final class Mobo_Core_Storage_Schema { public static function is_ready() { return true; } public static function table_name( $k ) { return 'wp_mobo_' . $k; } }
+final class Mobo_Core_Product_Map { public static function table_name() { return 'wp_mobo_product_map'; } public static function table_exists() { return true; } }
+final class Marker_WPDB {
+	public $posts = 'wp_posts'; public $sql = array();
+	public function suppress_errors( $s = true ) { return false; }
+	public function prepare( $q, ...$a ) { return $q . ' -- ' . json_encode( $a ); }
+	public function get_results( $q, $o = null ) {
+		$this->sql[] = $q;
+		$t = static function ( $u ) { return gmdate( 'Y-m-d H:i:s', $u ); };
+		$g = 1795000000;
+		if ( false !== strpos( $q, 'FROM wp_mobo_products' ) ) {
+			return array(
+				array( 'id' => 11, 'c' => 1, 'g' => 'G11', 'ca' => $t( $g + 3600 ), 'ua' => $t( $g + 3600 ) ),
+				array( 'id' => 12, 'c' => 1, 'g' => 'G12', 'ca' => $t( $g + 3600 ), 'ua' => $t( $g + 90000 ) ),
+				array( 'id' => 13, 'c' => 1, 'g' => 'G13', 'ca' => $t( $g + 3600 ), 'ua' => $t( $g + 90000 ) ),
+			);
+		}
+		if ( false !== strpos( $q, 'FROM wp_posts' ) ) {
+			return array( array( 'id' => 11, 'd' => $t( $g - 86400 * 30 ) ), array( 'id' => 12, 'd' => $t( $g - 86400 * 30 ) ), array( 'id' => 13, 'd' => $t( $g - 86400 * 30 ) ) );
+		}
+		if ( false !== strpos( $q, 'FROM wp_mobo_product_map' ) ) {
+			return array(
+				array( 'id' => 12, 'g' => 'G12', 'i' => 1, 'ua' => $t( $g - 86400 ) ),   // legacy marker before the gap
+				array( 'id' => 13, 'g' => 'OTHER', 'i' => 1, 'ua' => $t( $g - 86400 ) ), // retargeted row of another product
+			);
+		}
+		return array();
+	}
+}
+$GLOBALS['wpdb'] = new Marker_WPDB();
+$GLOBALS['t_opt'] = array( 'mobo_core_upgrade_gap_started_at' => $g );
+$facts = new ReflectionMethod( $P, 'product_marker_facts' ); $facts->setAccessible( true );
+$fx = $facts->invoke( null, array( 11, 12, 13 ) );
+t_check( $fx[11]['customCreated'] === $g + 3600 && $fx[11]['postCreated'] === $g - 86400 * 30 && ! isset( $fx[11]['legacyUpdated'] ), 'facts: Custom row and post times (GMT) read' );
+t_check( $fx[12]['legacyUpdated'] === $g - 86400 && true === $fx[12]['legacyIncomplete'] && ! isset( $fx[13]['legacyUpdated'] ), 'facts: the legacy row of the same Source product (GUID compared in PHP); a retargeted row is ignored' );
+t_same( array( 'preexisting', 'preexisting', 'runtime' ), array( $P::marker_origin_from( $g, false, $fx[11] ), $P::marker_origin_from( $g, false, $fx[12] ), $P::marker_origin_from( $g, false, $fx[13] ) ), 'origins: backfill-written untouched row and legacy pre-gap marker -> preexisting; a later-written row without a legacy marker -> runtime' );
+$legacy_sql = (string) end( $GLOBALS['wpdb']->sql );
+t_check( false !== strpos( $legacy_sql, 'WHERE connection_id IN (' ) && false !== strpos( $legacy_sql, "object_type = 'product'" ), 'legacy lookup is index-led (connection_id, wp_post_id) and product rows only' );
 $pw = file_get_contents( $inc . 'class-mobo-core-problem-wiring.php' );
-t_check( false !== strpos( $pw, 'SELECT woo_product_id id, product_guid g, updated_at u FROM {$table} WHERE sync_incomplete = 1' ) && false !== strpos( $pw, "'origin' => method_exists( 'Mobo_Core_Problem_Report', 'marker_origin' ) ? Mobo_Core_Problem_Report::marker_origin( (string) ( \$row['u'] ?? '' ) )" ), 'product_sync_incomplete passes the marker origin' );
+t_check( false !== strpos( $pw, 'Mobo_Core_Problem_Report::product_marker_origins(' ) && false !== strpos( $pw, "'origin' => (string) ( \$origins[ absint( \$row['id'] ) ] ?? '' )" ), 'product_sync_incomplete passes the marker origin' );
 $sd = file_get_contents( $inc . 'class-mobo-core-stuck-variable-detector.php' );
-t_check( false !== strpos( $sd, "Mobo_Core_Problem_Report::marker_origin( (string) ( \$markers[ absint( \$id ) ] ?? '' ) )" ) && false !== strpos( $sd, '$markers = self::marker_times( $reported );' ), 'product_variable_stuck_simple passes the marker origin' );
+t_check( false !== strpos( $sd, 'Mobo_Core_Problem_Report::product_marker_origins( $reported )' ) && false === strpos( $sd, 'marker_times' ), 'product_variable_stuck_simple passes the marker origin (no Custom-row-only marker time)' );
+$pr = file_get_contents( $inc . 'class-mobo-core-problem-report.php' );
+t_check( false === strpos( $pr, 'function marker_origin(' ) && false === strpos( $pr, 'function marker_origin_with(' ), 'the Custom-row-time origin is gone' );
 $mg = file_get_contents( $inc . 'class-mobo-core-migration.php' );
 t_check( false !== strpos( $mg, 'public static function release_repairs_pending() {' ), 'Migration::release_repairs_pending() (the residue finalizer state) is public' );
 
