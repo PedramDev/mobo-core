@@ -478,7 +478,7 @@ final class Mobo_Core_Lock {
 	public static function acquire( $name, $ttl = 30 ) { if ( isset( self::$held[ $name ] ) && self::$held[ $name ] > time() ) { return false; } self::$held[ $name ] = time() + $ttl; return 'tok'; }
 	public static function release( $name, $token ) { unset( self::$held[ $name ] ); return true; }
 }
-final class Mobo_Core_Migration { public static $ready = false; public static function normal_runtime_ready( &$reason = null ) { return self::$ready; } }
+final class Mobo_Core_Migration { public static $ready = false; public static $writes = true; public static function normal_runtime_ready( &$reason = null ) { return self::$ready; } public static function connection_scoped_writes_allowed() { return self::$writes; } }
 final class Mobo_Core_Storage_Schema { public static $ready = false; public static function is_ready() { return self::$ready; } public static function table_name( $k ) { return ''; } }
 Mobo_Core_Reprice_Queue::$starts = array();
 $st = $adopt( 'static-price', array() );
@@ -597,5 +597,38 @@ $_POST = array(
 $errs = ( new T_Admin_Probe() )->dynamic_benefit_input_problems();
 $_POST = array();
 t_check( 4 === count( $errs ) && 0 === strpos( $errs[0], 'ردیف 1: سود درصدی «12,5» مبهم است' ) && 0 === strpos( $errs[1], 'ردیف 2: سود «50.000» مبهم است' ) && 0 === strpos( $errs[2], 'ردیف 3: واحد سود «5%»' ) && 0 === strpos( $errs[3], 'ردیف 5: سود «-5» منفی است' ), 'rule editor: "12,5" %, "50.000", "5%" fixed and "-5" are refused with their row (empty rows skipped); "12.5" and "۱۲٫۵" pass' );
+
+echo "\n[13] review of asis3: exact decimals in messages, admin actions gated during the upgrade window\n";
+t_same( '12.5', Mobo_Core_Price_Calculator::format_benefit_number( 12.5 ), 'benefit messages show 12.5 (number_format() showed 13)' );
+t_same( '7.25', Mobo_Core_Price_Calculator::format_benefit_number( 7.25 ), '...7.25 stays 7.25' );
+t_same( '1,250,000', Mobo_Core_Price_Calculator::format_benefit_number( 1250000 ), '...whole amounts keep thousands separators' );
+$cs6 = file_get_contents( $t_inc . 'class-mobo-core-price-calculator.php' );
+t_check( false !== strpos( $cs6, "\$applied_text = self::format_benefit_number( \$applied )" ) && false === strpos( $cs6, 'number_format( (float) $applied )' ), '...used for every benefit problem message' );
+/* Admin guard (behaviour, real method source). */
+$adm6 = file_get_contents( $t_inc . 'class-mobo-core-admin.php' );
+$g0 = strpos( $adm6, '	const CONNECTION_SCOPED_ADMIN_ACTIONS = array(' );
+$g1 = strpos( $adm6, "\n\t}\n", strpos( $adm6, 'public function guard_connection_scoped_admin_actions()' ) ) + 4;
+if ( ! function_exists( 'wp_unslash' ) ) { function wp_unslash( $v ) { return $v; } }
+if ( ! function_exists( 'wp_doing_ajax' ) ) { function wp_doing_ajax() { return ! empty( $GLOBALS['t_ajax'] ); } }
+if ( ! function_exists( 'esc_html' ) ) { function esc_html( $t ) { return $t; } }
+if ( ! function_exists( 'wp_die' ) ) { function wp_die( $m = '', $t = '', $a = array() ) { throw new RuntimeException( 'die:' . ( $a['response'] ?? 0 ) . ':' . $m ); } }
+if ( ! function_exists( 'wp_send_json_error' ) ) { function wp_send_json_error( $d = null, $code = null ) { throw new RuntimeException( 'json:' . $code . ':' . ( $d['status'] ?? '' ) ); } }
+eval( 'final class T_Admin_Guard_Probe { ' . substr( $adm6, $g0, $g1 - $g0 ) . ' }' );
+$probe = static function ( $action, $writes, $ajax = false ) {
+	$_REQUEST = array( 'action' => $action ); Mobo_Core_Migration::$writes = $writes; $GLOBALS['t_ajax'] = $ajax;
+	try { ( new T_Admin_Guard_Probe() )->guard_connection_scoped_admin_actions(); return 'pass'; } catch ( RuntimeException $e ) { return $e->getMessage(); } finally { $_REQUEST = array(); $GLOBALS['t_ajax'] = false; }
+};
+t_check( 0 === strpos( $probe( 'mobo_core_start_sync', false ), 'die:409:ارتقای پایگاه داده موبو هنوز در حال انجام است' ), 'upgrade window: manual sync start refused (409, Persian reason) before any handler runs' );
+foreach ( array( 'mobo_core_start_repair', 'mobo_core_sync_categories', 'mobo_core_start_reprice', 'mobo_core_data_health_apply', 'mobo_core_resync_product', 'mobo_core_price_holds' ) as $act ) {
+	t_check( 0 === strpos( $probe( $act, false ), 'die:409:' ), '...refused: ' . $act );
+}
+t_same( 'json:409:upgrade-in-progress', $probe( 'mobo_core_save_product_pricing_override', false, true ), '...AJAX pricing override refused with JSON 409' );
+foreach ( array( 'mobo_core_stale_order_send', 'mobo_core_retry_mobo_order_submission', 'mobo_core_cancel_sync', 'mobo_core_save_settings', 'mobo_core_support_grant' ) as $act ) {
+	t_same( 'pass', $probe( $act, false ), 'never blocked during the window: ' . $act );
+}
+t_same( 'pass', $probe( 'mobo_core_start_sync', true ), 'after the migration (or ownership proven): manual sync allowed' );
+Mobo_Core_Migration::$writes = true;
+t_check( false !== strpos( $adm6, "add_action( 'admin_init', array( \$this, 'guard_connection_scoped_admin_actions' ), 0 );" ), '...registered on admin_init priority 0 (admin-post and admin-ajax)' );
+t_check( false !== strpos( $adm6, "\$admin_fallback['stopReason'] = 'upgrade-in-progress';" ) && false !== strpos( $adm6, "\$image_queue_result['status'] = 'upgrade-in-progress';" ) && false !== strpos( $adm6, 'if ( $is_stale && self::connection_scoped_writes_allowed() ) {' ), 'status polls do no inline sync / image / Reprice work during the window' );
 
 t_done();

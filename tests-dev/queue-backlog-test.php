@@ -286,7 +286,7 @@ t_same( false, $ch->invoke( null, '`wp_own`', 'wp_own', 3 ), 'a failed UPDATE fa
 $wpdb->fail_pattern = '';
 t_check( false !== strpos( (string) get_option( 'mobo_core_103414_connection_ownership_error', '' ), 'wp_own' ), '  error recorded for the runner' );
 $src = file_get_contents( $inc . 'class-mobo-core-migration.php' );
-t_check( 1 === preg_match( '/SET connection_id = %d WHERE connection_id = 0 LIMIT %d/', $src ) && 0 === preg_match( '/SET connection_id = %d WHERE connection_id = 0"/', $src ), '  no unbounded ownership UPDATE remains' );
+t_check( 1 === preg_match( '/SET connection_id = %d WHERE connection_id = 0 (ORDER BY id )?LIMIT %d/', $src ) && 0 === preg_match( '/SET connection_id = %d WHERE connection_id = 0"/', $src ), '  no unbounded ownership UPDATE remains' );
 
 $GLOBALS['t_options']['cron'] = array(
 	time() + 60  => array(

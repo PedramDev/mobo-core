@@ -80,6 +80,9 @@ class Mobo_Core_Admin {
 		add_filter( 'display_post_states', array( $this, 'add_mobo_product_post_state' ), 10, 2 );
 		add_filter( 'post_row_actions', array( $this, 'add_mobo_product_pricing_row_action' ), 20, 2 );
 		add_action( 'wp_ajax_mobo_core_save_product_pricing_override', array( $this, 'handle_ajax_save_product_pricing_override' ) );
+		/* Release blocker: no admin-triggered Connection-scoped write while the
+		 * Connection ownership migration is pending (runs before any handler). */
+		add_action( 'admin_init', array( $this, 'guard_connection_scoped_admin_actions' ), 0 );
 
 		add_action( 'admin_post_mobo_core_save_settings', array( $this, 'handle_save_settings' ) );
 		add_action( 'admin_post_mobo_core_create_connection', array( $this, 'handle_create_connection' ) );
@@ -10694,7 +10697,9 @@ https://source.example/products/test-product/
 			'stopReason' => 'not-needed',
 		);
 
-		if ( ! empty( $status['shouldContinue'] ) ) {
+		if ( ! empty( $status['shouldContinue'] ) && ! self::connection_scoped_writes_allowed() ) {
+			$admin_fallback['stopReason'] = 'upgrade-in-progress';
+		} elseif ( ! empty( $status['shouldContinue'] ) ) {
 			$updated_at = isset( $status['updatedAt'] ) ? absint( $status['updatedAt'] ) : 0;
 			/*
 			 * The admin page polls every three seconds. Waiting eight seconds before
@@ -10815,7 +10820,9 @@ https://source.example/products/test-product/
 			 * the catch-up burst making Repair appear stalled again. */
 			$repair_catchup_active = ! empty( $status['repairMode'] ) && ! empty( $admin_fallback['steps'] );
 
-			if ( ! $repair_catchup_active && ! empty( $image_queue_before['due'] ) ) {
+			if ( ! self::connection_scoped_writes_allowed() ) {
+				$image_queue_result['status'] = 'upgrade-in-progress';
+			} elseif ( ! $repair_catchup_active && ! empty( $image_queue_before['due'] ) ) {
 				$image_queue_result = $image_sync->process_queue( $image_poll_limit );
 			} elseif ( $repair_catchup_active ) {
 				$image_queue_result['status'] = 'deferred-for-repair-catchup';
@@ -10921,7 +10928,7 @@ https://source.example/products/test-product/
 			$updated_at = isset( $status['updatedAt'] ) ? absint( $status['updatedAt'] ) : 0;
 			$is_stale   = $updated_at > 0 && ( time() - $updated_at ) >= 8;
 
-			if ( $is_stale ) {
+			if ( $is_stale && self::connection_scoped_writes_allowed() ) {
 				$rescue_result = $queue->process_batch( 1, 2 );
 				$status        = $queue->get_status();
 				$status['adminRescue'] = array(
@@ -12640,6 +12647,45 @@ https://source.example/products/test-product/
 
 	// Pricing POST data is read only after handle_save_settings() verifies the admin nonce.
 	// phpcs:disable WordPress.Security.NonceVerification.Missing, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
+
+	/**
+	 * Admin actions that write Connection-scoped rows (products, map, ledger,
+	 * category map, image queues, Reprice/Sync state). Refused during the upgrade
+	 * window - the same rule as Mobo_Core_Product_Map::writes_allowed(). Order
+	 * actions (Send / retry / dismiss), cancels/pauses, settings and support stay
+	 * available: sales are never blocked and stopping work is always safe.
+	 */
+	const CONNECTION_SCOPED_ADMIN_ACTIONS = array(
+		'mobo_core_start_sync', 'mobo_core_start_repair', 'mobo_core_resume_sync', 'mobo_core_reset_sync',
+		'mobo_core_sync_categories', 'mobo_core_quarantine_duplicate_products', 'mobo_core_sync_error_action',
+		'mobo_core_start_reprice', 'mobo_core_resume_reprice', 'mobo_core_reprice_recover', 'mobo_core_reprice_skip_item',
+		'mobo_core_start_recategorize', 'mobo_core_retry_failed_webhooks',
+		'mobo_core_start_image_refresh_automation', 'mobo_core_approve_image_refresh_delete_old', 'mobo_core_legacy_image_audit_run',
+		'mobo_core_save_product_pricing_override', 'mobo_core_data_health_apply', 'mobo_core_data_health_undo',
+		'mobo_core_resync_product', 'mobo_core_release_awaiting_product', 'mobo_core_price_holds', 'mobo_core_requeue_stuck_variable',
+	);
+
+	/** @return bool Connection-scoped writes are safe (migration completed or ownership proven). */
+	public static function connection_scoped_writes_allowed() {
+		if ( ! class_exists( 'Mobo_Core_Migration' ) || ! method_exists( 'Mobo_Core_Migration', 'connection_scoped_writes_allowed' ) ) {
+			return true;
+		}
+		return Mobo_Core_Migration::connection_scoped_writes_allowed();
+	}
+
+	/** admin_init (priority 0): refuse a listed action while ownership is pending. */
+	public function guard_connection_scoped_admin_actions() {
+		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Only reads the action name to refuse it; the handler verifies its own nonce.
+		$action = isset( $_REQUEST['action'] ) && is_scalar( $_REQUEST['action'] ) ? sanitize_key( wp_unslash( (string) $_REQUEST['action'] ) ) : '';
+		if ( '' === $action || ! in_array( $action, self::CONNECTION_SCOPED_ADMIN_ACTIONS, true ) || self::connection_scoped_writes_allowed() ) {
+			return;
+		}
+		$message = 'ارتقای پایگاه داده موبو هنوز در حال انجام است (انتقال مالکیت داده‌ها به اتصال پیش‌فرض)؛ این عملیات تا پایان ارتقا انجام نمی‌شود. ثبت و ارسال سفارش‌ها ادامه دارد. چند دقیقه بعد دوباره تلاش کنید.';
+		if ( function_exists( 'wp_doing_ajax' ) && wp_doing_ajax() ) {
+			wp_send_json_error( array( 'message' => $message, 'status' => 'upgrade-in-progress' ), 409 );
+		}
+		wp_die( esc_html( $message ), 'Mobo', array( 'response' => 409, 'back_link' => true ) );
+	}
 
 	/**
 	 * Save dynamic price rules.
