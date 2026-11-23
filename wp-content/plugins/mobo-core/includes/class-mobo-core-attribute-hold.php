@@ -541,6 +541,44 @@ final class Mobo_Core_Attribute_Hold {
 		return (bool) delete_post_meta( $product_id, $key, $old );
 	}
 
+	/**
+	 * Delete side metas of a hold (due / ledger / Connection) only while the product has NO
+	 * hold, in one conditional statement: a hold written concurrently right after ours was
+	 * deleted keeps its due time, ledger and Connection. (The aggregate derived table is
+	 * always materialized, so MySQL accepts the self-reference of postmeta.)
+	 *
+	 * @param int      $product_id Product id.
+	 * @param string[] $keys       Side meta keys.
+	 * @return void
+	 */
+	private static function delete_side_metas_if_unheld( $product_id, $keys ) {
+		global $wpdb;
+		$product_id = absint( $product_id );
+		$keys       = array_values( array_intersect( (array) $keys, array( self::DUE_META, self::LEDGER_META, self::CONN_META ) ) );
+		if ( $product_id <= 0 || empty( $keys ) ) {
+			return;
+		}
+		if ( self::cas_sql_available() ) {
+			$in   = implode( ', ', array_fill( 0, count( $keys ), '%s' ) );
+			$rows = $wpdb->query(
+				$wpdb->prepare(
+					"DELETE FROM {$wpdb->postmeta} WHERE post_id = %d AND meta_key IN ( {$in} ) AND 0 = ( SELECT n FROM ( SELECT COUNT(*) AS n FROM {$wpdb->postmeta} WHERE post_id = %d AND meta_key = %s ) AS held )",
+					array_merge( array( $product_id ), $keys, array( $product_id, self::META ) )
+				)
+			);
+			wp_cache_delete( $product_id, 'post_meta' );
+			if ( false !== $rows ) {
+				return;
+			}
+			/* The statement failed (database refused it): re-check right before deleting. */
+		}
+		if ( '' === self::raw( $product_id ) ) {
+			foreach ( $keys as $key ) {
+				delete_post_meta( $product_id, $key );
+			}
+		}
+	}
+
 	/** Insert a meta row only when the key has none (add_post_meta unique; the value is slashed for it). @return bool */
 	private static function cas_add( $product_id, $key, $value ) {
 		$stored = add_post_meta( absint( $product_id ), $key, function_exists( 'wp_slash' ) ? wp_slash( (string) $value ) : (string) $value, true );
@@ -595,9 +633,7 @@ final class Mobo_Core_Attribute_Hold {
 				if ( ! self::cas_delete( $product_id, self::META, $raw ) ) {
 					continue;
 				}
-				delete_post_meta( $product_id, self::DUE_META );
-				delete_post_meta( $product_id, self::LEDGER_META );
-				delete_post_meta( $product_id, self::CONN_META );
+				self::delete_side_metas_if_unheld( $product_id, array( self::DUE_META, self::LEDGER_META, self::CONN_META ) );
 				return array( 'ok' => true, 'changed' => true, 'hold' => null );
 			}
 			unset( $next['_taints'] );
@@ -983,9 +1019,7 @@ final class Mobo_Core_Attribute_Hold {
 	/** What follows a removed hold: sellable again, recheck/ledger gone, report closed. @return void */
 	private static function after_release( $product_id, $product_guid, $why ) {
 		$product_id = absint( $product_id );
-		delete_post_meta( $product_id, self::DUE_META );
-		delete_post_meta( $product_id, self::LEDGER_META );
-		delete_post_meta( $product_id, self::CONN_META );
+		self::delete_side_metas_if_unheld( $product_id, array( self::DUE_META, self::LEDGER_META, self::CONN_META ) );
 		if ( function_exists( 'wc_delete_product_transients' ) ) {
 			wc_delete_product_transients( $product_id );
 		}
@@ -1128,8 +1162,7 @@ final class Mobo_Core_Attribute_Hold {
 			 * product happen under the product lock below. */
 			$peek = self::decode( self::raw( $product_id ), $now );
 			if ( null === $peek ) {
-				delete_post_meta( $product_id, self::DUE_META );
-				delete_post_meta( $product_id, self::CONN_META );
+				self::delete_side_metas_if_unheld( $product_id, array( self::DUE_META, self::CONN_META ) );
 				continue;
 			}
 			$owner = absint( $peek['connectionId'] ) > 0 ? absint( $peek['connectionId'] ) : self::owner_connection_id( $product_id );
@@ -1153,6 +1186,10 @@ final class Mobo_Core_Attribute_Hold {
 				$hold = self::read( $product_id ); /* an older-format hold is stored canonically here */
 				if ( null === $hold ) {
 					continue;
+				}
+				if ( '' === (string) get_post_meta( $product_id, self::DUE_META, true ) ) {
+					/* Self-heal: a held product without its due time is scheduled again. */
+					update_post_meta( $product_id, self::DUE_META, (string) absint( $hold['recheckDueAt'] ) );
 				}
 				if ( self::is_trashed( $product_id ) ) {
 					self::park( $product_id ); /* no recheck while in the Trash; restore schedules one */

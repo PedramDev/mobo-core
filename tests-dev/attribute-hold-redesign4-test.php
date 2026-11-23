@@ -79,7 +79,7 @@ class T_Wpdb {
 	public $postmeta = 'wp_postmeta';
 	public $posts    = 'wp_posts';
 	private $args    = array();
-	public function prepare( $q, ...$a ) { $this->args[ $q ] = $a; return $q; }
+	public function prepare( $q, ...$a ) { $this->args[ $q ] = ( 1 === count( $a ) && is_array( $a[0] ) ) ? array_values( $a[0] ) : $a; return $q; }
 	private function conn_ok( $meta, $conn ) {
 		$c = $meta['_mbcore_attr_hold_conn'] ?? null;
 		return 0 === $conn || null === $c || (string) $conn === $c;
@@ -109,6 +109,16 @@ class T_Wpdb {
 	/* CAS statements (byte-exact compare, as BINARY meta_value = %s does). */
 	public function query( $q ) {
 		$a = $this->args[ $q ] ?? array();
+		if ( false !== strpos( $q, 'AND 0 = ( SELECT n FROM' ) ) { /* side metas, only while unheld */
+			$pid  = (int) $a[0];
+			$hkey = $a[ count( $a ) - 1 ];
+			if ( '' !== ( $GLOBALS['t_meta'][ $pid ][ $hkey ] ?? '' ) ) { return 0; }
+			$n = 0;
+			foreach ( array_slice( $a, 1, count( $a ) - 3 ) as $key ) {
+				if ( isset( $GLOBALS['t_meta'][ $pid ][ $key ] ) ) { unset( $GLOBALS['t_meta'][ $pid ][ $key ] ); $n++; }
+			}
+			return $n;
+		}
 		if ( 0 === strpos( $q, 'UPDATE' ) && false !== strpos( $q, 'BINARY meta_value = %s' ) ) {
 			list( $new, $pid, $key, $old ) = $a;
 			t_interfere( $key );
