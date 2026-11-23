@@ -103,4 +103,23 @@ t_check( false !== strpos( $st, "'backfill'          => self::compact_backfill()
 $mg  = file_get_contents( $t_inc . 'class-mobo-core-migration.php' );
 t_check( false !== strpos( $mg, "'progressSource'     => md5( self::migration_progress_fingerprint( false ) )," ), 'the snapshot fingerprint is fed by the full progress fingerprint (all cursors, no state revision)' );
 
+echo "\n[4] waiting rounds are not progress (review of 1e28af7)\n";
+require_once $t_inc . 'class-mobo-core-storage-backfill.php';
+$fp = new ReflectionMethod( 'Mobo_Core_Migration', 'migration_progress_fingerprint' ); $fp->setAccessible( true );
+Mobo_Core_Storage_Operational_Meta_Retirement::$state = array( 'status' => 'waiting-backfill', 'backfillStatus' => 'retry', 'backfillCursor' => 674484 );
+$a = $fp->invoke( null, false );
+$seen = array( $a );
+foreach ( array( 'retry-wait', 'retry-deadline', 'paused-systemic', 'retry' ) as $st ) {
+	Mobo_Core_Storage_Operational_Meta_Retirement::$state['backfillStatus'] = $st;
+	$seen[] = $fp->invoke( null, false );
+}
+t_same( 1, count( array_unique( $seen ) ), 'MED: retry / retry-wait / retry-deadline / paused-systemic per-call results map to one value: the internal fingerprint does not move' );
+Mobo_Core_Storage_Operational_Meta_Retirement::$state['backfillCursor'] = 674566;
+t_check( $fp->invoke( null, false ) !== $a, '...a moved backfill cursor still does' );
+$MQ = 'Mobo_Core_Migration_Quarantine';
+$p1 = $MQ::progress_fingerprint( array( 'backfill' => array( 'status' => 'retry', 'systemic' => 0, 'blocked' => 1, 'quarantined' => 2, 'gaps' => 0, 'cursor' => 9, 'attempts' => 1, 'nextRetryAt' => 100 ) ) );
+$p2 = $MQ::progress_fingerprint( array( 'backfill' => array( 'status' => 'paused-systemic', 'systemic' => 1, 'blocked' => 1, 'quarantined' => 2, 'gaps' => 0, 'cursor' => 9, 'attempts' => 7, 'nextRetryAt' => 900 ) ) );
+$p3 = $MQ::progress_fingerprint( array( 'backfill' => array( 'status' => 'paused-systemic', 'systemic' => 1, 'blocked' => 1, 'quarantined' => 3, 'gaps' => 0, 'cursor' => 9, 'attempts' => 7, 'nextRetryAt' => 900 ) ) );
+t_check( $p1 === $p2 && $p2 !== $p3, 'snapshot fingerprint: paused rounds (systemic/blocked/attempts/next retry, retry vs paused) do not move it; a new quarantined family does' );
+
 t_done();

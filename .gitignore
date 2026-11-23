@@ -88,3 +88,5 @@ index.php-old
 .htaccess.bk
 robots.txt
 php.ini
+# Machine-local DB test settings (tests-dev/README-db-tests.md); never committed.
+/tests-dev/.db-test.env

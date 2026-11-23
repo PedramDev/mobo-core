@@ -27,6 +27,7 @@
 require __DIR__ . '/pricing-test-stubs.php';
 if ( ! defined( 'MOBO_CORE_VERSION' ) ) { define( 'MOBO_CORE_VERSION', '10.34.99' ); }
 
+require_once __DIR__ . '/db-test-env.php'; // Env vars, or tests-dev/.db-test.env (git-ignored).
 $host = getenv( 'MOBO_TEST_MYSQL_HOST' );
 $pass = getenv( 'MOBO_TEST_MYSQL_PASS' );
 if ( false === $host || false === $pass || ! class_exists( 'mysqli' ) ) {

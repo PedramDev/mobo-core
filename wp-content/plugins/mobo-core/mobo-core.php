@@ -480,6 +480,9 @@ function mobo_core_custom_storage_state_read_rollout( $check, $object_id, $meta_
 			 * for valid false-y values such as the explicit string '0'. */
 			return array( isset( $current['value'] ) ? $current['value'] : '' );
 		}
+		/* A quarantined (marked) object keeps its legacy operational rows (physical
+		 * cleanup excludes it): read them instead of an empty terminal value. */
+		if ( class_exists( 'Mobo_Core_Migration_Quarantine' ) && Mobo_Core_Migration_Quarantine::retains_legacy( $object_id ) ) { return $check; }
 		/* Missing Custom rows after terminal cutover are corruption only for a
 		 * Mobo-owned object. Unrelated Woo Products must not become sync-incomplete
 		 * merely because they have no Mobo state row. */

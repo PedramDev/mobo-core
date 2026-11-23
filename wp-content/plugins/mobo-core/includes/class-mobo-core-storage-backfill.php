@@ -33,8 +33,10 @@ final class Mobo_Core_Storage_Backfill {
 	/** Open while the backfill is paused for a system-wide failure. */
 	const SYSTEMIC_PROBLEM     = 'storage_backfill_systemic';
 	const SYSTEMIC_OPEN_OPTION = 'mobo_core_storage_backfill_systemic_open';
-	/** Already-mirrored rows (behind the cursor) re-mirrored to tell "this family" from "the system". */
-	const PROBE_BEHIND         = 2;
+	/** Sentinel row of the deterministic system-health canary (one per Connection and table). */
+	const CANARY_GUID          = '__mobo_backfill_canary__';
+	/** A quarantine that could not mark its posts (Migration_Quarantine capacity): stop and report. */
+	const MARK_FAILED_PROBLEM  = 'storage_backfill_mark_failed';
 	/** Many quarantined families: one high-severity problem, the migration still completes. */
 	const DEGRADED_PROBLEM     = 'backfill_degraded';
 	const DEGRADED_OPTION      = 'mobo_core_storage_backfill_degraded';
@@ -184,19 +186,19 @@ final class Mobo_Core_Storage_Backfill {
 	 *
 	 * The unit of failure is the PRODUCT FAMILY (the parent and its variations,
 	 * by parent_remote_guid). A failing head row is retried with backoff; when
-	 * it exhausts QUARANTINE_AFTER attempts, 1-2 rows that already mirrored
-	 * (behind the cursor) are re-mirrored (idempotent):
-	 *  - they mirror -> the failure is this family's: the whole family is
-	 *    quarantined (legacy data kept, posts marked so physical cleanup keeps
-	 *    their legacy rows, problem recorded, retried later) and the cursor moves
-	 *    past it;
-	 *  - they fail too -> the system is broken right now: paused-systemic (no
-	 *    attempts burned, nothing quarantined, backoff capped at 10 min, the same
-	 *    head and probe retried); the first proof of recovery resumes and
-	 *    resolves the problem. paused-systemic is never terminal.
+	 * it exhausts QUARANTINE_AFTER attempts a deterministic CANARY runs: a
+	 * sentinel row is written (insert/update with a changing value), read back
+	 * and deleted in the same Custom tables the family needs.
+	 *  - canary OK -> the failure is this family's: the whole family is
+	 *    quarantined (legacy data kept, every post marked: physical cleanup keeps
+	 *    its legacy rows and terminal reads fall back to them; problem recorded;
+	 *    retried later) and the cursor moves past it;
+	 *  - canary fails -> the storage is broken right now: paused-systemic (no
+	 *    attempts burned, nothing quarantined, backoff capped at 10 min, the
+	 *    canary retried); a successful canary or mirror resumes and resolves the
+	 *    problem. paused-systemic is never terminal.
 	 * Many quarantined families raise one backfill_degraded problem; the
-	 * migration still completes (runtime reads fall back to legacy for objects
-	 * without a Custom row).
+	 * migration still completes.
 	 *
 	 * @param int  $limit             Maximum map rows for this invocation.
 	 * @param bool $trusted_pre_fence Migration pre-fence legacy-read scope.
@@ -294,6 +296,7 @@ final class Mobo_Core_Storage_Backfill {
 		if ( empty( $rows ) ) {
 			$final_status = ( $gaps + self::quarantined_count() ) > 0 ? 'completed-gaps' : 'completed';
 			self::persist_progress( $cursor, $gaps, $final_status, '', true, false );
+			self::resolve_systemic_problem(); // Completion proves the storage works.
 			$result['status']    = $final_status;
 			$result['remaining'] = false;
 			return $result;
@@ -364,18 +367,18 @@ final class Mobo_Core_Storage_Backfill {
 
 			$guid        = sanitize_text_field( (string) ( isset( $row['remote_guid'] ) ? $row['remote_guid'] : '' ) );
 			$object_type = sanitize_key( (string) ( isset( $row['object_type'] ) ? $row['object_type'] : '' ) );
-			/* Still paused until a proof of recovery (a mirror): rows skipped as
-			 * residue/gaps/quarantined members do not end the pause (no flapping). */
+			/* While paused, the canary runs first for any failing head: a working
+			 * canary proves recovery (the problem resolves) but only the head that
+			 * exhausted its attempts before the pause is quarantined; any other
+			 * head (e.g. the paused head became residue) starts its own count. */
 			$paused      = 'paused-systemic' === $status && 0 === $result['mirrored'];
-			/* Consecutive failures of THIS head row (earlier rows of this batch
-			 * succeeded -> it is its first failure). While paused, attempt_count
-			 * holds the pause rounds and the head counts as exhausted. */
-			$attempt = 0 === $result['processed'] ? $failed_attempts + 1 : 1;
-			if ( $paused || $attempt >= self::QUARANTINE_AFTER ) {
-				$probe = self::deadline_ok() ? self::probe_behind( $connection_id, $row_id, $family, $quarantine ) : 'deadline';
-				if ( 'deadline' === $probe ) {
-					/* Out of time before a probe: save without burning an attempt. */
-					self::persist_progress( $cursor, $gaps, $paused ? 'paused-systemic' : 'retry', sprintf( 'Custom-storage backfill: %s %s at legacy map id %d waits for a probe (request deadline).', $object_type, $guid, $row_id ), false, false, false, $failed_attempts );
+			$paused_head = $paused ? self::paused_head() : 0;
+			$attempt     = 0 === $result['processed'] && ! $paused ? $failed_attempts + 1 : 1;
+			$exhausted   = $attempt >= self::QUARANTINE_AFTER || ( $paused && $paused_head === $row_id );
+			if ( $paused || $exhausted ) {
+				if ( ! self::deadline_ok() ) {
+					/* Out of time before the canary: save without burning an attempt. */
+					self::persist_progress( $cursor, $gaps, $paused ? 'paused-systemic' : 'retry', sprintf( 'Custom-storage backfill: %s %s at legacy map id %d waits for the storage canary (request deadline).', $object_type, $guid, $row_id ), false, false, false, $failed_attempts );
 					$result['success']   = false;
 					$result['status']    = 'retry-deadline';
 					$result['cursor']    = $cursor;
@@ -384,12 +387,14 @@ final class Mobo_Core_Storage_Backfill {
 					$result['attempts']  = $failed_attempts;
 					return $result;
 				}
-				if ( 'all-failed' === $probe ) {
-					/* The system is broken right now: pause, never quarantine on. */
+				$needs_variants = Mobo_Core_Product_Map::TYPE_VARIATION === $object_type || self::family_has_variations( $connection_id, $family );
+				if ( ! self::canary_ok( $connection_id, $needs_variants ) ) {
+					/* The storage is broken right now: pause, never quarantine on. */
 					$rounds  = $paused ? $failed_attempts + 1 : 1;
-					$message = sprintf( 'Custom-storage backfill paused: %s %s at legacy map id %d fails and rows that already mirrored fail too (a system-wide cause); retried automatically.', $object_type, $guid, $row_id );
+					$head    = $paused ? ( $paused_head > 0 ? $paused_head : $row_id ) : $row_id;
+					$message = sprintf( 'Custom-storage backfill paused: the storage canary (write, read back, delete) fails, so %s %s at legacy map id %d is not to blame; retried automatically.', $object_type, $guid, $row_id );
 					self::persist_progress( $cursor, $gaps, 'paused-systemic', $message, false, false, false, $rounds );
-					self::record_systemic_problem( $message );
+					self::record_systemic_problem( $message, $head );
 					$result['success']     = false;
 					$result['status']      = 'paused-systemic';
 					$result['failed']      = 1;
@@ -400,23 +405,39 @@ final class Mobo_Core_Storage_Backfill {
 					$result['nextRetryAt'] = self::next_retry_at( $rounds, gmdate( 'Y-m-d H:i:s' ) );
 					return $result;
 				}
-				if ( 'mirrored' === $probe && 'paused-systemic' === $status ) {
-					self::resolve_systemic_problem(); // Proof of recovery: the probe mirrored.
+				if ( $paused ) {
+					self::resolve_systemic_problem(); // Proof of recovery: the canary works.
+					$status = 'running';
 				}
-				/* This family alone fails: quarantine all of it and move past it. */
-				self::quarantine_family( $connection_id, $family, $row, $paused ? self::QUARANTINE_AFTER : $attempt );
-				if ( '' !== $fkey ) {
-					$quarantine['families'][ $fkey ] = true;
-				} else {
-					$quarantine['rows'][ $row_id ] = true;
+				if ( $exhausted ) {
+					/* The storage works; this family alone fails: quarantine all of it. */
+					if ( ! self::quarantine_family( $connection_id, $family, $row, $attempt >= self::QUARANTINE_AFTER ? $attempt : self::QUARANTINE_AFTER ) ) {
+						/* Its posts could not be marked (retained legacy rows would not be
+						 * protected): stop and report, never skip silently. */
+						$message = sprintf( 'Custom-storage backfill stopped: product family of %s %s at legacy map id %d could not be quarantined (Migration_Quarantine marking failed); retried automatically.', $object_type, $guid, $row_id );
+						self::persist_progress( $cursor, $gaps, 'retry', $message, false, false, false, self::QUARANTINE_AFTER );
+						$result['success']   = false;
+						$result['status']    = 'retry';
+						$result['failed']    = 1;
+						$result['cursor']    = $cursor;
+						$result['gaps']      = $gaps;
+						$result['remaining'] = true;
+						$result['attempts']  = self::QUARANTINE_AFTER;
+						return $result;
+					}
+					if ( '' !== $fkey ) {
+						$quarantine['families'][ $fkey ] = true;
+					} else {
+						$quarantine['rows'][ $row_id ] = true;
+					}
+					$cursor = $row_id;
+					$result['processed']++;
+					$result['skipped']++;
+					$result['quarantined'] = absint( $result['quarantined'] ?? 0 ) + 1;
+					$failed_attempts = 0;
+					continue;
 				}
-				$status = 'running';
-				$cursor = $row_id;
-				$result['processed']++;
-				$result['skipped']++;
-				$result['quarantined'] = absint( $result['quarantined'] ?? 0 ) + 1;
-				$failed_attempts = 0;
-				continue;
+				/* Recovered from a pause on a different head: count its own attempts. */
 			}
 			$message = sprintf( 'Custom-storage backfill failed for %s %s at legacy map id %d (attempt %d of %d before its product family is quarantined).', $object_type, $guid, $row_id, $attempt, self::QUARANTINE_AFTER );
 			self::persist_progress( $cursor, $gaps, 'retry', $message, false, true, false, $attempt );
@@ -446,6 +467,9 @@ final class Mobo_Core_Storage_Backfill {
 		$remaining = count( $rows ) >= $limit;
 		$next_status = $remaining ? 'running' : ( ( $gaps + self::quarantined_count() ) > 0 ? 'completed-gaps' : 'completed' );
 		self::persist_progress( $cursor, $gaps, $next_status, '', ! $remaining, false, ! $started );
+		if ( ! $remaining ) {
+			self::resolve_systemic_problem();
+		}
 
 		$result['status']    = $next_status;
 		$result['cursor']    = $cursor;
@@ -571,9 +595,18 @@ final class Mobo_Core_Storage_Backfill {
 		global $wpdb;
 		self::migrate_array_store();
 		$prefix = self::QUARANTINE_ENTRY_PREFIX . self::connection_id() . '_';
-		$names  = $wpdb->get_col( $wpdb->prepare( "SELECT option_name FROM {$wpdb->options} WHERE option_name LIKE %s LIMIT 5000", $wpdb->esc_like( $prefix ) . '%' ) );
 		$out    = array( 'families' => array(), 'rows' => array() );
-		foreach ( is_array( $names ) ? $names : array() as $name ) {
+		$names  = array();
+		$after  = 0;
+		do {
+			$page = $wpdb->get_results( $wpdb->prepare( "SELECT option_id, option_name FROM {$wpdb->options} WHERE option_name LIKE %s AND option_id > %d ORDER BY option_id ASC LIMIT 2000", $wpdb->esc_like( $prefix ) . '%', $after ), ARRAY_A );
+			$page = is_array( $page ) ? $page : array();
+			foreach ( $page as $row ) {
+				$names[] = (string) $row['option_name'];
+				$after   = absint( $row['option_id'] );
+			}
+		} while ( count( $page ) >= 2000 );
+		foreach ( $names as $name ) {
 			$key = substr( (string) $name, strlen( $prefix ) );
 			if ( ctype_digit( $key ) ) {
 				$out['rows'][ absint( $key ) ] = true;
@@ -584,61 +617,88 @@ final class Mobo_Core_Storage_Backfill {
 		return $out;
 	}
 
-	/** @return array<int,array> All map rows of a product family (bounded). */
+	/** @return array<int,array> All map rows of a product family (paged, never truncated). */
 	private static function family_members( $connection_id, $family_guid ) {
 		global $wpdb;
-		$rows = $wpdb->get_results( $wpdb->prepare( 'SELECT id, remote_guid, wp_post_id, object_type, parent_remote_guid, sync_incomplete FROM ' . Mobo_Core_Product_Map::table_name() . " WHERE connection_id = %d AND ( ( object_type = %s AND remote_guid = %s ) OR ( object_type = %s AND parent_remote_guid = %s ) ) ORDER BY id ASC LIMIT 500", absint( $connection_id ), Mobo_Core_Product_Map::TYPE_PRODUCT, (string) $family_guid, Mobo_Core_Product_Map::TYPE_VARIATION, (string) $family_guid ), ARRAY_A );
-		return is_array( $rows ) ? $rows : array();
+		$all   = array();
+		$after = 0;
+		do {
+			$rows = $wpdb->get_results( $wpdb->prepare( 'SELECT id, remote_guid, wp_post_id, object_type, parent_remote_guid, sync_incomplete FROM ' . Mobo_Core_Product_Map::table_name() . " WHERE connection_id = %d AND id > %d AND ( ( object_type = %s AND remote_guid = %s ) OR ( object_type = %s AND parent_remote_guid = %s ) ) ORDER BY id ASC LIMIT 1000", absint( $connection_id ), $after, Mobo_Core_Product_Map::TYPE_PRODUCT, (string) $family_guid, Mobo_Core_Product_Map::TYPE_VARIATION, (string) $family_guid ), ARRAY_A );
+			$rows = is_array( $rows ) ? $rows : array();
+			foreach ( $rows as $row ) {
+				$all[] = $row;
+				$after = absint( $row['id'] );
+			}
+		} while ( count( $rows ) >= 1000 );
+		return $all;
+	}
+
+	/** @return bool The family has variation rows (the canary must cover the variants table too). */
+	private static function family_has_variations( $connection_id, $family_guid ) {
+		global $wpdb;
+		if ( '' === (string) $family_guid ) {
+			return false;
+		}
+		return null !== $wpdb->get_var( $wpdb->prepare( 'SELECT id FROM ' . Mobo_Core_Product_Map::table_name() . ' WHERE connection_id = %d AND object_type = %s AND parent_remote_guid = %s LIMIT 1', absint( $connection_id ), Mobo_Core_Product_Map::TYPE_VARIATION, (string) $family_guid ) );
 	}
 
 	/**
-	 * Re-mirror up to PROBE_BEHIND rows that already mirrored (behind the cursor,
-	 * other families, not quarantined). Idempotent: the repository upserts with
-	 * revision guards. With nothing behind (the store's first rows), rows ahead of
-	 * other families are used. The request deadline is checked before each probe.
+	 * Deterministic storage health check: write a sentinel row (INSERT ... ON
+	 * DUPLICATE KEY UPDATE with a changing value), read it back and delete it, in
+	 * the products table and - when the family has variations - the variants
+	 * table. A full table, a full disk, a read-only or missing table all fail
+	 * here; a family-specific data problem does not. The sentinel GUID can never
+	 * match a product and its Woo id is NULL, so runtime joins never see it.
 	 *
-	 * @return string mirrored (not systemic) | all-failed | none | deadline
+	 * @return bool
 	 */
-	private static function probe_behind( $connection_id, $head_id, $family, $quarantine ) {
+	private static function canary_ok( $connection_id, $needs_variants ) {
 		global $wpdb;
-		$table = Mobo_Core_Product_Map::table_name();
-		$sets  = array(
-			array( 'id < %d', 'DESC' ),
-			array( 'id > %d', 'ASC' ),
-		);
-		$attempted = 0;
-		foreach ( $sets as $set ) {
-			$candidates = $wpdb->get_results( $wpdb->prepare( "SELECT id, remote_guid, wp_post_id, object_type, parent_remote_guid, sync_incomplete FROM {$table} WHERE connection_id = %d AND {$set[0]} AND object_type IN (%s, %s) ORDER BY id {$set[1]} LIMIT 20", absint( $connection_id ), absint( $head_id ), Mobo_Core_Product_Map::TYPE_PRODUCT, Mobo_Core_Product_Map::TYPE_VARIATION ), ARRAY_A );
-			foreach ( is_array( $candidates ) ? $candidates : array() as $candidate ) {
-				$cfamily = self::family_guid( $candidate );
-				if ( '' !== $family && 0 === strcasecmp( $cfamily, $family ) ) {
-					continue; // Siblings say nothing about the system.
-				}
-				if ( ( '' !== $cfamily && isset( $quarantine['families'][ self::family_key( $cfamily ) ] ) ) || isset( $quarantine['rows'][ absint( $candidate['id'] ) ] ) ) {
-					continue;
-				}
-				if ( ! self::deadline_ok() ) {
-					return 'deadline';
-				}
-				$outcome = self::try_mirror_row( $candidate );
-				if ( 'mirrored' === $outcome ) {
-					return 'mirrored';
-				}
-				if ( 'failed' === $outcome && ++$attempted >= self::PROBE_BEHIND ) {
-					return 'all-failed';
-				}
+		if ( ! class_exists( 'Mobo_Core_Storage_Schema' ) ) {
+			return false;
+		}
+		$tables = array( 'products' => 'product_guid' );
+		if ( $needs_variants ) {
+			$tables['variants'] = 'variant_guid';
+		}
+		$now = current_time( 'mysql', true );
+		foreach ( $tables as $key => $guid_column ) {
+			$table = (string) Mobo_Core_Storage_Schema::table_name( $key );
+			if ( '' === $table ) {
+				return false;
 			}
-			if ( $attempted > 0 ) {
-				return 'all-failed';
+			$quoted = '`' . str_replace( '`', '``', $table ) . '`';
+			$value  = md5( uniqid( 'canary', true ) . mt_rand() );
+			$wpdb->last_error = '';
+			if ( 'variants' === $key ) {
+				$sql = $wpdb->prepare( "INSERT INTO {$quoted} (connection_id, variant_guid, product_guid, desired_hash, created_at, updated_at) VALUES (%d, %s, %s, %s, %s, %s) ON DUPLICATE KEY UPDATE desired_hash = VALUES(desired_hash), updated_at = VALUES(updated_at)", absint( $connection_id ), self::CANARY_GUID, self::CANARY_GUID, $value, $now, $now );
+			} else {
+				$sql = $wpdb->prepare( "INSERT INTO {$quoted} (connection_id, product_guid, desired_hash, created_at, updated_at) VALUES (%d, %s, %s, %s, %s) ON DUPLICATE KEY UPDATE desired_hash = VALUES(desired_hash), updated_at = VALUES(updated_at)", absint( $connection_id ), self::CANARY_GUID, $value, $now, $now );
+			}
+			$suppress = method_exists( $wpdb, 'suppress_errors' ) ? $wpdb->suppress_errors( true ) : null;
+			$written  = $wpdb->query( $sql );
+			$read     = false !== $written ? $wpdb->get_var( $wpdb->prepare( "SELECT desired_hash FROM {$quoted} WHERE connection_id = %d AND {$guid_column} = %s LIMIT 1", absint( $connection_id ), self::CANARY_GUID ) ) : null;
+			$deleted  = $wpdb->query( $wpdb->prepare( "DELETE FROM {$quoted} WHERE connection_id = %d AND {$guid_column} = %s", absint( $connection_id ), self::CANARY_GUID ) );
+			if ( null !== $suppress ) {
+				$wpdb->suppress_errors( $suppress );
+			}
+			if ( false === $written || (string) $read !== $value || false === $deleted ) {
+				return false;
 			}
 		}
-		/* Nothing to compare with: never call one family "systemic". */
-		return 'none';
+		return true;
 	}
 
-	/** Paused for a system-wide failure: one problem record (upserted). */
-	private static function record_systemic_problem( $message ) {
-		update_option( self::SYSTEMIC_OPEN_OPTION, time(), false );
+	/** @return int Head map id that exhausted its attempts before the current pause (0 = unknown). */
+	private static function paused_head() {
+		$open = get_option( self::SYSTEMIC_OPEN_OPTION, false );
+		return is_array( $open ) ? absint( $open['head'] ?? 0 ) : 0;
+	}
+
+	/** Paused for a storage-wide failure: one problem record (upserted); remembers the exhausted head. */
+	private static function record_systemic_problem( $message, $head_id = 0 ) {
+		$open = get_option( self::SYSTEMIC_OPEN_OPTION, false );
+		update_option( self::SYSTEMIC_OPEN_OPTION, array( 'at' => is_array( $open ) ? absint( $open['at'] ?? time() ) : time(), 'head' => absint( $head_id ) ), false );
 		if ( ! class_exists( 'Mobo_Core_Problem_Report' ) ) {
 			return;
 		}
@@ -649,14 +709,14 @@ final class Mobo_Core_Storage_Backfill {
 				'scope'       => 'storage',
 				'object_type' => 'site',
 				'object_id'   => 'backfill_systemic',
-				'title'       => 'انتقال محصولات به ذخیره‌سازی جدید موقتاً متوقف شد: حتی محصولاتی که قبلاً منتقل شده بودند دوباره منتقل نمی‌شوند (علت عمومی، مثلاً پایگاه داده)؛ چیزی کنار گذاشته نمی‌شود و به محض رفع علت خودکار ادامه می‌یابد',
+				'title'       => 'انتقال محصولات به ذخیره‌سازی جدید موقتاً متوقف شد: آزمون نوشتن در جدول‌های ذخیره‌سازی جدید شکست می‌خورد (علت عمومی، مثلاً پر بودن جدول یا دیسک)؛ چیزی کنار گذاشته نمی‌شود و به محض رفع علت خودکار ادامه می‌یابد',
 				'detail'      => substr( (string) $message, 0, 500 ),
 				'data'        => array( 'quarantined' => self::quarantined_count() ),
 			)
 		);
 	}
 
-	/** Close the systemic problem - only on proof of recovery (a mirror or a probe that mirrored). */
+	/** Close the systemic problem - only on proof of recovery (a mirror, a working canary, or completion). */
 	private static function resolve_systemic_problem() {
 		if ( false === get_option( self::SYSTEMIC_OPEN_OPTION, false ) ) {
 			return;
@@ -692,7 +752,7 @@ final class Mobo_Core_Storage_Backfill {
 						'scope'       => 'storage',
 						'object_type' => 'site',
 						'object_id'   => 'backfill_degraded',
-						'title'       => sprintf( '%d محصول (با تنوع‌هایشان) به ذخیره‌سازی جدید منتقل نشدند و کنار گذاشته شدند (بیش از %d)؛ ارتقا کامل می‌شود و این محصولات از داده‌های قبلی خوانده می‌شوند، ولی بررسی لازم است', $count, $threshold ),
+						'title'       => sprintf( '%d محصول (با تنوع‌هایشان) به ذخیره‌سازی جدید منتقل نشدند و کنار گذاشته شدند (بیش از %d)؛ ارتقا کامل می‌شود و داده‌های قبلی این محصولات نگه داشته و خوانده می‌شود، ولی بررسی پشتیبانی لازم است', $count, $threshold ),
 						'detail'      => 'Many product families were quarantined by the custom-storage backfill; the migration completes, runtime reads fall back to legacy for them.',
 						'data'        => array( 'quarantinedFamilies' => $count, 'threshold' => $threshold ),
 					)
@@ -707,22 +767,33 @@ final class Mobo_Core_Storage_Backfill {
 	}
 
 	/**
-	 * Quarantine a whole product family: legacy data untouched, every member post
-	 * marked (physical cleanup keeps its legacy rows; runtime reads fall back to
-	 * legacy without a Custom row), one problem with the reason and the legacy
-	 * map ids, retried later by retry_quarantined(). One option per family; a
+	 * Quarantine a whole product family: legacy data untouched; every member post
+	 * is marked FIRST (physical cleanup keeps its legacy rows and, after the
+	 * terminal fences, identity/operational reads fall back to those retained
+	 * rows); only then the entry is stored, one problem is recorded and the
+	 * family is retried later by retry_quarantined(). One option per family; a
 	 * repeated quarantine merges (keeps its first time and retries).
+	 *
+	 * @return bool False when a member could not be marked (nothing stored).
 	 */
 	private static function quarantine_family( $connection_id, $family_guid, $head_row, $attempts ) {
 		$members = '' !== $family_guid ? self::family_members( $connection_id, $family_guid ) : array();
-		if ( empty( $members ) ) {
-			$members = array( $head_row );
+		$head_id = absint( $head_row['id'] ?? 0 );
+		$has_head = false;
+		foreach ( $members as $member ) {
+			if ( absint( $member['id'] ?? 0 ) === $head_id ) {
+				$has_head = true;
+				break;
+			}
+		}
+		if ( ! $has_head ) {
+			$members[] = $head_row; // Always the head, whatever its parent GUID (case) says.
 		}
 		$head_guid = sanitize_text_field( (string) ( $head_row['remote_guid'] ?? '' ) );
 		$head_post = absint( $head_row['wp_post_id'] ?? 0 );
 		$reason    = self::bridge_failure_reason( $head_guid, $head_post );
 		$list      = array();
-		foreach ( array_slice( $members, 0, 300 ) as $member ) {
+		foreach ( $members as $member ) {
 			$list[] = array(
 				'mapId'      => absint( $member['id'] ?? 0 ),
 				'guid'       => substr( sanitize_text_field( (string) ( $member['remote_guid'] ?? '' ) ), 0, 191 ),
@@ -748,6 +819,14 @@ final class Mobo_Core_Storage_Backfill {
 			'at'           => time(),
 			'retries'      => 0,
 		);
+		if ( class_exists( 'Mobo_Core_Migration_Quarantine' ) ) {
+			foreach ( $list as $member ) {
+				if ( $member['postId'] > 0 && ! Mobo_Core_Migration_Quarantine::mark( $member['postId'], 'backfill', 'mirror_failed', 'family ' . substr( (string) $family_guid, 0, 60 ) ) ) {
+					self::record_mark_failure( $family_guid, $member['postId'] );
+					return false;
+				}
+			}
+		}
 		$name = self::entry_option( $connection_id, $key );
 		if ( ! add_option( $name, $entry, '', false ) ) {
 			$stored = get_option( $name, array() );
@@ -758,14 +837,8 @@ final class Mobo_Core_Storage_Backfill {
 			$entry['lastAt'] = time();
 			update_option( $name, $entry, false );
 		}
-		if ( class_exists( 'Mobo_Core_Migration_Quarantine' ) ) {
-			foreach ( $list as $member ) {
-				if ( $member['postId'] > 0 ) {
-					Mobo_Core_Migration_Quarantine::mark( $member['postId'], 'backfill', 'mirror_failed', 'family ' . substr( (string) $family_guid, 0, 60 ) );
-				}
-			}
-		}
 		if ( class_exists( 'Mobo_Core_Problem_Report' ) ) {
+			Mobo_Core_Problem_Report::resolve( self::MARK_FAILED_PROBLEM, 'backfill_mark_failed' );
 			Mobo_Core_Problem_Report::record(
 				'storage_backfill_quarantined',
 				array(
@@ -773,13 +846,33 @@ final class Mobo_Core_Storage_Backfill {
 					'scope'       => 'storage',
 					'object_type' => 'site',
 					'object_id'   => 'backfill_' . $key,
-					'title'       => sprintf( 'محصول «%s» با %d ردیف (شناسه نگاشت %d) پس از %d تلاش ناموفق به ذخیره‌سازی جدید منتقل نشد و کنار گذاشته شد تا ارتقا متوقف نماند؛ داده‌های قبلی آن دست‌نخورده است، از همان خوانده می‌شود و بعداً خودکار دوباره تلاش می‌شود (علت: %s)', '' !== $family_guid ? $family_guid : $head_guid, count( $members ), $entry['mapId'], $entry['attempts'], $reason ),
+					'title'       => sprintf( 'محصول «%s» با %d ردیف (شناسه نگاشت %d) پس از %d تلاش ناموفق به ذخیره‌سازی جدید منتقل نشد و کنار گذاشته شد تا ارتقا متوقف نماند؛ داده‌های قبلی آن نگه داشته می‌شود و فروشگاه همان را می‌خواند، و بعداً خودکار دوباره تلاش می‌شود (علت: %s)', '' !== $family_guid ? $family_guid : $head_guid, count( $members ), $entry['mapId'], $entry['attempts'], $reason ),
 					'detail'      => 'Custom-storage backfill quarantined one product family after repeated mirror failures; legacy data untouched; retried by the bounded repair path.',
 					'data'        => array( 'familyGuid' => $entry['familyGuid'], 'mapId' => $entry['mapId'], 'memberCount' => $entry['memberCount'], 'reason' => $reason, 'attempts' => $entry['attempts'] ),
 				)
 			);
 		}
 		self::refresh_degraded( $connection_id );
+		return true;
+	}
+
+	/** Stop-and-report record when a quarantined family's posts could not be marked. */
+	private static function record_mark_failure( $family_guid, $post_id ) {
+		if ( ! class_exists( 'Mobo_Core_Problem_Report' ) ) {
+			return;
+		}
+		Mobo_Core_Problem_Report::record(
+			self::MARK_FAILED_PROBLEM,
+			array(
+				'severity'    => 'error',
+				'scope'       => 'storage',
+				'object_type' => 'site',
+				'object_id'   => 'backfill_mark_failed',
+				'title'       => sprintf( 'انتقال محصول «%s» به ذخیره‌سازی جدید متوقف ماند: فهرست محصولات علامت‌خورده پر است و داده‌های قبلی آن را نمی‌توان محافظت کرد؛ بررسی پشتیبانی لازم است', (string) $family_guid ),
+				'detail'      => 'Custom-storage backfill could not mark a quarantined family post (Migration_Quarantine capacity); the family was not skipped.',
+				'data'        => array( 'familyGuid' => substr( (string) $family_guid, 0, 191 ), 'postId' => absint( $post_id ) ),
+			)
+		);
 	}
 
 	/** @return string The storage bridge's recorded reason for this object, or a generic one. */
@@ -846,6 +939,30 @@ final class Mobo_Core_Storage_Backfill {
 			}
 		}
 		return $out;
+	}
+
+	/**
+	 * Fingerprint view of the PERSISTED backfill state: cursor, real gaps,
+	 * quarantined family count and the persisted status, with every waiting
+	 * status (retry, retry-wait, retry-deadline, paused-systemic) mapped to one
+	 * value - a waiting round is never progress.
+	 *
+	 * @return array
+	 */
+	public static function progress_state() {
+		$status = self::get_status();
+		return array(
+			'status'      => self::progress_status( (string) $status['status'] ),
+			'cursor'      => absint( $status['cursor'] ),
+			'gaps'        => absint( $status['gaps'] ),
+			'quarantined' => absint( $status['quarantinedGaps'] ?? 0 ),
+		);
+	}
+
+	/** @return string One value for every waiting status. */
+	public static function progress_status( $status ) {
+		$status = sanitize_key( (string) $status );
+		return in_array( $status, array( 'retry', 'retry-wait', 'retry-deadline', 'paused-systemic', 'blocked-systemic' ), true ) ? 'waiting' : $status;
 	}
 
 	/**
@@ -930,6 +1047,13 @@ final class Mobo_Core_Storage_Backfill {
 			$ok      = true;
 			$live    = 0;
 			$connection = absint( $entry['connectionId'] ?? 0 );
+			/* Mirror from the RETAINED legacy values: after the fences a plain read
+			 * returns empty terminal values and would mirror nothing real. */
+			$scope = class_exists( 'Mobo_Core_Storage_Bridge' ) && method_exists( 'Mobo_Core_Storage_Bridge', 'begin_migration_pre_fence_legacy_reads' );
+			if ( $scope ) {
+				Mobo_Core_Storage_Bridge::begin_migration_pre_fence_legacy_reads();
+			}
+			try {
 			foreach ( $members as $member ) {
 				$row = array(
 					'id'                 => absint( $member['mapId'] ?? 0 ),
@@ -951,7 +1075,18 @@ final class Mobo_Core_Storage_Backfill {
 					break;
 				}
 				if ( 'mirrored' === $outcome ) {
+					/* Leave the quarantine only when the Custom row is verified to cover
+					 * the retained legacy values (watermarks, hash, incomplete flag). */
+					if ( method_exists( 'Mobo_Core_Storage_Bridge', 'custom_covers_legacy' ) && true !== Mobo_Core_Storage_Bridge::custom_covers_legacy( absint( $member['postId'] ?? 0 ) ) ) {
+						$ok = false;
+						break;
+					}
 					$live++;
+				}
+			}
+			} finally {
+				if ( $scope ) {
+					Mobo_Core_Storage_Bridge::end_migration_pre_fence_legacy_reads();
 				}
 			}
 			if ( $ok ) {
