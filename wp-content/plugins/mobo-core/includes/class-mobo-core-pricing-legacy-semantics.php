@@ -121,9 +121,11 @@ final class Mobo_Core_Pricing_Legacy_Semantics {
 		if ( ! is_object( $wpdb ) || ! class_exists( 'Mobo_Core_Product_Pricing_Policy' ) ) {
 			return $out;
 		}
+		/* Review 3: resolve_for_object() applies the override to the variation's
+		 * parent AND to a simple product itself: both kinds are affected. */
 		$sql_from = "FROM {$wpdb->postmeta} add_on
-			INNER JOIN {$wpdb->posts} v ON v.ID = add_on.post_id AND v.post_type = 'product_variation'
-			INNER JOIN {$wpdb->postmeta} ov ON ov.post_id = v.post_parent AND ov.meta_key = %s AND ov.meta_value IN ('1','yes')
+			INNER JOIN {$wpdb->posts} v ON v.ID = add_on.post_id AND v.post_type IN ('product_variation','product')
+			INNER JOIN {$wpdb->postmeta} ov ON ov.post_id = IF( v.post_type = 'product_variation', v.post_parent, v.ID ) AND ov.meta_key = %s AND ov.meta_value IN ('1','yes')
 			WHERE add_on.meta_key = 'mobo_additional_price' AND add_on.meta_value <> '' AND add_on.meta_value <> '0'";
 		$count = $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(DISTINCT v.ID) ' . $sql_from, Mobo_Core_Product_Pricing_Policy::META_ENABLED ) );
 		$ids   = $wpdb->get_col( $wpdb->prepare( 'SELECT DISTINCT v.ID ' . $sql_from . ' ORDER BY v.ID ASC LIMIT %d', Mobo_Core_Product_Pricing_Policy::META_ENABLED, max( 1, absint( $limit ) ) ) );
@@ -168,7 +170,8 @@ final class Mobo_Core_Pricing_Legacy_Semantics {
 		}
 		$affected = self::precedence_affected_products( 50 );
 		$state    = array(
-			self::KIND_PRECEDENCE => true,
+			/* Review 3: only when something actually depends on the precedence. */
+			self::KIND_PRECEDENCE => absint( $affected['count'] ) > 0,
 			self::KIND_DECIMAL    => ! empty( $differing ),
 			'from'                => sanitize_text_field( $previous_version ),
 			'adoptedAt'           => time(),
@@ -232,20 +235,69 @@ final class Mobo_Core_Pricing_Legacy_Semantics {
 		return true;
 	}
 
-	/** Fingerprint fragment (empty for fresh installs, so their hashes are unchanged). */
+	/**
+	 * Price-policy hash fragment. Review 1: while the 10.33.67 semantics are
+	 * active the prices equal 10.33.67's, so the hash must equal 10.33.67's too
+	 * (no fragment - otherwise every product misses its fast-skip on the first
+	 * sync: a full catalog rewrite with identical prices on every store). Only an
+	 * explicit opt-in adds a marker, so the opt-in re-prices.
+	 *
+	 * @return array
+	 */
 	public static function fingerprint_fragment() {
-		$out = array();
-		if ( self::legacy_markup_precedence() ) {
-			$out['legacyMarkupPrecedence'] = 1;
-		}
-		if ( self::legacy_decimal_benefits() ) {
-			$out['legacyDecimalBenefits'] = 1;
+		$state = self::state();
+		$out   = array();
+		foreach ( array( self::KIND_PRECEDENCE => 'newMarkupPrecedenceAt', self::KIND_DECIMAL => 'newDecimalBenefitsAt' ) as $kind => $key ) {
+			$at = absint( $state[ $kind . 'OptedInAt' ] ?? 0 );
+			if ( $at > 0 && empty( $state[ $kind ] ) ) {
+				$out[ $key ] = $at;
+			}
 		}
 		return $out;
 	}
 
+	/** Review 3: a product's add-on/override changed -> re-evaluate later (cheap flag). */
+	public static function mark_dirty( $meta_id, $object_id, $meta_key ) {
+		if ( in_array( (string) $meta_key, array( 'mobo_additional_price', 'mobo_core_pricing_override_enabled', '_mobo_pricing_override_enabled' ), true ) ) {
+			$state = self::state();
+			if ( ! empty( $state['from'] ) && empty( $state[ self::KIND_PRECEDENCE . 'OptedInAt' ] ) && empty( $state['dirty'] ) ) {
+				$state['dirty'] = 1;
+				update_option( self::OPTION, $state, false );
+				self::$state = $state;
+			}
+		}
+	}
+
+	/**
+	 * Review 3: on an upgraded store that has not opted in, the precedence flag
+	 * follows the data (set while something is affected). At most every 10 min.
+	 *
+	 * @param bool $force Ignore the throttle.
+	 * @return void
+	 */
+	public static function maybe_reevaluate( $force = false ) {
+		$state = self::state();
+		if ( empty( $state['from'] ) || ! empty( $state[ self::KIND_PRECEDENCE . 'OptedInAt' ] ) ) {
+			return;
+		}
+		if ( ! $force && ( empty( $state['dirty'] ) || time() - absint( $state['reevaluatedAt'] ?? 0 ) < 600 ) ) {
+			return;
+		}
+		$affected                       = self::precedence_affected_products( 50 );
+		$state[ self::KIND_PRECEDENCE ] = absint( $affected['count'] ) > 0;
+		$state['precedenceAffected']    = $affected;
+		$state['dirty']                 = 0;
+		$state['reevaluatedAt']         = time();
+		update_option( self::OPTION, $state, false );
+		self::$state = $state;
+		self::report();
+	}
+
 	public static function register_hooks() {
 		add_action( 'admin_notices', array( __CLASS__, 'render_admin_notice' ) );
+		foreach ( array( 'added_post_meta', 'updated_post_meta', 'deleted_post_meta' ) as $hook ) {
+			add_action( $hook, array( __CLASS__, 'mark_dirty' ), 10, 3 );
+		}
 		add_action( 'admin_post_' . self::ACTION_OPT_IN, array( __CLASS__, 'handle_opt_in' ) );
 	}
 
@@ -254,6 +306,7 @@ final class Mobo_Core_Pricing_Legacy_Semantics {
 		if ( ! function_exists( 'current_user_can' ) || ! current_user_can( 'manage_woocommerce' ) ) {
 			return;
 		}
+		self::maybe_reevaluate();
 		$state = self::state();
 		$items = array();
 		$count = absint( $state['precedenceAffected']['count'] ?? 0 );

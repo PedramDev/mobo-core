@@ -304,7 +304,11 @@ call( $cv, 'recheck_shipping_mapping_holds' );
 check( 'held_stale' === $h1->get_meta( '_mobo_order_submit_status' ) && 'shipping_mapping_added' === $h1->get_meta( '_mobo_order_stale_reason' ) && 'shipping_mapping_ready' === $h1->get_meta( '_mobo_order_last_error_code' ), 'mapping appears -> "ready to send" (Send/Dismiss), not re-queued' );
 check( empty( q_rows() ) && isset( get_option( Mobo_Core_Checkout_Validator::STALE_INDEX_OPTION )[4301] ) && 'flat_rate:3' === ( get_option( Mobo_Core_Checkout_Validator::SHIPPING_READY_INDEX_OPTION )[4301] ?? '' ), '...no queue row; listed for Send/Dismiss' );
 check( false !== strpos( implode( ' ', $h1->notes ), 'خرید خودکار انجام نمی‌شود' ), '...Persian note: not bought automatically, choose Send or Dismiss' );
-check( 'held_shipping_mapping' === $h2->get_meta( '_mobo_order_submit_status' ) && ! isset( get_option( Mobo_Core_Checkout_Validator::SHIPPING_HOLD_INDEX_OPTION )[4302] ) && ! isset( get_option( Mobo_Core_Checkout_Validator::SHIPPING_READY_INDEX_OPTION )[4302] ), 'completed held order is skipped (left as is, out of the index)' );
+check( 'held_shipping_mapping' === $h2->get_meta( '_mobo_order_submit_status' ) && isset( get_option( Mobo_Core_Checkout_Validator::SHIPPING_HOLD_INDEX_OPTION )[4302] ) && ! isset( get_option( Mobo_Core_Checkout_Validator::SHIPPING_READY_INDEX_OPTION )[4302] ), 'completed held order is skipped (left as is; review 5: its entry stays while it is still held)' );
+$h2->meta['_mobo_order_submit_status'] = 'held_completed_review';
+unset( $GLOBALS['opts']['mobo_core_shipping_hold_recheck_at'] );
+call( $cv, 'recheck_shipping_mapping_holds' );
+check( ! isset( get_option( Mobo_Core_Checkout_Validator::SHIPPING_HOLD_INDEX_OPTION )[4302] ), '...it leaves the index once its hold status changes (completion -> the one rule)' );
 check( ! in_array( 'shipping_mapping_missing', a3_resolved( 'flat_rate:3' ), true ), 'problem stays open while an order awaits Send/Dismiss' );
 $h1->meta['_mobo_order_submit_status'] = 'stale_released';
 call( $cv, 'forget_stale_index', 4301 );
@@ -410,7 +414,7 @@ $GLOBALS['opts'] = array( Mobo_Core_Checkout_Validator::SHIPPING_HOLD_INDEX_OPTI
 $cv = new $V();
 call( $cv, 'recheck_shipping_mapping_holds' );
 check( 'held_stale' === $gw->get_meta( '_mobo_order_submit_status' ), 'gateway-completed paid order (trigger) stays in the workflow -> ready to send' );
-check( 'held_shipping_mapping' === $mh->get_meta( '_mobo_order_submit_status' ) && ! isset( get_option( Mobo_Core_Checkout_Validator::SHIPPING_HOLD_INDEX_OPTION )[4702] ), 'completed without trigger (by hand) -> leaves the workflow' );
+check( 'held_shipping_mapping' === $mh->get_meta( '_mobo_order_submit_status' ) && isset( get_option( Mobo_Core_Checkout_Validator::SHIPPING_HOLD_INDEX_OPTION )[4702] ), 'completed without trigger -> not made ready; review 5: the entry stays while the order is still held' );
 
 /* ------------------------------------------------------------------ */
 echo "\n[R8] round 4 item 5: docblocks sit on their functions\n";

@@ -1044,9 +1044,13 @@ class Mobo_Core_Checkout_Validator {
 		if ( '' === $message ) {
 			return self::SHOPPER_NEUTRAL_MESSAGE;
 		}
-		$technical = '/(موبو|mobo|تأمین[\x{200C}\s]?کننده|تامین[\x{200C}\s]?کننده|supplier|source|portal|variant\s*#|http|api\b|endpoint|webhook|token|wallet|x-sec)/iu';
+		/* Review 8: product names (inside «») are never inspected, and Latin words
+		 * only match as whole words ("Sourcebook", "Wallet case" stay intact). */
+		$probe       = preg_replace( '/«[^»]*»/u', '', $message );
+		$persian     = '/(موبو|تأمین[\x{200C}\s]?کننده|تامین[\x{200C}\s]?کننده)/u';
+		$latin       = '/\b(mobo|supplier|source|portal|variant\s*#|https?|api|endpoint|webhook|token|x-sec)\b/i';
 		$has_persian = 1 === preg_match( '/[\x{0600}-\x{06FF}]/u', $message );
-		if ( ! $has_persian || 1 === preg_match( $technical, $message ) ) {
+		if ( ! $has_persian || 1 === preg_match( $persian, (string) $probe ) || 1 === preg_match( $latin, (string) $probe ) ) {
 			if ( class_exists( 'Mobo_Core_Error_Log' ) && method_exists( 'Mobo_Core_Error_Log', 'capture' ) ) {
 				Mobo_Core_Error_Log::capture( 'notice', 'checkout.shopper_message_neutralized', 'A technical checkout message was replaced by the neutral shopper text.', array( 'original' => function_exists( 'mb_substr' ) ? mb_substr( $message, 0, 300 ) : substr( $message, 0, 300 ) ) );
 			}
@@ -6017,8 +6021,22 @@ class Mobo_Core_Checkout_Validator {
 	 * @return array
 	 */
 	public function process_queued_mobo_order_submissions( $limit = 1, $source = 'real-cron' ) {
+		/* Review 4: paid orders first; the address recheck (network) runs after the
+		 * submission queue, bounded by the runner budget. */
+		try {
+			return $this->process_queued_mobo_order_submissions_inner( $limit, $source );
+		} finally {
+			try {
+				$this->recheck_address_holds();
+			} catch ( Throwable $e ) {
+				unset( $e );
+			}
+		}
+	}
+
+	/** Queue pass proper (see process_queued_mobo_order_submissions()). */
+	private function process_queued_mobo_order_submissions_inner( $limit = 1, $source = 'real-cron' ) {
 		$this->recheck_shipping_mapping_holds();
-		$this->recheck_address_holds();
 		$limit = max( 1, min( 5, absint( $limit ) ) );
 
 		$result = array(
@@ -10693,11 +10711,9 @@ class Mobo_Core_Checkout_Validator {
 				continue;
 			}
 			if ( ! $this->order_status_allows_submission( $order ) ) {
-				/* Round 4 item 3: same rule as the purchase itself (processing, or a
-				 * gateway-completed order with the paid trigger). Completed by hand /
-				 * cancelled meanwhile: no longer waiting for a purchase. */
-				unset( $index[ $order_id ] );
-				$touched[ $method ] = true;
+				/* Review 5: still held_shipping_mapping, just not purchasable now
+				 * (e.g. on-hold): keep the entry and skip it; it leaves the index when
+				 * its hold status changes (a completion goes through the one rule). */
 				continue;
 			}
 			if ( ! $refreshed && 'mobo_core_shipping_config_not_available' === sanitize_key( (string) $order->get_meta( '_mobo_order_shipping_hold_reason', true ) ) ) {
@@ -10862,14 +10878,28 @@ class Mobo_Core_Checkout_Validator {
 		if ( $cursor >= count( $keys ) ) {
 			$cursor = 0;
 		}
-		$slice = array_slice( $keys, $cursor, 20 );
-		update_option( 'mobo_core_address_hold_recheck_cursor', $cursor + 20 >= count( $keys ) ? 0 : $cursor + 20, false );
-		$ready = 0;
+		/* Review 4: at most 5 resolver calls per pass, 5 s each, never past the
+		 * runner budget (the queue pass already ran). */
+		$slice = array_slice( $keys, $cursor, 5 );
+		update_option( 'mobo_core_address_hold_recheck_cursor', $cursor + 5 >= count( $keys ) ? 0 : $cursor + 5, false );
+		$ready   = 0;
+		$cap     = static function ( $args ) {
+			$args['timeout'] = min( 5, isset( $args['timeout'] ) ? (float) $args['timeout'] : 5 );
+			return $args;
+		};
+		add_filter( 'http_request_args', $cap, 999 );
+		try {
 		foreach ( $slice as $order_id ) {
+			if ( class_exists( 'Mobo_Core_Request_Deadline' ) && ! Mobo_Core_Request_Deadline::has_time( 7.0 ) ) {
+				break;
+			}
 			$order = wc_get_order( absint( $order_id ) );
-			if ( ! $order instanceof WC_Order || self::ADDRESS_HOLD_STATUS !== sanitize_key( (string) $order->get_meta( '_mobo_order_submit_status', true ) ) || ! $this->order_status_allows_submission( $order ) ) {
+			if ( ! $order instanceof WC_Order || self::ADDRESS_HOLD_STATUS !== sanitize_key( (string) $order->get_meta( '_mobo_order_submit_status', true ) ) ) {
 				unset( $index[ $order_id ] );
 				continue;
+			}
+			if ( ! $this->order_status_allows_submission( $order ) ) {
+				continue; // Review 5: still held, just not processing now - keep the entry.
 			}
 			$scope         = $this->get_order_mobo_item_scope( $order );
 			$connection_id = absint( $scope['connectionId'] ?? 0 );
@@ -10910,6 +10940,9 @@ class Mobo_Core_Checkout_Validator {
 			}
 			unset( $index[ $order_id ] );
 			$ready++;
+		}
+		} finally {
+			remove_filter( 'http_request_args', $cap, 999 );
 		}
 		update_option( self::ADDRESS_HOLD_INDEX_OPTION, $index, false );
 		return $ready;

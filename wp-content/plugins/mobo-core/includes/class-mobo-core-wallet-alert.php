@@ -156,13 +156,9 @@ class Mobo_Core_Wallet_Alert {
 			return $result;
 		}
 
-		if ( $fence_at > 0 && self::sms_retry_due() ) {
-			/* Coverage audit 4: an ambiguous gateway error is retried with backoff. */
-			self::clear_delivery_fence();
-			$fence_at = 0;
-		}
-
-		if ( $fence_at > 0 ) {
+		/* Review 6a: a due retry is decided here but the fence is cleared only
+		 * inside the delivery lock below. */
+		if ( $fence_at > 0 && ! self::sms_retry_due() ) {
 			$result['uncertain'] = true;
 			$result['smsError']  = 'A previous wallet-alert SMS crossed the remote-send boundary but its durable one-shot state is uncertain. Automatic resend is blocked until an administrator explicitly re-arms the alert.';
 			return $result;
@@ -531,6 +527,9 @@ class Mobo_Core_Wallet_Alert {
 		Mobo_Core_Settings::update( self::OPTION_NOTIFIED, '0', false );
 		Mobo_Core_Settings::delete( self::OPTION_NOTIFIED_AT );
 		Mobo_Core_Settings::delete( self::OPTION_NOTIFIED_BALANCE );
+		/* Review 6b: a re-arm starts a fresh retry budget. */
+		Mobo_Core_Settings::delete( self::OPTION_SMS_RETRY_COUNT );
+		Mobo_Core_Settings::delete( self::OPTION_SMS_RETRY_AT );
 		$fence_cleared = self::clear_delivery_fence();
 		if ( 'uncertain' === sanitize_key( (string) Mobo_Core_Settings::get( self::OPTION_SMS_LAST_RESULT, '' ) ) ) {
 			Mobo_Core_Settings::delete( self::OPTION_SMS_LAST_ERROR );
