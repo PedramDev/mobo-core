@@ -10,9 +10,15 @@
  * Kept as its own class so the Data Health files (batch E) stay untouched; it
  * can be registered there later as a detector (see find() / requeue()).
  *
- * Evidence of "has variants": variation attributes on the product
- * (_product_attributes is_variation=1) or Mobo variation map rows whose
- * parent is this product. Read-only SQL; requeue() never deletes anything.
+ * Positive evidence of "should be variable" (review 4): Mobo variation map
+ * rows whose parent is this product, or at least two Source variants for its
+ * GUID in the custom variant table. NOT evidence: _product_attributes with
+ * is_variation=1 - Mobo writes every attribute with set_variation( true ),
+ * also on genuinely simple products (griffinstore: 494 false reports). A
+ * product the Source made simple (_mobo_simple_variant_mapped = 1 or a
+ * simple_variant_guid in mobo_products) is never a candidate; a failed
+ * simple -> variable conversion is reported as product_type_not_persisted by
+ * Mobo_Core_Product_Type_Policy. Read-only SQL; requeue() never deletes anything.
  *
  * PHP 7.4 compatible.
  */
@@ -61,30 +67,66 @@ final class Mobo_Core_Stuck_Variable_Detector {
 	/**
 	 * SQL selecting affected products of ONE Connection (ordered, bounded).
 	 * Review 2: every Mobo index leads with connection_id, so the map join and
-	 * the variation-evidence subquery are Connection-scoped (index lookups, no
-	 * dependent full scan of the map per candidate).
+	 * the variation-evidence subqueries are Connection-scoped (index lookups).
+	 * Review 4: positive evidence only (see the class comment).
 	 *
-	 * @param string $prefix        Table prefix.
-	 * @param int    $limit         Limit.
-	 * @param int    $connection_id Connection.
+	 * @param string     $prefix        Table prefix.
+	 * @param int        $limit         Limit.
+	 * @param int        $connection_id Connection.
+	 * @param array|null $tables        products/variants custom table names ('' = table missing, e.g. during the migration); null = default names.
 	 * @return string
 	 */
-	public static function sql( $prefix, $limit = 200, $connection_id = 0 ) {
-		$p     = preg_replace( '/[^A-Za-z0-9_]/', '', (string) $prefix );
-		$limit = max( 1, min( 1000, absint( $limit ) ) );
-		$cid   = absint( $connection_id );
+	public static function sql( $prefix, $limit = 200, $connection_id = 0, $tables = null ) {
+		$p        = preg_replace( '/[^A-Za-z0-9_]/', '', (string) $prefix );
+		$limit    = max( 1, min( 1000, absint( $limit ) ) );
+		$cid      = absint( $connection_id );
+		$tables   = is_array( $tables ) ? $tables : array( 'products' => $p . 'mobo_products', 'variants' => $p . 'mobo_variants' );
+		$products = preg_replace( '/[^A-Za-z0-9_]/', '', (string) ( $tables['products'] ?? '' ) );
+		$variants = preg_replace( '/[^A-Za-z0-9_]/', '', (string) ( $tables['variants'] ?? '' ) );
+		/* Source made it simple: never a candidate. */
+		$not_simple = "AND NOT EXISTS ( SELECT 1 FROM {$p}postmeta s WHERE s.post_id = p.ID AND s.meta_key = '_mobo_simple_variant_mapped' AND s.meta_value = '1' )";
+		if ( '' !== $products ) {
+			$not_simple .= "
+			  AND NOT EXISTS ( SELECT 1 FROM {$products} sp WHERE sp.woo_product_id = p.ID AND sp.simple_variant_guid IS NOT NULL AND sp.simple_variant_guid <> '' )";
+		}
+		/* Positive evidence: Mobo variation map rows, or two Source variants. */
+		$evidence = "EXISTS ( SELECT 1 FROM {$p}mobo_product_map vm WHERE vm.connection_id = m.connection_id AND vm.parent_remote_guid = m.remote_guid AND vm.object_type = 'variation' )";
+		if ( '' !== $variants ) {
+			$evidence .= "
+			     OR EXISTS ( SELECT 1 FROM {$variants} va WHERE va.connection_id = m.connection_id AND va.product_guid = m.remote_guid
+			        AND EXISTS ( SELECT 1 FROM {$variants} vb WHERE vb.connection_id = va.connection_id AND vb.product_guid = va.product_guid AND vb.variant_guid <> va.variant_guid ) )";
+		}
 		return "SELECT p.ID, m.connection_id FROM {$p}posts p
 			JOIN {$p}term_relationships r ON r.object_id = p.ID
 			JOIN {$p}term_taxonomy tt ON tt.term_taxonomy_id = r.term_taxonomy_id AND tt.taxonomy = 'product_type'
 			JOIN {$p}terms t ON t.term_id = tt.term_id AND t.slug = 'simple'
 			JOIN {$p}mobo_product_map m ON m.connection_id = {$cid} AND m.wp_post_id = p.ID AND m.object_type = 'product'
 			WHERE p.post_type = 'product' AND p.post_status NOT IN ('trash','auto-draft')
+			  AND m.remote_guid <> ''
 			  AND ( m.sync_incomplete = 1 OR EXISTS ( SELECT 1 FROM {$p}postmeta i WHERE i.post_id = p.ID AND i.meta_key = 'mobo_sync_incomplete' AND i.meta_value = '1' ) )
 			  AND NOT EXISTS ( SELECT 1 FROM {$p}posts v WHERE v.post_parent = p.ID AND v.post_type = 'product_variation' AND v.post_status <> 'trash' )
 			  AND NOT EXISTS ( SELECT 1 FROM {$p}postmeta h WHERE h.post_id = p.ID AND h.meta_key = '_mbcore_attribute_hold' AND h.meta_value <> '' )
-			  AND ( EXISTS ( SELECT 1 FROM {$p}postmeta a WHERE a.post_id = p.ID AND a.meta_key = '_product_attributes' AND a.meta_value LIKE '%is_variation\";i:1%' )
-			     OR EXISTS ( SELECT 1 FROM {$p}mobo_product_map vm WHERE vm.connection_id = m.connection_id AND vm.parent_remote_guid = m.remote_guid AND vm.object_type = 'variation' ) )
+			  {$not_simple}
+			  AND ( {$evidence} )
 			ORDER BY p.ID ASC LIMIT {$limit}";
+	}
+
+	/**
+	 * Custom state table names when they exist ('' when missing, e.g. before
+	 * the custom-storage migration created them).
+	 *
+	 * @return array{products:string,variants:string}
+	 */
+	public static function state_tables() {
+		global $wpdb;
+		$out = array( 'products' => '', 'variants' => '' );
+		foreach ( array( 'products' => 'Mobo_Core_Product_State_Repository', 'variants' => 'Mobo_Core_Variant_State_Repository' ) as $k => $repo ) {
+			$t = class_exists( $repo ) ? (string) call_user_func( array( $repo, 'table_name' ) ) : $wpdb->prefix . 'mobo_' . $k;
+			if ( '' !== $t && $t === $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $t ) ) ) ) {
+				$out[ $k ] = $t;
+			}
+		}
+		return $out;
 	}
 
 	/**
@@ -102,11 +144,12 @@ final class Mobo_Core_Stuck_Variable_Detector {
 		if ( $table !== $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $table ) ) ) ) {
 			return array();
 		}
+		$tables = self::state_tables();
 		/* Index-only: (connection_id, object_type) prefix. */
 		$cids = $wpdb->get_col( "SELECT DISTINCT connection_id FROM {$table}" ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- internal table.
 		$rows = array();
 		foreach ( array_map( 'absint', is_array( $cids ) ? $cids : array() ) as $cid ) {
-			$found = $wpdb->get_results( self::sql( $wpdb->prefix, $limit, $cid ), ARRAY_A );
+			$found = $wpdb->get_results( self::sql( $wpdb->prefix, $limit, $cid, $tables ), ARRAY_A );
 			foreach ( is_array( $found ) ? $found : array() as $r ) {
 				$rows[] = array( 'id' => absint( $r['ID'] ?? 0 ), 'cid' => absint( $r['connection_id'] ?? $cid ) );
 			}
