@@ -742,6 +742,7 @@ final class Mobo_Core_Storage_Backfill {
 		$count     = self::quarantined_count();
 		$threshold = max( 10, (int) ceil( self::family_count( $connection_id ) * 0.01 ) );
 		$open      = false !== get_option( self::DEGRADED_OPTION, false );
+		$changed   = ( $count > $threshold && ! $open ) || ( $count <= $threshold && $open );
 		if ( $count > $threshold && ! $open ) {
 			update_option( self::DEGRADED_OPTION, time(), false );
 			if ( class_exists( 'Mobo_Core_Problem_Report' ) ) {
@@ -763,6 +764,10 @@ final class Mobo_Core_Storage_Backfill {
 			if ( class_exists( 'Mobo_Core_Problem_Report' ) ) {
 				Mobo_Core_Problem_Report::resolve( self::DEGRADED_PROBLEM, 'backfill_degraded' );
 			}
+		}
+		if ( $changed && class_exists( 'Mobo_Core_Migration_Quarantine' ) && method_exists( 'Mobo_Core_Migration_Quarantine', 'refresh_backfill_snapshot' ) ) {
+			/* Slices stop at completion: keep the saved snapshot's degraded flag true. */
+			Mobo_Core_Migration_Quarantine::refresh_backfill_snapshot();
 		}
 	}
 
@@ -1111,6 +1116,9 @@ final class Mobo_Core_Storage_Backfill {
 		if ( $resolved_any ) {
 			self::flip_completed_if_clean();
 			self::refresh_degraded( self::connection_id() );
+			if ( class_exists( 'Mobo_Core_Migration_Quarantine' ) && method_exists( 'Mobo_Core_Migration_Quarantine', 'refresh_backfill_snapshot' ) ) {
+				Mobo_Core_Migration_Quarantine::refresh_backfill_snapshot(); // quarantined count / status changed
+			}
 		}
 		$out['remaining'] = self::quarantined_count();
 		return $out;

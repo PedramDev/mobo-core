@@ -668,23 +668,12 @@ final class Mobo_Core_Migration_Quarantine {
 	 */
 	public static function save_status_snapshot( $snapshot ) {
 		if ( ! is_array( $snapshot ) ) { return; }
-		if ( class_exists( 'Mobo_Core_Storage_Backfill' ) && method_exists( 'Mobo_Core_Storage_Backfill', 'health' ) ) {
-			try {
-				$health = Mobo_Core_Storage_Backfill::health();
-				$snapshot['backfill'] = array(
-					'status'      => sanitize_key( (string) ( $health['status'] ?? '' ) ),
-					'systemic'    => absint( $health['systemic'] ?? 0 ),
-					'degraded'    => absint( $health['degraded'] ?? 0 ),
-					'blocked'     => absint( $health['blocked'] ?? 0 ),
-					'quarantined' => absint( $health['quarantined'] ?? 0 ),
-					'gaps'        => absint( $health['gaps'] ?? 0 ),
-					'cursor'      => absint( $health['cursor'] ?? 0 ),
-					'attempts'    => absint( $health['attempts'] ?? 0 ),
-					'nextRetryAt' => absint( $health['nextRetryAt'] ?? 0 ),
-				);
-			} catch ( Throwable $e ) {
-				$snapshot['backfill'] = array( 'status' => 'unavailable' );
-			}
+		$live = self::live_backfill_block();
+		if ( null !== $live ) {
+			$snapshot['backfill'] = $live;
+		}
+		if ( empty( $snapshot['targetVersion'] ) && defined( 'MOBO_CORE_VERSION' ) ) {
+			$snapshot['targetVersion'] = MOBO_CORE_VERSION;
 		}
 		$previous    = self::status_snapshot();
 		$fingerprint = self::progress_fingerprint( $snapshot );
@@ -695,6 +684,50 @@ final class Mobo_Core_Migration_Quarantine {
 		$snapshot['updatedAt']           = $snapshot['progressAt'];
 		$snapshot['lastRunAt']           = $now;
 		update_option( self::STATUS_OPTION, $snapshot, false );
+	}
+
+	/**
+	 * The LIVE backfill block {status, systemic, degraded, blocked, quarantined,
+	 * gaps, cursor, attempts, nextRetryAt}; null when the backfill is unavailable.
+	 *
+	 * @return array|null
+	 */
+	public static function live_backfill_block() {
+		if ( ! class_exists( 'Mobo_Core_Storage_Backfill' ) || ! method_exists( 'Mobo_Core_Storage_Backfill', 'health' ) ) {
+			return null;
+		}
+		try {
+			$health = Mobo_Core_Storage_Backfill::health();
+		} catch ( Throwable $e ) {
+			return array( 'status' => 'unavailable' );
+		}
+		return array(
+			'status'      => sanitize_key( (string) ( $health['status'] ?? '' ) ),
+			'systemic'    => absint( $health['systemic'] ?? 0 ),
+			'degraded'    => absint( $health['degraded'] ?? 0 ),
+			'blocked'     => absint( $health['blocked'] ?? 0 ),
+			'quarantined' => absint( $health['quarantined'] ?? 0 ),
+			'gaps'        => absint( $health['gaps'] ?? 0 ),
+			'cursor'      => absint( $health['cursor'] ?? 0 ),
+			'attempts'    => absint( $health['attempts'] ?? 0 ),
+			'nextRetryAt' => absint( $health['nextRetryAt'] ?? 0 ),
+		);
+	}
+
+	/**
+	 * Re-save the existing snapshot with the live backfill block. Budgeted
+	 * migration slices stop once the migration completes, so a later change
+	 * (e.g. the repair path clearing backfill_degraded) must update the saved
+	 * snapshot itself. No snapshot yet -> nothing to refresh.
+	 *
+	 * @return void
+	 */
+	public static function refresh_backfill_snapshot() {
+		$snapshot = self::status_snapshot();
+		if ( empty( $snapshot ) ) {
+			return;
+		}
+		self::save_status_snapshot( $snapshot );
 	}
 
 	/** @return string Hash of the snapshot without timestamps and retry counters. */
@@ -777,6 +810,16 @@ final class Mobo_Core_Migration_Quarantine {
 			);
 		}
 		$snapshot = self::status_snapshot();
+		/* Review: after completion no slice re-saves the snapshot, so its backfill
+		 * block would freeze (e.g. degraded=1 forever after a repair). Health
+		 * always reports the LIVE backfill state. */
+		$live = self::live_backfill_block();
+		if ( null !== $live ) {
+			$snapshot['backfill'] = $live;
+		}
+		if ( empty( $snapshot['targetVersion'] ) && defined( 'MOBO_CORE_VERSION' ) ) {
+			$snapshot['targetVersion'] = MOBO_CORE_VERSION;
+		}
 		$db_version = trim( (string) get_option( 'mobo_core_db_version', '' ) );
 		return array(
 			'targetVersion'      => defined( 'MOBO_CORE_VERSION' ) ? MOBO_CORE_VERSION : '',

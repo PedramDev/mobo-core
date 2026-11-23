@@ -122,4 +122,26 @@ $p2 = $MQ::progress_fingerprint( array( 'backfill' => array( 'status' => 'paused
 $p3 = $MQ::progress_fingerprint( array( 'backfill' => array( 'status' => 'paused-systemic', 'systemic' => 1, 'blocked' => 1, 'quarantined' => 3, 'gaps' => 0, 'cursor' => 9, 'attempts' => 7, 'nextRetryAt' => 900 ) ) );
 t_check( $p1 === $p2 && $p2 !== $p3, 'snapshot fingerprint: paused rounds (systemic/blocked/attempts/next retry, retry vs paused) do not move it; a new quarantined family does' );
 
+echo "\n[5] after completion the health snapshot reports the LIVE backfill state\n";
+$MQ = 'Mobo_Core_Migration_Quarantine';
+update_option( 'mobo_core_db_version', MOBO_CORE_VERSION ); // the migration is complete: no more slices
+$frozen = $MQ::status_snapshot();
+$frozen['backfill'] = array( 'status' => 'completed-gaps', 'degraded' => 1, 'quarantined' => 12 );
+unset( $frozen['targetVersion'] );
+update_option( $MQ::STATUS_OPTION, $frozen );
+update_option( Mobo_Core_Storage_Backfill::DEGRADED_OPTION, time() );
+$h1 = $MQ::health_payload();
+t_same( 1, $h1['snapshot']['backfill']['degraded'], 'completed with many quarantined families: health shows degraded=1' );
+delete_option( Mobo_Core_Storage_Backfill::DEGRADED_OPTION ); // the repair path drained the quarantine (refresh_degraded clears it)
+$h2 = $MQ::health_payload();
+t_same( 0, $h2['snapshot']['backfill']['degraded'], 'review: the repair recovered -> health shows degraded=0 although no slice re-saved the snapshot (live block)' );
+t_same( MOBO_CORE_VERSION, $h2['snapshot']['targetVersion'], '...and the snapshot carries targetVersion' );
+$MQ::refresh_backfill_snapshot();
+$saved = $MQ::status_snapshot();
+t_check( 0 === $saved['backfill']['degraded'] && MOBO_CORE_VERSION === $saved['targetVersion'], 'refresh_backfill_snapshot(): the SAVED snapshot is updated too (degraded=0, targetVersion)' );
+$bf5 = file_get_contents( $t_inc . 'class-mobo-core-storage-backfill.php' );
+$rd5 = substr( $bf5, strpos( $bf5, 'private static function refresh_degraded(' ), 2600 );
+$rq5 = substr( $bf5, strpos( $bf5, 'public static function retry_quarantined(' ) );
+t_check( false !== strpos( $rd5, 'Mobo_Core_Migration_Quarantine::refresh_backfill_snapshot();' ) && false !== strpos( $rq5, 'Mobo_Core_Migration_Quarantine::refresh_backfill_snapshot();' ), 'refresh_degraded() (on a change) and a successful repair refresh the saved snapshot' );
+
 t_done();
