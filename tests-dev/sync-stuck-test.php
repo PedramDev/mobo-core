@@ -129,7 +129,7 @@ $mig = file_get_contents( $inc . 'class-mobo-core-migration.php' );
 check( false === strpos( $mig, 'unfreeze_inherited_sync_run' ), 'no batch H unfreeze of inherited 10.33.67 runs: batch A expires them and hands their products to targeted convergence' );
 
 echo "\n[2b] a run stopped by a run-level error is reported once and resolved when it clears\n";
-eval( 'final class Mobo_Core_Problem_Report { public static $log = array(); public static function record( $c, $a ) { self::$log[] = array( "record", $c, $a ); return "x"; } public static function resolve( $c, $k, $cid = 0 ) { self::$log[] = array( "resolve", $c, (string) $k ); return 1; } }' );
+eval( 'final class Mobo_Core_Problem_Report { public static $log = array(); public static function record( $c, $a ) { self::$log[] = array( "record", $c, $a ); return "x"; } public static function resolve( $c, $k, $cid = 0 ) { self::$log[] = array( "resolve", $c, (string) $k ); return 1; } public static function open_items( $n ) { return array(); } }' );
 $ps_src = file_get_contents( $inc . 'class-mobo-core-product-sync.php' );
 $fn     = substr( $ps_src, strpos( $ps_src, "\tprivate function report_sync_run_stop( &\$state ) {" ) );
 $fn     = substr( $fn, 0, strpos( $fn, "\n\t}\n" ) + 3 );
@@ -251,6 +251,18 @@ $second = $keys();
 check( in_array( '1:26001', $second, true ), 'refresh 2 resumes from the cursor and reaches the candidate beyond 5000 incomplete products' );
 $third = $keys();
 check( in_array( '1:200', $third, true ) || in_array( '1:200', $second, true ), '  and wraps around to the start again' );
+/* Review 5 (ghaborg on 520870b): the one automatic re-queue after the stamp must request snapshots
+ * (Sync Health behind -> convergence targets) ONLY for candidates with positive evidence, bounded. */
+if ( ! function_exists( 'update_post_meta' ) ) { function update_post_meta( $id, $k, $v ) { $GLOBALS['t_meta'][ $id ][ $k ] = $v; return true; } }
+if ( ! function_exists( 'delete_transient' ) ) { function delete_transient( $k ) { return true; } }
+if ( ! class_exists( 'Mobo_Core_Revision_Recovery' ) ) { eval( 'final class Mobo_Core_Revision_Recovery { public static $asked = array(); public static function requests() { return array(); } public static function request_full_snapshot( $g, $id, $r ) { self::$asked[] = $g; return true; } }' ); }
+$GLOBALS['t_opts'] = array();
+Mobo_Core_Revision_Recovery::$asked = array();
+$done  = Mobo_Core_Stuck_Variable_Detector::auto_requeue_once();
+$asked = Mobo_Core_Revision_Recovery::$asked;
+$plain_asked = array_values( array_filter( $asked, static function ( $g ) { $id = (int) substr( $g, 1 ); return ( $id >= 600 && $id < 700 ) || ( $id >= 10001 && $id <= 11100 ) || ( $id >= 20001 && $id <= 26000 ); } ) );
+check( array() === $plain_asked && count( $asked ) === $done && $done <= Mobo_Core_Stuck_Variable_Detector::AUTO_REQUEUE_MAX, 'auto re-queue after the stamp: 0 snapshot requests for the 7100+ plain simple products, bounded (' . $done . ' requested: ' . implode( ',', array_slice( $asked, 0, 8 ) ) . ')' );
+check( in_array( 'g131922', $asked, true ) || in_array( 'g200', $asked, true ) || in_array( 'g11101', $asked, true ), '  products with positive evidence are still requested' );
 $GLOBALS['wpdb'] = $saved_wpdb;
 $src_sql = Mobo_Core_Stuck_Variable_Detector::sql( 'wp_', 100, 1 );
 check( false === strpos( $src_sql, 'is_variation' ) && false !== strpos( $src_sql, "s.meta_key = '_mobo_simple_variant_mapped'" ) && false !== strpos( $src_sql, 'sp.woo_product_id = p.ID' ), 'is_variation attributes are no evidence; products the Source made simple are excluded' );

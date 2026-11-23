@@ -986,6 +986,7 @@ final class Mobo_Core_Stuck_Variable_Detector {
 	}
 
 	const AUTO_REQUEUE_OPTION = 'mobo_core_stuck_variable_auto_requeue_version';
+	const AUTO_REQUEUE_MAX    = 200;
 
 	/** #92: one automatic re-queue per build, after the stamp. @return bool */
 	public static function auto_requeue_due() {
@@ -1005,10 +1006,24 @@ final class Mobo_Core_Stuck_Variable_Detector {
 	public static function auto_requeue_once() {
 		global $wpdb;
 		update_option( self::AUTO_REQUEUE_OPTION, defined( 'MOBO_CORE_VERSION' ) ? MOBO_CORE_VERSION : '', false );
-		$ids  = self::find( 200 );
+		/* Review 5 (ghaborg on 520870b: 197 convergence targets from 200 false
+		 * candidates): each request marks Sync Health behind, which makes the
+		 * product a post-upgrade convergence target and a Source snapshot fetch.
+		 * Only candidates with positive evidence (find_rows) that are not already
+		 * in flight are requested, at most AUTO_REQUEUE_MAX, once per build. */
+		$rows = self::find_rows( self::AUTO_REQUEUE_MAX );
+		$pre  = self::classify_rows( $rows, null, 0, true );
+		$ids  = array();
+		$cid_of = array();
+		foreach ( $rows as $r ) {
+			if ( self::CLASS_IN_FLIGHT !== ( $pre['classes'][ $r['id'] ] ?? self::CLASS_UNKNOWN ) ) {
+				$ids[]              = $r['id'];
+				$cid_of[ $r['id'] ] = $r['cid'];
+			}
+		}
 		$done = 0;
 		foreach ( $ids as $id ) {
-			$guid = (string) $wpdb->get_var( $wpdb->prepare( "SELECT remote_guid FROM {$wpdb->prefix}mobo_product_map WHERE wp_post_id = %d AND object_type = 'product' LIMIT 1", $id ) );
+			$guid = (string) $wpdb->get_var( $wpdb->prepare( "SELECT remote_guid FROM {$wpdb->prefix}mobo_product_map WHERE connection_id = %d AND wp_post_id = %d AND object_type = 'product' LIMIT 1", $cid_of[ $id ], $id ) );
 			if ( '' === $guid ) {
 				continue;
 			}
