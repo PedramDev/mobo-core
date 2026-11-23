@@ -38,6 +38,8 @@ final class Mobo_Core_Migration_Kick {
 	const RATE_OPTION   = 'mobo_core_migration_kick_slot';
 	const MIN_INTERVAL  = 20;
 	const BUDGET        = 8;
+	/** Review (decay2) #1: kick budget while image imports starve (one image unit fits; request stays well below 25 s). */
+	const BUDGET_IMAGE_STARVED = 14;
 	const LEGACY_OPTION = 'mobo_core_security_code';
 	const QUEUE_ROUNDS  = 3;
 
@@ -182,8 +184,8 @@ final class Mobo_Core_Migration_Kick {
 		}
 		$token  = isset( $claim['token'] ) ? (string) $claim['token'] : '';
 		$budget = class_exists( 'Mobo_Core_Request_Deadline' )
-			? (int) max( 2, min( self::BUDGET, floor( Mobo_Core_Request_Deadline::remaining() - 1.0 ) ) )
-			: self::BUDGET;
+			? (int) max( 2, min( self::kick_budget_cap(), floor( Mobo_Core_Request_Deadline::remaining() - 1.0 ) ) )
+			: self::kick_budget_cap();
 		try {
 			if ( 'migration' === $pass ) {
 				$slice = Mobo_Core_Migration::run_budgeted_slice( 'backend-kick', $budget, 200 );
@@ -223,6 +225,18 @@ final class Mobo_Core_Migration_Kick {
 			$body['continuation'] = is_array( $kick ) ? sanitize_key( (string) ( $kick['status'] ?? '' ) ) : '';
 		}
 		return self::response( 200, $body );
+	}
+
+	/**
+	 * Review (decay2) #1: on kick-only hosts the 8 s kick slice can never fit an
+	 * image unit; while image imports starve, a runner pass gets 14 s.
+	 *
+	 * @return int
+	 */
+	public static function kick_budget_cap() {
+		return ( class_exists( 'Mobo_Core_Image_Sync' ) && method_exists( 'Mobo_Core_Image_Sync', 'import_starved' ) && Mobo_Core_Image_Sync::import_starved() )
+			? self::BUDGET_IMAGE_STARVED
+			: self::BUDGET;
 	}
 
 	/**
@@ -317,7 +331,20 @@ final class Mobo_Core_Migration_Kick {
 		 * could never finish, and the kick would never answer complete). */
 		$state['convergencePending'] = '1' === (string) get_option( 'mobo_core_103473_post_upgrade_convergence_pending', '0' )
 			&& 'awaiting-provisioning' !== (string) get_option( 'mobo_core_103473_post_upgrade_convergence_deferred_reason', '' );
-		$state['workPending']  = $state['workPending'] || $state['queueUnknown'] || $state['convergencePending'] || ! empty( $state['revisions']['behind'] );
+		/* Review (decay2) #1: due image imports are runner work too, so a kick-only
+		 * host keeps importing images after the webhook queue drained (one cheap
+		 * indexed check, only after the Connection foundation). */
+		$state['imagesDue'] = false;
+		if ( $foundation && class_exists( 'Mobo_Core_Image_Queue' ) && Mobo_Core_Image_Queue::table_exists()
+			&& ( ! class_exists( 'Mobo_Core_Settings' ) || Mobo_Core_Settings::enabled( 'mobo_core_image_queue_enabled', '1' ) ) ) {
+			try {
+				$image_queue        = new Mobo_Core_Image_Queue();
+				$state['imagesDue'] = method_exists( $image_queue, 'has_due' ) ? (bool) $image_queue->has_due() : $image_queue->count_due() > 0;
+			} catch ( Throwable $e ) {
+				$state['imagesDue'] = false;
+			}
+		}
+		$state['workPending']  = $state['workPending'] || $state['queueUnknown'] || $state['convergencePending'] || $state['imagesDue'] || ! empty( $state['revisions']['behind'] );
 		$state['pendingWebhookJobs'] = absint( $state['pendingEvents'] ) + absint( $state['pendingFiles'] );
 		return $state;
 	}

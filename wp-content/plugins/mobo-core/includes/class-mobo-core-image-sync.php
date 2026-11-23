@@ -55,6 +55,34 @@ class Mobo_Core_Image_Sync {
 	 * images burn retries). */
 	const MIN_DOWNLOAD_SECONDS   = 8.0;
 
+	/* Review (decay2) #2: the gate also reserves the lookup that runs before the
+	 * download (attachment lookup, storage check, rate reserve); learned. */
+	const LOOKUP_ESTIMATE_OPTION  = 'mobo_core_image_lookup_seconds';
+	const LOOKUP_ESTIMATE_DEFAULT = 1.0;
+	const LOOKUP_ESTIMATE_MAX     = 6.0;
+
+	/* Review (decay2) #1: image starvation. A slice with due images but no
+	 * started unit counts; after STARVED_AFTER such slices in a row the next
+	 * slices run the image stage first and allow ONE unit with the old 5 s
+	 * download floor (kick / heartbeat / degraded / split slices are < 10 s);
+	 * after STARVED_ALERT_AFTER a Health problem image_import_starved is raised. */
+	const STARVED_OPTION_PREFIX        = 'mobo_core_image_starved_slices_c';
+	const STARVED_AFTER                = 3;
+	const STARVED_ALERT_AFTER          = 20;
+	const STARVED_MIN_DOWNLOAD_SECONDS = 5.0;
+	const STARVED_HTTP_MARGIN_SECONDS  = 1.5;
+
+	/** @var int Units started in the current runner slice (all passes). */
+	private static $slice_units_started = 0;
+
+	/** @var bool Starved mode for the current slice (one short-floor unit allowed). */
+	private static $starved_mode = false;
+
+	/** @var float Lookup seconds observed in this pass (sum) and samples. */
+	private $lookup_sum = 0.0;
+	private $lookup_n   = 0;
+	private $resolve_t0 = 0.0;
+
 	/** @var float Absolute microtime deadline of the current pass (0 = none). */
 	private $deadline = 0.0;
 
@@ -78,6 +106,12 @@ class Mobo_Core_Image_Sync {
 		self::$pass_deadline    = max( 0.0, (float) $deadline );
 		self::$pass_slice       = self::$pass_deadline > 0 ? max( 0.0, (float) $slice_seconds ) : 0.0;
 		self::$decayed_in_slice = false; /* a new slice (or none) */
+		if ( self::$pass_deadline > 0 ) {
+			self::$slice_units_started = 0;
+			self::$starved_mode        = self::import_starved();
+		} else {
+			self::$starved_mode = false;
+		}
 	}
 
 	/**
@@ -121,10 +155,10 @@ class Mobo_Core_Image_Sync {
 	 * @return bool
 	 */
 	public static function estimate_blocks( $remaining, $slice, $estimate ) {
-		if ( (float) $slice <= 0 ) {
-			return false;
-		}
-		return (float) $remaining >= 0.5 * (float) $slice || (float) $estimate + self::UNIT_MARGIN_SECONDS > (float) $slice;
+		/* Review (decay2) #3: only when the floor would admit a unit and the
+		 * (gated) estimate is what refuses it. */
+		return self::units_that_fit( $remaining, 0, 1 ) > 0
+			&& 0 === self::units_that_fit( $remaining, self::gate_estimate( $estimate, $slice ), 1 );
 	}
 
 	/**
@@ -638,13 +672,127 @@ class Mobo_Core_Image_Sync {
 	 * @param int   $limit     Requested units.
 	 * @return int
 	 */
-	public static function units_that_fit( $remaining, $estimate, $limit ) {
-		$per  = max( self::ITEM_ESTIMATE_MIN, (float) $estimate, self::MIN_DOWNLOAD_SECONDS + self::HTTP_MARGIN_SECONDS - self::UNIT_MARGIN_SECONDS );
+	public static function units_that_fit( $remaining, $estimate, $limit, $floor = null, $http_margin = null, $lookup = null ) {
+		$floor       = null === $floor ? self::download_floor() : (float) $floor;
+		$http_margin = null === $http_margin ? self::http_margin() : (float) $http_margin;
+		$lookup      = null === $lookup ? self::lookup_estimate() : (float) $lookup;
+		/* Review (decay2) #2: the floor reserves the lookup before the download. */
+		$per  = max( self::ITEM_ESTIMATE_MIN, (float) $estimate, $lookup + $floor + $http_margin - self::UNIT_MARGIN_SECONDS );
 		$room = (float) $remaining - self::UNIT_MARGIN_SECONDS;
 		if ( $room < $per ) {
 			return 0;
 		}
-		return (int) max( 0, min( absint( $limit ), (int) floor( $room / $per ) ) );
+		$limit = self::$starved_mode && 0 === self::$slice_units_started ? min( 1, absint( $limit ) ) : absint( $limit );
+		return (int) max( 0, min( $limit, (int) floor( $room / $per ) ) );
+	}
+
+	/** @return float Download timeout floor (5 s for the one starved-mode unit, else 8 s). */
+	public static function download_floor() {
+		return self::$starved_mode && 0 === self::$slice_units_started ? self::STARVED_MIN_DOWNLOAD_SECONDS : self::MIN_DOWNLOAD_SECONDS;
+	}
+
+	/** @return float Margin kept after a download inside the slice. */
+	public static function http_margin() {
+		return self::$starved_mode && 0 === self::$slice_units_started ? self::STARVED_HTTP_MARGIN_SECONDS : self::HTTP_MARGIN_SECONDS;
+	}
+
+	/** @return float Learned seconds of the pre-download lookup. */
+	public static function lookup_estimate() {
+		$v = (float) get_option( self::LOOKUP_ESTIMATE_OPTION, self::LOOKUP_ESTIMATE_DEFAULT );
+		return max( 0.0, min( self::LOOKUP_ESTIMATE_MAX, $v > 0 ? $v : self::LOOKUP_ESTIMATE_DEFAULT ) );
+	}
+
+	/** Pure: EWMA of the lookup estimate. @return float */
+	public static function next_lookup_estimate( $previous, $observed ) {
+		return round( max( 0.0, min( self::LOOKUP_ESTIMATE_MAX, 0.5 * (float) $previous + 0.5 * max( 0.0, (float) $observed ) ) ), 3 );
+	}
+
+	/** @return string Option holding the starvation state of the effective Connection. */
+	private static function starved_option() {
+		$cid = class_exists( 'Mobo_Core_Connection_Context' ) ? absint( Mobo_Core_Connection_Context::get_effective_connection_id() ) : 0;
+		return self::STARVED_OPTION_PREFIX . $cid;
+	}
+
+	/** @return array{slices:int,since:int} */
+	public static function starved_state() {
+		$s = get_option( self::starved_option(), array() );
+		return array( 'slices' => absint( is_array( $s ) ? ( $s['slices'] ?? 0 ) : 0 ), 'since' => absint( is_array( $s ) ? ( $s['since'] ?? 0 ) : 0 ) );
+	}
+
+	/** @return bool Image import has starved for STARVED_AFTER slices in a row. */
+	public static function import_starved() {
+		$s = self::starved_state();
+		return $s['slices'] >= self::STARVED_AFTER;
+	}
+
+	/** @return bool Starved mode is active in this slice (image stage first, one short-floor unit). */
+	public static function starved_mode_active() {
+		return self::$starved_mode;
+	}
+
+	/**
+	 * Pure: the next starvation state after a slice.
+	 *
+	 * @param array $state       {slices, since}.
+	 * @param int   $units       Units started in the slice.
+	 * @param bool  $backlog     Due image rows exist.
+	 * @param int   $now         Unix time.
+	 * @return array
+	 */
+	public static function next_starved_state( $state, $units, $backlog, $now ) {
+		if ( absint( $units ) > 0 || ! $backlog ) {
+			return array( 'slices' => 0, 'since' => 0 );
+		}
+		$slices = absint( $state['slices'] ?? 0 ) + 1;
+		return array( 'slices' => $slices, 'since' => absint( $state['since'] ?? 0 ) > 0 ? absint( $state['since'] ) : absint( $now ) );
+	}
+
+	/**
+	 * End of a runner slice: update the starvation state (one cheap due-row check
+	 * only when no unit started) and raise/resolve the Health problem.
+	 *
+	 * @return array{slices:int,since:int}
+	 */
+	public static function end_slice() {
+		$units  = self::$slice_units_started;
+		$before = self::starved_state();
+		if ( $units > 0 ) {
+			$next = array( 'slices' => 0, 'since' => 0 );
+		} else {
+			$backlog = false;
+			if ( class_exists( 'Mobo_Core_Settings' ) && Mobo_Core_Settings::enabled( 'mobo_core_image_queue_enabled', '1' )
+				&& class_exists( 'Mobo_Core_Image_Queue' ) && Mobo_Core_Image_Queue::table_exists() ) {
+				try {
+					$queue   = new Mobo_Core_Image_Queue();
+					$backlog = method_exists( $queue, 'has_due' ) ? (bool) $queue->has_due() : $queue->count_due() > 0;
+				} catch ( Throwable $e ) {
+					$backlog = false;
+				}
+			}
+			$next = self::next_starved_state( $before, 0, $backlog, time() );
+		}
+		if ( $next !== $before ) {
+			update_option( self::starved_option(), $next, false );
+		}
+		if ( class_exists( 'Mobo_Core_Problem_Report' ) ) {
+			if ( $next['slices'] >= self::STARVED_ALERT_AFTER && $before['slices'] < self::STARVED_ALERT_AFTER ) {
+				Mobo_Core_Problem_Report::record(
+					'image_import_starved',
+					array(
+						'severity'    => 'warn',
+						'scope'       => 'image',
+						'object_type' => 'site',
+						'object_id'   => 'site',
+						'title'       => 'دریافت تصاویر محصولات متوقف مانده است',
+						'detail'      => 'Image imports had due rows but no runner slice could start one for ' . $next['slices'] . ' slices in a row (slices too short: kick/heartbeat-only, degraded or split). Real cron or a longer slice is needed.',
+					)
+				);
+			} elseif ( 0 === $next['slices'] && $before['slices'] >= self::STARVED_ALERT_AFTER ) {
+				Mobo_Core_Problem_Report::resolve( 'image_import_starved', 'site' );
+			}
+		}
+		self::$slice_units_started = 0;
+		return $next;
 	}
 
 	/**
@@ -655,12 +803,13 @@ class Mobo_Core_Image_Sync {
 	 * @param float|null $remaining Seconds left (null = no deadline).
 	 * @return int
 	 */
-	public static function capped_timeout( $timeout, $remaining ) {
+	public static function capped_timeout( $timeout, $remaining, $margin = null ) {
 		$timeout = max( 1, (int) $timeout );
 		if ( null === $remaining ) {
 			return $timeout;
 		}
-		return (int) max( 1, min( $timeout, (int) floor( (float) $remaining - self::HTTP_MARGIN_SECONDS ) ) );
+		$margin = null === $margin ? self::http_margin() : (float) $margin;
+		return (int) max( 1, min( $timeout, (int) floor( (float) $remaining - $margin ) ) );
 	}
 
 	/** @return float Learned seconds per image unit. */
@@ -1587,6 +1736,13 @@ class Mobo_Core_Image_Sync {
 
 			$attachment_id = $this->resolve_image_attachment( $url, $product_id, $image_guid );
 
+			/* Review (decay2) #6: a deferred download (slice floor, host cap,
+			 * throttling) stops the chunk WITHOUT counting the image: it stays in the
+			 * payload order and is retried from this offset. */
+			if ( $attachment_id <= 0 && $this->last_rate_deferral_until() > 0 ) {
+				break;
+			}
+
 			if ( $attachment_id > 0 && $this->ensure_attachment_ready_for_linkage( $attachment_id, $url ) ) {
 				if ( ! $this->mark_attachment_synced( $attachment_id, $image_guid, $url ) ) {
 					$skipped++;
@@ -1790,10 +1946,6 @@ class Mobo_Core_Image_Sync {
 					continue;
 				}
 
-				/* Final review: a real unit starts here (after the cheap skips: bad id,
-				 * missing product, invalid source, lock miss, excluded product). */
-				$units_started++;
-				$unit_t0 = microtime( true );
 
 				/* Per-host breaker: while the image host is isolated, defer rows that need
 				 * a download until its cooldown ends without counting an attempt, so the
@@ -1846,6 +1998,12 @@ class Mobo_Core_Image_Sync {
 					$deferred++;
 					continue;
 				}
+
+				/* Review (decay2) #4: a real unit starts only here, after every cheap
+				 * skip and deferral (host breaker, rate gate, attempt not begun). */
+				$units_started++;
+				self::$slice_units_started++;
+				$unit_t0 = microtime( true );
 
 				/* If attempts one and two already returned the distinctive readiness
 				 * failure, quarantine before invoking the expensive editor a third time.
@@ -1905,6 +2063,10 @@ class Mobo_Core_Image_Sync {
 				if ( $rate_until > 0 && '' !== $claim_token && method_exists( $queue, 'defer_attempt_until' ) ) {
 					$gate_host = '' !== $image_host ? $image_host : 'unknown';
 					$spread    = self::rate_spread_seconds( $gate_host, isset( $rate_gate_count[ $gate_host ] ) ? $rate_gate_count[ $gate_host ] : 0 );
+					/* Review (decay2) #4: a deferred download is not a unit. */
+					$units_started = max( 0, $units_started - 1 );
+					self::$slice_units_started = max( 0, self::$slice_units_started - 1 );
+					$unit_t0 = 0.0;
 					if ( $queue->defer_attempt_until( $id, $rate_until + $spread, $try_count, $this->get_last_image_error(), $claim_token ) ) {
 						$rate_gate[ $gate_host ]       = $rate_until;
 						$rate_gate_count[ $gate_host ] = ( isset( $rate_gate_count[ $gate_host ] ) ? $rate_gate_count[ $gate_host ] : 0 ) + 1;
@@ -2100,6 +2262,11 @@ class Mobo_Core_Image_Sync {
 			if ( $unit_t0 > 0 ) {
 				$unit_seconds += microtime( true ) - $unit_t0;
 			}
+			if ( $this->lookup_n > 0 ) {
+				update_option( self::LOOKUP_ESTIMATE_OPTION, self::next_lookup_estimate( self::lookup_estimate(), $this->lookup_sum / $this->lookup_n ), false );
+				$this->lookup_sum = 0.0;
+				$this->lookup_n   = 0;
+			}
 			if ( $units_started > 0 ) {
 				update_option( self::ITEM_ESTIMATE_OPTION, self::next_item_estimate( self::item_estimate(), $unit_seconds / $units_started ), false );
 			} elseif ( $budget_stopped ) {
@@ -2244,6 +2411,7 @@ class Mobo_Core_Image_Sync {
 	 * @return int Attachment ID or 0.
 	 */
 	private function resolve_image_attachment( $url, $product_id, $image_guid, $allow_shared_local_conversion = true, $force_fresh = false, $refresh_generation = '' ) {
+		$this->resolve_t0          = microtime( true );
 		$this->last_image_error    = '';
 		$this->rate_deferred_until = 0;
 		$this->throttled_until     = 0;
@@ -2411,9 +2579,15 @@ class Mobo_Core_Image_Sync {
 		 * less than MIN_DOWNLOAD_SECONDS: defer it to the next slice WITHOUT
 		 * consuming its retry budget (same path as the per-host cap). */
 		$slice_left = $this->remaining_seconds();
-		if ( null !== $slice_left && self::capped_timeout( 15, $slice_left ) < self::MIN_DOWNLOAD_SECONDS ) {
+		if ( $this->resolve_t0 > 0 ) {
+			/* Review (decay2) #2: learn the pre-download lookup time. */
+			$this->lookup_sum += microtime( true ) - $this->resolve_t0;
+			$this->lookup_n++;
+			$this->resolve_t0 = 0.0;
+		}
+		if ( null !== $slice_left && self::capped_timeout( 15, $slice_left ) < self::download_floor() ) {
 			$this->rate_deferred_until = time() + 1;
-			$this->set_last_image_error( 'Runner slice budget: image download deferred to the next slice (less than ' . (int) self::MIN_DOWNLOAD_SECONDS . ' s left for the request).' );
+			$this->set_last_image_error( 'Runner slice budget: image download deferred to the next slice (less than ' . (int) self::download_floor() . ' s left for the request).' );
 			return 0;
 		}
 		if ( class_exists( 'Mobo_Core_Image_Host_Rate_Limit' ) ) {

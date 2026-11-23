@@ -853,6 +853,8 @@ class Mobo_Core_Health_Reporter {
 			'wordpressWebp'     => (bool) $wp_webp,
 			'uploadsWritable'   => $uploads_writable,
 			'uploadsError'      => sanitize_text_field( $uploads_error ),
+			/* Review (decay2) #1: slices in a row with due images and no started unit. */
+			'importStarvedSlices' => class_exists( 'Mobo_Core_Image_Sync' ) && method_exists( 'Mobo_Core_Image_Sync', 'starved_state' ) ? Mobo_Core_Image_Sync::starved_state()['slices'] : 0,
 			'writeProbeOk'      => isset( $probe['ok'] ) ? (bool) $probe['ok'] : null,
 			'writeProbeStatus'  => isset( $probe['status'] ) ? sanitize_key( (string) $probe['status'] ) : 'unavailable',
 			'writeProbeError'   => isset( $probe['error'] ) ? sanitize_text_field( (string) $probe['error'] ) : '',

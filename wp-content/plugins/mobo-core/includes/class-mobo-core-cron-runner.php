@@ -953,6 +953,13 @@ class Mobo_Core_Cron_Runner {
 		try {
 			return $this->run_locked_slice( $source, $lock_token, $config );
 		} finally {
+			if ( class_exists( 'Mobo_Core_Image_Sync' ) && method_exists( 'Mobo_Core_Image_Sync', 'end_slice' ) ) {
+				try {
+					Mobo_Core_Image_Sync::end_slice(); /* review (decay2) #1: starvation tracking */
+				} catch ( Throwable $e ) {
+					unset( $e );
+				}
+			}
 			if ( class_exists( 'Mobo_Core_Image_Sync' ) && method_exists( 'Mobo_Core_Image_Sync', 'set_pass_deadline' ) ) {
 				Mobo_Core_Image_Sync::set_pass_deadline( 0.0 );
 			}
@@ -981,6 +988,23 @@ class Mobo_Core_Cron_Runner {
 		/* Review #4: decision scans inside stages use the stage deadline. */
 		if ( method_exists( 'Mobo_Core_Request_Deadline', 'set_stage_deadline' ) ) {
 			Mobo_Core_Request_Deadline::set_stage_deadline( $deadline );
+		}
+		/* Review (decay2) #1: after STARVED_AFTER slices with due images and no
+		 * started unit, the image stage runs FIRST with the full slice (one unit,
+		 * short download floor) so short slices still make progress. */
+		if ( class_exists( 'Mobo_Core_Image_Sync' ) && method_exists( 'Mobo_Core_Image_Sync', 'starved_mode_active' ) && Mobo_Core_Image_Sync::starved_mode_active()
+			&& Mobo_Core_Settings::enabled( 'mobo_core_image_queue_enabled', '1' )
+			&& ! ( class_exists( 'Mobo_Core_Upgrade_Coordinator' ) && Mobo_Core_Upgrade_Coordinator::is_active() )
+			&& $this->has_memory_headroom( $config )
+			&& $this->renew_runner_lock( $lock_token, $config['lockTtlSeconds'], $lock_renewals ) ) {
+			self::set_stage( 'image-starved-first' );
+			try {
+				$starved_sync = new Mobo_Core_Image_Sync();
+				$aggregate['imageStarvedFirst'] = $starved_sync->process_queue( 1, $deadline );
+			} catch ( Throwable $e ) {
+				$aggregate['imageStarvedFirst'] = $this->exception_result( 'image-starved-first-exception', $e );
+			}
+			self::set_stage( 'runner-start' );
 		}
 		$rounds          = 0;
 		$lock_renewals   = 0;
@@ -1707,10 +1731,6 @@ class Mobo_Core_Cron_Runner {
 			$product_step_limit = $this->stage_capacity_limit( $config, 'productSync', absint( $config['productStepsPerRound'] ) );
 			$product_budget_seconds = $this->stage_budget_seconds( $config, 'productSync', max( 2, absint( $config['effectiveTimeBudgetSeconds'] ) ), 1, 20 );
 			$product_deadline = min( $deadline, microtime( true ) + $product_budget_seconds );
-			/* Review #4: the repair-mode decision scan inside a product step ends with the product stage. */
-			if ( method_exists( 'Mobo_Core_Request_Deadline', 'set_stage_deadline' ) ) {
-				Mobo_Core_Request_Deadline::set_stage_deadline( $product_deadline );
-			}
 			$urgent_webhook_yield = false;
 
 			/* The real runner may execute several idempotent sync steps in one request.
@@ -1727,6 +1747,11 @@ class Mobo_Core_Cron_Runner {
 				: 0;
 
 			try {
+				/* Review #4 / decay2 #5: the repair-mode decision scan inside a product
+				 * step ends with the product stage; set here, restored in finally. */
+				if ( method_exists( 'Mobo_Core_Request_Deadline', 'set_stage_deadline' ) ) {
+					Mobo_Core_Request_Deadline::set_stage_deadline( $product_deadline );
+				}
 				while ( ! empty( $status['shouldContinue'] ) && $steps < $product_step_limit && microtime( true ) < ( $product_deadline - 0.15 ) ) {
 					if ( ! $this->prepare_stage( $deadline, $config, $lock_token, $lock_renewals, $round, $disabled_stages ) ) {
 						break;
@@ -1798,6 +1823,9 @@ class Mobo_Core_Cron_Runner {
 					}
 				}
 			} finally {
+				if ( method_exists( 'Mobo_Core_Request_Deadline', 'set_stage_deadline' ) ) {
+					Mobo_Core_Request_Deadline::set_stage_deadline( $deadline ); /* decay2 #5 */
+				}
 				if ( method_exists( $product_sync, 'end_checkpoint_coalescing' ) ) {
 					$product_sync->end_checkpoint_coalescing();
 				}
