@@ -115,10 +115,52 @@ $src  = (string) file_get_contents( $inc . 'class-mobo-core-image-sync.php' );
 $cron = (string) file_get_contents( $inc . 'class-mobo-core-cron-runner.php' );
 $ref  = (string) file_get_contents( $inc . 'class-mobo-core-image-refresh-service.php' );
 check( false !== strpos( $cron, '$image_sync->process_queue( $image_limit, $deadline )' ) && false !== strpos( $cron, '$image_sync->process_queue( $late_image_limit, $deadline )' ), 'both cron image stages pass the slice deadline' );
-check( false !== strpos( $cron, 'Mobo_Core_Image_Sync::set_pass_deadline( $deadline );' ) && false !== strpos( $cron, 'Mobo_Core_Image_Sync::set_pass_deadline( 0.0 );' ) && false !== strpos( $cron, 'return $this->run_locked_slice( $source, $lock_token, $config );' ), 'the runner sets the slice deadline for all image work and clears it in finally' );
-check( false !== strpos( $src, "if ( \$this->deadline > 0 && 0 === self::units_that_fit( (float) \$this->remaining_seconds(), self::item_estimate(), 1 ) ) {" ) && false !== strpos( $src, "\$limit = min( \$limit, \$fit );" ), 'Image_Sync checks the budget before claiming and before every unit' );
+check( false !== strpos( $cron, 'Mobo_Core_Image_Sync::set_pass_deadline( $deadline, max( 0.0, $deadline - $started_at ) );' ) && false !== strpos( $cron, 'Mobo_Core_Image_Sync::set_pass_deadline( 0.0 );' ) && false !== strpos( $cron, 'return $this->run_locked_slice( $source, $lock_token, $config );' ), 'the runner sets the slice deadline for all image work and clears it in finally' );
+check( false !== strpos( $src, "if ( \$this->deadline > 0 && 0 === self::units_that_fit( (float) \$this->remaining_seconds(), self::gate_estimate( self::item_estimate(), \$this->slice ), 1 ) ) {" ) && false !== strpos( $src, "\$limit = min( \$limit, \$fit );" ), 'Image_Sync checks the budget before claiming and before every unit' );
 check( false !== strpos( $src, "\$args['timeout']   = self::capped_timeout( \$args['timeout'], \$remaining );" ) && false !== strpos( $src, "'timeout'            => self::capped_timeout( 15, \$this->remaining_seconds() )," ), 'both download paths cap their HTTP timeout to the slice' );
 check( false !== strpos( $ref, '! Mobo_Core_Image_Sync::pass_unit_fits()' ), 'the image refresh queue checks the slice before every row' );
+
+echo "\n[7] review: the learned estimate can never freeze image work\n";
+check( 10.0 === $S::ITEM_ESTIMATE_MAX, 'estimate capped at 10 s (was 25 s, above a ~24 s request deadline)' );
+update_option( $S::ITEM_ESTIMATE_OPTION, 25.0 );
+check( 10.0 === $S::item_estimate(), 'a stored legacy 25 s estimate reads as 10 s' );
+check( 4.0 === $S::gate_estimate( 10.0, 8.0 ) && 3.1 === $S::gate_estimate( 3.1, 24.0 ) && 10.0 === $S::gate_estimate( 10.0, 24.0 ) && 12.0 === $S::gate_estimate( 12.0, 0 ), 'gate = min(estimate, max(4 s, half the slice))' );
+/* The reported freeze: per-connection slice ~10 s, ~6 s left at the image stage. */
+check( 0 === $S::units_that_fit( 6.0, 25.0, 1 ), 'old gate with a 25 s estimate: no unit ever starts (and the estimate never updates)' );
+check( 1 === $S::units_that_fit( 6.0, $S::gate_estimate( $S::item_estimate(), 10.0 ), 1 ), 'new gate: one unit starts in the same slice' );
+/* Model of successive passes on a slow host: degraded slices of 6 s with 4.5 s left at the
+ * stage (the gate cannot start a unit), real cost 3 s. Every no-start pass decays (x0.8). */
+update_option( $S::ITEM_ESTIMATE_OPTION, 10.0 );
+$started_at_pass = 0;
+for ( $pass = 1; $pass <= 12; $pass++ ) {
+	$slice = $pass <= 3 ? 6.0 : 10.0;   /* degradation ends after 3 slices */
+	$room  = $pass <= 3 ? 4.5 : 6.0;
+	if ( $S::units_that_fit( $room, $S::gate_estimate( $S::item_estimate(), $slice ), 1 ) > 0 ) {
+		update_option( $S::ITEM_ESTIMATE_OPTION, $S::next_item_estimate( $S::item_estimate(), 3.0 ) );
+		if ( 0 === $started_at_pass ) { $started_at_pass = $pass; }
+	} else {
+		$S::decay_item_estimate();
+	}
+}
+check( $started_at_pass > 0 && $started_at_pass <= 4, 'an estimate above the slice recovers: a unit starts as soon as a slice has room (pass ' . $started_at_pass . ')' );
+check( $S::item_estimate() < 3.5, 'and the estimate converges to the real cost (~3 s, now ' . $S::item_estimate() . ')' );
+update_option( $S::ITEM_ESTIMATE_OPTION, 4.0 );
+check( 3.2 === $S::decay_item_estimate() && 3.2 === $S::item_estimate(), 'decay is x0.8, persisted' );
+update_option( $S::ITEM_ESTIMATE_OPTION, 0.55 );
+check( $S::ITEM_ESTIMATE_MIN === $S::decay_item_estimate(), 'decay never below the minimum' );
+update_option( $S::ITEM_ESTIMATE_OPTION, 3.0 );
+$S::set_pass_deadline( microtime( true ) + 6.0, 8.0 );
+update_option( $S::ITEM_ESTIMATE_OPTION, 10.0 );
+check( true === $S::pass_unit_fits(), 'refresh queue gate: a 10 s estimate in an 8 s slice with 6 s left still starts one row' );
+$S::set_pass_deadline( 0 );
+update_option( $S::ITEM_ESTIMATE_OPTION, 3.0 );
+$src = (string) file_get_contents( $inc . 'class-mobo-core-image-sync.php' );
+$ref = (string) file_get_contents( $inc . 'class-mobo-core-image-refresh-service.php' );
+check( 2 === substr_count( $src, 'self::decay_item_estimate()' ) && false !== strpos( $ref, 'Mobo_Core_Image_Sync::decay_item_estimate();' ), 'every no-start path decays (pre-claim, in-loop stop, refresh queue)' );
+$loop = substr( $src, strpos( $src, 'if ( $processed >= $limit ) {' ), 200 );
+check( false !== strpos( $loop, '$units_started++;' ), 'units_started counts only after the per-pass limit check' );
+$cron = (string) file_get_contents( $inc . 'class-mobo-core-cron-runner.php' );
+check( false !== strpos( $cron, 'Mobo_Core_Image_Sync::set_pass_deadline( $deadline, max( 0.0, $deadline - $started_at ) );' ), 'the runner passes the slice length for the gate' );
 
 echo PHP_EOL . $checks . ' checks, ' . $failures . ' failure(s) on PHP ' . PHP_VERSION . PHP_EOL;
 exit( 0 === $failures ? 0 : 1 );

@@ -588,6 +588,9 @@ class Mobo_Core_Image_Refresh_Service {
 			 * it fits the runner slice; the rest stays due (rows are locked one by one). */
 			if ( class_exists( 'Mobo_Core_Image_Sync' ) && method_exists( 'Mobo_Core_Image_Sync', 'pass_unit_fits' ) && ! Mobo_Core_Image_Sync::pass_unit_fits() ) {
 				$budget_stopped = true;
+				if ( method_exists( 'Mobo_Core_Image_Sync', 'decay_item_estimate' ) ) {
+					Mobo_Core_Image_Sync::decay_item_estimate(); /* review: never freeze above the room */
+				}
 				break;
 			}
 

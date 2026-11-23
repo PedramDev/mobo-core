@@ -976,7 +976,7 @@ class Mobo_Core_Cron_Runner {
 		/* Round deadline: every image unit in this slice (import, late import,
 		 * refresh) starts only when it fits, and its download never waits past it. */
 		if ( class_exists( 'Mobo_Core_Image_Sync' ) && method_exists( 'Mobo_Core_Image_Sync', 'set_pass_deadline' ) ) {
-			Mobo_Core_Image_Sync::set_pass_deadline( $deadline );
+			Mobo_Core_Image_Sync::set_pass_deadline( $deadline, max( 0.0, $deadline - $started_at ) );
 		}
 		/* Review #4: decision scans inside stages use the stage deadline. */
 		if ( method_exists( 'Mobo_Core_Request_Deadline', 'set_stage_deadline' ) ) {
@@ -1059,8 +1059,10 @@ class Mobo_Core_Cron_Runner {
 		 */
 		if ( '1' === (string) get_option( 'mobo_core_103473_post_upgrade_convergence_pending', '0' )
 			&& class_exists( 'Mobo_Core_Migration' ) && method_exists( 'Mobo_Core_Migration', 'advance_post_upgrade_convergence' )
-			/* Review #3: a paid order due now goes first; the convergence waits a slice. */
-			&& ! $this->paid_orders_due_now()
+			/* Review #3: a paid order due now goes first; the convergence waits a
+			 * slice, but at most CONVERGENCE_MAX_ORDER_YIELDS slices in a row (an
+			 * order row that stays due must not starve it forever). */
+			&& ! $this->convergence_yields_to_orders()
 			&& ! ( class_exists( 'Mobo_Core_Upgrade_Coordinator' ) && Mobo_Core_Upgrade_Coordinator::is_active() )
 			&& ! self::skip_stage_when_degraded( 'post-upgrade-convergence', $config )
 			&& $this->has_memory_headroom( $config )
@@ -1068,6 +1070,9 @@ class Mobo_Core_Cron_Runner {
 			&& $this->renew_runner_lock( $lock_token, $config['lockTtlSeconds'], $lock_renewals ) ) {
 			$stage_deadline = self::convergence_stage_deadline( microtime( true ), $deadline, (float) $config['safetyMarginSeconds'] );
 			self::set_stage( 'post-upgrade-convergence' );
+			if ( false !== get_option( self::CONVERGENCE_YIELD_OPTION, false ) ) {
+				delete_option( self::CONVERGENCE_YIELD_OPTION );
+			}
 			try {
 				$aggregate['postUpgradeConvergence'] = Mobo_Core_Migration::advance_post_upgrade_convergence( $stage_deadline );
 			} catch ( Throwable $e ) {
@@ -1298,6 +1303,30 @@ class Mobo_Core_Cron_Runner {
 			);
 			$round['queuePasses']['orderSubmissions']++;
 		}
+		return true;
+	}
+
+	const CONVERGENCE_YIELD_OPTION     = 'mobo_core_103473_convergence_order_yields';
+	const CONVERGENCE_MAX_ORDER_YIELDS = 3;
+
+	/**
+	 * Pure (review): should the convergence stage yield this slice to due orders?
+	 *
+	 * @param bool $orders_due Paid order work is due now.
+	 * @param int  $yields     Consecutive slices already yielded.
+	 * @return bool
+	 */
+	public static function convergence_should_yield( $orders_due, $yields ) {
+		return (bool) $orders_due && absint( $yields ) < self::CONVERGENCE_MAX_ORDER_YIELDS;
+	}
+
+	/** Yield to due orders (counted), at most CONVERGENCE_MAX_ORDER_YIELDS slices in a row. @return bool */
+	private function convergence_yields_to_orders() {
+		$yields = absint( get_option( self::CONVERGENCE_YIELD_OPTION, 0 ) );
+		if ( ! self::convergence_should_yield( $this->paid_orders_due_now(), $yields ) ) {
+			return false;
+		}
+		update_option( self::CONVERGENCE_YIELD_OPTION, $yields + 1, false );
 		return true;
 	}
 
@@ -1796,6 +1825,11 @@ class Mobo_Core_Cron_Runner {
 		}
 
 
+
+		/* Review: the product stage set its own deadline; restore the slice deadline. */
+		if ( method_exists( 'Mobo_Core_Request_Deadline', 'set_stage_deadline' ) ) {
+			Mobo_Core_Request_Deadline::set_stage_deadline( $deadline );
+		}
 
 		/* Due configuration syncs only need one check per invocation. */
 		if ( 1 === absint( $round_number ) ) {

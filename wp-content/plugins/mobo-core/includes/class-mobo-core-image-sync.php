@@ -46,7 +46,8 @@ class Mobo_Core_Image_Sync {
 	const ITEM_ESTIMATE_OPTION   = 'mobo_core_image_item_seconds';
 	const ITEM_ESTIMATE_DEFAULT  = 3.0;
 	const ITEM_ESTIMATE_MIN      = 0.5;
-	const ITEM_ESTIMATE_MAX      = 25.0;
+	const ITEM_ESTIMATE_MAX      = 10.0; /* review: was 25 s, above a ~24 s request deadline */
+	const ITEM_ESTIMATE_DECAY    = 0.8;
 	const UNIT_MARGIN_SECONDS    = 1.0;
 	const HTTP_MARGIN_SECONDS    = 2.0;
 	const MIN_DOWNLOAD_SECONDS   = 3.0;
@@ -57,9 +58,47 @@ class Mobo_Core_Image_Sync {
 	/** @var float Deadline of the current runner slice for every image unit (0 = none). */
 	private static $pass_deadline = 0.0;
 
-	/** Set (or clear with 0) the runner-slice deadline for image work. @return void */
-	public static function set_pass_deadline( $deadline ) {
+	/** @var float Length of the current runner slice in seconds (0 = unknown). */
+	private static $pass_slice = 0.0;
+
+	/** @var float Slice length used by this pass's gate (0 = unknown). */
+	private $slice = 0.0;
+
+	/**
+	 * Set (or clear with 0) the runner-slice deadline for image work.
+	 *
+	 * @param float $deadline      Absolute microtime deadline.
+	 * @param float $slice_seconds Length of the slice (for the estimate gate).
+	 * @return void
+	 */
+	public static function set_pass_deadline( $deadline, $slice_seconds = 0.0 ) {
 		self::$pass_deadline = max( 0.0, (float) $deadline );
+		self::$pass_slice    = self::$pass_deadline > 0 ? max( 0.0, (float) $slice_seconds ) : 0.0;
+	}
+
+	/**
+	 * Pure (review): the estimate used to GATE a unit. A learned estimate larger
+	 * than the slice must never block every unit forever (it only updates after
+	 * a started unit): the gate is min(estimate, max(4 s, half the slice)), so a
+	 * slice of at least ~5 s always lets one unit start.
+	 *
+	 * @param float $estimate Learned seconds per unit.
+	 * @param float $slice    Slice length in seconds (0 = unknown -> estimate).
+	 * @return float
+	 */
+	public static function gate_estimate( $estimate, $slice ) {
+		$estimate = (float) $estimate;
+		if ( (float) $slice <= 0 ) {
+			return $estimate;
+		}
+		return min( $estimate, max( 4.0, 0.5 * (float) $slice ) );
+	}
+
+	/** Review: a pass that could not start any unit decays the estimate (x0.8). @return float New estimate. */
+	public static function decay_item_estimate() {
+		$next = max( self::ITEM_ESTIMATE_MIN, round( self::item_estimate() * self::ITEM_ESTIMATE_DECAY, 3 ) );
+		update_option( self::ITEM_ESTIMATE_OPTION, $next, false );
+		return $next;
 	}
 
 	/** Whether one more image unit fits the runner slice (true without a slice deadline). @return bool */
@@ -67,7 +106,7 @@ class Mobo_Core_Image_Sync {
 		if ( self::$pass_deadline <= 0 ) {
 			return true;
 		}
-		return self::units_that_fit( self::$pass_deadline - microtime( true ), self::item_estimate(), 1 ) > 0;
+		return self::units_that_fit( self::$pass_deadline - microtime( true ), self::gate_estimate( self::item_estimate(), self::$pass_slice ), 1 ) > 0;
 	}
 
 	/** Per-host image breaker state (global option, bounded). */
@@ -600,6 +639,7 @@ class Mobo_Core_Image_Sync {
 	 */
 	public function process_queue( $limit = 0, $deadline = 0.0 ) {
 		$this->deadline = (float) $deadline > 0 ? (float) $deadline : self::$pass_deadline;
+		$this->slice    = self::$pass_slice > 0 ? self::$pass_slice : ( $this->deadline > 0 ? max( 0.0, $this->deadline - microtime( true ) ) : 0.0 );
 		if ( class_exists( 'Mobo_Core_Cache_Mutation_Guard' ) ) {
 			return Mobo_Core_Cache_Mutation_Guard::run(
 				function () use ( $limit ) {
@@ -666,8 +706,9 @@ class Mobo_Core_Image_Sync {
 
 			/* Round deadline: claim only the units that fit the slice. */
 			if ( $this->deadline > 0 ) {
-				$fit = self::units_that_fit( (float) $this->remaining_seconds(), self::item_estimate(), $limit );
+				$fit = self::units_that_fit( (float) $this->remaining_seconds(), self::gate_estimate( self::item_estimate(), $this->slice ), $limit );
 				if ( $fit <= 0 ) {
+					self::decay_item_estimate(); /* review: never freeze above the room */
 					return array(
 						'success'   => true,
 						'status'    => 'deferred-budget',
@@ -1608,15 +1649,15 @@ class Mobo_Core_Image_Sync {
 
 				/* Round deadline: never start a unit that does not fit; the claimed
 				 * rest is released in finally and stays due. */
-				if ( $this->deadline > 0 && 0 === self::units_that_fit( (float) $this->remaining_seconds(), self::item_estimate(), 1 ) ) {
+				if ( $this->deadline > 0 && 0 === self::units_that_fit( (float) $this->remaining_seconds(), self::gate_estimate( self::item_estimate(), $this->slice ), 1 ) ) {
 					$budget_stopped = true;
 					break;
 				}
-				$units_started++;
 
 				if ( $processed >= $limit ) {
 					break;
 				}
+				$units_started++; /* review: counted only for a unit that really starts */
 
 				$id            = isset( $row['id'] ) ? absint( $row['id'] ) : 0;
 				$product_id    = isset( $row['product_id'] ) ? absint( $row['product_id'] ) : 0;
@@ -1992,6 +2033,8 @@ class Mobo_Core_Image_Sync {
 			}
 			if ( $units_started > 0 ) {
 				update_option( self::ITEM_ESTIMATE_OPTION, self::next_item_estimate( self::item_estimate(), ( microtime( true ) - $loop_started ) / $units_started ), false );
+			} elseif ( $budget_stopped ) {
+				self::decay_item_estimate();
 			}
 			if ( $host_state_dirty && is_array( $host_state ) ) {
 				$this->save_host_breaker( $host_state );
