@@ -8,6 +8,7 @@
  * Runs against a REAL MySQL/MariaDB scratch database (own copy, created and
  * dropped by this test). Skipped (exit 0) when no test database is configured:
  *   MOBO_TEST_MYSQL_HOST, MOBO_TEST_MYSQL_PORT, MOBO_TEST_MYSQL_USER, MOBO_TEST_MYSQL_PASS
+ * (variables and a run recipe: tests-dev/README-db-tests.md)
  *
  *  [1] the plain reassignment fails on a seeded duplicate (repro);
  *  [2] the chunked reassignment resolves collisions itself (only on 1062):

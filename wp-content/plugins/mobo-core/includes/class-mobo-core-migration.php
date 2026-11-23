@@ -2506,10 +2506,32 @@ class Mobo_Core_Migration {
 		}
 		$guid = (string) ( $row[ $kind['guid_column'] ] ?? '' );
 		$meta = (string) ( $found['guid'] ?? '' );
+		/* Guard: after the identity-meta retirement the GUID lives in the Custom
+		 * identity repository, not in raw postmeta. */
+		if ( '' === $meta && class_exists( 'Mobo_Core_Storage_Identity_Meta_Retirement' ) && Mobo_Core_Storage_Identity_Meta_Retirement::is_fenced() ) {
+			$meta = self::ownership_custom_guid( $id, 'product_variation' === $post_type );
+		}
 		if ( '' === $meta ) {
 			return 1;
 		}
 		return '' !== $guid && 0 === strcasecmp( $guid, $meta ) ? 2 : -1;
+	}
+
+	/** @return string GUID of a Woo object from the Custom identity repository ('' if unknown). */
+	private static function ownership_custom_guid( $woo_id, $variation ) {
+		try {
+			if ( $variation && class_exists( 'Mobo_Core_Variant_State_Repository' ) ) {
+				$row = ( new Mobo_Core_Variant_State_Repository() )->get_by_woo_variation_id( $woo_id );
+				return is_array( $row ) ? (string) ( $row['variant_guid'] ?? '' ) : '';
+			}
+			if ( ! $variation && class_exists( 'Mobo_Core_Product_State_Repository' ) ) {
+				$row = ( new Mobo_Core_Product_State_Repository() )->get_by_woo_product_id( $woo_id );
+				return is_array( $row ) ? (string) ( $row['product_guid'] ?? '' ) : '';
+			}
+		} catch ( Throwable $e ) {
+			return '';
+		}
+		return '';
 	}
 
 	/**
