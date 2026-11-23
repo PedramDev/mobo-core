@@ -236,6 +236,101 @@ final class Mobo_Core_Storage_Bridge {
 	 * @return bool True when disabled or mirrored successfully; false only for an
 	 *              observable custom-storage mirror failure.
 	 */
+	/**
+	 * Pure: does a Custom state row cover a legacy snapshot? Same rule as the
+	 * repository's own mirror check: every watermark >= the legacy one; when all
+	 * watermarks are equal, the source hash, the incomplete flag and their
+	 * presence bits must match exactly.
+	 *
+	 * @param array|null $row      Custom row (products or variants table).
+	 * @param array|null $snapshot legacy_product_snapshot() / legacy_variant_snapshot().
+	 * @param string     $type     product|variation.
+	 * @return bool
+	 */
+	public static function row_covers_snapshot( $row, $snapshot, $type ) {
+		if ( ! is_array( $row ) || ! is_array( $snapshot ) ) {
+			return false;
+		}
+		$fields = 'variation' === $type
+			? array( 'variant_seen_revision', 'variant_applied_revision' )
+			: array( 'product_seen_revision', 'product_applied_revision', 'variant_seen_revision', 'variant_applied_revision' );
+		$hash_field = 'variation' === $type ? 'variant_source_hash' : 'product_source_hash';
+		$dominates  = false;
+		foreach ( $fields as $field ) {
+			$actual   = absint( $row[ $field ] ?? 0 );
+			$expected = absint( $snapshot[ $field ] ?? 0 );
+			if ( $actual < $expected ) {
+				return false;
+			}
+			if ( $actual > $expected ) {
+				$dominates = true;
+			}
+		}
+		if ( $dominates ) {
+			return true; // The Custom row is newer: the legacy values are stale.
+		}
+		$presence = isset( $snapshot['meta_presence'] ) && is_array( $snapshot['meta_presence'] ) ? $snapshot['meta_presence'] : array();
+		foreach ( $fields as $field ) {
+			if ( array_key_exists( $field, $presence ) && absint( $row[ $field . '_present' ] ?? -1 ) !== ( ! empty( $presence[ $field ] ) ? 1 : 0 ) ) {
+				return false;
+			}
+		}
+		if ( (string) ( $row[ $hash_field ] ?? '' ) !== (string) ( $snapshot[ $hash_field ] ?? '' ) ) {
+			return false;
+		}
+		return absint( $row['sync_incomplete_meta'] ?? -1 ) === ( ! empty( $snapshot['sync_incomplete_meta'] ) ? 1 : 0 );
+	}
+
+	/**
+	 * Does the Custom row of one Woo object cover its RETAINED legacy values?
+	 * Legacy values are read inside the pre-fence legacy-read scope (after the
+	 * fences a plain read would return the empty terminal value). Used before a
+	 * quarantined object leaves the quarantine and before its legacy rows are
+	 * pruned. null = cannot tell (keep everything).
+	 *
+	 * @param int $post_id Woo product or variation id.
+	 * @return bool|null
+	 */
+	public static function custom_covers_legacy( $post_id ) {
+		$post_id = absint( $post_id );
+		$type    = $post_id > 0 ? get_post_type( $post_id ) : '';
+		if ( ! in_array( $type, array( 'product', 'product_variation' ), true ) || ! class_exists( 'Mobo_Core_Remote_Identity_Policy' ) ) {
+			return null;
+		}
+		$identity_bypass = class_exists( 'Mobo_Core_Storage_Identity_Meta_Retirement', false ) && method_exists( 'Mobo_Core_Storage_Identity_Meta_Retirement', 'begin_legacy_read_bypass' );
+		self::begin_migration_pre_fence_legacy_reads();
+		if ( $identity_bypass ) {
+			Mobo_Core_Storage_Identity_Meta_Retirement::begin_legacy_read_bypass();
+		}
+		try {
+			if ( 'product' === $type ) {
+				$guid = sanitize_text_field( (string) self::legacy_post_meta( $post_id, 'product_guid' ) );
+				if ( ! Mobo_Core_Remote_Identity_Policy::is_valid( $guid ) ) {
+					return null;
+				}
+				$snapshot = self::legacy_product_snapshot( $guid, $post_id, null );
+				$row      = ( new Mobo_Core_Product_State_Repository() )->get_by_guid( $guid );
+				return self::row_covers_snapshot( $row, $snapshot, 'product' ) && absint( $row['woo_product_id'] ?? 0 ) === $post_id;
+			}
+			$guid   = sanitize_text_field( (string) self::legacy_post_meta( $post_id, 'variant_guid' ) );
+			$parent = absint( wp_get_post_parent_id( $post_id ) );
+			$pguid  = $parent > 0 ? sanitize_text_field( (string) self::legacy_post_meta( $parent, 'product_guid' ) ) : '';
+			if ( ! Mobo_Core_Remote_Identity_Policy::is_valid( $guid ) ) {
+				return null;
+			}
+			$snapshot = self::legacy_variant_snapshot( $guid, $post_id, $pguid, null );
+			$row      = ( new Mobo_Core_Variant_State_Repository() )->get_by_guid( $guid );
+			return self::row_covers_snapshot( $row, $snapshot, 'variation' ) && absint( $row['woo_variation_id'] ?? 0 ) === $post_id;
+		} catch ( Throwable $e ) {
+			return null;
+		} finally {
+			if ( $identity_bypass ) {
+				Mobo_Core_Storage_Identity_Meta_Retirement::end_legacy_read_bypass();
+			}
+			self::end_migration_pre_fence_legacy_reads();
+		}
+	}
+
 	public static function mirror_product_legacy_state( $product_guid, $product_id, $sync_incomplete = false ) {
 		if ( ! self::should_write_custom() ) {
 			return true;

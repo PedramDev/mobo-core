@@ -1155,6 +1155,11 @@ final class Mobo_Core_Storage_Operational_Meta_Retirement {
 			: ( new Mobo_Core_Variant_State_Repository() )->get_by_woo_variation_id( $post_id );
 		if ( '' !== (string) $wpdb->last_error ) { return 'error'; }
 		if ( ! is_array( $row ) ) { return 'keep'; }
+		/* Prune the retained legacy rows only once the Custom row is verified to
+		 * cover them (watermarks, hash, incomplete flag). A Custom row that was
+		 * mirrored from empty post-fence reads would otherwise destroy the only
+		 * real copy. */
+		if ( ! class_exists( 'Mobo_Core_Storage_Bridge' ) || true !== Mobo_Core_Storage_Bridge::custom_covers_legacy( $post_id ) ) { return 'keep'; }
 		return false === self::prune_operational_meta_for_object( $post_id ) ? 'error' : 'clear';
 	}
 

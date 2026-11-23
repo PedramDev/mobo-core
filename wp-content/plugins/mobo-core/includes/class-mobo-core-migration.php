@@ -1153,8 +1153,11 @@ class Mobo_Core_Migration {
 				'copyCursor' => isset( $state['copyCursor'] ) ? $state['copyCursor'] : 0,
 				'cleanupCursor' => isset( $state['cleanupCursor'] ) ? $state['cleanupCursor'] : 0,
 				'reconcileCursor' => isset( $state['reconcileCursor'] ) ? $state['reconcileCursor'] : 0,
-				'backfillStatus' => isset( $state['backfillStatus'] ) ? $state['backfillStatus'] : '',
-				'backfillCursor' => isset( $state['backfillCursor'] ) ? $state['backfillCursor'] : 0,
+				/* The per-call backfill result (retry / retry-wait / retry-deadline /
+				 * paused-systemic) is not progress: only the persisted backfill state
+				 * below counts, with every waiting status mapped to one value. */
+				'backfillStatus' => class_exists( 'Mobo_Core_Storage_Backfill' ) && method_exists( 'Mobo_Core_Storage_Backfill', 'progress_status' ) ? Mobo_Core_Storage_Backfill::progress_status( isset( $state['backfillStatus'] ) ? $state['backfillStatus'] : '' ) : ( isset( $state['backfillStatus'] ) ? $state['backfillStatus'] : '' ),
+				'backfillCursor' => isset( $state['backfillCursor'] ) ? $state['backfillCursor'] : 0, // = the persisted cursor (stable while waiting).
 				'cleanedRows' => isset( $state['cleanedRows'] ) ? $state['cleanedRows'] : 0,
 				'complete' => ! empty( $state['complete'] ),
 				'lastError' => isset( $state['lastError'] ) ? $state['lastError'] : '',
@@ -1174,6 +1177,13 @@ class Mobo_Core_Migration {
 			'singletonCursor' => absint( get_option( 'mobo_core_103454_singleton_meta_dedupe_cursor', 0 ) ),
 			'marked' => class_exists( 'Mobo_Core_Migration_Quarantine' ) ? Mobo_Core_Migration_Quarantine::count() : 0,
 		) );
+		if ( class_exists( 'Mobo_Core_Storage_Backfill' ) && method_exists( 'Mobo_Core_Storage_Backfill', 'progress_state' ) ) {
+			try {
+				$parts[] = 'backfill:' . wp_json_encode( Mobo_Core_Storage_Backfill::progress_state() );
+			} catch ( Throwable $e ) {
+				$parts[] = 'backfill:unavailable';
+			}
+		}
 		/* Seed cursors are durable progress too: a slice whose first pass only advanced
 		 * the Product Map seed may continue with the next unit of work. */
 		$parts[] = 'seed:' . absint( get_option( 'mobo_core_product_map_product_cursor', 0 ) )

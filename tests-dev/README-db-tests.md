@@ -23,6 +23,23 @@ The local staging root account uses a password; an empty password fails with
 `auth_gssapi`. Use only a disposable test server; never a production or
 shared customer database.
 
+## Machine-local settings file (no secrets in git)
+
+Instead of exporting variables, create `tests-dev/.db-test.env`. The file is
+git-ignored, and the suites read it through `tests-dev/db-test-env.php` when
+the variables are not set:
+
+```
+MOBO_TEST_MYSQL_HOST=127.0.0.1
+MOBO_TEST_MYSQL_PORT=3310
+MOBO_TEST_MYSQL_USER=root
+MOBO_TEST_MYSQL_PASS_FROM=<path to the local secrets .env>:<VARIABLE_NAME>
+```
+
+`MOBO_TEST_MYSQL_PASS_FROM` points at an existing local secrets file and the
+variable inside it, so the password itself is never copied. A literal
+`MOBO_TEST_MYSQL_PASS=` line also works.
+
 ## Run
 
 ```bash
