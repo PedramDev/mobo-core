@@ -12694,7 +12694,9 @@ https://source.example/products/test-product/
 		for ( $i = 0; $i < $count; $i++ ) {
 			$low_raw     = isset( $low_values[ $i ] ) ? wc_format_decimal( $low_values[ $i ] ) : '';
 			$high_raw    = isset( $high_values[ $i ] ) ? wc_format_decimal( $high_values[ $i ] ) : '';
-			$benefit_raw = isset( $benefit_values[ $i ] ) ? wc_format_decimal( $benefit_values[ $i ] ) : '';
+			/* Q23 follow-up: the RAW text goes to the benefit parser ("۵۰٬۰۰۰",
+			 * "50.000", "12/5"); wc_format_decimal / a float cast would lose it. */
+			$benefit_raw = isset( $benefit_values[ $i ] ) && is_scalar( $benefit_values[ $i ] ) ? trim( sanitize_text_field( (string) $benefit_values[ $i ] ) ) : '';
 
 			if ( '' === $low_raw && '' === $high_raw && '' === $benefit_raw ) {
 				continue;
@@ -12708,12 +12710,16 @@ https://source.example/products/test-product/
 
 			$is_active = isset( $is_active_values[ $i ] ) && 'false' === sanitize_text_field( $is_active_values[ $i ] ) ? 'false' : 'true';
 
+			$benefit = class_exists( 'Mobo_Core_Dynamic_Price_Rules' )
+				? (float) Mobo_Core_Dynamic_Price_Rules::parse_benefit( $benefit_raw, $benefit_type )['value']
+				: ( is_numeric( $benefit_raw ) ? max( 0, (float) $benefit_raw ) : 0 );
+
 			$rows[] = array(
 				'is_active'    => $is_active,
 				'low'          => is_numeric( $low_raw ) ? max( 0, (float) $low_raw ) : 0,
 				'high'         => is_numeric( $high_raw ) ? max( 0, (float) $high_raw ) : 0,
 				'benefit_type' => $benefit_type,
-				'benefit'      => is_numeric( $benefit_raw ) ? max( 0, (float) $benefit_raw ) : 0,
+				'benefit'      => $benefit,
 			);
 		}
 

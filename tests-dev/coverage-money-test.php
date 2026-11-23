@@ -101,6 +101,7 @@ $GLOBALS['wpdb'] = new Scan_WPDB();
 t_reset();
 $GLOBALS['wpdb'] = new Scan_WPDB();
 t_semantics( null );
+update_option( 'mobo_price_type', 'dynamic-price' );
 update_option( 'mobo_dynamic_price', $rules );
 Mobo_Core_Pricing_Legacy_Semantics::adopt_on_upgrade( '10.33.67' );
 t_check( false === Mobo_Core_Pricing_Legacy_Semantics::legacy_decimal_benefits() && 1 === count( Mobo_Core_Pricing_Legacy_Semantics::state()['decimalRows'] ), 'Q23: upgraded store with a decimal rule: NO legacy reading (applied as written), the changed row recorded' );
@@ -333,10 +334,10 @@ $p = calc()->calculate_price_pair( 0, '1000000', null, 'product' );
 t_same( '1125000', $p['regular_price'], 'percentage "۱۲٫۵" -> 12.5 %' );
 t_same( 'درصد سود قاعده‌ی 12.5٪ قبلاً به‌اشتباه 125٪ اعمال می‌شد؛ از این نسخه همان 12.5٪ اعمال می‌شود', Mobo_Core_Pricing_Legacy_Semantics::benefit_change_text( array( 'type' => 'percentage', 'legacy' => 125.0, 'new' => 12.5 ) ), 'Persian notice/problem text for a changed percentage rule' );
 $rows = Mobo_Core_Pricing_Legacy_Semantics::differing_benefit_rows( json_encode( array(
-	array( 'benefit_type' => 'static', 'benefit' => '50,000' ),
-	array( 'benefit_type' => 'static', 'benefit' => '50.000' ),
-	array( 'benefit_type' => 'percentage', 'benefit' => '12.5' ),
-	array( 'benefit_type' => 'static', 'benefit' => '۵۰٬۰۰۰' ),
+	array( 'is_active' => 'true', 'benefit_type' => 'static', 'benefit' => '50,000' ),
+	array( 'is_active' => 'true', 'benefit_type' => 'static', 'benefit' => '50.000' ),
+	array( 'is_active' => 'true', 'benefit_type' => 'percentage', 'benefit' => '12.5' ),
+	array( 'is_active' => 'true', 'benefit_type' => 'static', 'benefit' => '۵۰٬۰۰۰' ),
 ) ) );
 t_check( 2 === count( $rows ) && 2 === $rows[0]['row'] && 3 === $rows[1]['row'], 'only rules whose amount really changes are announced ("12.5" and "۵۰٬۰۰۰"; "50,000" and "50.000" stay 50,000)' );
 $saved_wpdb = $GLOBALS['wpdb'];
@@ -379,5 +380,121 @@ for ( $pass = 0; $pass < 5; $pass++ ) {
 }
 t_same( 23, count( $seen ), '23 held orders, 5 per pass, even ids removed as they are visited: all 23 are visited in 5 passes' );
 t_same( array(), call_user_func( $R, array(), 0, 50 ), 'empty index: nothing to visit' );
+
+echo "\n[11] Q23 follow-up: robust benefit forms, active dynamic rows only, one re-price, raw editor input\n";
+$P = array( 'Mobo_Core_Dynamic_Price_Rules', 'parse_benefit' );
+foreach ( array(
+	array( '12/5', 'percentage', 12.5, '' ),
+	array( '۱۲/۵', 'percentage', 12.5, '' ),
+	array( '12%', 'percentage', 12.0, '' ),
+	array( '۱۲٪', 'percentage', 12.0, '' ),
+	array( '50000 تومان', 'static', 50000.0, '' ),
+	array( '۵۰٬۰۰۰ ریال', 'static', 50000.0, '' ),
+	array( 'IRT 50,000', 'static', 50000.0, '' ),
+	array( '50.000 تومان', 'static', 50000.0, '' ),
+	array( '-5', 'percentage', 0.0, 'negative' ),
+	array( '−5', 'static', 0.0, 'negative' ),
+	array( -5, 'static', 0.0, 'negative' ),
+	array( '12/5', 'static', 125.0, 'unrecognized' ),
+	array( '12.5.1', 'percentage', 1251.0, 'unrecognized' ),
+	array( '50000ت', 'static', 50000.0, 'unrecognized' ),
+	array( '12.5', 'percentage', 12.5, '' ),
+	array( '', 'static', 0.0, '' ),
+) as $c ) {
+	$r = call_user_func( $P, $c[0], $c[1] );
+	t_check( abs( $r['value'] - $c[2] ) < 0.000001 && $c[3] === $r['problem'], sprintf( '"%s" (%s) -> %s%s', $c[0], $c[1], $c[2], '' !== $c[3] ? ' + problem ' . $c[3] : '' ) );
+}
+t_same( 5.0, Mobo_Core_Pricing_Legacy_Semantics::legacy_benefit_value( '-5' ), '(10.33.67 read "-5" as 5; now 0 with a problem: a benefit is never negative)' );
+t_reset();
+t_semantics( null );
+t_setting( 'mobo_price_type', 'dynamic-price' );
+t_setting( 'mobo_dynamic_price', json_encode( array( array( 'is_active' => 'true', 'low' => 0, 'high' => 0, 'benefit_type' => 'percentage', 'benefit' => '12/5' ) ) ) );
+$p = calc()->calculate_price_pair( 0, '1000000', null, 'product' );
+t_same( '1125000', $p['regular_price'], 'calculator: percentage "12/5" -> 12.5 % (was 0 % = base price)' );
+t_setting( 'mobo_dynamic_price', json_encode( array( array( 'is_active' => 'true', 'low' => 0, 'high' => 0, 'benefit_type' => 'static', 'benefit' => '50000ت' ) ) ) );
+$p = calc()->calculate_price_pair( 0, '1000000', null, 'product' );
+t_same( '1050000', $p['regular_price'], 'calculator: leftover character -> digits-only value (+50,000), never 0' );
+t_check( isset( $GLOBALS['t_options']['mobo_core_ambiguous_benefits_reported']['50000ت'] ), '...reported once (pricing_rule_benefit_unrecognized)' );
+t_setting( 'mobo_dynamic_price', json_encode( array( array( 'is_active' => 'true', 'low' => 0, 'high' => 0, 'benefit_type' => 'static', 'benefit' => '-5000' ) ) ) );
+$p = calc()->calculate_price_pair( 0, '1000000', null, 'product' );
+t_same( '1000000', $p['regular_price'], 'calculator: negative -> 0 (never below the base price)' );
+t_check( isset( $GLOBALS['t_options']['mobo_core_ambiguous_benefits_reported']['-5000'] ), '...reported once (pricing_rule_benefit_negative)' );
+$cs = file_get_contents( $t_inc . 'class-mobo-core-price-calculator.php' );
+t_check( false !== strpos( $cs, "'pricing_rule_benefit_negative' : 'pricing_rule_benefit_unrecognized'" ), '...both problem codes exist' );
+
+/* differing rows: only active rows */
+$rows = Mobo_Core_Pricing_Legacy_Semantics::differing_benefit_rows( json_encode( array(
+	array( 'is_active' => 'false', 'benefit_type' => 'percentage', 'benefit' => '12.5' ),
+	array( 'is_active' => 'true', 'benefit_type' => 'percentage', 'benefit' => '7.5' ),
+) ) );
+t_check( 1 === count( $rows ) && 1 === $rows[0]['row'], 'an inactive decimal row is not announced (prices nothing); row numbers stay the editor rows' );
+
+/* scopes: installation not dynamic, a Connection dynamic, a Connection inheriting */
+final class Scope_WPDB {
+	public $postmeta = 'wp_postmeta'; public $posts = 'wp_posts'; public $options = 'wp_options'; public $prefix = 'wp_';
+	public $last_error = ''; public $rows = array();
+	public function prepare( $q, ...$a ) { return $q; }
+	public function esc_like( $t ) { return $t; }
+	public function get_var( $q ) { return false !== strpos( $q, 'SHOW TABLES' ) ? 'wp_mobo_connection_settings' : '0'; }
+	public function get_col( $q ) { return array(); }
+	public function get_results( $q, $o = null ) { return false !== strpos( $q, 'connection_id, setting_key, setting_value' ) ? $this->rows : array(); }
+}
+$decimal_rules = json_encode( array( array( 'is_active' => 'true', 'low' => 0, 'high' => 0, 'benefit_type' => 'percentage', 'benefit' => '12.5' ) ) );
+$adopt = static function ( $install_type, $rows ) use ( $decimal_rules ) {
+	$saved = $GLOBALS['wpdb'];
+	t_reset();
+	$sw = new Scope_WPDB(); $sw->rows = $rows;
+	$GLOBALS['wpdb'] = $sw;
+	t_semantics( null );
+	update_option( 'mobo_price_type', $install_type );
+	update_option( 'mobo_dynamic_price', $decimal_rules );
+	Mobo_Core_Pricing_Legacy_Semantics::adopt_on_upgrade( '10.33.67' );
+	$GLOBALS['wpdb'] = $saved;
+	return Mobo_Core_Pricing_Legacy_Semantics::state();
+};
+$st = $adopt( 'static-price', array() );
+t_check( empty( $st['decimalRows'] ) && empty( $st['repricePending'] ) && array() === Mobo_Core_Pricing_Legacy_Semantics::fingerprint_fragment(), 'store not on dynamic pricing with leftover decimal rows: no marker, no re-price (identical hash)' );
+$st = $adopt( 'static-price', array(
+	array( 'connection_id' => 2, 'setting_key' => 'mobo_price_type', 'setting_value' => 'dynamic-price' ),
+	array( 'connection_id' => 2, 'setting_key' => 'mobo_dynamic_price', 'setting_value' => json_encode( array( array( 'is_active' => 'true', 'benefit_type' => 'percentage', 'benefit' => '7.5' ) ) ) ),
+	array( 'connection_id' => 3, 'setting_key' => 'mobo_price_type', 'setting_value' => 'static-price' ),
+	array( 'connection_id' => 3, 'setting_key' => 'mobo_dynamic_price', 'setting_value' => json_encode( array( array( 'is_active' => 'true', 'benefit_type' => 'percentage', 'benefit' => '9.5' ) ) ) ),
+) );
+t_check( 1 === count( $st['decimalRows'] ) && '7.5' === $st['decimalRows'][0]['benefit'], '...a Connection on dynamic pricing counts; a Connection on static pricing does not' );
+$st = $adopt( 'dynamic-price', array(
+	array( 'connection_id' => 4, 'setting_key' => 'mobo_dynamic_price', 'setting_value' => json_encode( array( array( 'is_active' => 'true', 'benefit_type' => 'percentage', 'benefit' => '3.5' ) ) ) ),
+) );
+t_check( 2 === count( $st['decimalRows'] ), '...a Connection without its own price type follows the installation (dynamic here)' );
+
+/* one Reprice run at adoption, only for affected stores */
+if ( ! class_exists( 'Mobo_Core_Reprice_Queue', false ) ) {
+	class Mobo_Core_Reprice_Queue {
+		public static $starts = array(); public static $result = array( 'success' => true );
+		public function start( $source = 'admin' ) { self::$starts[] = $source; return self::$result; }
+	}
+}
+if ( ! class_exists( 'Mobo_Core_Lock', false ) ) { class Mobo_Core_Lock {} }
+Mobo_Core_Reprice_Queue::$starts = array();
+$st = $adopt( 'static-price', array() );
+t_same( array(), Mobo_Core_Reprice_Queue::$starts, 'unaffected upgraded store: no Reprice run' );
+Mobo_Core_Reprice_Queue::$result = array( 'success' => false, 'status' => 'locked' );
+$st = $adopt( 'dynamic-price', array() );
+t_check( array( 'pricing_semantics' ) === Mobo_Core_Reprice_Queue::$starts && ! empty( $st['repricePending'] ) && empty( $st['repriceQueuedAt'] ), 'affected store: the Reprice queue is asked once at adoption; busy -> stays pending' );
+Mobo_Core_Pricing_Legacy_Semantics::maybe_queue_reprice();
+t_same( 1, count( Mobo_Core_Reprice_Queue::$starts ), '...retried at most every 10 minutes' );
+Mobo_Core_Reprice_Queue::$result = array( 'success' => true );
+$s2 = Mobo_Core_Pricing_Legacy_Semantics::state(); $s2['repriceTriedAt'] = time() - 700; update_option( Mobo_Core_Pricing_Legacy_Semantics::OPTION, $s2 ); Mobo_Core_Pricing_Legacy_Semantics::reset_cache();
+t_check( true === Mobo_Core_Pricing_Legacy_Semantics::maybe_queue_reprice() && 2 === count( Mobo_Core_Reprice_Queue::$starts ), '...started when the queue is free' );
+Mobo_Core_Pricing_Legacy_Semantics::reset_cache();
+$s3 = Mobo_Core_Pricing_Legacy_Semantics::state(); $s3['repriceTriedAt'] = 0; update_option( Mobo_Core_Pricing_Legacy_Semantics::OPTION, $s3 ); Mobo_Core_Pricing_Legacy_Semantics::reset_cache();
+t_check( false === Mobo_Core_Pricing_Legacy_Semantics::maybe_queue_reprice() && 2 === count( Mobo_Core_Reprice_Queue::$starts ) && ! empty( Mobo_Core_Pricing_Legacy_Semantics::state()['repriceQueuedAt'] ), '...and only once' );
+$ls4 = file_get_contents( $t_inc . 'class-mobo-core-pricing-legacy-semantics.php' );
+$rn  = substr( $ls4, strpos( $ls4, 'public static function render_admin_notice()' ), 400 );
+t_check( false !== strpos( $rn, 'self::maybe_queue_reprice();' ), '...a pending run is retried from the admin notice (web request, weak hosting)' );
+
+/* rule editor: raw POST text goes to the parser */
+$ad4 = file_get_contents( $t_inc . 'class-mobo-core-admin.php' );
+$cl  = substr( $ad4, strpos( $ad4, 'private function collect_dynamic_price_rows_from_post' ), 3600 );
+t_check( false === strpos( $cl, 'wc_format_decimal( $benefit_values[ $i ] )' ) && false !== strpos( $cl, "Mobo_Core_Dynamic_Price_Rules::parse_benefit( \$benefit_raw, \$benefit_type )['value']" ) && false !== strpos( $cl, "'benefit'      => \$benefit," ), 'rule editor: the raw text is parsed ("۵۰٬۰۰۰" saved as 50000, "50.000" as 50000), not wc_format_decimal + float' );
 
 t_done();

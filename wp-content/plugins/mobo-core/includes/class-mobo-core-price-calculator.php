@@ -484,6 +484,8 @@ class Mobo_Core_Price_Calculator {
 			$benefit_value = (float) $parsed['value'];
 			if ( ! empty( $parsed['ambiguous'] ) ) {
 				self::report_ambiguous_benefit( (string) $condition['benefit'] );
+			} elseif ( ! empty( $parsed['problem'] ) ) {
+				self::report_benefit_problem( (string) $condition['benefit'], (string) $parsed['problem'], $benefit_value );
 			}
 
 			if ( 'static' === $benefit_type ) {
@@ -566,6 +568,45 @@ class Mobo_Core_Price_Calculator {
 				)
 			);
 		}
+	}
+
+	/**
+	 * A benefit that could not be read exactly as written: negative (applied as
+	 * 0) or with leftover characters (applied as its digits, the 10.33.67
+	 * reading). Reported once per distinct value.
+	 *
+	 * @param string $raw     Stored benefit.
+	 * @param string $problem negative|unrecognized.
+	 * @param float  $applied Value applied.
+	 * @return void
+	 */
+	private static function report_benefit_problem( $raw, $problem, $applied ) {
+		$key  = substr( sanitize_text_field( (string) $raw ), 0, 32 );
+		$done = get_option( 'mobo_core_ambiguous_benefits_reported', array() );
+		$done = is_array( $done ) ? $done : array();
+		if ( isset( $done[ $key ] ) || count( $done ) >= 50 ) {
+			return;
+		}
+		$done[ $key ] = time();
+		update_option( 'mobo_core_ambiguous_benefits_reported', $done, false );
+		if ( ! class_exists( 'Mobo_Core_Problem_Report' ) ) {
+			return;
+		}
+		$negative = 'negative' === $problem;
+		Mobo_Core_Problem_Report::record(
+			$negative ? 'pricing_rule_benefit_negative' : 'pricing_rule_benefit_unrecognized',
+			array(
+				'severity'    => 'warn',
+				'scope'       => 'config',
+				'object_type' => 'site',
+				'object_id'   => 'benefit_' . md5( $key ),
+				'title'       => $negative
+					? sprintf( 'سود «%s» در قیمت‌گذاری پویا منفی است و ۰ در نظر گرفته شد (سود هرگز منفی اعمال نمی‌شود)؛ لطفاً آن را اصلاح کنید', $key )
+					: sprintf( 'سود «%s» در قیمت‌گذاری پویا کاراکتر ناشناخته دارد و مثل نسخه قبل %s در نظر گرفته شد؛ لطفاً آن را فقط با عدد بنویسید', $key, number_format( (float) $applied ) ),
+				'detail'      => $negative ? 'Negative dynamic-price benefit applied as 0.' : 'Dynamic-price benefit with leftover characters applied as its digits (10.33.67 reading).',
+				'data'        => array( 'benefit' => $key, 'applied' => (float) $applied ),
+			)
+		);
 	}
 
 	/** @var float Coverage audit 3: cost basis of the price being calculated. */
