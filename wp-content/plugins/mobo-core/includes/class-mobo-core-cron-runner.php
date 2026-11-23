@@ -1124,6 +1124,7 @@ class Mobo_Core_Cron_Runner {
 		 * left, which starved it. When it is overdue (never refreshed, or more
 		 * than 2x its interval ago) it runs here, BEFORE the rounds, bounded.
 		 * Review 4: only after a fast last refresh (a slow/killed one runs after).
+		 * Review 5: or when the last refresh is > 2 h old and >= 15 s remain.
 		 */
 		$stuck_detector_ran = false;
 		/* Review 4: the runner heartbeat dates outages for the detector clock. */
@@ -1132,7 +1133,7 @@ class Mobo_Core_Cron_Runner {
 		}
 		if ( class_exists( 'Mobo_Core_Stuck_Variable_Detector' ) && method_exists( 'Mobo_Core_Stuck_Variable_Detector', 'run_before_rounds' )
 			&& ! ( class_exists( 'Mobo_Core_Upgrade_Coordinator' ) && Mobo_Core_Upgrade_Coordinator::is_active() )
-			&& Mobo_Core_Stuck_Variable_Detector::run_before_rounds()
+			&& Mobo_Core_Stuck_Variable_Detector::run_before_rounds( null, max( 0.0, (float) $deadline - microtime( true ) ) )
 			&& $this->has_time_remaining( $deadline, (float) $config['safetyMarginSeconds'] + 2.0 )
 			&& $this->has_memory_headroom( $config ) ) {
 			$stuck_detector_ran = true;

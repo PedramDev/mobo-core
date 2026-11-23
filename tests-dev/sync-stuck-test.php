@@ -203,6 +203,8 @@ $add( 605, array( 'simpleMeta' => true, 'vmap' => array( 1, 1 ) ) );            
 $add( 606, array( 'simpleGuid' => true, 'variants' => array( 1, 1, 1 ) ) );                                  // simple_variant_guid set, stale variant rows
 $add( 607, array( 'variants' => array( 2, 2 ) ) );                                                           // two variants of ANOTHER Connection
 $add( 608, array( 'cids' => array( 0 ), 'vmap' => array( 1 ), 'variants' => array( 1, 1 ) ) );               // legacy 0 map row, evidence only under 1
+if ( ! function_exists( 'get_option' ) ) { function get_option( $k, $d = false ) { return array_key_exists( $k, $GLOBALS['t_opts'] ?? array() ) ? $GLOBALS['t_opts'][ $k ] : $d; } }
+if ( ! function_exists( 'update_option' ) ) { function update_option( $k, $v, $a = null ) { $GLOBALS['t_opts'][ $k ] = $v; return true; } }
 require $inc . 'class-mobo-core-stuck-variable-detector.php';
 $sql_runs = static function ( $tables ) use ( $db ) {
 	foreach ( array( 0, 1, 2 ) as $cid ) {
@@ -231,8 +233,24 @@ $db->pdo->beginTransaction();
 for ( $i = 10001; $i <= 11100; $i++ ) { $add( $i, array() ); }
 $add( 11101, array( 'attr' => false, 'vmap' => array( 1 ) ) );
 $db->pdo->commit();
+$GLOBALS['t_opts'] = array();
 $paged = $keys();
 check( in_array( '1:11101', $paged, true ) && ! array_filter( $paged, static function ( $k ) { $id = (int) substr( $k, 2 ); return $id >= 10001 && $id <= 11100; } ), 'pre-selection pages past 1100 plain products to the real candidate (bounded pages), none of the plain ones listed' );
+/* Review 5: rotating pre-selection cursor - 6000 plain incomplete products ahead of one real candidate
+ * (beyond 5 x 1000 per refresh): reached by a later refresh, clocks outside the scanned range kept. */
+$db->pdo->beginTransaction();
+for ( $i = 20001; $i <= 26000; $i++ ) { $add( $i, array() ); }
+$add( 26001, array( 'attr' => false, 'vmap' => array( 1 ) ) );
+$db->pdo->commit();
+$GLOBALS['t_opts'] = array();
+$first  = $keys();
+$cursor = $GLOBALS['t_opts'][ Mobo_Core_Stuck_Variable_Detector::PRESELECT_CURSOR_OPTION ][1] ?? 0;
+check( ! in_array( '1:26001', $first, true ) && $cursor > 0, 'refresh 1: 5 pages examined, the candidate beyond them not yet reached, cursor kept (' . $cursor . ')' );
+check( Mobo_Core_Stuck_Variable_Detector::was_scanned( 1, 200 ) && ! Mobo_Core_Stuck_Variable_Detector::was_scanned( 1, 26001 ), '  scanned ranges: product 200 examined, 26001 not (its clock is not pruned)' );
+$second = $keys();
+check( in_array( '1:26001', $second, true ), 'refresh 2 resumes from the cursor and reaches the candidate beyond 5000 incomplete products' );
+$third = $keys();
+check( in_array( '1:200', $third, true ) || in_array( '1:200', $second, true ), '  and wraps around to the start again' );
 $GLOBALS['wpdb'] = $saved_wpdb;
 $src_sql = Mobo_Core_Stuck_Variable_Detector::sql( 'wp_', 100, 1 );
 check( false === strpos( $src_sql, 'is_variation' ) && false !== strpos( $src_sql, "s.meta_key = '_mobo_simple_variant_mapped'" ) && false !== strpos( $src_sql, 'sp.woo_product_id = p.ID' ), 'is_variation attributes are no evidence; products the Source made simple are excluded' );
