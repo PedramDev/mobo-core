@@ -1020,6 +1020,30 @@ class Mobo_Core_Cron_Runner {
 			self::set_stage( 'runner-start' );
 		}
 
+		/*
+		 * Converge-page: the post-upgrade convergence start is a normal runner
+		 * stage (it used to run inside every Backend request and died there on
+		 * large catalogs). It gets at most 60 % of the remaining slice so queue
+		 * work keeps progressing, it resumes its paged scan from a durable cursor,
+		 * and a death here degrades only this stage on the next slice.
+		 */
+		if ( '1' === (string) get_option( 'mobo_core_103473_post_upgrade_convergence_pending', '0' )
+			&& class_exists( 'Mobo_Core_Migration' ) && method_exists( 'Mobo_Core_Migration', 'advance_post_upgrade_convergence' )
+			&& ! ( class_exists( 'Mobo_Core_Upgrade_Coordinator' ) && Mobo_Core_Upgrade_Coordinator::is_active() )
+			&& ! self::skip_stage_when_degraded( 'post-upgrade-convergence', $config )
+			&& $this->has_memory_headroom( $config )
+			&& $this->has_time_remaining( $deadline, $config['safetyMarginSeconds'] )
+			&& $this->renew_runner_lock( $lock_token, $config['lockTtlSeconds'], $lock_renewals ) ) {
+			$stage_deadline = self::convergence_stage_deadline( microtime( true ), $deadline, (float) $config['safetyMarginSeconds'] );
+			self::set_stage( 'post-upgrade-convergence' );
+			try {
+				$aggregate['postUpgradeConvergence'] = Mobo_Core_Migration::advance_post_upgrade_convergence( $stage_deadline );
+			} catch ( Throwable $e ) {
+				$aggregate['postUpgradeConvergence'] = $this->exception_result( 'post-upgrade-convergence-exception', $e );
+			}
+			self::set_stage( 'runner-start' );
+		}
+
 		/* Deferred category/tag/shop/home page-cache invalidation is driven by the real Mobo runner. */
 		if ( class_exists( 'Mobo_Core_Cache_Purger' ) && method_exists( 'Mobo_Core_Cache_Purger', 'process_due_archive_purge' ) && $this->renew_runner_lock( $lock_token, $config['lockTtlSeconds'], $lock_renewals ) ) {
 			/* UX60: snapshot collection can be expensive; do not start the first
@@ -2899,6 +2923,25 @@ class Mobo_Core_Cron_Runner {
 			return in_array( (string) $stage, array( 'health-snapshot', 'cache-warmup' ), true );
 		}
 		return 1 === $level && '' !== (string) $last_dead && (string) $stage === (string) $last_dead;
+	}
+
+	/**
+	 * Pure (converge-page): deadline of the convergence stage: at most 60 % of
+	 * what is left of the slice, never past the slice deadline minus its safety
+	 * margin, and at least 2 s when that much is left.
+	 *
+	 * @param float $now      Now (microtime).
+	 * @param float $deadline Slice deadline.
+	 * @param float $margin   Safety margin (s).
+	 * @return float
+	 */
+	public static function convergence_stage_deadline( $now, $deadline, $margin ) {
+		$hard = (float) $deadline - max( 0.0, (float) $margin );
+		$left = $hard - (float) $now;
+		if ( $left <= 0 ) {
+			return (float) $now;
+		}
+		return min( $hard, (float) $now + max( min( 2.0, $left ), $left * 0.6 ) );
 	}
 
 	/** @return bool */

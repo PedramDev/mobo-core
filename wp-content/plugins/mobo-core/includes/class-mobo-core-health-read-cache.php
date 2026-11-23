@@ -875,45 +875,81 @@ final class Mobo_Core_Health_Read_Cache {
 	 * @return string refreshed|in-progress|failed
 	 */
 	public static function refresh_sync_health_snapshot_paged( $limit, $deadline ) {
+		$step = self::advance_sync_health_scan( $limit, $deadline );
+		return (string) $step['status'];
+	}
+
+	/**
+	 * Converge-page: one deadline/memory-bounded slice of a paged operational
+	 * scan; on completion (owner-aware scans only) the snapshot is published for
+	 * $limit and trimmed for 20 and 15 rows, and the result is returned.
+	 *
+	 * @param int    $limit        Detail limit.
+	 * @param float  $deadline     Absolute microtime deadline.
+	 * @param string $scan_key     Independent scan key ('' = the snapshot refresh).
+	 * @param bool   $ignore_owner Classify ignoring the targeted-recovery owner (never published).
+	 * @return array{status:string,result?:array,progress?:array}
+	 */
+	public static function advance_sync_health_scan( $limit, $deadline, $scan_key = '', $ignore_owner = false ) {
 		if ( self::$sync_refreshing ) {
-			return 'in-progress';
+			return array( 'status' => 'in-progress' );
 		}
+		$limit = max( 1, absint( $limit ) );
 		self::$sync_refreshing = true;
 		try {
-			$page = Mobo_Core_Sync_Health::run_operational_scan_page( max( 1, absint( $limit ) ), (float) $deadline );
+			$page = Mobo_Core_Sync_Health::run_operational_scan_page( $limit, (float) $deadline, 200, 0, (string) $scan_key, (bool) $ignore_owner );
 			if ( empty( $page['complete'] ) ) {
 				if ( 'in-progress' === (string) ( $page['status'] ?? '' ) ) {
-					return 'in-progress';
+					return array( 'status' => 'in-progress', 'progress' => array( 'processed' => absint( $page['processed'] ?? 0 ), 'cursor' => absint( $page['cursor'] ?? 0 ), 'memoryStopped' => ! empty( $page['memoryStopped'] ) ) );
 				}
 				Mobo_Core_Settings::update( 'mobo_core_sync_health_snapshot_last_error', 'Operational Sync Health refresh unavailable: ' . sanitize_key( (string) ( $page['status'] ?? '' ) ), false );
-				return 'failed';
+				return array( 'status' => 'failed' );
 			}
 			$result = isset( $page['result'] ) && is_array( $page['result'] ) ? $page['result'] : array();
-			if ( self::sync_health_result_is_usable( $result ) && self::store_sync_health_operational_snapshot( max( 1, absint( $limit ) ), $result ) ) {
-				/* The /health payload asks for 15 detail rows; a missing 15-row snapshot
-				 * would make it run the full synchronous scan. Same scan, first 15 rows. */
-				if ( absint( $limit ) > 15 ) {
+			if ( ! self::sync_health_result_is_usable( $result ) ) {
+				Mobo_Core_Settings::update( 'mobo_core_sync_health_snapshot_last_error', 'Operational Sync Health refresh did not return a usable result.', false );
+				return array( 'status' => 'failed' );
+			}
+			if ( $ignore_owner ) {
+				return array( 'status' => 'refreshed', 'result' => $result ); /* A2-8: never cached */
+			}
+			if ( ! self::store_sync_health_operational_snapshot( $limit, $result ) ) {
+				return array( 'status' => 'failed' );
+			}
+			/* The /health payload asks for 15 detail rows and the admin for 20; same
+			 * scan, first rows. */
+			foreach ( array( 20, 15 ) as $small ) {
+				if ( $limit > $small ) {
 					$trimmed = $result;
 					foreach ( array( 'unownedRows', 'verificationRows', 'activeRetryRows', 'terminalRows' ) as $list_key ) {
 						if ( isset( $trimmed[ $list_key ] ) && is_array( $trimmed[ $list_key ] ) ) {
-							$trimmed[ $list_key ] = array_slice( $trimmed[ $list_key ], 0, 15 );
+							$trimmed[ $list_key ] = array_slice( $trimmed[ $list_key ], 0, $small );
 						}
 					}
-					self::store_sync_health_operational_snapshot( 15, $trimmed );
+					self::store_sync_health_operational_snapshot( $small, $trimmed );
 				}
-				Mobo_Core_Settings::update( self::SYNC_BACKGROUND_SUCCESS_OPTION, time(), false );
-				Mobo_Core_Settings::delete( self::SYNC_REFRESH_REQUESTED_AT_OPTION );
-				Mobo_Core_Settings::delete( self::SYNC_REFRESH_REQUESTED_LIMIT_OPTION );
-				return 'refreshed';
 			}
-			Mobo_Core_Settings::update( 'mobo_core_sync_health_snapshot_last_error', 'Operational Sync Health refresh did not return a usable result.', false );
-			return 'failed';
+			Mobo_Core_Settings::update( self::SYNC_BACKGROUND_SUCCESS_OPTION, time(), false );
+			Mobo_Core_Settings::delete( self::SYNC_REFRESH_REQUESTED_AT_OPTION );
+			Mobo_Core_Settings::delete( self::SYNC_REFRESH_REQUESTED_LIMIT_OPTION );
+			return array( 'status' => 'refreshed', 'result' => $result );
 		} catch ( Throwable $e ) {
 			Mobo_Core_Settings::update( 'mobo_core_sync_health_snapshot_last_error', 'Sync Health refresh failed with an internal exception.', false );
-			return 'failed';
+			return array( 'status' => 'failed' );
 		} finally {
 			self::$sync_refreshing = false;
 		}
+	}
+
+	/**
+	 * Converge-page: ask for a snapshot refresh instead of running the full scan
+	 * inline (the paged real-cron refresh picks it up).
+	 *
+	 * @param int $limit Detail limit.
+	 * @return void
+	 */
+	public static function request_sync_refresh( $limit = 20 ) {
+		self::schedule_sync_refresh( max( 1, absint( $limit ) ) );
 	}
 
 	/**

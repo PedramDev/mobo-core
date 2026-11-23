@@ -550,5 +550,75 @@ if ( $usage > 0 ) {
 check( 'unlimited memory_limit -> never stops', ( ini_set( 'memory_limit', '-1' ) || true ) && false === $D::memory_guard( 0.6, 0.75 ) );
 ini_set( 'memory_limit', $old_limit );
 
+echo "\n[converge-page] post-upgrade convergence classification: paged, resumable, same result\n";
+/* casemobilee-sized catalog with mixed states (incomplete map rows, failed/behind Health). */
+if ( ! function_exists( 'wc_get_product' ) ) { function wc_get_product( $id ) { return false; } } /* incomplete rows: structure check (deterministic) */
+function conv_rows( $n ) {
+	$rows = array();
+	for ( $i = 1; $i <= $n; $i++ ) {
+		$failed = 0 === $i % 11;
+		$behind = 0 === $i % 13;
+		$rows[] = array( 'map_id' => $i * 3, 'remote_guid' => 'cg-' . $i, 'wp_post_id' => 20000 + $i, 'map_last_hash' => ( 0 === $i % 5 ? '' : 'h' . $i ), 'map_sync_incomplete' => ( 0 === $i % 7 ? 1 : 0 ), 'map_updated_at' => '',
+			'health_id' => ( $failed || $behind ) ? $i : 0, 'health_wp_product_id' => ( $failed || $behind ) ? 20000 + $i : 0, 'portal_revision' => 0, 'portal_version' => '', 'portal_hash' => '',
+			'sync_status' => $failed ? 'failed' : ( $behind ? 'behind' : '' ), 'last_error' => $failed ? 'x' : null, 'health_updated_at' => null );
+	}
+	return $rows;
+}
+function conv_strip( $r ) {
+	unset( $r['scanStartedAt'], $r['scanSlices'], $r['generatedAt'], $r['snapshotGeneratedAt'], $r['checkedAt'] );
+	return $r;
+}
+$GLOBALS['__store'] = array( 'raw' => array(), 'opt' => array() );
+$GLOBALS['wpdb']->map_rows = conv_rows( 3000 );
+$GLOBALS['__slow_meta'] = array();
+$one = $H::run_operational_scan_page( 1000, microtime( true ) + 600, 1000, 0, 'oneshot' );
+check( 'one-shot reference scan completes (3000 products)', true === $one['complete'] && 3000 === $one['result']['operational']['currentProducts'] );
+/* Tight budget: ~2 ms per product, slices of 1.4 s (0.4 s of work after the 1 s margin). */
+for ( $i = 1; $i <= 3000; $i++ ) { $GLOBALS['__slow_meta'][ 20000 + $i ] = 0.002; }
+$slices = 0; $max_slice = 0.0; $page = array( 'complete' => false );
+while ( empty( $page['complete'] ) && $slices < 200 ) {
+	$t0 = microtime( true );
+	$page = $H::run_operational_scan_page( 1000, microtime( true ) + 1.4, 200, 0, 'conv' );
+	$max_slice = max( $max_slice, microtime( true ) - $t0 );
+	$slices++;
+	if ( empty( $page['complete'] ) && 'in-progress' !== $page['status'] ) { break; }
+}
+$GLOBALS['__slow_meta'] = array();
+check( 'tight budget: resumes over many slices and completes', true === $page['complete'] && $slices >= 10, 'slices=' . $slices );
+check( '  no slice overruns its budget', $max_slice < 1.4, sprintf( 'max %.2fs', $max_slice ) );
+check( '  same counters as the one-shot scan', $one['result']['operational'] === $page['result']['operational'] );
+check( '  same detail lists (unowned, verification, active retry, terminal)', $one['result']['unownedRows'] === $page['result']['unownedRows'] && $one['result']['verificationRows'] === $page['result']['verificationRows'] && $one['result']['activeRetryRows'] === $page['result']['activeRetryRows'] && $one['result']['terminalRows'] === $page['result']['terminalRows'] );
+check( '  same operational status', conv_strip( $one['result'] )['operationalStatus'] === conv_strip( $page['result'] )['operationalStatus'] && absint( $page['result']['scanSlices'] ?? 0 ) === $slices );
+/* Independent cursors: the snapshot refresh ('') never resets the convergence scan ('conv'). */
+$GLOBALS['__store'] = array( 'raw' => array(), 'opt' => array() );
+$c1 = $H::run_operational_scan_page( 1000, microtime( true ) + 60, 200, 1, 'conv' );
+$snap = $H::run_operational_scan_page( 20, microtime( true ) + 60, 1000, 0, '' );
+$c2 = $H::run_operational_scan_page( 1000, microtime( true ) + 60, 200, 1, 'conv' );
+check( 'snapshot refresh and convergence scan keep separate cursors', false === $c1['complete'] && true === $snap['complete'] && 600 === $c1['cursor'] && 1200 === $c2['cursor'] );
+check( '  scan option names are independent', $H::scan_state_option( 1, 'conv' ) !== $H::scan_state_option( 1, '' ) && $H::SCAN_STATE_OPTION_PREFIX . '1' === $H::scan_state_option( 1, '' ) );
+$prog = $H::scan_progress( 'conv' );
+check( '  progress readable for Health without classification', true === $prog['running'] && 400 === $prog['processed'] && 1200 === $prog['cursor'] && 2 === $prog['slices'] );
+check( 'convergence stage deadline: 60 % of the slice, inside the safety margin', abs( 1000.0 + 0.6 * 17.0 - Mobo_Core_Cron_Runner::convergence_stage_deadline( 1000.0, 1020.0, 3.0 ) ) < 0.001 && 1017.0 >= Mobo_Core_Cron_Runner::convergence_stage_deadline( 1000.0, 1020.0, 3.0 ) );
+check( '  kick slice (8 s budget, 3 s margin): 3 s of scanning', abs( 1003.0 - Mobo_Core_Cron_Runner::convergence_stage_deadline( 1000.0, 1008.0, 3.0 ) ) < 0.001 );
+check( '  nothing left -> no time', 1000.0 === Mobo_Core_Cron_Runner::convergence_stage_deadline( 1000.0, 1002.0, 3.0 ) );
+$inc_dir = dirname( __DIR__ ) . '/wp-content/plugins/mobo-core/includes/';
+$mig = (string) file_get_contents( $inc_dir . 'class-mobo-core-migration.php' );
+$def = substr( $mig, strpos( $mig, 'public static function run_deferred_repairs' ) );
+$def = substr( $def, 0, strpos( $def, "\n\t}\n" ) );
+check( 'run_deferred_repairs (Backend REST requests) no longer starts the convergence', false === strpos( $def, 'start_targeted_convergence_recovery' ) );
+$adv = substr( $mig, strpos( $mig, 'public static function advance_post_upgrade_convergence(' ), 2500 );
+check( 'the runner stage waits for the migration stamp', false !== strpos( $adv, "MOBO_CORE_VERSION !== (string) get_option( 'mobo_core_db_version', '' )" ) && false !== strpos( $adv, "'waiting-for-stamp'" ) && false !== strpos( $adv, "'scan-in-progress'" ) );
+$cr = (string) file_get_contents( $inc_dir . 'class-mobo-core-cron-runner.php' );
+check( 'cron runner runs it as a deadline-bounded stage', false !== strpos( $cr, 'Mobo_Core_Migration::advance_post_upgrade_convergence( $stage_deadline )' ) && false !== strpos( $cr, "skip_stage_when_degraded( 'post-upgrade-convergence', \$config )" ) );
+$ps = (string) file_get_contents( $inc_dir . 'class-mobo-core-product-sync.php' );
+check( 'no full synchronous Sync Health refresh left in Product Sync', false === strpos( $ps, 'refresh_sync_health_snapshot(' ) && 3 === substr_count( $ps, 'self::advance_convergence_scan( self::CONVERGENCE_SCAN_' ) );
+$hr = (string) file_get_contents( $inc_dir . 'class-mobo-core-health-reporter.php' );
+$rc = (string) file_get_contents( $inc_dir . 'class-mobo-core-remote-control.php' );
+check( 'Health and remote-control status never classify (snapshot or pending)', false !== strpos( $hr, 'get_operational_snapshot_or_pending( 15 )' ) && false === strpos( $hr, 'get_operational_dashboard_status(' ) && false !== strpos( $rc, 'get_operational_snapshot_or_pending( 15 )' ) );
+$sh = (string) file_get_contents( $inc_dir . 'class-mobo-core-sync-health.php' );
+check( 'scan slice stops at ~70 % of memory_limit', false !== strpos( $sh, 'Mobo_Core_Request_Deadline::memory_guard( 0.55, 0.7 )' ) );
+$mk = (string) file_get_contents( $inc_dir . 'class-mobo-core-migration-kick.php' );
+check( 'kick: a pending convergence is runner work (kicked, not complete)', false !== strpos( $mk, "\$state['workPending']  = \$state['workPending'] || \$state['queueUnknown'] || \$state['convergencePending']" ) );
+
 echo "\n" . $GLOBALS['__pass'] . ' passed, ' . $GLOBALS['__fail'] . " failed (PHP " . PHP_VERSION . ")\n";
 exit( $GLOBALS['__fail'] > 0 ? 1 : 0 );

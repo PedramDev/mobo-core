@@ -960,6 +960,86 @@ class Mobo_Core_Migration {
 		return false;
 	}
 
+	/**
+	 * Converge-page: one deadline-bounded step of the post-upgrade convergence
+	 * start, called by the real-cron/kick runner as a normal stage (never from
+	 * /health). Requires the migration stamp, so the stamp and the gate fields
+	 * never wait for it; the classification is a paged scan with a durable
+	 * cursor, resumed slice by slice, and the start is recorded when it completes.
+	 *
+	 * @param float $deadline Absolute microtime deadline for this step.
+	 * @return array{status:string,detail?:mixed}
+	 */
+	public static function advance_post_upgrade_convergence( $deadline ) {
+		if ( '1' !== (string) get_option( 'mobo_core_103473_post_upgrade_convergence_pending', '0' ) ) {
+			return array( 'status' => 'not-pending' );
+		}
+		if ( ! defined( 'MOBO_CORE_VERSION' ) || MOBO_CORE_VERSION !== (string) get_option( 'mobo_core_db_version', '' ) ) {
+			return array( 'status' => 'waiting-for-stamp' );
+		}
+		if ( ! did_action( 'woocommerce_init' ) || ! self::terminal_retirements_physically_complete() || ! class_exists( 'Mobo_Core_Product_Sync' ) ) {
+			return array( 'status' => 'waiting-for-runtime' );
+		}
+		$default    = null;
+		$default_id = 0;
+		$provisioned = false;
+		if ( class_exists( 'Mobo_Core_Connection_Repository' ) ) {
+			$default = method_exists( 'Mobo_Core_Connection_Repository', 'get_default_fresh' )
+				? Mobo_Core_Connection_Repository::get_default_fresh()
+				: Mobo_Core_Connection_Repository::get_default();
+			$default_id = is_array( $default ) ? absint( $default['id'] ?? 0 ) : 0;
+			$provisioned = $default_id > 0
+				&& method_exists( 'Mobo_Core_Connection_Repository', 'is_provisioned' )
+				&& Mobo_Core_Connection_Repository::is_provisioned( $default );
+		}
+		/* Do not freeze/consume the authoritative target set against the pre-
+		 * provisioning Source boundary (see the history of this block). */
+		if ( ! $provisioned ) {
+			update_option( 'mobo_core_103473_post_upgrade_convergence_deferred_reason', 'awaiting-provisioning', false );
+			update_option( 'mobo_core_103473_post_upgrade_convergence_deferred_at', time(), false );
+			return array( 'status' => 'awaiting-provisioning' );
+		}
+		delete_option( 'mobo_core_103473_post_upgrade_convergence_deferred_reason' );
+		$deadline = (float) $deadline;
+		$runner = static function () use ( $deadline ) {
+			$sync = new Mobo_Core_Product_Sync();
+			return $sync->start_targeted_convergence_recovery( 'post-upgrade-convergence', $deadline );
+		};
+		$start = null;
+		if ( class_exists( 'Mobo_Core_Connection_Context' ) ) {
+			$start = Mobo_Core_Connection_Context::run( $default_id, $runner );
+		}
+		if ( null === $start ) { $start = $runner(); }
+		if ( is_array( $start ) && ! empty( $start['data']['scanInProgress'] ) ) {
+			update_option( 'mobo_core_103473_post_upgrade_convergence_progress', array( 'at' => time(), 'scan' => $start['data']['scanProgress'] ?? array() ), false );
+			return array( 'status' => 'scan-in-progress', 'detail' => $start['data']['scanProgress'] ?? array() );
+		}
+		update_option( 'mobo_core_103473_post_upgrade_convergence_start_result', $start, false );
+		update_option( 'mobo_core_103473_post_upgrade_convergence_start_at', time(), false );
+		delete_option( 'mobo_core_103473_post_upgrade_convergence_progress' );
+		if ( is_array( $start ) && ! empty( $start['success'] ) ) {
+			delete_option( 'mobo_core_103473_post_upgrade_convergence_pending' );
+			return array( 'status' => 'started', 'detail' => array( 'targetCount' => absint( $start['data']['targetCount'] ?? 0 ), 'alreadyAccepted' => ! empty( $start['data']['alreadyAccepted'] ) ) );
+		}
+		return array( 'status' => 'not-started', 'detail' => is_array( $start ) ? sanitize_text_field( (string) ( $start['message'] ?? '' ) ) : '' );
+	}
+
+	/**
+	 * Converge-page: convergence progress for Health/kick (options only).
+	 *
+	 * @return array
+	 */
+	public static function post_upgrade_convergence_status() {
+		$pending  = '1' === (string) get_option( 'mobo_core_103473_post_upgrade_convergence_pending', '0' );
+		$progress = get_option( 'mobo_core_103473_post_upgrade_convergence_progress', array() );
+		return array(
+			'pending'        => $pending,
+			'deferredReason' => sanitize_key( (string) get_option( 'mobo_core_103473_post_upgrade_convergence_deferred_reason', '' ) ),
+			'progress'       => is_array( $progress ) ? $progress : array(),
+			'startedAt'      => absint( get_option( 'mobo_core_103473_post_upgrade_convergence_start_at', 0 ) ),
+		);
+	}
+
 	/** @return bool */
 	private static function terminal_retirements_physically_complete() {
 		$classes = array(
@@ -3397,54 +3477,11 @@ class Mobo_Core_Migration {
 		}
 
 
-		if ( '1' === (string) get_option( 'mobo_core_103473_post_upgrade_convergence_pending', '0' )
-			&& did_action( 'woocommerce_init' )
-			&& self::terminal_retirements_physically_complete()
-			&& class_exists( 'Mobo_Core_Product_Sync' ) ) {
-			$start = null;
-			$default = null;
-			$default_id = 0;
-			$provisioned = false;
-			if ( class_exists( 'Mobo_Core_Connection_Repository' ) ) {
-				$default = method_exists( 'Mobo_Core_Connection_Repository', 'get_default_fresh' )
-					? Mobo_Core_Connection_Repository::get_default_fresh()
-					: Mobo_Core_Connection_Repository::get_default();
-				$default_id = is_array( $default ) ? absint( $default['id'] ?? 0 ) : 0;
-				$provisioned = $default_id > 0
-					&& method_exists( 'Mobo_Core_Connection_Repository', 'is_provisioned' )
-					&& Mobo_Core_Connection_Repository::is_provisioned( $default );
-			}
-
-			/* Do not freeze/consume the authoritative target set against the pre-
-			 * provisioning Source boundary. Signed provisioning may invalidate old
-			 * terminal evidence and make rows newly actionable. Preserve the durable
-			 * pending intent until a fully provisioned Default Connection exists; the
-			 * next ordinary request/real-cron slice will classify against that boundary. */
-			if ( ! $provisioned ) {
-				update_option( 'mobo_core_103473_post_upgrade_convergence_deferred_reason', 'awaiting-provisioning', false );
-				update_option( 'mobo_core_103473_post_upgrade_convergence_deferred_at', time(), false );
-			} else {
-				delete_option( 'mobo_core_103473_post_upgrade_convergence_deferred_reason' );
-				$runner = static function () {
-					$sync = new Mobo_Core_Product_Sync();
-					return $sync->start_targeted_convergence_recovery( 'post-upgrade-convergence' );
-				};
-				if ( class_exists( 'Mobo_Core_Connection_Context' ) ) {
-					$start = Mobo_Core_Connection_Context::run( $default_id, $runner );
-				}
-				if ( null === $start ) { $start = $runner(); }
-				update_option( 'mobo_core_103473_post_upgrade_convergence_start_result', $start, false );
-				update_option( 'mobo_core_103473_post_upgrade_convergence_start_at', time(), false );
-				if ( is_array( $start ) && ! empty( $start['success'] ) ) {
-					delete_option( 'mobo_core_103473_post_upgrade_convergence_pending' );
-					$target_count = absint( $start['data']['targetCount'] ?? 0 );
-					$already = ! empty( $start['data']['alreadyAccepted'] );
-					if ( $target_count > 0 || $already ) {
-						$worker_reasons[] = 'post-upgrade-convergence';
-					}
-				}
-			}
-		}
+		/* Converge-page: the post-upgrade convergence start is NOT run here any
+		 * more. On large catalogs its classification took 77-110 s and killed every
+		 * Backend request (kick, /health) that bootstrapped this pass. It is a
+		 * deadline-bounded runner stage now (advance_post_upgrade_convergence()),
+		 * started only after the migration stamp. */
 
 		$worker_reasons = array_values( array_unique( array_filter( array_map( 'sanitize_key', $worker_reasons ) ) ) );
 		if ( empty( $worker_reasons ) || ! class_exists( 'Mobo_Core_Self_Runner' ) || ! method_exists( 'Mobo_Core_Self_Runner', 'kick' ) ) {

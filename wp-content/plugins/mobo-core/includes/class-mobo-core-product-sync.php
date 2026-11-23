@@ -701,7 +701,60 @@ class Mobo_Core_Product_Sync {
 		return $inherited;
 	}
 
-	public function start_targeted_convergence_recovery( $source = 'post-upgrade-convergence' ) {
+	/** Converge-page: independent paged scans used for convergence decisions. */
+	const CONVERGENCE_SCAN_START  = 'conv';
+	const CONVERGENCE_SCAN_REPAIR = 'conv_repair';
+	const CONVERGENCE_SCAN_FINAL  = 'conv_final';
+
+	/**
+	 * Converge-page: absolute deadline for one decision-scan slice: the caller's
+	 * deadline, capped by the request deadline minus a 3 s safety margin.
+	 *
+	 * @param float $deadline Caller deadline (0 = none).
+	 * @return float
+	 */
+	public static function convergence_scan_deadline( $deadline = 0.0 ) {
+		$now = microtime( true );
+		$out = (float) $deadline > 0 ? (float) $deadline : 0.0;
+		if ( class_exists( 'Mobo_Core_Request_Deadline' ) && method_exists( 'Mobo_Core_Request_Deadline', 'remaining' ) ) {
+			$cap = $now + max( 1.0, (float) Mobo_Core_Request_Deadline::remaining() - 3.0 );
+			$out = $out > 0 ? min( $out, $cap ) : $cap;
+		}
+		return $out > 0 ? $out : $now + 8.0;
+	}
+
+	/**
+	 * Converge-page: advance one paged decision scan; null while it is still in
+	 * progress, the operational result when complete, or false on failure.
+	 *
+	 * @param string $scan_key     Scan key.
+	 * @param int    $limit        Detail rows.
+	 * @param bool   $ignore_owner Ignore the targeted owner (final reclassification).
+	 * @param float  $deadline     Caller deadline.
+	 * @return array|null|false
+	 */
+	private static function advance_convergence_scan( $scan_key, $limit, $ignore_owner, $deadline = 0.0 ) {
+		if ( ! class_exists( 'Mobo_Core_Health_Read_Cache' ) || ! method_exists( 'Mobo_Core_Health_Read_Cache', 'advance_sync_health_scan' ) ) {
+			return false;
+		}
+		$step = Mobo_Core_Health_Read_Cache::advance_sync_health_scan( $limit, self::convergence_scan_deadline( $deadline ), $scan_key, $ignore_owner );
+		if ( 'in-progress' === (string) ( $step['status'] ?? '' ) ) {
+			return null;
+		}
+		return ( 'refreshed' === (string) ( $step['status'] ?? '' ) && isset( $step['result'] ) && is_array( $step['result'] ) ) ? $step['result'] : false;
+	}
+
+	/** Converge-page: a mutation invalidates a running decision scan (next decision rescans). @return void */
+	public static function reset_convergence_scan( $scan_key ) {
+		if ( class_exists( 'Mobo_Core_Sync_Health' ) && method_exists( 'Mobo_Core_Sync_Health', 'scan_state_option' ) && class_exists( 'Mobo_Core_Connection_Context' ) ) {
+			$cid = absint( Mobo_Core_Connection_Context::get_effective_connection_id() );
+			if ( $cid > 0 ) {
+				delete_option( Mobo_Core_Sync_Health::scan_state_option( $cid, $scan_key ) );
+			}
+		}
+	}
+
+	public function start_targeted_convergence_recovery( $source = 'post-upgrade-convergence', $deadline = 0.0 ) {
 		if ( class_exists( 'Mobo_Core_Upgrade_Coordinator' ) && Mobo_Core_Upgrade_Coordinator::is_active() ) {
 			return $this->result( false, 'Targeted convergence recovery is deferred until the upgrade barrier is released.', array_merge( $this->get_manual_sync_status(), array( 'pausedForUpgrade' => true ) ) );
 		}
@@ -737,10 +790,14 @@ class Mobo_Core_Product_Sync {
 			if ( ! class_exists( 'Mobo_Core_Sync_Health' ) || ! method_exists( 'Mobo_Core_Sync_Health', 'get_operational_dashboard_status' ) ) {
 				return $this->result( false, 'Operational Sync Health is unavailable for targeted recovery selection.', $this->get_manual_sync_status() );
 			}
-			if ( class_exists( 'Mobo_Core_Health_Read_Cache' ) && method_exists( 'Mobo_Core_Health_Read_Cache', 'refresh_sync_health_snapshot' ) ) {
-				Mobo_Core_Health_Read_Cache::refresh_sync_health_snapshot( self::TARGETED_CONVERGENCE_WINDOW );
+			/* Converge-page: the full classification took 77-110 s / 330-420 MB on
+			 * large catalogs and died in every 30 s / 256 MB Backend request. It is
+			 * now a paged scan with a durable cursor, bounded by the request deadline
+			 * and memory; the start completes in the slice where the scan completes. */
+			$dashboard = self::advance_convergence_scan( self::CONVERGENCE_SCAN_START, self::TARGETED_CONVERGENCE_WINDOW, false, $deadline );
+			if ( null === $dashboard ) {
+				return $this->result( false, 'Operational Sync Health classification for post-upgrade recovery is in progress (paged).', array_merge( $this->get_manual_sync_status(), array( 'scanInProgress' => true, 'scanProgress' => class_exists( 'Mobo_Core_Sync_Health' ) && method_exists( 'Mobo_Core_Sync_Health', 'scan_progress' ) ? Mobo_Core_Sync_Health::scan_progress( self::CONVERGENCE_SCAN_START ) : array() ) ) );
 			}
-			$dashboard = Mobo_Core_Sync_Health::get_operational_dashboard_status( self::TARGETED_CONVERGENCE_WINDOW, false, false, 120 );
 			if ( ! is_array( $dashboard ) || 'unavailable' === sanitize_key( (string) ( $dashboard['operationalStatus'] ?? '' ) ) ) {
 				return $this->result( false, 'Operational Sync Health could not classify post-upgrade recovery targets.', $this->get_manual_sync_status() );
 			}
@@ -5568,10 +5625,11 @@ class Mobo_Core_Product_Sync {
 			/* Force a fresh targeted classification at this mutation boundary. The admin
 			 * dashboard cache is intentionally long-lived and must not cause a just-healed
 			 * GUID to be selected again or keep the unresolved count stale. */
-			if ( class_exists( 'Mobo_Core_Health_Read_Cache' ) && method_exists( 'Mobo_Core_Health_Read_Cache', 'refresh_sync_health_snapshot' ) ) {
-				Mobo_Core_Health_Read_Cache::refresh_sync_health_snapshot( 500 );
+			/* Converge-page: paged, deadline/memory-bounded fresh classification. */
+			$dashboard = self::advance_convergence_scan( self::CONVERGENCE_SCAN_REPAIR, 500, false );
+			if ( null === $dashboard ) {
+				return $this->result( true, 'Exact convergence recovery: Health classification in progress (paged).', array_merge( $this->get_manual_sync_status(), array( 'healthScanInProgress' => true ) ) );
 			}
-			$dashboard = Mobo_Core_Sync_Health::get_operational_dashboard_status( 500, false, false, 120 );
 			if ( ! is_array( $dashboard ) || 'unavailable' === sanitize_key( (string) ( $dashboard['operationalStatus'] ?? '' ) ) ) {
 				return $this->handle_transient_request_error( $state, new WP_Error( 'mobo_core_convergence_recovery_health_unavailable', 'Operational Health could not classify exact convergence recovery candidates.' ), 'Exact convergence recovery منتظر وضعیت پایدار Health است.' );
 			}
@@ -5636,10 +5694,11 @@ class Mobo_Core_Product_Sync {
 			 * current state again while explicitly ignoring this generation's own
 			 * ownership. Adopt newly-unowned GUIDs into the same durable generation. */
 			if ( $targeted_only ) {
-				if ( class_exists( 'Mobo_Core_Health_Read_Cache' ) && method_exists( 'Mobo_Core_Health_Read_Cache', 'refresh_sync_health_snapshot' ) ) {
-					Mobo_Core_Health_Read_Cache::refresh_sync_health_snapshot( self::TARGETED_CONVERGENCE_RECLASSIFY_LIMIT );
+				/* Converge-page: paged reclassification ignoring this generation's owner. */
+				$post_dashboard = self::advance_convergence_scan( self::CONVERGENCE_SCAN_FINAL, self::TARGETED_CONVERGENCE_RECLASSIFY_LIMIT, true );
+				if ( null === $post_dashboard ) {
+					return $this->result( true, 'Targeted convergence: final Health reclassification in progress (paged).', array_merge( $this->get_manual_sync_status(), array( 'healthScanInProgress' => true ) ) );
 				}
-				$post_dashboard = Mobo_Core_Sync_Health::get_operational_dashboard_status( self::TARGETED_CONVERGENCE_RECLASSIFY_LIMIT, false, true );
 				if ( ! is_array( $post_dashboard ) || 'unavailable' === sanitize_key( (string) ( $post_dashboard['operationalStatus'] ?? '' ) ) ) {
 					return $this->handle_transient_request_error( $state, new WP_Error( 'mobo_core_targeted_convergence_final_health_unavailable', 'Operational Health could not reclassify the targeted generation at completion.' ), 'Exact convergence recovery منتظر reclassification نهایی Health است.' );
 				}
@@ -5691,8 +5750,11 @@ class Mobo_Core_Product_Sync {
 			if ( ! $this->save_manual_sync_state( $state ) ) {
 				return $this->result( false, 'Checkpoint exact convergence recovery could not be persisted.', $this->get_manual_sync_status() );
 			}
-			if ( class_exists( 'Mobo_Core_Health_Read_Cache' ) && method_exists( 'Mobo_Core_Health_Read_Cache', 'refresh_sync_health_snapshot' ) ) {
-				Mobo_Core_Health_Read_Cache::refresh_sync_health_snapshot( 500 );
+			/* Converge-page: the paged background refresh rebuilds the snapshot. */
+			self::reset_convergence_scan( self::CONVERGENCE_SCAN_REPAIR );
+			self::reset_convergence_scan( self::CONVERGENCE_SCAN_FINAL );
+			if ( class_exists( 'Mobo_Core_Health_Read_Cache' ) && method_exists( 'Mobo_Core_Health_Read_Cache', 'request_sync_refresh' ) ) {
+				Mobo_Core_Health_Read_Cache::request_sync_refresh( 500 );
 			}
 			return $this->result( true, $state['lastMessage'], $this->get_manual_sync_status() );
 		}
@@ -5797,8 +5859,11 @@ class Mobo_Core_Product_Sync {
 				$state['convergenceRecoveryQueued'] = absint( $state['convergenceRecoveryQueued'] ?? 0 ) + 1;
 				$state['lastError'] = '';
 				$state['lastMessage'] = sprintf( 'Exact convergence recovery replayed %d embedded Variant(s) for local structure drift: %s', count( $repair_variants ), $guid );
-				if ( class_exists( 'Mobo_Core_Health_Read_Cache' ) && method_exists( 'Mobo_Core_Health_Read_Cache', 'refresh_sync_health_snapshot' ) ) {
-					Mobo_Core_Health_Read_Cache::refresh_sync_health_snapshot( 500 );
+				/* Converge-page: a mutation invalidates the running decision scan; the
+				 * snapshot is rebuilt by the paged background refresh. */
+				self::reset_convergence_scan( self::CONVERGENCE_SCAN_REPAIR );
+				if ( class_exists( 'Mobo_Core_Health_Read_Cache' ) && method_exists( 'Mobo_Core_Health_Read_Cache', 'request_sync_refresh' ) ) {
+					Mobo_Core_Health_Read_Cache::request_sync_refresh( 500 );
 				}
 				if ( ! $this->save_manual_sync_state( $state ) ) {
 					return $this->result( false, 'Checkpoint exact structure convergence recovery could not be persisted.', $this->get_manual_sync_status() );
