@@ -573,6 +573,7 @@ class Mobo_Core_Image_Refresh_Service {
 		$paused_for_upgrade = false;
 
 		$stopped_by_admin = false;
+		$budget_stopped   = false;
 		foreach ( $rows as $row ) {
 			if ( class_exists( 'Mobo_Core_Upgrade_Coordinator' ) && Mobo_Core_Upgrade_Coordinator::is_active() ) {
 				$paused_for_upgrade = true;
@@ -581,6 +582,12 @@ class Mobo_Core_Image_Refresh_Service {
 			/* Administrator Stop is checked before every queue row (download/replace). */
 			if ( class_exists( 'Mobo_Core_Image_Refresh_Automation' ) && Mobo_Core_Image_Refresh_Automation::stop_requested() ) {
 				$stopped_by_admin = true;
+				break;
+			}
+			/* Round deadline: a row (lookup + download + replace) starts only when
+			 * it fits the runner slice; the rest stays due (rows are locked one by one). */
+			if ( class_exists( 'Mobo_Core_Image_Sync' ) && method_exists( 'Mobo_Core_Image_Sync', 'pass_unit_fits' ) && ! Mobo_Core_Image_Sync::pass_unit_fits() ) {
+				$budget_stopped = true;
 				break;
 			}
 
@@ -744,14 +751,14 @@ class Mobo_Core_Image_Refresh_Service {
 		return $this->save_last_result(
 			array(
 				'success'   => true,
-				'status'    => $paused_for_upgrade ? 'paused-for-upgrade' : ( $stopped_by_admin ? 'stopped-by-admin' : ( $write_failed ? 'db-write-failed' : 'processed' ) ),
+				'status'    => $paused_for_upgrade ? 'paused-for-upgrade' : ( $stopped_by_admin ? 'stopped-by-admin' : ( $write_failed ? 'db-write-failed' : ( $budget_stopped ? 'deferred-budget' : 'processed' ) ) ),
 				'writeFailed' => $write_failed,
 				'processed' => $processed,
 				'failed'    => $failed,
 				'skipped'   => $skipped,
 				'superseded'=> $superseded,
 				'rateDeferred' => $rate_deferred,
-				'remaining' => $paused_for_upgrade || $rate_deferred > 0 || $queue->count_due() > 0,
+				'remaining' => $paused_for_upgrade || $budget_stopped || $rate_deferred > 0 || $queue->count_due() > 0,
 			)
 		);
 	

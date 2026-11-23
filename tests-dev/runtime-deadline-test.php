@@ -625,5 +625,39 @@ check( 'scan slice stops at ~70 % of memory_limit', false !== strpos( $sh, 'Mobo
 $mk = (string) file_get_contents( $inc_dir . 'class-mobo-core-migration-kick.php' );
 check( 'kick: a pending convergence is runner work (kicked, not complete)', false !== strpos( $mk, "\$state['workPending']  = \$state['workPending'] || \$state['queueUnknown'] || \$state['convergencePending']" ) );
 
+echo "\n[review of the convergence code]\n";
+/* #1: a scan collecting more detail rows serves smaller requests; it is not reset. */
+check( true === $H::scan_state_resumable( array( 'connectionId' => 1, 'limit' => 500, 'operational' => array(), 'lists' => array(), 'startedAt' => time() ), 1, 20, time() ), '#1 stored 500-row scan resumes for a 20-row request' );
+check( true === $H::scan_state_resumable( array( 'connectionId' => 1, 'limit' => 500, 'operational' => array(), 'lists' => array(), 'startedAt' => time() ), 1, 15, time() ), '#1 ... and for /health (15)' );
+check( false === $H::scan_state_resumable( array( 'connectionId' => 1, 'limit' => 15, 'operational' => array(), 'lists' => array(), 'startedAt' => time() ), 1, 500, time() ), '#1 a smaller stored scan cannot serve a larger request' );
+$GLOBALS['__store'] = array( 'raw' => array(), 'opt' => array() );
+$GLOBALS['wpdb']->map_rows = conv_rows( 600 );
+$r1 = $H::run_operational_scan_page( 500, microtime( true ) + 60, 200, 1, 'mix' );
+$r2 = $H::run_operational_scan_page( 15, microtime( true ) + 60, 200, 1, 'mix' );
+$r3 = $H::run_operational_scan_page( 20, microtime( true ) + 60, 200, 0, 'mix' );
+check( false === $r1['complete'] && 600 === $r1['cursor'] && 1200 === $r2['cursor'] && true === $r3['complete'], '#1 requests of 500, 15 and 20 rows continue one scan (cursor 600 -> 1200 -> complete), no restart' );
+check( 500 === $r2['limit'] && 600 === $r3['result']['operational']['currentProducts'], '#1 the scan keeps its 500-row detail limit; all 600 products counted once' );
+$rc = (string) file_get_contents( $inc_dir . 'class-mobo-core-health-read-cache.php' );
+check( false !== strpos( $rc, '$sync_limit     = max( self::SYNC_SCAN_LIMIT,' ) && false !== strpos( $rc, 'foreach ( array( 500, 20, 15 ) as $small ) {' ), '#1 the background refresh always scans 500 rows and publishes trimmed 500/20/15 snapshots' );
+/* #2 */
+check( false !== strpos( $mk, "&& 'awaiting-provisioning' !== (string) get_option( 'mobo_core_103473_post_upgrade_convergence_deferred_reason', '' );" ), '#2 kick: a convergence waiting for signed provisioning is not work (the kick can answer complete)' );
+$main = (string) file_get_contents( dirname( $inc_dir ) . '/mobo-core.php' );
+$boot = substr( $main, strpos( $main, "'mobo_core_stage7_resume_kick_pending'," ), 600 );
+check( false === strpos( $boot, "'mobo_core_103473_post_upgrade_convergence_pending'," ), '#2 the pending flag no longer hooks run_deferred_repairs()' );
+/* #3 */
+$cr = (string) file_get_contents( $inc_dir . 'class-mobo-core-cron-runner.php' );
+$stage = substr( $cr, strpos( $cr, "if ( '1' === (string) get_option( 'mobo_core_103473_post_upgrade_convergence_pending', '0' )" ), 600 );
+check( false !== strpos( $stage, '&& ! $this->paid_orders_due_now()' ), '#3 the convergence stage yields to a paid order due now' );
+/* #4 */
+Mobo_Core_Request_Deadline::set_stage_deadline( 1234.5 );
+check( 1234.5 === Mobo_Core_Request_Deadline::stage_deadline(), '#4 stage deadline is settable' );
+Mobo_Core_Request_Deadline::set_stage_deadline( 0 );
+check( 0.0 === Mobo_Core_Request_Deadline::stage_deadline(), '#4 ... and cleared' );
+$ps = (string) file_get_contents( $inc_dir . 'class-mobo-core-product-sync.php' );
+check( false !== strpos( $ps, '$stage = Mobo_Core_Request_Deadline::stage_deadline();' ) && false !== strpos( $cr, 'Mobo_Core_Request_Deadline::set_stage_deadline( $product_deadline );' ) && false !== strpos( $cr, 'Mobo_Core_Request_Deadline::set_stage_deadline( 0.0 );' ), '#4 decision scans end with their stage (product stage in repair mode); cleared after the slice' );
+check( 10.0 === $H::SCAN_PERSIST_SECONDS, '#4 scan state persisted every 10 s (and at every slice end), not every 2 s' );
+/* #5 */
+check( false !== strpos( $rc, "'generatedAt'   => absint( \$generated_at ) > 0 ? min( time(), absint( \$generated_at ) ) : time()," ) && false !== strpos( $rc, "\$started = absint( \$result['scanStartedAt'] ?? 0 );" ) && false !== strpos( $rc, 'if ( $pub_age > 60 ) {' ), '#5 paged snapshots carry generatedAt = scan start (max-age checks stay honest); refreshes follow publishedAt' );
+
 echo "\n" . $GLOBALS['__pass'] . ' passed, ' . $GLOBALS['__fail'] . " failed (PHP " . PHP_VERSION . ")\n";
 exit( $GLOBALS['__fail'] > 0 ? 1 : 0 );

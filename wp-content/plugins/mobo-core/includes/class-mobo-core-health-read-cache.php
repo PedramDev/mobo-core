@@ -35,6 +35,8 @@ final class Mobo_Core_Health_Read_Cache {
 	const HEALTH_BACKGROUND_SUCCESS_OPTION = 'mobo_core_health_snapshot_last_background_success_at';
 	const SYNC_REFRESH_REQUESTED_AT_OPTION = 'mobo_core_sync_health_snapshot_refresh_requested_at';
 	const SYNC_REFRESH_REQUESTED_LIMIT_OPTION = 'mobo_core_sync_health_snapshot_refresh_requested_limit';
+	/** Review #1: detail rows the background snapshot scan always collects. */
+	const SYNC_SCAN_LIMIT = 500;
 	const SYNC_BACKGROUND_SUCCESS_OPTION = 'mobo_core_sync_health_snapshot_last_background_success_at';
 
 	const SYNC_TRANSIENT_PREFIX   = 'mobo_core_sync_health_operational_snapshot_v2_';
@@ -776,8 +778,12 @@ final class Mobo_Core_Health_Read_Cache {
 
 		$generated = isset( $wrapper['generatedAt'] ) ? absint( $wrapper['generatedAt'] ) : 0;
 		$age       = $generated > 0 ? max( 0, time() - $generated ) : PHP_INT_MAX;
+		$published = isset( $wrapper['publishedAt'] ) ? absint( $wrapper['publishedAt'] ) : $generated;
+		$pub_age   = $published > 0 ? max( 0, time() - $published ) : PHP_INT_MAX;
 
-		if ( $age > 60 ) {
+		/* Review #5: a long paged scan publishes data older than 60 s by design;
+		 * refresh by publication age, or every read would restart a scan. */
+		if ( $pub_age > 60 ) {
 			self::schedule_sync_refresh( $limit );
 		}
 
@@ -791,7 +797,7 @@ final class Mobo_Core_Health_Read_Cache {
 		return $result;
 	}
 
-	public static function store_sync_health_operational_snapshot( $limit, $result ) {
+	public static function store_sync_health_operational_snapshot( $limit, $result, $generated_at = 0 ) {
 		if ( ! self::sync_health_result_is_usable( $result ) ) {
 			return false;
 		}
@@ -799,7 +805,10 @@ final class Mobo_Core_Health_Read_Cache {
 		$limit   = max( 1, absint( $limit ) );
 		$wrapper = array(
 			'schemaVersion' => 2,
-			'generatedAt'   => time(),
+			/* Review #5: a paged scan's data is as old as its first page: age checks
+			 * (decision max-age) use the scan start; publishedAt drives refreshes. */
+			'generatedAt'   => absint( $generated_at ) > 0 ? min( time(), absint( $generated_at ) ) : time(),
+			'publishedAt'   => time(),
 			'limit'         => $limit,
 			'result'        => $result,
 		);
@@ -898,6 +907,7 @@ final class Mobo_Core_Health_Read_Cache {
 		self::$sync_refreshing = true;
 		try {
 			$page = Mobo_Core_Sync_Health::run_operational_scan_page( $limit, (float) $deadline, 200, 0, (string) $scan_key, (bool) $ignore_owner );
+			$limit = max( $limit, absint( $page['limit'] ?? 0 ) ); /* review #1: the scan's own (larger) limit */
 			if ( empty( $page['complete'] ) ) {
 				if ( 'in-progress' === (string) ( $page['status'] ?? '' ) ) {
 					return array( 'status' => 'in-progress', 'progress' => array( 'processed' => absint( $page['processed'] ?? 0 ), 'cursor' => absint( $page['cursor'] ?? 0 ), 'memoryStopped' => ! empty( $page['memoryStopped'] ) ) );
@@ -913,12 +923,13 @@ final class Mobo_Core_Health_Read_Cache {
 			if ( $ignore_owner ) {
 				return array( 'status' => 'refreshed', 'result' => $result ); /* A2-8: never cached */
 			}
-			if ( ! self::store_sync_health_operational_snapshot( $limit, $result ) ) {
+			$started = absint( $result['scanStartedAt'] ?? 0 );
+			if ( ! self::store_sync_health_operational_snapshot( $limit, $result, $started ) ) {
 				return array( 'status' => 'failed' );
 			}
-			/* The /health payload asks for 15 detail rows and the admin for 20; same
-			 * scan, first rows. */
-			foreach ( array( 20, 15 ) as $small ) {
+			/* The /health payload asks for 15 detail rows, the admin for 20 and the
+			 * worker for 500; same scan, first rows. */
+			foreach ( array( 500, 20, 15 ) as $small ) {
 				if ( $limit > $small ) {
 					$trimmed = $result;
 					foreach ( array( 'unownedRows', 'verificationRows', 'activeRetryRows', 'terminalRows' ) as $list_key ) {
@@ -926,7 +937,7 @@ final class Mobo_Core_Health_Read_Cache {
 							$trimmed[ $list_key ] = array_slice( $trimmed[ $list_key ], 0, $small );
 						}
 					}
-					self::store_sync_health_operational_snapshot( $small, $trimmed );
+					self::store_sync_health_operational_snapshot( $small, $trimmed, $started );
 				}
 			}
 			Mobo_Core_Settings::update( self::SYNC_BACKGROUND_SUCCESS_OPTION, time(), false );
@@ -993,7 +1004,10 @@ final class Mobo_Core_Health_Read_Cache {
 		$sync_paged     = class_exists( 'Mobo_Core_Sync_Health' ) && method_exists( 'Mobo_Core_Sync_Health', 'run_operational_scan_page' );
 		$sync_resuming  = $sync_paged && Mobo_Core_Sync_Health::operational_scan_in_progress();
 		$sync_due       = $sync_resuming || $sync_requested || $sync_last <= 0 || ( $now - $sync_last ) >= 300;
-		$sync_limit     = max( 1, absint( Mobo_Core_Settings::get( self::SYNC_REFRESH_REQUESTED_LIMIT_OPTION, 20 ) ) );
+		/* Review #1: the background scan always collects SYNC_SCAN_LIMIT rows (or
+		 * more when asked) and is trimmed on publish, so callers asking 15/20/500
+		 * never restart it. */
+		$sync_limit     = max( self::SYNC_SCAN_LIMIT, absint( Mobo_Core_Settings::get( self::SYNC_REFRESH_REQUESTED_LIMIT_OPTION, 20 ) ) );
 
 		if ( $sync_due ) {
 			/* The paged scan only needs a little headroom: it stops ~1 s before the

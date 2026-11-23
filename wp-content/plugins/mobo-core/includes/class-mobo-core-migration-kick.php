@@ -313,7 +313,10 @@ final class Mobo_Core_Migration_Kick {
 		$state['queueUnknown'] = $foundation && empty( $state['available'] );
 		/* Converge-page: a pending post-upgrade convergence start is runner work:
 		 * the kick runs a runner pass (which advances its paged scan). */
-		$state['convergencePending'] = '1' === (string) get_option( 'mobo_core_103473_post_upgrade_convergence_pending', '0' );
+		/* Review #2: not while the stage only waits for signed provisioning (it
+		 * could never finish, and the kick would never answer complete). */
+		$state['convergencePending'] = '1' === (string) get_option( 'mobo_core_103473_post_upgrade_convergence_pending', '0' )
+			&& 'awaiting-provisioning' !== (string) get_option( 'mobo_core_103473_post_upgrade_convergence_deferred_reason', '' );
 		$state['workPending']  = $state['workPending'] || $state['queueUnknown'] || $state['convergencePending'] || ! empty( $state['revisions']['behind'] );
 		$state['pendingWebhookJobs'] = absint( $state['pendingEvents'] ) + absint( $state['pendingFiles'] );
 		return $state;

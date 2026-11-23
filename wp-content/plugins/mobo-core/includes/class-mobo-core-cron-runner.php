@@ -950,8 +950,38 @@ class Mobo_Core_Cron_Runner {
 	 * @return array
 	 */
 	private function run_locked( $source, $lock_token, $config ) {
+		try {
+			return $this->run_locked_slice( $source, $lock_token, $config );
+		} finally {
+			if ( class_exists( 'Mobo_Core_Image_Sync' ) && method_exists( 'Mobo_Core_Image_Sync', 'set_pass_deadline' ) ) {
+				Mobo_Core_Image_Sync::set_pass_deadline( 0.0 );
+			}
+			if ( class_exists( 'Mobo_Core_Request_Deadline' ) && method_exists( 'Mobo_Core_Request_Deadline', 'set_stage_deadline' ) ) {
+				Mobo_Core_Request_Deadline::set_stage_deadline( 0.0 );
+			}
+		}
+	}
+
+	/**
+	 * One locked runner slice (see run_locked()).
+	 *
+	 * @param string $source Source.
+	 * @param string $lock_token Lock owner token.
+	 * @param array  $config Runtime configuration.
+	 * @return array
+	 */
+	private function run_locked_slice( $source, $lock_token, $config ) {
 		$started_at      = microtime( true );
 		$deadline        = self::clamp_to_request_deadline( $started_at + max( 1, (int) $config['effectiveTimeBudgetSeconds'] ) );
+		/* Round deadline: every image unit in this slice (import, late import,
+		 * refresh) starts only when it fits, and its download never waits past it. */
+		if ( class_exists( 'Mobo_Core_Image_Sync' ) && method_exists( 'Mobo_Core_Image_Sync', 'set_pass_deadline' ) ) {
+			Mobo_Core_Image_Sync::set_pass_deadline( $deadline );
+		}
+		/* Review #4: decision scans inside stages use the stage deadline. */
+		if ( method_exists( 'Mobo_Core_Request_Deadline', 'set_stage_deadline' ) ) {
+			Mobo_Core_Request_Deadline::set_stage_deadline( $deadline );
+		}
 		$rounds          = 0;
 		$lock_renewals   = 0;
 		$lock_lost       = false;
@@ -1029,6 +1059,8 @@ class Mobo_Core_Cron_Runner {
 		 */
 		if ( '1' === (string) get_option( 'mobo_core_103473_post_upgrade_convergence_pending', '0' )
 			&& class_exists( 'Mobo_Core_Migration' ) && method_exists( 'Mobo_Core_Migration', 'advance_post_upgrade_convergence' )
+			/* Review #3: a paid order due now goes first; the convergence waits a slice. */
+			&& ! $this->paid_orders_due_now()
 			&& ! ( class_exists( 'Mobo_Core_Upgrade_Coordinator' ) && Mobo_Core_Upgrade_Coordinator::is_active() )
 			&& ! self::skip_stage_when_degraded( 'post-upgrade-convergence', $config )
 			&& $this->has_memory_headroom( $config )
@@ -1569,10 +1601,11 @@ class Mobo_Core_Cron_Runner {
 
 			$round['imageQueue'] = $this->execute_stage(
 				'imageQueue',
-				function () use ( $image_sync, $image_import_enabled, $image_circuit_open, $image_limit, $image_budget ) {
+				function () use ( $image_sync, $image_import_enabled, $image_circuit_open, $image_limit, $image_budget, $deadline ) {
 					$result = array( 'processed' => 0, 'failed' => 0, 'status' => 'empty', 'remaining' => false );
 					if ( $image_import_enabled && ! $image_circuit_open && $image_sync instanceof Mobo_Core_Image_Sync ) {
-						$result = $image_sync->process_queue( $image_limit );
+						/* Round deadline: units start only when they fit the slice. */
+						$result = $image_sync->process_queue( $image_limit, $deadline );
 						$result = is_array( $result ) ? $result : array( 'processed' => 0, 'failed' => 1, 'status' => 'invalid-result', 'remaining' => true );
 					}
 					if ( class_exists( 'Mobo_Core_Image_Prune_Queue' ) && Mobo_Core_Image_Prune_Queue::table_exists() ) {
@@ -1645,6 +1678,10 @@ class Mobo_Core_Cron_Runner {
 			$product_step_limit = $this->stage_capacity_limit( $config, 'productSync', absint( $config['productStepsPerRound'] ) );
 			$product_budget_seconds = $this->stage_budget_seconds( $config, 'productSync', max( 2, absint( $config['effectiveTimeBudgetSeconds'] ) ), 1, 20 );
 			$product_deadline = min( $deadline, microtime( true ) + $product_budget_seconds );
+			/* Review #4: the repair-mode decision scan inside a product step ends with the product stage. */
+			if ( method_exists( 'Mobo_Core_Request_Deadline', 'set_stage_deadline' ) ) {
+				Mobo_Core_Request_Deadline::set_stage_deadline( $product_deadline );
+			}
 			$urgent_webhook_yield = false;
 
 			/* The real runner may execute several idempotent sync steps in one request.
@@ -1830,8 +1867,8 @@ class Mobo_Core_Cron_Runner {
 			$late_image_limit = $this->stage_capacity_limit( $config, 'imageQueue', $late_image_limit );
 			$late_image = $this->execute_stage(
 				'imageQueue',
-				function () use ( $image_sync, $late_image_limit ) {
-					return $image_sync->process_queue( $late_image_limit );
+				function () use ( $image_sync, $late_image_limit, $deadline ) {
+					return $image_sync->process_queue( $late_image_limit, $deadline );
 				},
 				array( 'processed' => 0, 'failed' => 1, 'status' => 'exception', 'remaining' => true ),
 				$disabled_stages,

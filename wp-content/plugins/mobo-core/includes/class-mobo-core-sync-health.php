@@ -922,7 +922,7 @@ global $wpdb;
 	const SCAN_STATE_MAX_TOTAL_AGE = 86400;
 
 	/** Persist the scan cursor at least this often while classifying (seconds). */
-	const SCAN_PERSIST_SECONDS = 2.0;
+	const SCAN_PERSIST_SECONDS = 10.0; /* review #4: was 2 s (option rewrite churn); slice end always persists */
 
 	/** Requests that died at the same cursor (with a 1-row chunk) before that product is skipped. */
 	const SCAN_STALL_SKIP_AFTER = 3;
@@ -988,7 +988,10 @@ global $wpdb;
 	public static function scan_state_resumable( $state, $connection_id, $limit, $now ) {
 		return is_array( $state )
 			&& absint( $state['connectionId'] ?? 0 ) === absint( $connection_id )
-			&& absint( $state['limit'] ?? -1 ) === absint( $limit )
+			/* Review #1: a scan collecting at least as many detail rows serves any
+			 * smaller request (lists are trimmed on publish); /health (15), the
+			 * admin (20) and the worker (500) no longer reset each other. */
+			&& absint( $state['limit'] ?? 0 ) >= absint( $limit )
 			&& isset( $state['operational'], $state['lists'] ) && is_array( $state['operational'] ) && is_array( $state['lists'] )
 			&& absint( $state['startedAt'] ?? 0 ) > 0
 			/* Converge-page: stale = no progress for SCAN_STATE_MAX_AGE (not "started
@@ -1103,6 +1106,9 @@ global $wpdb;
 				'lists'        => array( 'unownedRows' => array(), 'verificationRows' => array(), 'activeRetryRows' => array(), 'terminalRows' => array() ),
 			);
 		}
+		/* Review #1: keep collecting at the stored (larger) detail limit. */
+		$limit        = max( $limit, absint( $state['limit'] ) );
+		$out['limit'] = $limit;
 
 		$context = self::load_operational_context( (bool) $ignore_owner );
 		if ( null === $context ) {
