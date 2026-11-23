@@ -327,20 +327,23 @@ final class Mobo_Core_Problem_Report {
 	 * gap for a product that existed before it, untouched since, still carries the
 	 * mirrored (pre-existing) state. See marker_origin_from().
 	 *
-	 * @param int[] $product_ids Woo product ids.
+	 * @param int[]     $product_ids     Woo product ids.
+	 * @param bool|null $repairs_pending Release residue repairs pending, as the
+	 *                                   caller saw it before acting (null = now).
 	 * @return array<int,string> Origin per product id.
 	 */
-	public static function product_marker_origins( $product_ids ) {
-		static $pending = null; // once per request
+	public static function product_marker_origins( $product_ids, $repairs_pending = null ) {
 		$ids = array_values( array_unique( array_filter( array_map( 'absint', (array) $product_ids ) ) ) );
 		$out = array();
 		if ( empty( $ids ) ) {
 			return $out;
 		}
 		$gap = absint( get_option( 'mobo_core_upgrade_gap_started_at', 0 ) );
-		if ( null === $pending ) {
-			$pending = class_exists( 'Mobo_Core_Migration' ) && method_exists( 'Mobo_Core_Migration', 'release_repairs_pending' ) && Mobo_Core_Migration::release_repairs_pending();
-		}
+		/* Read per call (one batch per report), never cached across the request:
+		 * a repair finishing mid-request must not leave a stale answer. */
+		$pending = null !== $repairs_pending
+			? (bool) $repairs_pending
+			: ( class_exists( 'Mobo_Core_Migration' ) && method_exists( 'Mobo_Core_Migration', 'release_repairs_pending' ) && Mobo_Core_Migration::release_repairs_pending() );
 		$facts = $gap > 0 && ! $pending ? self::product_marker_facts( $ids ) : array();
 		foreach ( $ids as $id ) {
 			$out[ $id ] = self::marker_origin_from( $gap, $pending, $facts[ $id ] ?? array() );
@@ -354,10 +357,12 @@ final class Mobo_Core_Problem_Report {
 	 * customUpdated (Custom products row), postCreated (Woo product post).
 	 *  1. no upgrade recorded -> runtime; release residue repairs pending -> preexisting;
 	 *  2. the legacy row carries the incomplete marker and was last written
-	 *     before the gap -> preexisting;
-	 *  3. the Custom row was created after the gap (by the backfill) for a product
-	 *     that existed before it and was not written again since -> preexisting
-	 *     (the mirrored legacy state);
+	 *     before the gap -> preexisting; written after the gap -> runtime (a
+	 *     post-gap failure, dual-written);
+	 *  3. only without legacy facts, or when the legacy row was cleared after
+	 *     the gap: the Custom row was created after the gap (by the backfill)
+	 *     for a product that existed before it and was not written again since
+	 *     -> preexisting (the mirrored legacy state);
 	 *  4. a Custom row last written before the gap -> preexisting;
 	 *  5. otherwise runtime.
 	 *
@@ -376,10 +381,12 @@ final class Mobo_Core_Problem_Report {
 		$custom_created = absint( $f['customCreated'] ?? 0 );
 		$custom_updated = absint( $f['customUpdated'] ?? 0 );
 		$post_created   = absint( $f['postCreated'] ?? 0 );
-		if ( ! empty( $f['legacyIncomplete'] ) && $legacy_updated > 0 && $legacy_updated < $gap ) {
-			return 'preexisting';
+		$has_legacy     = array_key_exists( 'legacyUpdated', $f ) || array_key_exists( 'legacyIncomplete', $f );
+		if ( ! empty( $f['legacyIncomplete'] ) && $legacy_updated > 0 ) {
+			return $legacy_updated < $gap ? 'preexisting' : 'runtime';
 		}
-		if ( $custom_created >= $gap && $post_created > 0 && $post_created < $gap && $custom_updated <= $custom_created + self::MIRROR_TOUCH_SECONDS ) {
+		$legacy_cleared_after_gap = $has_legacy && empty( $f['legacyIncomplete'] ) && $legacy_updated >= $gap;
+		if ( ( ! $has_legacy || $legacy_cleared_after_gap ) && $custom_created >= $gap && $post_created > 0 && $post_created < $gap && $custom_updated <= $custom_created + self::MIRROR_TOUCH_SECONDS ) {
 			return 'preexisting';
 		}
 		if ( $custom_updated > 0 && $custom_updated < $gap ) {

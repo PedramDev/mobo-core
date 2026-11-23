@@ -38,7 +38,7 @@ $m = $src( 'class-mobo-core-migration.php' );
 ok( false !== strpos( $m, "self::apply_103357_failed_variant_checkpoint_recovery( '' );" ), 'ungated 10.34 run of the failed-variant checkpoint recovery' );
 ok( false !== strpos( $m, 'Mobo_Core_Stuck_Variable_Detector::auto_requeue_once();' ) && false !== strpos( $m, "&& Mobo_Core_Stuck_Variable_Detector::auto_requeue_due() )\n\t\t\t|| ( class_exists( 'Mobo_Core_Revision_Intake' )" ), 'one automatic re-queue in the deferred (post-stamp) runner step' );
 $sv = $src( 'class-mobo-core-stuck-variable-detector.php' );
-ok( false !== strpos( $sv, "Mobo_Core_Revision_Recovery::request_full_snapshot( sanitize_text_field( \$guid ), \$id, 'stuck_variable_simple' )" ) && false !== strpos( $sv, 'self::report( $ids );' ), 're-queue = Revision Recovery full snapshot (non-destructive) + problem report' );
+ok( false !== strpos( $sv, "Mobo_Core_Revision_Recovery::request_full_snapshot( sanitize_text_field( \$guid ), \$id, 'stuck_variable_simple' )" ) && false !== strpos( $sv, 'self::report( $ids, null, array(), $repairs_pending );' ), 're-queue = Revision Recovery full snapshot (non-destructive) + problem report' );
 ok( false !== strpos( $sv, "MOBO_CORE_VERSION === trim( (string) get_option( 'mobo_core_db_version', '' ) )" ) && false !== strpos( $sv, 'MOBO_CORE_VERSION !== (string) get_option( self::AUTO_REQUEUE_OPTION' ), '  after the stamp, once per build' );
 
 echo "\n[#97] give-up points reported\n";

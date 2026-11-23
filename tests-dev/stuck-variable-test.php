@@ -110,7 +110,11 @@ final class Mobo_Core_Problem_Report {
 	public static function open_items( $n ) { return self::$open; }
 	public static function record( $code, $args ) { self::$recorded[ $args['object_id'] ] = array( $args['severity'], $args['connection_id'] ?? null ); return 'x'; }
 	public static function resolve( $code, $key, $cid = 0 ) { self::$resolved[] = (int) $key; return 1; }
+	public static $pending_seen = array();
+	public static function product_marker_origins( $ids, $repairs_pending = null ) { self::$pending_seen[] = $repairs_pending; return array(); }
 }
+/* "Release residue repairs pending" includes this build's auto re-queue not having run yet. */
+final class Mobo_Core_Migration { public static function release_repairs_pending() { return ! array_key_exists( Mobo_Core_Stuck_Variable_Detector::AUTO_REQUEUE_OPTION, $GLOBALS['o'] ); } }
 require dirname( __DIR__ ) . '/wp-content/plugins/mobo-core/includes/class-mobo-core-stuck-variable-detector.php';
 $D = 'Mobo_Core_Stuck_Variable_Detector';
 $now = time();
@@ -304,7 +308,16 @@ $D::report( range( 1001, 1010 ) );
 ok( 250 === count( $GLOBALS['o'][ $D::FIRST_SEEN_OPTION ] ) && $now - 5000 === fseen( '1:1240' ), 'report() on a subset keeps every other clock (merged, not trimmed to the subset)' );
 ok( $cursor === $GLOBALS['o'][ $D::CURSOR_OPTION ] && 1200 === $cursor, '  and does not reset the rotating cursor' );
 $src = (string) file_get_contents( dirname( __DIR__ ) . '/wp-content/plugins/mobo-core/includes/class-mobo-core-stuck-variable-detector.php' );
-ok( false !== strpos( $src, "self::report( \$ids ); /* classified:" ) && false !== strpos( $src, 'self::classify_rows( $rows, null, 0, true ); /* review 3: merge, keep the cursor */' ), '  auto_requeue_once -> report($ids) -> partial classification' );
+ok( false !== strpos( $src, "self::report( \$ids, null, array(), \$repairs_pending ); /* classified:" ) && false !== strpos( $src, 'self::classify_rows( $rows, null, 0, true ); /* review 3: merge, keep the cursor */' ), '  auto_requeue_once -> report($ids) -> partial classification' );
+/* (j) origin of the auto re-queue: "repairs pending" is read BEFORE the run is claimed. */
+reset_all();
+Mobo_Core_Problem_Report::$pending_seen = array();
+$wpdb->cand = array( 1 => array( 41, 42 ) ); $wpdb->map = array( 1 => array( 41 => 'g41', 42 => 'g42' ) );
+try { $D::auto_requeue_once(); } catch ( Throwable $e ) { unset( $e ); }
+ok( array( true ) === Mobo_Core_Problem_Report::$pending_seen && array_key_exists( $D::AUTO_REQUEUE_OPTION, $GLOBALS['o'] ), 'auto_requeue_once(): origins computed with repairs pending = true (seen before the claim), so pre-existing stuck simples are not labelled runtime' );
+$pos_read  = strpos( $src, '$repairs_pending = class_exists( \'Mobo_Core_Migration\' )' );
+$pos_claim = strpos( $src, 'update_option( self::AUTO_REQUEUE_OPTION' );
+ok( false !== $pos_read && false !== $pos_claim && $pos_read < $pos_claim, '  the pending state is read before AUTO_REQUEUE_OPTION is written' );
 /* (i) legacy review-2 entries (plain int) keep their anchor. */
 $e = $D::clock_entry( $now - 4000, $now );
 ok( $now - 4000 === $e['f'] && $now === $e['t'] && -1 === $e['r'], 'legacy firstSeen int: anchor kept, ticks from now' );
