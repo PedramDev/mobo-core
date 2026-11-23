@@ -2517,21 +2517,26 @@ class Mobo_Core_Migration {
 		return '' !== $guid && 0 === strcasecmp( $guid, $meta ) ? 2 : -1;
 	}
 
-	/** @return string GUID of a Woo object from the Custom identity repository ('' if unknown). */
+	/**
+	 * GUID of a Woo object from the Custom identity tables ('' if unknown). Review:
+	 * the Woo id is unique across Connections there, so the owner row is read
+	 * directly - not through a current-Connection lookup or the request-local row
+	 * cache, which would be circular while those very tables are being reassigned.
+	 */
 	private static function ownership_custom_guid( $woo_id, $variation ) {
-		try {
-			if ( $variation && class_exists( 'Mobo_Core_Variant_State_Repository' ) ) {
-				$row = ( new Mobo_Core_Variant_State_Repository() )->get_by_woo_variation_id( $woo_id );
-				return is_array( $row ) ? (string) ( $row['variant_guid'] ?? '' ) : '';
-			}
-			if ( ! $variation && class_exists( 'Mobo_Core_Product_State_Repository' ) ) {
-				$row = ( new Mobo_Core_Product_State_Repository() )->get_by_woo_product_id( $woo_id );
-				return is_array( $row ) ? (string) ( $row['product_guid'] ?? '' ) : '';
-			}
-		} catch ( Throwable $e ) {
+		global $wpdb;
+		if ( ! class_exists( 'Mobo_Core_Storage_Schema' ) ) {
 			return '';
 		}
-		return '';
+		$table = (string) Mobo_Core_Storage_Schema::table_name( $variation ? 'variants' : 'products' );
+		if ( '' === $table ) {
+			return '';
+		}
+		$column = $variation ? 'variant_guid' : 'product_guid';
+		$woo    = $variation ? 'woo_variation_id' : 'woo_product_id';
+		$wpdb->last_error = '';
+		$guid = $wpdb->get_var( $wpdb->prepare( "SELECT {$column} FROM `" . str_replace( '`', '``', $table ) . "` WHERE {$woo} = %d LIMIT 1", absint( $woo_id ) ) );
+		return '' === trim( (string) $wpdb->last_error ) && null !== $guid ? (string) $guid : '';
 	}
 
 	/**
