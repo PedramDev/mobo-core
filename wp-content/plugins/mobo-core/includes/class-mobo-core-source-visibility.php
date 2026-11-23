@@ -693,11 +693,28 @@ final class Mobo_Core_Source_Visibility {
 		if ( self::apply_stuck( $product ) ) {
 			return true;
 		}
+		if ( self::excluded_hold_blocks( $product ) ) {
+			return true; /* excluded from the custom-storage migration (never sold without a Source order) */
+		}
 		if ( is_object( $product ) && method_exists( $product, 'get_id' ) && class_exists( 'Mobo_Core_Product_Sync' )
 			&& method_exists( 'Mobo_Core_Product_Sync', 'price_hold_blocks' ) && Mobo_Core_Product_Sync::price_hold_blocks( absint( $product->get_id() ) ) ) {
 			return true;
 		}
 		return self::attribute_hold_blocks( $product );
+	}
+
+	/** @return bool The product (or a variation's parent) is excluded from the migration and off sale. */
+	public static function excluded_hold_blocks( $product ) {
+		if ( ! is_object( $product ) || ! method_exists( $product, 'get_id' ) ) {
+			return false;
+		}
+		$key = class_exists( 'Mobo_Core_Quarantine_Sale_Guard' ) ? Mobo_Core_Quarantine_Sale_Guard::META_EXCLUDED_HOLD : '_mobo_backfill_excluded_hold';
+		$id  = absint( $product->get_id() );
+		if ( $id > 0 && '1' === (string) get_post_meta( $id, $key, true ) ) {
+			return true;
+		}
+		$parent = method_exists( $product, 'get_parent_id' ) ? absint( $product->get_parent_id( 'edit' ) ) : 0;
+		return $parent > 0 && '1' === (string) get_post_meta( $parent, $key, true );
 	}
 
 	/**

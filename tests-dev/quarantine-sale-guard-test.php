@@ -206,6 +206,26 @@ check( 1 === count( $groups ), 'one group per canonical owner' );
 check( '10,41' === $groups[0]['ids'] && 10 === $groups[0]['canonical_id'] && 'GUID-CANON' === $groups[0]['product_guid'], 'owner first, live copy listed, drafted copy excluded' );
 check( 1 === $G::count_duplicate_groups(), 'count matches' );
 
+echo "Backfill-excluded product: off sale through the sale guard\n";
+Mobo_Core_Migration_Quarantine::$items = array();
+t_create( 61, 'publish', array( 'manage' => true, 'qty' => 7, 'status' => 'instock' ), 'variable', 0, array( 62 ) );
+t_create( 62, 'publish', array( 'manage' => true, 'qty' => 3, 'status' => 'instock' ), 'variation', 61 );
+t_create( 63, 'publish', array( 'manage' => true, 'qty' => 2, 'status' => 'instock' ) );
+check( true === $V::filter_purchasable( true, wc_get_product( 61 ) ) && true === $V::filter_purchasable( true, wc_get_product( 62 ) ), 'before: product and variation purchasable' );
+check( true === $G::hold_excluded( 61 ) && '1' === get_post_meta( 61, $G::META_EXCLUDED_HOLD, true ), 'hold_excluded(): guard-owned hold meta set' );
+$p61 = wc_get_product( 61 ); $p62 = wc_get_product( 62 );
+check( false === $V::filter_purchasable( true, $p61 ) && false === $V::filter_purchasable( true, $p62 ), 'the excluded product AND all its variations are not purchasable (WooCommerce refuses add-to-cart; the checkout validator refuses is_purchasable() false, so no Source purchase is ever run)' );
+check( $V::HOLD_AVAILABILITY_TEXT === $V::filter_availability_text( 'in stock', $p61 ) && $V::HOLD_AVAILABILITY_TEXT === $V::filter_availability_text( 'in stock', $p62 ), 'shopper note: the short temporary-hold text (like the attribute hold)' );
+check( 7 === $p61->get_stock_quantity() && 'instock' === $p61->get_stock_status() && 3 === $p62->get_stock_quantity() && true === $V::filter_in_stock( true, $p62 ) && '' === get_post_meta( 61, $V::META_QUARANTINE_BLOCKED, true ), 'stock untouched (no out-of-stock overlay, quantities kept)' );
+check( true === $V::filter_purchasable( true, wc_get_product( 63 ) ), 'other products keep selling' );
+check( true === $G::hold_excluded( 62 ) && false === $V::filter_purchasable( true, wc_get_product( 62 ) ), 'an excluded variation alone is held too' );
+$G::release_excluded( 62 );
+check( true === $G::release_excluded( 61 ) && '' === get_post_meta( 61, $G::META_EXCLUDED_HOLD, true ) && true === $V::filter_purchasable( true, wc_get_product( 61 ) ) && true === $V::filter_purchasable( true, wc_get_product( 62 ) ) && 'in stock' === $V::filter_availability_text( 'in stock', wc_get_product( 61 ) ), 'a successful retry (release_excluded) restores sale for the product and its variations' );
+check( false === $G::hold_excluded( 0 ), 'invalid id ignored' );
+$cvx = file_get_contents( dirname( __DIR__ ) . '/wp-content/plugins/mobo-core/includes/class-mobo-core-checkout-validator.php' );
+$pos = strpos( $cvx, 'if ( ! $product->is_purchasable() ) {' );
+check( false !== $pos && false !== strpos( substr( $cvx, $pos, 160 ), '$errors[]' ), 'checkout validator rejects a not-purchasable item (an error, no order, so no Source purchase)' );
+
 echo "Wiring (static)\n";
 $root = dirname( __DIR__ ) . '/wp-content/plugins/mobo-core/';
 $pc = file_get_contents( $root . 'includes/class-mobo-core-product-concurrency.php' );

@@ -37,6 +37,8 @@ final class Mobo_Core_Quarantine_Sale_Guard {
 
 	/** Same key as Mobo_Core_Source_Visibility::META_QUARANTINE_BLOCKED. */
 	const META_BLOCKED = '_mobo_quarantine_sale_blocked';
+	/** Excluded from the custom-storage migration: off sale (not purchasable), stock untouched. */
+	const META_EXCLUDED_HOLD = '_mobo_backfill_excluded_hold';
 
 	const META_PREV_VISIBILITY = '_mobo_quarantine_prev_visibility';
 
@@ -252,6 +254,42 @@ final class Mobo_Core_Quarantine_Sale_Guard {
 			Mobo_Core_Source_Visibility::sync_persisted_stock( $post_id, ! $is_variation );
 		}
 		self::log( 'Quarantined duplicate copy taken off sale (out of stock, not purchasable, hidden from catalog; URL kept, nothing deleted).', array( 'postId' => $post_id ) );
+		return true;
+	}
+
+	/**
+	 * Owner rule (never sell without a Source order): a product excluded from the
+	 * custom-storage migration is taken off sale - not purchasable, stock
+	 * untouched, the short availability note of a temporary hold. A product's
+	 * hold covers its variations (Source_Visibility checks the parent too).
+	 *
+	 * @param int $post_id Product or variation id.
+	 * @return bool
+	 */
+	public static function hold_excluded( $post_id ) {
+		$post_id = absint( $post_id );
+		if ( $post_id <= 0 ) {
+			return false;
+		}
+		update_post_meta( $post_id, self::META_EXCLUDED_HOLD, '1' );
+		if ( function_exists( 'wc_delete_product_transients' ) ) {
+			wc_delete_product_transients( $post_id );
+		}
+		self::log( 'Product excluded from the custom-storage migration taken off sale (not purchasable; stock untouched).', array( 'postId' => $post_id ) );
+		return true;
+	}
+
+	/** A successful retry put the excluded product back on sale. @return bool */
+	public static function release_excluded( $post_id ) {
+		$post_id = absint( $post_id );
+		if ( $post_id <= 0 ) {
+			return false;
+		}
+		delete_post_meta( $post_id, self::META_EXCLUDED_HOLD );
+		if ( function_exists( 'wc_delete_product_transients' ) ) {
+			wc_delete_product_transients( $post_id );
+		}
+		self::log( 'Excluded product mirrored after a retry: back on sale.', array( 'postId' => $post_id ) );
 		return true;
 	}
 

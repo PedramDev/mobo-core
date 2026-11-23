@@ -276,7 +276,6 @@ final class Mobo_Core_Migration_Kick {
 			'webhookFailed'     => absint( $webhook['failed'] ?? 0 ),
 			'migrationStatus'   => sanitize_key( (string) ( $migration['status'] ?? '' ) ),
 			'backfillBlocked'     => absint( $migration['backfillBlocked'] ?? 0 ),
-			'backfillQuarantined' => absint( $migration['backfillQuarantined'] ?? 0 ),
 		);
 	}
 
@@ -611,6 +610,7 @@ final class Mobo_Core_Migration_Kick {
 			'nextRetryAt' => absint( $backfill['nextRetryAt'] ?? 0 ),
 			'blockedObject' => isset( $backfill['blockedObject'] ) && is_array( $backfill['blockedObject'] ) ? $backfill['blockedObject'] : null,
 			'excluded'    => absint( $backfill['excluded'] ?? 0 ),
+			'excludedObjects' => isset( $backfill['excludedObjects'] ) && is_array( $backfill['excludedObjects'] ) ? $backfill['excludedObjects'] : array(),
 		);
 	}
 
