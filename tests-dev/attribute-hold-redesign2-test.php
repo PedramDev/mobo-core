@@ -233,8 +233,9 @@ unset( $GLOBALS['t_posts'][41] );
 $GLOBALS['t_excluded'] = array( 42 );
 $GLOBALS['t_snapshots'] = array();
 $r = $H::sweep( 20 );
-check( 3 === $r['dropped'] && null === hold( 40 ) && null === hold( 41 ) && null === hold( 42 ) && array() === $GLOBALS['t_snapshots'], 'their holds are dropped, never rechecked' );
-check( in_array( 'g40', $GLOBALS['t_resolved'], true ) && in_array( 'g41', $GLOBALS['t_resolved'], true ) && in_array( 'g42', $GLOBALS['t_resolved'], true ), 'and their reports closed' );
+check( 2 === $r['dropped'] && null === hold( 41 ) && null === hold( 42 ) && array() === $GLOBALS['t_snapshots'], 'deleted / excluded: their holds are dropped, never rechecked' );
+check( in_array( 'g41', $GLOBALS['t_resolved'], true ) && in_array( 'g42', $GLOBALS['t_resolved'], true ), 'and their reports closed' );
+check( null !== hold( 40 ) && 1 === $r['parked'] && ! in_array( 'g40', $GLOBALS['t_resolved'], true ), 'trashed (redesign4): the hold stays (a restore is never sellable with the held data), rechecks parked' );
 
 echo "3 6 7 10 wiring\n";
 $gap  = strpos( $src_ps, "Mobo_Core_Revision_Recovery::snapshot_gap( (string) \$state['guid'], \$sync_id, \$page, ! self::result_completes_snapshot( \$data ) );" );

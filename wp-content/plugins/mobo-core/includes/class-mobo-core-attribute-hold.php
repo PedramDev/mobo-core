@@ -69,6 +69,8 @@ final class Mobo_Core_Attribute_Hold {
 	const LEDGER_MAX = 8;
 	/** Products handled per cron sweep. */
 	const SWEEP_LIMIT = 20;
+	/** Due time of a trashed held product's parked recheck (2100-01-01: never due; restore reschedules). */
+	const PARKED_DUE = 4102444800;
 	/** Prefix of the syncId used when a snapshot carries none. */
 	const FALLBACK_PREFIX = 'no-sync-id-';
 	/** Owning Connection of a held product (the sweep handles only its context's products). */
@@ -486,24 +488,33 @@ final class Mobo_Core_Attribute_Hold {
 		return (string) get_post_meta( absint( $product_id ), self::META, true );
 	}
 
+	/** @return bool $wpdb can run the raw compare-and-swap statements. */
+	private static function cas_sql_available() {
+		global $wpdb;
+		return isset( $wpdb ) && is_object( $wpdb ) && method_exists( $wpdb, 'query' ) && method_exists( $wpdb, 'prepare' ) && ! empty( $wpdb->postmeta );
+	}
+
 	/**
-	 * Compare-and-swap of one meta row: UPDATE ... WHERE post_id, meta_key AND meta_value = the
-	 * value read. Lands only when that exact row still exists (0 rows = changed or deleted
-	 * meanwhile: the caller re-reads). Unlike update_post_meta with a previous value, a row
-	 * deleted meanwhile is never re-added from a stale copy.
+	 * Compare-and-swap of one meta row: UPDATE ... WHERE post_id, meta_key AND BINARY
+	 * meta_value = the value read (byte-exact: meta_value is utf8mb4_unicode_ci, where a plain
+	 * "=" ignores case and trailing spaces). Lands only when that exact row still exists
+	 * (0 rows = changed or deleted meanwhile: the caller re-reads). Unlike update_post_meta
+	 * with a previous value, a row deleted meanwhile is never re-added from a stale copy.
 	 *
 	 * @return bool The row was swapped.
 	 */
 	private static function cas_update( $product_id, $key, $old, $new ) {
 		global $wpdb;
 		$product_id = absint( $product_id );
-		if ( isset( $wpdb ) && is_object( $wpdb ) && method_exists( $wpdb, 'update' ) && ! empty( $wpdb->postmeta ) ) {
-			$rows = $wpdb->update(
-				$wpdb->postmeta,
-				array( 'meta_value' => (string) $new ),
-				array( 'post_id' => $product_id, 'meta_key' => (string) $key, 'meta_value' => (string) $old ),
-				array( '%s' ),
-				array( '%d', '%s', '%s' )
+		if ( self::cas_sql_available() ) {
+			$rows = $wpdb->query(
+				$wpdb->prepare(
+					"UPDATE {$wpdb->postmeta} SET meta_value = %s WHERE post_id = %d AND meta_key = %s AND BINARY meta_value = %s",
+					(string) $new,
+					$product_id,
+					(string) $key,
+					(string) $old
+				)
 			);
 			wp_cache_delete( $product_id, 'post_meta' );
 			return is_int( $rows ) && $rows > 0;
@@ -511,15 +522,18 @@ final class Mobo_Core_Attribute_Hold {
 		return (bool) update_post_meta( $product_id, $key, $new, $old );
 	}
 
-	/** Compare-and-delete of one meta row (same WHERE as cas_update). @return bool */
+	/** Compare-and-delete of one meta row (same byte-exact WHERE as cas_update). @return bool */
 	private static function cas_delete( $product_id, $key, $old ) {
 		global $wpdb;
 		$product_id = absint( $product_id );
-		if ( isset( $wpdb ) && is_object( $wpdb ) && method_exists( $wpdb, 'delete' ) && ! empty( $wpdb->postmeta ) ) {
-			$rows = $wpdb->delete(
-				$wpdb->postmeta,
-				array( 'post_id' => $product_id, 'meta_key' => (string) $key, 'meta_value' => (string) $old ),
-				array( '%d', '%s', '%s' )
+		if ( self::cas_sql_available() ) {
+			$rows = $wpdb->query(
+				$wpdb->prepare(
+					"DELETE FROM {$wpdb->postmeta} WHERE post_id = %d AND meta_key = %s AND BINARY meta_value = %s",
+					$product_id,
+					(string) $key,
+					(string) $old
+				)
 			);
 			wp_cache_delete( $product_id, 'post_meta' );
 			return is_int( $rows ) && $rows > 0;
@@ -588,9 +602,12 @@ final class Mobo_Core_Attribute_Hold {
 			$next['reasons'] = self::union_reasons( $next['origins'] );
 			$json            = (string) wp_json_encode( $next );
 			if ( $json !== $raw ) {
+				/* A landed swap is the success: never re-read and re-apply after it (a newer
+				 * concurrent value would get the mutator applied twice). Only a failed swap
+				 * (changed / deleted / added concurrently) re-reads and re-applies. */
 				$swapped = '' === $raw ? self::cas_add( $product_id, self::META, $json ) : self::cas_update( $product_id, self::META, $raw, $json );
-				if ( ! $swapped || self::raw( $product_id ) !== $json ) {
-					continue; /* changed concurrently (or not stored): re-read, re-apply */
+				if ( ! $swapped ) {
+					continue;
 				}
 			}
 			update_post_meta( $product_id, self::DUE_META, (string) absint( $next['recheckDueAt'] ) );
@@ -994,14 +1011,31 @@ final class Mobo_Core_Attribute_Hold {
 		}
 	}
 
-	/** A held product that is gone (deleted / trashed) or excluded from sync is never rechecked. @return bool */
+	/**
+	 * A held product that is gone (deleted / missing) or excluded from sync: its hold is
+	 * dropped. A product in the Trash is NOT gone: it keeps its hold (restoring it must not
+	 * make it sellable with the held data), only its rechecks are parked (is_trashed).
+	 *
+	 * @return bool
+	 */
 	public static function product_gone( $product_id ) {
 		$post = function_exists( 'get_post' ) ? get_post( absint( $product_id ) ) : null;
-		if ( ! $post || 'product' !== $post->post_type || 'trash' === $post->post_status ) {
+		if ( ! $post || 'product' !== $post->post_type ) {
 			return true;
 		}
 		return class_exists( 'Mobo_Core_Product_Exclusions' ) && method_exists( 'Mobo_Core_Product_Exclusions', 'is_local_product_excluded' )
 			&& Mobo_Core_Product_Exclusions::is_local_product_excluded( absint( $product_id ) );
+	}
+
+	/** @return bool The held product is in the Trash (hold kept, rechecks parked). */
+	public static function is_trashed( $product_id ) {
+		$post = function_exists( 'get_post' ) ? get_post( absint( $product_id ) ) : null;
+		return $post && 'product' === $post->post_type && 'trash' === $post->post_status;
+	}
+
+	/** Park the recheck of a trashed held product (the hold record itself is unchanged). @return void */
+	private static function park( $product_id ) {
+		update_post_meta( absint( $product_id ), self::DUE_META, (string) self::PARKED_DUE );
 	}
 
 	/* =============================================================== cron */
@@ -1014,11 +1048,11 @@ final class Mobo_Core_Attribute_Hold {
 	 * dropped and their report closed. Also schedules holds from older builds.
 	 *
 	 * @param int $limit Products per run.
-	 * @return array {checked, requested, released, dropped, busy, foreign}
+	 * @return array {checked, requested, released, dropped, parked, busy, foreign}
 	 */
 	public static function sweep( $limit = self::SWEEP_LIMIT ) {
 		global $wpdb;
-		$out = array( 'checked' => 0, 'requested' => 0, 'released' => 0, 'dropped' => 0, 'busy' => 0, 'foreign' => 0 );
+		$out = array( 'checked' => 0, 'requested' => 0, 'released' => 0, 'dropped' => 0, 'parked' => 0, 'busy' => 0, 'foreign' => 0 );
 		if ( ! isset( $wpdb ) || ! is_object( $wpdb ) ) {
 			return $out;
 		}
@@ -1050,11 +1084,11 @@ final class Mobo_Core_Attribute_Hold {
 			$ids = array_merge( $ids, is_array( $legacy ) ? $legacy : array() );
 		}
 		if ( count( $ids ) < $limit ) {
-			/* Held products whose post is in the Trash or missing (deleted without the hook,
-			 * e.g. by SQL): dropped now, not only when their recheck falls due. */
+			/* Held products whose post is missing (deleted without the hook, e.g. by SQL):
+			 * dropped now, not only when their recheck falls due. (Trashed ones keep the hold.) */
 			$gone = $wpdb->get_col(
 				$wpdb->prepare(
-					"SELECT h.post_id FROM {$wpdb->postmeta} h LEFT JOIN {$wpdb->posts} p ON p.ID = h.post_id LEFT JOIN {$wpdb->postmeta} c ON c.post_id = h.post_id AND c.meta_key = %s WHERE h.meta_key = %s AND h.meta_value <> '' AND ( p.ID IS NULL OR p.post_status = 'trash' ) AND ( %d = 0 OR c.meta_id IS NULL OR c.meta_value = %s ) LIMIT %d",
+					"SELECT h.post_id FROM {$wpdb->postmeta} h LEFT JOIN {$wpdb->posts} p ON p.ID = h.post_id LEFT JOIN {$wpdb->postmeta} c ON c.post_id = h.post_id AND c.meta_key = %s WHERE h.meta_key = %s AND h.meta_value <> '' AND p.ID IS NULL AND ( %d = 0 OR c.meta_id IS NULL OR c.meta_value = %s ) LIMIT %d",
 					self::CONN_META,
 					self::META,
 					$connection,
@@ -1099,6 +1133,11 @@ final class Mobo_Core_Attribute_Hold {
 				if ( null === $hold ) {
 					continue;
 				}
+				if ( self::is_trashed( $product_id ) ) {
+					self::park( $product_id ); /* no recheck while in the Trash; restore schedules one */
+					$out['parked']++;
+					continue;
+				}
 				if ( self::product_gone( $product_id ) ) {
 					self::release( $product_id, $guid, 'product_gone' );
 					$out['dropped']++;
@@ -1126,13 +1165,56 @@ final class Mobo_Core_Attribute_Hold {
 
 	/* ============================================================== hooks */
 
-	/* Hooked in mobo-core.php: wp_trash_post, before_delete_post -> handle_post_removed;
+	/* Hooked in mobo-core.php: before_delete_post -> handle_post_removed; wp_trash_post ->
+	 * handle_post_trashed; untrashed_post -> handle_post_untrashed;
 	 * mobo_core_product_exclusions_changed (fired by Mobo_Core_Settings) -> handle_exclusions_changed. */
 
 	/**
-	 * A product goes to the Trash or is deleted: its hold (and recheck) is dropped and the
-	 * report closed now. A product restored from the Trash comes back as a draft and is
-	 * held again by its next delivery if the problem persists.
+	 * A held product goes to the Trash: the hold (and its report) stays, so a restore never
+	 * makes it sellable with the held data; its rechecks are parked while it is trashed.
+	 *
+	 * @return void
+	 */
+	public static function handle_post_trashed( $post_id ) {
+		$post_id = absint( $post_id );
+		$post    = $post_id > 0 && function_exists( 'get_post' ) ? get_post( $post_id ) : null;
+		if ( ! $post || 'product' !== $post->post_type || ! self::exists( $post_id ) ) {
+			return;
+		}
+		self::park( $post_id );
+	}
+
+	/**
+	 * A held product is restored from the Trash: still held; a recheck is scheduled soon
+	 * (CLEAN_DELAY, never sooner than MIN_GAP after the previous request, daily cap kept).
+	 *
+	 * @return void
+	 */
+	public static function handle_post_untrashed( $post_id ) {
+		$post_id = absint( $post_id );
+		$post    = $post_id > 0 && function_exists( 'get_post' ) ? get_post( $post_id ) : null;
+		if ( ! $post || 'product' !== $post->post_type || ! self::exists( $post_id ) ) {
+			return;
+		}
+		$now = time();
+		self::mutate(
+			$post_id,
+			static function ( $hold ) use ( $now ) {
+				if ( null === $hold ) {
+					return false;
+				}
+				$hold['recheckDueAt'] = self::cap_due( $hold, max( $now + self::CLEAN_DELAY, absint( $hold['lastRequestAt'] ) + self::MIN_GAP ), $now );
+				return $hold; /* the due meta is rewritten from the record: un-parked */
+			}
+		);
+		if ( function_exists( 'wc_delete_product_transients' ) ) {
+			wc_delete_product_transients( $post_id );
+		}
+	}
+
+	/**
+	 * A product is deleted permanently: its hold (and recheck) is dropped and the report
+	 * closed now.
 	 *
 	 * @return void
 	 */

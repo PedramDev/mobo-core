@@ -583,8 +583,8 @@ Mobo_Core_Connection_Context::run(
 		ahf_check( 'trash' === get_post_status( $trashed ) && null === $s['hold'] && 0 === ahf_report_open( $p ), '(b) S16: the trashed variant (kept in Trash) is not checked: no hold, no report' );
 		ahf_retire( $p );
 
-		/* ---- S17 trashing a held product drops its hold now */
-		echo "\nS17 a held product is trashed / excluded\n";
+		/* ---- S17 trash keeps the hold (restore reschedules), a permanent delete / exclusion drops it */
+		echo "\nS17 a held product is trashed, restored, deleted / excluded\n";
 		$p = ahf_guid( 's17' );
 		$create( $p );
 		ahf_send( array( ahf_delta( $p, ahf_rev(), $bad_page( $p ) ) ), 'S17 held delta' );
@@ -592,7 +592,14 @@ Mobo_Core_Connection_Context::run(
 		ahf_check( null !== ahf_state( $p )['hold'] && 1 === ahf_report_open( $p ), 'S17: held and reported' );
 		wp_trash_post( $id );
 		wp_cache_flush();
-		ahf_check( '' === (string) get_post_meta( $id, '_mbcore_attribute_hold', true ) && '' === (string) get_post_meta( $id, '_mbcore_attr_recheck_due', true ) && 0 === ahf_report_open( $p ), '(b) S17: trashing drops the hold, its recheck and closes the report immediately' );
+		ahf_check( '' !== (string) get_post_meta( $id, '_mbcore_attribute_hold', true ) && (string) Mobo_Core_Attribute_Hold::PARKED_DUE === (string) get_post_meta( $id, '_mbcore_attr_recheck_due', true ) && 1 === ahf_report_open( $p ), '(a) S17: trashing keeps the hold and its report; the recheck is parked' );
+		wp_untrash_post( $id );
+		wp_cache_flush();
+		$due = (int) get_post_meta( $id, '_mbcore_attr_recheck_due', true );
+		ahf_check( '' !== (string) get_post_meta( $id, '_mbcore_attribute_hold', true ) && ! ahf_state( $p )['sellable'] && $due > time() && $due <= time() + Mobo_Core_Attribute_Hold::CLEAN_DELAY + Mobo_Core_Attribute_Hold::MIN_GAP, '(a) S17: restored: still held (not sellable), a recheck scheduled soon' );
+		wp_delete_post( $id, true );
+		wp_cache_flush();
+		ahf_check( 0 === ahf_report_open( $p ), '(b) S17: a permanent delete drops the hold and closes the report' );
 		$q = ahf_guid( 's17x' );
 		$create( $q );
 		ahf_send( array( ahf_delta( $q, ahf_rev(), $bad_page( $q ) ) ), 'S17 held delta (exclusion case)' );

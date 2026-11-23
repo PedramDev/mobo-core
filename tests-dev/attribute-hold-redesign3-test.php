@@ -98,7 +98,7 @@ class T_Wpdb {
 				if ( null !== $due && $due <= time() && $this->conn_ok( $meta, (int) $a[3] ) ) { $out[] = $id; }
 			} elseif ( false !== strpos( $q, "p.post_status = 'trash'" ) ) {
 				$post = $GLOBALS['t_posts'][ $id ] ?? null;
-				if ( $held && ( null === $post || 'trash' === $post->post_status ) && $this->conn_ok( $meta, (int) $a[2] ) ) { $out[] = $id; }
+				if ( $held && null === $post && $this->conn_ok( $meta, (int) $a[2] ) ) { $out[] = $id; }
 			} elseif ( false !== strpos( $q, 'd.meta_id IS NULL' ) ) {
 				if ( $held && ! isset( $meta['_mbcore_attr_recheck_due'] ) ) { $out[] = $id; }
 			} elseif ( false !== strpos( $q, 'c.meta_id IS NULL' ) ) { /* exclusion scan */
@@ -107,21 +107,28 @@ class T_Wpdb {
 		}
 		return $out;
 	}
-	public function update( $table, $data, $where, $f = null, $wf = null ) {
-		t_interfere( $where['meta_key'] );
-		$GLOBALS['t_cas_sql']++;
-		$cur = $GLOBALS['t_meta'][ $where['post_id'] ][ $where['meta_key'] ] ?? null;
-		if ( null === $cur || $cur !== $where['meta_value'] ) { return 0; }
-		$GLOBALS['t_meta'][ $where['post_id'] ][ $where['meta_key'] ] = $data['meta_value'];
-		return 1;
-	}
-	public function delete( $table, $where, $wf = null ) {
-		t_interfere( $where['meta_key'] );
-		$GLOBALS['t_cas_sql']++;
-		$cur = $GLOBALS['t_meta'][ $where['post_id'] ][ $where['meta_key'] ] ?? null;
-		if ( null === $cur || $cur !== $where['meta_value'] ) { return 0; }
-		unset( $GLOBALS['t_meta'][ $where['post_id'] ][ $where['meta_key'] ] );
-		return 1;
+	/* CAS statements (byte-exact compare, as BINARY meta_value = %s does). */
+	public function query( $q ) {
+		$a = $this->args[ $q ] ?? array();
+		if ( 0 === strpos( $q, 'UPDATE' ) && false !== strpos( $q, 'BINARY meta_value = %s' ) ) {
+			list( $new, $pid, $key, $old ) = $a;
+			t_interfere( $key );
+			$GLOBALS['t_cas_sql']++;
+			$cur = $GLOBALS['t_meta'][ $pid ][ $key ] ?? null;
+			if ( null === $cur || $cur !== $old ) { return 0; }
+			$GLOBALS['t_meta'][ $pid ][ $key ] = $new;
+			return 1;
+		}
+		if ( 0 === strpos( $q, 'DELETE' ) && false !== strpos( $q, 'BINARY meta_value = %s' ) ) {
+			list( $pid, $key, $old ) = $a;
+			t_interfere( $key );
+			$GLOBALS['t_cas_sql']++;
+			$cur = $GLOBALS['t_meta'][ $pid ][ $key ] ?? null;
+			if ( null === $cur || $cur !== $old ) { return 0; }
+			unset( $GLOBALS['t_meta'][ $pid ][ $key ] );
+			return 1;
+		}
+		return false;
 	}
 }
 $GLOBALS['wpdb'] = new T_Wpdb();
@@ -222,10 +229,10 @@ product( 31, 'trash' );
 $GLOBALS['t_busy'] = array( 'g31' );
 reset_out();
 $r = $H::sweep( 20 );
-check( 1 === $r['busy'] && 0 === $r['dropped'] && null !== hold( 31 ), 'a gone product being applied is not released outside its lock' );
+check( 1 === $r['busy'] && 0 === $r['dropped'] && null !== hold( 31 ), 'a trashed product being applied is not touched outside its lock' );
 $GLOBALS['t_busy'] = array();
 $r = $H::sweep( 20 );
-check( 1 === $r['dropped'] && null === hold( 31 ) && in_array( 'g31', $GLOBALS['t_resolved'], true ), 'next tick: dropped under the lock, report closed' );
+check( 1 === $r['parked'] && null !== hold( 31 ), 'next tick: a trashed product keeps its hold, its recheck parked under the lock (redesign4)' );
 $src_h = (string) file_get_contents( $inc . 'class-mobo-core-attribute-hold.php' );
 $sw    = method_body( $src_h, 'sweep' );
 check( strpos( $sw, 'acquire_product_lock' ) < strpos( $sw, '$hold = self::read( $product_id );' ) && strpos( $sw, 'acquire_product_lock' ) < strpos( $sw, "self::release( \$product_id, \$guid, 'product_gone' );" ), 'read() and release() run only after the lock is taken' );
@@ -233,10 +240,9 @@ check( strpos( $sw, 'acquire_product_lock' ) < strpos( $sw, '$hold = self::read(
 echo "4 trashed / deleted / excluded: dropped immediately\n";
 foreach ( array( 40, 41, 42, 43 ) as $id ) { product( $id ); $H::hold( $id, 'g' . $id, $p, 'variants', '', 5 ); }
 reset_out();
-product( 40, 'trash' );
-$H::handle_post_removed( 40 );   // wp_trash_post
+$H::handle_post_removed( 40 );   // before_delete_post
 $H::handle_post_removed( 41 );   // before_delete_post
-check( null === hold( 40 ) && null === hold( 41 ) && in_array( 'g40', $GLOBALS['t_resolved'], true ) && in_array( 'g41', $GLOBALS['t_resolved'], true ), 'a held product trashed / deleted drops its hold now and closes its report' );
+check( null === hold( 40 ) && null === hold( 41 ) && in_array( 'g40', $GLOBALS['t_resolved'], true ) && in_array( 'g41', $GLOBALS['t_resolved'], true ), 'a held product deleted drops its hold now and closes its report' );
 check( '' === get_post_meta( 40, '_mbcore_attr_recheck_due' ) && '' === get_post_meta( 41, '_mbcore_attr_hold_conn' ), '... with its recheck schedule' );
 product( 44, 'publish', 'post' );
 $GLOBALS['t_meta'][44]['_mbcore_attribute_hold'] = '{"x":1}';
@@ -252,11 +258,11 @@ check( 1 === $dropped && null === hold( 42 ) && in_array( 'g42', $GLOBALS['t_res
 check( null !== hold( 43 ), "another Connection's held product is left to its own Connection" );
 check( false !== strpos( $src_st, "if ( \$changed && 'mobo_core_excluded_product_urls' === \$key && function_exists( 'do_action' ) ) {" )
 	&& 2 === substr_count( $src_st, 'self::maybe_signal_exclusions( $key, ' ), 'Mobo_Core_Settings signals exclusion changes (update and delete; the list is Connection-scoped, option hooks miss it)' );
-check( false !== strpos( $src_mc, "add_action( 'wp_trash_post', array( 'Mobo_Core_Attribute_Hold', 'handle_post_removed' ), 10, 1 );" )
+check( false !== strpos( $src_mc, "add_action( 'wp_trash_post', array( 'Mobo_Core_Attribute_Hold', 'handle_post_trashed' ), 10, 1 );" )
 	&& false !== strpos( $src_mc, "add_action( 'before_delete_post', array( 'Mobo_Core_Attribute_Hold', 'handle_post_removed' ), 10, 1 );" )
 	&& false !== strpos( $src_mc, "add_action( 'mobo_core_product_exclusions_changed', array( 'Mobo_Core_Attribute_Hold', 'handle_exclusions_changed' ), 10, 0 );" ), 'the hooks are registered' );
 
-echo "4b sweep selects trashed / missing held products (not only due ones)\n";
+echo "4b sweep selects missing held products (not only due ones); trashed ones keep the hold\n";
 foreach ( array( 50, 51, 52 ) as $id ) { product( $id ); $H::hold( $id, 'g' . $id, $p, 'variants', '', 5 ); }
 product( 50, 'trash' );
 unset( $GLOBALS['t_posts'][51] );                        // deleted without the hook
@@ -264,7 +270,7 @@ $GLOBALS['t_meta'][52]['_mbcore_attr_hold_conn'] = '2';
 product( 52, 'trash' );
 reset_out();
 $r = $H::sweep( 20 );
-check( null === hold( 50 ) && null === hold( 51 ) && 2 === $r['dropped'] && array() === $GLOBALS['t_snapshots'], 'held products whose post is trashed or missing are dropped though not due' );
+check( null !== hold( 50 ) && null === hold( 51 ) && 1 === $r['dropped'] && array() === $GLOBALS['t_snapshots'], 'a held product whose post is missing is dropped though not due; a trashed one keeps its hold' );
 check( null !== hold( 52 ), "another Connection's trashed product is left to its own sweep" );
 
 echo "\n{$checks} checks, {$failures} failures\n";
