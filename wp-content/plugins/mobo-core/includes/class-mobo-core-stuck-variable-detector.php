@@ -46,10 +46,18 @@ final class Mobo_Core_Stuck_Variable_Detector {
 	 * its own events wait in a queue that is draining, while its Connection is
 	 * disabled, and over an outage (a refresh gap far beyond the interval). So
 	 * "stuck past the cap" means: no progress for this product AND its queue not
-	 * draining for GRACE + IN_FLIGHT_CAP. */
+	 * draining for GRACE + IN_FLIGHT_CAP.
+	 * Review 4: the queue pause (and the "waiting event is in flight" shortcut)
+	 * stops after QUEUE_PAUSE_CEILING in total, so an event that is deferred
+	 * forever without an error still surfaces; the queue drains for a product
+	 * only through claimed, non-superseded rows that are not newer than its
+	 * oldest waiting row; the outage comes from the runner's heartbeat gaps
+	 * (sparse 15/30-min cron is not an outage). */
 	const IN_FLIGHT_CAP         = 7200;
 	const DRAIN_WINDOW          = 900;
-	const OUTAGE_FACTOR         = 3;
+	const QUEUE_PAUSE_CEILING   = 43200;
+	const RUNNER_OUTAGE_GAP     = 3600;
+	const BEAT_OPTION           = 'mobo_core_stuck_variable_runner_beat';
 	const REFRESH_INTERVAL      = 300;
 	const SLOW_REFRESH_SECONDS  = 3.0;
 	const SLOW_REFRESH_INTERVAL = 1800;
@@ -233,7 +241,8 @@ final class Mobo_Core_Stuck_Variable_Detector {
 	 * IN_FLIGHT_CAP of ACTIVE time it is stuck whatever the signals.
 	 *
 	 * @param array $signals firstSeen(int, the shifted anchor), pendingEvents(bool), revisionBehind(bool) (both fresh-only),
-	 *                       queuedEvents(bool, waiting without an error, any age), queueDraining(bool), connectionDisabled(bool), snapshotRequested(bool).
+	 *                       queuedEvents(bool, waiting without an error, any age), queueDraining(bool), queuePausedSeconds(int),
+	 *                       connectionDisabled(bool), snapshotRequested(bool).
 	 * @param int   $now     Unix time.
 	 * @param int   $grace   Grace seconds.
 	 * @param int   $cap     In-flight cap after the grace.
@@ -255,8 +264,10 @@ final class Mobo_Core_Stuck_Variable_Detector {
 		}
 		/* Review 3: an event waiting (no error) behind a backlog is in flight
 		 * while its Connection's queue is draining, however long ago it was
-		 * touched; a disabled Connection holds its queue on purpose. */
-		if ( ! empty( $signals['queuedEvents'] ) && ( ! empty( $signals['queueDraining'] ) || ! empty( $signals['connectionDisabled'] ) ) ) {
+		 * touched; a disabled Connection holds its queue on purpose.
+		 * Review 4: the draining shortcut ends at QUEUE_PAUSE_CEILING. */
+		$queue_paused = absint( $signals['queuePausedSeconds'] ?? 0 );
+		if ( ! empty( $signals['queuedEvents'] ) && ( ! empty( $signals['connectionDisabled'] ) || ( ! empty( $signals['queueDraining'] ) && $queue_paused < self::QUEUE_PAUSE_CEILING ) ) ) {
 			return self::CLASS_IN_FLIGHT;
 		}
 		if ( $age < absint( $grace ) ) {
@@ -269,16 +280,31 @@ final class Mobo_Core_Stuck_Variable_Detector {
 	}
 
 	/**
-	 * Pure: whether the candidate's clock is paused for the interval since its
-	 * last tick: apply progress on the product or its variants, its own events
-	 * waiting in a draining queue, or a disabled Connection.
+	 * Pure: why the candidate's clock is paused for the interval since its last
+	 * tick: 'progress' (apply progress on the product or its variants),
+	 * 'disabled' (its Connection is disabled), 'queue' (its own events wait in a
+	 * draining queue, until QUEUE_PAUSE_CEILING in total), '' (it runs).
 	 *
-	 * @param array $signals Signals (progressed, queuedEvents, queueDraining, connectionDisabled).
-	 * @return bool
+	 * @param array $signals Signals (progressed, connectionDisabled, queuedEvents, queueDraining, queuePausedSeconds).
+	 * @return string
 	 */
-	public static function clock_paused( $signals ) {
+	public static function pause_kind( $signals ) {
 		$s = is_array( $signals ) ? $signals : array();
-		return ! empty( $s['progressed'] ) || ! empty( $s['connectionDisabled'] ) || ( ! empty( $s['queuedEvents'] ) && ! empty( $s['queueDraining'] ) );
+		if ( ! empty( $s['progressed'] ) ) {
+			return 'progress';
+		}
+		if ( ! empty( $s['connectionDisabled'] ) ) {
+			return 'disabled';
+		}
+		if ( ! empty( $s['queuedEvents'] ) && ! empty( $s['queueDraining'] ) && absint( $s['queuePausedSeconds'] ?? 0 ) < self::QUEUE_PAUSE_CEILING ) {
+			return 'queue';
+		}
+		return '';
+	}
+
+	/** Back-compat: whether the clock is paused. @return bool */
+	public static function clock_paused( $signals ) {
+		return '' !== self::pause_kind( $signals );
 	}
 
 	/**
@@ -287,7 +313,7 @@ final class Mobo_Core_Stuck_Variable_Detector {
 	 *
 	 * @param mixed $entry Stored value.
 	 * @param int   $now   Unix time.
-	 * @return array{f:int,t:int,r:int} f anchor, t last tick, r applied-revision mark (-1 unknown)
+	 * @return array{f:int,t:int,r:int,q:int} f anchor, t last tick, r applied-revision mark (-1 unknown), q total queue-paused seconds
 	 */
 	public static function clock_entry( $entry, $now ) {
 		$now = absint( $now );
@@ -295,54 +321,93 @@ final class Mobo_Core_Stuck_Variable_Detector {
 			$f = absint( $entry['f'] ?? 0 );
 			$t = absint( $entry['t'] ?? 0 );
 			$r = isset( $entry['r'] ) ? (int) $entry['r'] : -1;
+			$q = absint( $entry['q'] ?? 0 );
 		} else {
 			$f = absint( $entry );
 			$t = $now;
 			$r = -1;
+			$q = 0;
 		}
 		$f = $f > 0 && $f <= $now ? $f : $now;
 		$t = $t > 0 && $t <= $now ? max( $t, $f ) : $now;
-		return array( 'f' => $f, 't' => $t, 'r' => $r );
+		return array( 'f' => $f, 't' => $t, 'r' => $r, 'q' => $q );
 	}
 
 	/**
 	 * Pure: advance a clock entry to $now; a paused interval shifts the anchor.
+	 * A queue pause counts towards QUEUE_PAUSE_CEILING and stops there.
 	 *
-	 * @param mixed $entry  Stored value.
-	 * @param int   $now    Unix time.
-	 * @param bool  $paused Whether the interval since the last tick is paused.
-	 * @return array{f:int,t:int,r:int}
+	 * @param mixed       $entry Stored value.
+	 * @param int         $now   Unix time.
+	 * @param string|bool $kind  pause_kind() (true = back-compat 'progress').
+	 * @return array{f:int,t:int,r:int,q:int}
 	 */
-	public static function advance_clock( $entry, $now, $paused ) {
-		$now = absint( $now );
-		$e   = self::clock_entry( $entry, $now );
-		$d   = $now - $e['t'];
-		if ( $paused && $d > 0 ) {
-			$e['f'] = min( $now, $e['f'] + $d );
+	public static function advance_clock( $entry, $now, $kind ) {
+		$now  = absint( $now );
+		$e    = self::clock_entry( $entry, $now );
+		$d    = $now - $e['t'];
+		$kind = true === $kind ? 'progress' : (string) $kind;
+		if ( $d > 0 && '' !== $kind ) {
+			$shift = 'queue' === $kind ? min( $d, max( 0, self::QUEUE_PAUSE_CEILING - $e['q'] ) ) : $d;
+			$e['f'] = min( $now, $e['f'] + $shift );
+			if ( 'queue' === $kind ) {
+				$e['q'] += $shift;
+			}
 		}
 		$e['t'] = $now;
 		return $e;
 	}
 
 	/**
-	 * Pure: outage shift. A refresh gap beyond OUTAGE_FACTOR x the expected
-	 * interval (cron down, sync paused, the upgrade barrier) counts only one
-	 * interval of active time; the rest shifts every clock.
+	 * Pure: outage seconds of one runner heartbeat gap. Gaps up to
+	 * RUNNER_OUTAGE_GAP (sparse 15/30-min cron, WP-Cron) are normal; a longer gap
+	 * counts one interval of active time, the rest is outage.
 	 *
-	 * @param int   $previous_at       Previous refresh time.
-	 * @param float $previous_duration Previous refresh duration.
-	 * @param int   $now               Unix time.
-	 * @return int Seconds to shift.
+	 * @param int $gap Seconds between two runner invocations.
+	 * @return int
 	 */
-	public static function outage_shift( $previous_at, $previous_duration, $now ) {
-		$previous_at = absint( $previous_at );
-		$now         = absint( $now );
-		if ( $previous_at <= 0 || $previous_at > $now ) {
+	public static function outage_for_gap( $gap ) {
+		$gap = absint( $gap );
+		return $gap > self::RUNNER_OUTAGE_GAP ? $gap - self::REFRESH_INTERVAL : 0;
+	}
+
+	/**
+	 * Runner heartbeat (called at the start of every runner invocation):
+	 * accumulates outage seconds from gaps between invocations (one option
+	 * write per minute at most).
+	 *
+	 * @param int|null $now Unix time.
+	 * @return void
+	 */
+	public static function note_runner_beat( $now = null ) {
+		$now  = null === $now ? time() : absint( $now );
+		$beat = get_option( self::BEAT_OPTION, array() );
+		$beat = is_array( $beat ) ? $beat : array();
+		$at   = absint( $beat['at'] ?? 0 );
+		if ( $at > 0 && $at <= $now && $now - $at < 60 ) {
+			return;
+		}
+		$outage = absint( $beat['outage'] ?? 0 );
+		if ( $at > 0 && $at <= $now ) {
+			$outage = min( 30 * DAY_IN_SECONDS, $outage + self::outage_for_gap( $now - $at ) );
+		}
+		update_option( self::BEAT_OPTION, array( 'at' => $now, 'outage' => $outage ), false );
+	}
+
+	/**
+	 * Outage seconds accumulated since the last refresh (and reset).
+	 *
+	 * @return int
+	 */
+	public static function take_outage() {
+		$beat = get_option( self::BEAT_OPTION, array() );
+		if ( ! is_array( $beat ) || absint( $beat['outage'] ?? 0 ) <= 0 ) {
 			return 0;
 		}
-		$interval = self::refresh_interval_for( $previous_duration );
-		$gap      = $now - $previous_at;
-		return $gap > self::OUTAGE_FACTOR * $interval ? $gap - $interval : 0;
+		$outage         = absint( $beat['outage'] );
+		$beat['outage'] = 0;
+		update_option( self::BEAT_OPTION, $beat, false );
+		return $outage;
 	}
 
 	/** @return string Problem severity for a class ('' = not reported). */
@@ -357,19 +422,22 @@ final class Mobo_Core_Stuck_Variable_Detector {
 	}
 
 	/**
-	 * Queue state of one Connection: draining (an event finished within
-	 * DRAIN_WINDOW; index status_updated_id) and enabled.
+	 * Queue state of one Connection: the newest event PROCESSED within
+	 * DRAIN_WINDOW (claimed: try_count > 0; not superseded or retired at
+	 * enqueue; index status_updated_id), and enabled. A product's own queue
+	 * drains only while no such row is newer than its oldest waiting row.
 	 *
 	 * @param int $cid Connection.
 	 * @param int $now Unix time.
-	 * @return array{draining:bool,disabled:bool}
+	 * @return array{draining:bool,doneMaxId:int,disabled:bool}
 	 */
 	public static function queue_state( $cid, $now ) {
 		global $wpdb;
-		$out = array( 'draining' => false, 'disabled' => false );
+		$out = array( 'draining' => false, 'doneMaxId' => 0, 'disabled' => false );
 		if ( class_exists( 'Mobo_Core_Sync_Event_Store' ) && isset( $wpdb ) ) {
 			$t   = Mobo_Core_Sync_Event_Store::table_name();
-			$out['draining'] = null !== $wpdb->get_var( $wpdb->prepare( "SELECT id FROM {$t} WHERE connection_id = %d AND status = 'done' AND updated_at >= %s LIMIT 1", absint( $cid ), gmdate( 'Y-m-d H:i:s', absint( $now ) - self::DRAIN_WINDOW ) ) );
+			$out['doneMaxId'] = absint( $wpdb->get_var( $wpdb->prepare( "SELECT MAX(id) FROM {$t} WHERE connection_id = %d AND status = 'done' AND updated_at >= %s AND try_count > 0 AND ( progress_json IS NULL OR INSTR(progress_json, '\"superseded\":true') = 0 )", absint( $cid ), gmdate( 'Y-m-d H:i:s', absint( $now ) - self::DRAIN_WINDOW ) ) ) );
+			$out['draining']  = $out['doneMaxId'] > 0;
 		}
 		if ( absint( $cid ) > 0 && class_exists( 'Mobo_Core_Connection_Repository' ) && method_exists( 'Mobo_Core_Connection_Repository', 'get_by_id' ) ) {
 			$conn = Mobo_Core_Connection_Repository::get_by_id( absint( $cid ) );
@@ -381,10 +449,13 @@ final class Mobo_Core_Stuck_Variable_Detector {
 	/**
 	 * Signals for candidates, Connection-scoped (index lookups):
 	 * - pendingEvents: a pending/processing event touched within the grace;
-	 * - queuedEvents: a pending/processing event waiting without an error (any age);
+	 * - queuedEvents: a pending/processing event waiting without an error (any age),
+	 *   not deferred behind a busy product (progress waitingForProduct);
 	 * - revisionBehind: revision lag touched within the grace and not failed;
 	 * - applied: the applied-revision mark of the product and its variants;
-	 * - queueDraining / connectionDisabled: the owning Connection's queue;
+	 * - queueDraining: the Connection processed events within DRAIN_WINDOW and
+	 *   none newer than this product's oldest waiting row;
+	 * - connectionDisabled: the owning Connection is disabled;
 	 * - snapshotRequested: an open full-snapshot request.
 	 *
 	 * @param array $rows Candidates {id, cid}.
@@ -424,7 +495,7 @@ final class Mobo_Core_Stuck_Variable_Detector {
 					'queuedEvents'       => false,
 					'revisionBehind'     => false,
 					'applied'            => -1,
-					'queueDraining'      => $queue['draining'],
+					'queueDraining'      => false,
 					'connectionDisabled' => $queue['disabled'],
 					'snapshotRequested'  => false,
 				);
@@ -436,17 +507,19 @@ final class Mobo_Core_Stuck_Variable_Detector {
 			$gph     = implode( ',', array_fill( 0, count( $guids ), '%s' ) );
 			$pending = array();
 			$queued  = array();
+			$oldest  = array();
 			if ( class_exists( 'Mobo_Core_Sync_Event_Store' ) ) {
 				$t = Mobo_Core_Sync_Event_Store::table_name();
 				/* Index event_entity_id (connection_id, event_type, entity_guid). */
-				$found = $wpdb->get_results( $wpdb->prepare( "SELECT entity_guid, MAX(updated_at >= %s) AS fresh, MAX(last_error IS NULL OR last_error = '') AS waiting FROM {$t} WHERE connection_id = %d AND event_type IN ('ProductUpdated','UpdateVariant') AND entity_guid IN ({$gph}) AND status IN ('pending','processing') GROUP BY entity_guid", array_merge( array( $cutoff, $cid ), $guids ) ), ARRAY_A );
+				$found = $wpdb->get_results( $wpdb->prepare( "SELECT entity_guid, MAX(updated_at >= %s) AS fresh, MIN(CASE WHEN ( last_error IS NULL OR last_error = '' ) AND ( progress_json IS NULL OR INSTR(progress_json, '\"waitingForProduct\":true') = 0 ) THEN id END) AS oldest_waiting FROM {$t} WHERE connection_id = %d AND event_type IN ('ProductUpdated','UpdateVariant') AND entity_guid IN ({$gph}) AND status IN ('pending','processing') GROUP BY entity_guid", array_merge( array( $cutoff, $cid ), $guids ) ), ARRAY_A );
 				foreach ( is_array( $found ) ? $found : array() as $e ) {
 					$g = (string) ( $e['entity_guid'] ?? '' );
 					if ( ! empty( $e['fresh'] ) ) {
 						$pending[ $g ] = true;
 					}
-					if ( ! empty( $e['waiting'] ) ) {
+					if ( absint( $e['oldest_waiting'] ?? 0 ) > 0 ) {
 						$queued[ $g ] = true;
+						$oldest[ $g ] = absint( $e['oldest_waiting'] );
 					}
 				}
 			}
@@ -473,6 +546,7 @@ final class Mobo_Core_Stuck_Variable_Detector {
 			foreach ( $guid_of as $id => $g ) {
 				$out[ $id ]['pendingEvents']     = isset( $pending[ $g ] );
 				$out[ $id ]['queuedEvents']      = isset( $queued[ $g ] );
+				$out[ $id ]['queueDraining']     = isset( $oldest[ $g ] ) && $queue['draining'] && $queue['doneMaxId'] < $oldest[ $g ];
 				$out[ $id ]['revisionBehind']    = isset( $behind[ $g ] );
 				$out[ $id ]['applied']           = isset( $applied[ $g ] ) ? $applied[ $g ] : -1;
 				$out[ $id ]['snapshotRequested'] = isset( $requests[ $g ] );
@@ -537,7 +611,7 @@ final class Mobo_Core_Stuck_Variable_Detector {
 		$next = $partial ? $seen : array();
 		foreach ( $cids as $id => $cid ) {
 			$key          = $cid . ':' . $id;
-			$next[ $key ] = isset( $seen[ $key ] ) ? $seen[ $key ] : array( 'f' => $now, 't' => $now, 'r' => -1 );
+			$next[ $key ] = isset( $seen[ $key ] ) ? $seen[ $key ] : array( 'f' => $now, 't' => $now, 'r' => -1, 'q' => 0 );
 		}
 		$ids = array_keys( $cids );
 		sort( $ids );
@@ -559,7 +633,9 @@ final class Mobo_Core_Stuck_Variable_Detector {
 			$s    = isset( $signals[ $id ] ) ? $signals[ $id ] : array();
 			$mark = (int) ( $s['applied'] ?? -1 );
 			$s['progressed'] = $mark >= 0 && $next[ $key ]['r'] >= 0 && $mark > $next[ $key ]['r'];
-			$next[ $key ]    = self::advance_clock( $next[ $key ], $now, self::clock_paused( $s ) );
+			$s['queuePausedSeconds'] = $next[ $key ]['q'] ?? 0;
+			$next[ $key ]    = self::advance_clock( $next[ $key ], $now, self::pause_kind( $s ) );
+			$s['queuePausedSeconds'] = $next[ $key ]['q'];
 			if ( $mark >= 0 ) {
 				$next[ $key ]['r'] = $mark;
 			}
@@ -593,14 +669,14 @@ final class Mobo_Core_Stuck_Variable_Detector {
 	 * @return array{count:int,ids:int[],inFlight:int,unknown:int,outageShift:int}
 	 */
 	public static function refresh() {
-		$now         = time();
-		$previous_at = absint( get_option( self::REFRESH_OPTION, 0 ) );
+		$now = time();
 		update_option( self::REFRESH_OPTION, $now, false );
 		$previous = (float) get_option( self::DURATION_OPTION, 0 );
 		update_option( self::DURATION_OPTION, max( $previous, self::SLOW_REFRESH_SECONDS + 1 ), false );
 		$t0      = microtime( true );
-		/* Review 3: an outage (cron down, sync paused) does not age candidates. */
-		$shift   = self::outage_shift( $previous_at, $previous, $now );
+		/* Review 3: an outage (cron down, sync paused) does not age candidates.
+		 * Review 4: measured from the runner's heartbeat gaps, not this refresh's. */
+		$shift   = self::take_outage();
 		$rows    = self::find_rows( 1000 );
 		$res     = self::classify_rows( $rows, $now, $shift );
 		$classes = $res['classes'];
@@ -630,6 +706,18 @@ final class Mobo_Core_Stuck_Variable_Detector {
 		$now  = null === $now ? time() : absint( $now );
 		$last = absint( get_option( self::REFRESH_OPTION, 0 ) );
 		return $last <= 0 || $last > $now || $now - $last > 2 * self::refresh_interval_for( (float) get_option( self::DURATION_OPTION, 0 ) );
+	}
+
+	/**
+	 * Review 4: the runner refreshes BEFORE the queue rounds only when overdue AND
+	 * the last refresh was fast (a slow or killed one runs after the rounds,
+	 * from leftover budget, so a host kill at 30 s cannot cost the whole slice).
+	 *
+	 * @param int|null $now Unix time.
+	 * @return bool
+	 */
+	public static function run_before_rounds( $now = null ) {
+		return self::is_overdue( $now ) && (float) get_option( self::DURATION_OPTION, 0 ) <= self::SLOW_REFRESH_SECONDS;
 	}
 
 	/**
