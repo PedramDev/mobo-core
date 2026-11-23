@@ -51,6 +51,13 @@ final class Mobo_Core_Variation_Parent_Conflict extends RuntimeException {
  * Incomplete evidence (including database errors) MUST remain an ordinary
  * hard failure: it is not evidence of a durable identity conflict.
  */
+/**
+ * Attribute guard: a durable write/verification of variation bookkeeping failed.
+ * Never an attribute problem: always rethrown (normal retry), never consumed as a hold.
+ */
+final class Mobo_Core_Variation_Write_Failure extends RuntimeException {
+}
+
 final class Mobo_Core_Parent_Identity_Conflict extends RuntimeException {
 	public $product_guid;
 	public $connection_id;
@@ -4591,13 +4598,20 @@ class Mobo_Core_Product_Sync {
 		 * A page never RELEASES a hold: only a complete authoritative generation in
 		 * which no page was held does, in the finalize block below. Page 1 of an
 		 * authoritative snapshot starts a fresh generation. */
+		$page_number   = max( 1, absint( $this->get_value( $payload, 'pageNumber', 1 ) ) );
 		$page_problems = $this->variant_page_attribute_problems( $desired_attributes, $variants );
 		if ( ! empty( $page_problems ) ) {
-			$this->hold_attribute_problems( $product_id, $product_guid, $page_problems, 'variants', $topology_authoritative ? $sync_id : '' );
+			$this->hold_attribute_problems( $product_id, $product_guid, $page_problems, 'variants', $topology_authoritative ? $sync_id : '', $page_number );
 			return $this->result( true, 'Variant attribute names/values collide or cannot be built in WooCommerce; the product is held (not sold) and reported, nothing was merged.', array( 'deleteFile' => true, 'productGuid' => $product_guid, 'productId' => $product_id, 'healthSkipped' => true, 'skippedBecause' => 'attribute_hold' ) );
 		}
-		if ( $topology_authoritative && 1 === max( 1, absint( $this->get_value( $payload, 'pageNumber', 1 ) ) ) ) {
-			$this->forget_held_generation( $product_id, $sync_id );
+		if ( $topology_authoritative ) {
+			/* A clean authoritative page clears only ITS OWN held mark (a retried page 1
+			 * must not erase page 2's mark: finalize would retire page 2's variants). */
+			$this->clear_held_page( $product_id, $sync_id, $page_number );
+		} else {
+			/* A clean delta never releases a variants hold; it asks (throttled) for the
+			 * full snapshot that can. */
+			$this->request_hold_snapshot( $product_id, $product_guid );
 		}
 
 		if ( $topology_authoritative ) {
@@ -4725,6 +4739,12 @@ class Mobo_Core_Product_Sync {
 				if ( ! $this->clear_seen_variants( $product_guid, $sync_id ) ) {
 					return $this->result( false, 'Authoritative variation seen-set could not be cleared durably after finalization; event will retry idempotently.', array( 'deleteFile' => false, 'productGuid' => $product_guid, 'retryable' => true ) );
 				}
+				/* Attribute guard: this complete authoritative (simple) snapshot passed the
+				 * page check: it releases a variants hold (e.g. the merchant fixed a collision
+				 * by removing the attribute). It never reaches the variable finalize block. */
+				if ( ! $this->generation_was_held( $product_id, $sync_id ) ) {
+					$this->release_attribute_hold( $product_id, 'variants', $product_guid, false );
+				}
 			}
 
 			if ( ( '' !== $source_version || $source_revision > 0 ) && ! $this->persist_ordering_watermarks( $product_id, 'variant', $source_version, $source_revision, true ) ) {
@@ -4839,7 +4859,7 @@ class Mobo_Core_Product_Sync {
 		}
 		$attribute_problems = Mobo_Core_Variation_Identity_Policy::value_problems( $page_values, $this->postmeta_supports_supplementary() );
 		if ( ! empty( $attribute_problems ) ) {
-			$this->hold_attribute_problems( $product_id, $product_guid, $attribute_problems, 'variants', $topology_authoritative ? $sync_id : '' );
+			$this->hold_attribute_problems( $product_id, $product_guid, $attribute_problems, 'variants', $topology_authoritative ? $sync_id : '', max( 1, absint( $this->get_value( $payload, 'pageNumber', 1 ) ) ) );
 			return $this->result( true, 'Variant attribute values collide or cannot be built in WooCommerce; the product is held (not sold) and reported, nothing was merged.', array( 'deleteFile' => true, 'productGuid' => $product_guid, 'productId' => $product_id, 'healthSkipped' => true, 'skippedBecause' => 'attribute_hold' ) );
 		}
 
@@ -4976,7 +4996,7 @@ class Mobo_Core_Product_Sync {
 				if ( empty( $identity_problems ) ) {
 					throw $variation_error;
 				}
-				$this->hold_attribute_problems( $product_id, $product_guid, $identity_problems, 'variants', $topology_authoritative ? $sync_id : '' );
+				$this->hold_attribute_problems( $product_id, $product_guid, $identity_problems, 'variants', $topology_authoritative ? $sync_id : '', max( 1, absint( $this->get_value( $payload, 'pageNumber', 1 ) ) ) );
 				return $this->result( true, 'Variation identity could not be verified because of an attribute problem; the product is held (not sold) and reported instead of retrying.', array( 'deleteFile' => true, 'productGuid' => $product_guid, 'productId' => $product_id, 'healthSkipped' => true, 'skippedBecause' => 'attribute_hold', 'identityError' => sanitize_text_field( $variation_error->getMessage() ) ) );
 			}
 			$variation_id     = is_array( $variation_result ) && isset( $variation_result['id'] ) ? absint( $variation_result['id'] ) : absint( $variation_result );
@@ -7344,7 +7364,7 @@ class Mobo_Core_Product_Sync {
 				 * being matched.
 				 */
 				if ( ! $this->persist_post_meta_verified( $variation_id, 'variant_guid', $variant_guid ) || ! $this->store_portal_ids_on_variation_post( $variation_id, $data, $product_guid, $parent_id ) || ! $this->sync_price_source_meta_fast( $variation_id, $data ) || ! $this->persist_post_meta_verified( $variation_id, '_mobo_variant_source_hash', $incoming_hash ) ) {
-					throw new RuntimeException( 'Could not durably refresh variation source bookkeeping on the no-op path.' );
+					throw new Mobo_Core_Variation_Write_Failure( 'Could not durably refresh variation source bookkeeping on the no-op path.' );
 				}
 				$this->cleanup_stock_diagnostic_meta_fast( $variation_id, $data );
 				if ( $old_hash !== $incoming_hash ) {
@@ -7354,7 +7374,7 @@ class Mobo_Core_Product_Sync {
 					$stored_guid = sanitize_text_field( (string) get_post_meta( $variation_id, 'variant_guid', true ) );
 					if ( $stored_guid !== $variant_guid || ! $this->upsert_variation_map( $variant_guid, $variation_id, $product_guid, false ) ) {
 						$this->update_post_meta_if_changed( $variation_id, 'mobo_sync_incomplete', '1' );
-						throw new RuntimeException( 'Could not commit migrated variation identity.' );
+						throw new Mobo_Core_Variation_Write_Failure( 'Could not commit migrated variation identity.' );
 					}
 				}
 
@@ -7363,7 +7383,7 @@ class Mobo_Core_Product_Sync {
 				}
 				if ( ! $this->upsert_variation_map( $variant_guid, $variation_id, $product_guid, false ) ) {
 					$this->update_post_meta_if_changed( $variation_id, 'mobo_sync_incomplete', '1' );
-					throw new RuntimeException( 'Could not refresh variation mapping metadata.' );
+					throw new Mobo_Core_Variation_Write_Failure( 'Could not refresh variation mapping metadata.' );
 				}
 				return array(
 					'id'      => $variation_id,
@@ -7374,7 +7394,7 @@ class Mobo_Core_Product_Sync {
 
 		if ( $variation_id > 0 ) {
 			if ( ! $this->persist_post_meta_verified( $variation_id, 'mobo_sync_incomplete', '1' ) || ! $this->upsert_variation_map( $variant_guid, $variation_id, $product_guid, true ) ) {
-				throw new RuntimeException( 'Could not durably persist the variation crash marker before mutation.' );
+				throw new Mobo_Core_Variation_Write_Failure( 'Could not durably persist the variation crash marker before mutation.' );
 			}
 			$variation = wc_get_product( $variation_id );
 
@@ -7457,7 +7477,7 @@ class Mobo_Core_Product_Sync {
 		}
 		$variation_id = absint( $variation->save() );
 		if ( $variation_id <= 0 ) {
-			throw new RuntimeException( 'WooCommerce variation save returned no durable post ID.' );
+			throw new Mobo_Core_Variation_Write_Failure( 'WooCommerce variation save returned no durable post ID.' );
 		}
 		/* WooCommerce may hydrate a custom-attribute option through the parent and
 		 * expose the canonical case in the product object even while the persisted
@@ -7466,7 +7486,7 @@ class Mobo_Core_Product_Sync {
 		 * and repair the durable variation attribute values explicitly. */
 		if ( ! $this->persist_variation_attributes_exact( $variation_id, $attrs ) ) {
 			$this->persist_post_meta_verified( $variation_id, 'mobo_sync_incomplete', '1' );
-			throw new RuntimeException( 'Could not durably converge exact variation attribute values.' );
+			throw new Mobo_Core_Variation_Write_Failure( 'Could not durably converge exact variation attribute values.' );
 		}
 		if ( class_exists( 'Mobo_Core_Runtime_Diagnostics' ) ) {
 			Mobo_Core_Runtime_Diagnostics::increment( 'variation_save' );
@@ -7479,19 +7499,19 @@ class Mobo_Core_Product_Sync {
 			$this->remember_variation_signature( $parent_id, $variation_id, $attrs );
 			if ( ! $this->persist_post_meta_verified( $variation_id, 'variant_guid', $variant_guid ) || ! $this->store_portal_ids_on_variation_post( $variation_id, $data, $product_guid, $parent_id ) || ! $this->sync_price_source_meta_fast( $variation_id, $data ) || ( '' !== $incoming_hash && ! $this->persist_post_meta_verified( $variation_id, '_mobo_variant_source_hash', $incoming_hash ) ) ) {
 				$this->persist_post_meta_verified( $variation_id, 'mobo_sync_incomplete', '1' );
-				throw new RuntimeException( 'Could not verify variation identity/source bookkeeping after WooCommerce save.' );
+				throw new Mobo_Core_Variation_Write_Failure( 'Could not verify variation identity/source bookkeeping after WooCommerce save.' );
 			}
 			$stored_guid = sanitize_text_field( (string) get_post_meta( $variation_id, 'variant_guid', true ) );
 			if ( $stored_guid !== $variant_guid || ! $this->upsert_variation_map( $variant_guid, $variation_id, $product_guid, true ) ) {
 				$this->update_post_meta_if_changed( $variation_id, 'mobo_sync_incomplete', '1' );
-				throw new RuntimeException( 'Could not commit variation identity mapping.' );
+				throw new Mobo_Core_Variation_Write_Failure( 'Could not commit variation identity mapping.' );
 			}
 			if ( ! $this->upsert_variation_map( $variant_guid, $variation_id, $product_guid, false ) ) {
 				$this->update_post_meta_if_changed( $variation_id, 'mobo_sync_incomplete', '1' );
-				throw new RuntimeException( 'Could not finalize variation identity mapping.' );
+				throw new Mobo_Core_Variation_Write_Failure( 'Could not finalize variation identity mapping.' );
 			}
 			if ( ! $this->persist_post_meta_verified( $variation_id, 'mobo_sync_incomplete', '0' ) ) {
-				throw new RuntimeException( 'Could not durably persist the variation completion marker.' );
+				throw new Mobo_Core_Variation_Write_Failure( 'Could not durably persist the variation completion marker.' );
 			}
 		}
 
@@ -11673,12 +11693,41 @@ class Mobo_Core_Product_Sync {
 
 	/** Durable-write failures of upsert_variation (not attribute problems). @return bool */
 	private static function is_durable_write_failure( $error ) {
-		return $error instanceof Throwable
-			&& (bool) preg_match( '/^(Could not (durably|verify|commit|finalize)|WooCommerce variation save returned no durable)/', (string) $error->getMessage() );
+		return $error instanceof Mobo_Core_Variation_Write_Failure
+			|| ( $error instanceof Throwable
+				&& (bool) preg_match( '/^(Could not (durably|verify|commit|finalize|refresh)|WooCommerce variation save returned no durable)/', (string) $error->getMessage() ) );
+	}
+
+	/** Seconds between attribute_hold_pending snapshot requests for one held product. */
+	const HOLD_SNAPSHOT_INTERVAL = 1800;
+
+	/**
+	 * Attribute guard: a variants hold can only be released by a complete
+	 * authoritative generation, so while one exists the Source is asked for a full
+	 * snapshot (throttled to once per HOLD_SNAPSHOT_INTERVAL per product). Without
+	 * this, a hold set from deltas would stay forever (nothing else requests one).
+	 *
+	 * @param int    $product_id Product id.
+	 * @param string $product_guid Product GUID.
+	 * @return bool Requested now.
+	 */
+	private function request_hold_snapshot( $product_id, $product_guid ) {
+		$hold = $this->read_attribute_hold( $product_id );
+		if ( null === $hold || ! isset( $hold['origins']['variants'] ) || '' === (string) $product_guid || ! class_exists( 'Mobo_Core_Revision_Recovery' ) ) {
+			return false;
+		}
+		$now = time();
+		if ( $now - absint( $hold['snapshotRequestedAt'] ?? 0 ) < self::HOLD_SNAPSHOT_INTERVAL ) {
+			return false;
+		}
+		Mobo_Core_Revision_Recovery::request_full_snapshot( (string) $product_guid, absint( $product_id ), 'attribute_hold_pending', 0, true );
+		$hold['snapshotRequestedAt'] = $now;
+		$this->write_attribute_hold( $product_id, $hold, false );
+		return true;
 	}
 
 	/**
-	 * Attribute hold state: {origins: {product|variants: {reasons, at}}, heldSyncIds: [...],
+	 * Attribute hold state: {origins: {product|variants: {reasons, at}}, heldPages: {syncId: [pages]}, snapshotRequestedAt,
 	 * reasons, at}. Older holds ({reasons, at, origin?}) are read as one origin.
 	 *
 	 * @param int $product_id Product id.
@@ -11695,40 +11744,63 @@ class Mobo_Core_Product_Sync {
 			$legacy_origin = isset( $hold['origin'] ) && 'variants' === $hold['origin'] ? 'variants' : ( isset( $hold['origin'] ) ? 'product' : 'legacy' );
 			$hold['origins'] = array( $legacy_origin => array( 'reasons' => (array) ( $hold['reasons'] ?? array() ), 'at' => absint( $hold['at'] ?? time() ) ) );
 		}
-		$hold['heldSyncIds'] = array_values( array_filter( array_map( 'strval', (array) ( $hold['heldSyncIds'] ?? array() ) ), 'strlen' ) );
+		/* heldPages: syncId => held page numbers. A generation-level mark from the
+		 * previous format (heldSyncIds) becomes page 0: only a new generation clears it. */
+		$pages = isset( $hold['heldPages'] ) && is_array( $hold['heldPages'] ) ? $hold['heldPages'] : array();
+		foreach ( (array) ( $hold['heldSyncIds'] ?? array() ) as $legacy_sync ) {
+			if ( '' !== (string) $legacy_sync && ! isset( $pages[ (string) $legacy_sync ] ) ) {
+				$pages[ (string) $legacy_sync ] = array( 0 );
+			}
+		}
+		foreach ( $pages as $sync => $list ) {
+			$list = array_values( array_unique( array_map( 'absint', (array) $list ) ) );
+			if ( empty( $list ) ) {
+				unset( $pages[ $sync ] );
+			} else {
+				$pages[ $sync ] = $list;
+			}
+		}
+		$hold['heldPages'] = $pages;
+		unset( $hold['heldSyncIds'] );
 		return $hold;
 	}
 
 	/** @return void */
-	private function write_attribute_hold( $product_id, $hold ) {
+	private function write_attribute_hold( $product_id, $hold, $touch = true ) {
 		$reasons = array();
 		foreach ( (array) $hold['origins'] as $origin ) {
 			$reasons = array_merge( $reasons, (array) ( $origin['reasons'] ?? array() ) );
 		}
 		$hold['reasons'] = array_values( array_unique( $reasons ) );
-		$hold['at']      = time();
-		unset( $hold['origin'] );
+		if ( $touch || empty( $hold['at'] ) ) {
+			$hold['at'] = time();
+		}
+		unset( $hold['origin'], $hold['heldSyncIds'] );
 		update_post_meta( absint( $product_id ), self::ATTRIBUTE_HOLD_META, wp_json_encode( $hold ) );
 	}
 
-	/** Attribute guard: was any page of this authoritative generation held? @return bool */
+	/** Attribute guard: is any page of this authoritative generation still held? @return bool */
 	private function generation_was_held( $product_id, $sync_id ) {
 		$hold = $this->read_attribute_hold( $product_id );
-		return null !== $hold && '' !== (string) $sync_id && in_array( (string) $sync_id, $hold['heldSyncIds'], true );
+		return null !== $hold && '' !== (string) $sync_id && ! empty( $hold['heldPages'][ (string) $sync_id ] );
 	}
 
-	/** Attribute guard: page 1 of an authoritative snapshot starts this generation afresh. @return void */
-	private function forget_held_generation( $product_id, $sync_id ) {
+	/** Attribute guard: a clean authoritative page N clears only page N of its generation. @return void */
+	private function clear_held_page( $product_id, $sync_id, $page ) {
 		$hold = $this->read_attribute_hold( $product_id );
-		if ( null === $hold || '' === (string) $sync_id || ! in_array( (string) $sync_id, $hold['heldSyncIds'], true ) ) {
+		$sync = (string) $sync_id;
+		if ( null === $hold || '' === $sync || empty( $hold['heldPages'][ $sync ] ) || ! in_array( absint( $page ), $hold['heldPages'][ $sync ], true ) ) {
 			return;
 		}
-		$hold['heldSyncIds'] = array_values( array_diff( $hold['heldSyncIds'], array( (string) $sync_id ) ) );
-		$this->write_attribute_hold( $product_id, $hold );
+		$hold['heldPages'][ $sync ] = array_values( array_diff( $hold['heldPages'][ $sync ], array( absint( $page ) ) ) );
+		if ( empty( $hold['heldPages'][ $sync ] ) ) {
+			unset( $hold['heldPages'][ $sync ] );
+		}
+		$this->write_attribute_hold( $product_id, $hold, false );
 	}
 
 	/** Mapping audit: hold the product (not sold) and report it. @return void */
-	private function hold_attribute_problems( $product_id, $product_guid, $problems, $origin = 'product', $sync_id = '' ) {
+	private function hold_attribute_problems( $product_id, $product_guid, $problems, $origin = 'product', $sync_id = '', $page = 0 ) {
 		$product_id = absint( $product_id );
 		$reasons    = array_values( array_unique( array_map( function ( $p ) { return (string) $p['reason']; }, (array) $problems ) ) );
 		if ( $product_id > 0 ) {
@@ -11737,13 +11809,20 @@ class Mobo_Core_Product_Sync {
 			 * hold records the authoritative generation (syncId) that was held. */
 			$origin = 'variants' === $origin ? 'variants' : 'product';
 			$hold   = $this->read_attribute_hold( $product_id );
-			$hold   = null === $hold ? array( 'origins' => array(), 'heldSyncIds' => array() ) : $hold;
+			$hold   = null === $hold ? array( 'origins' => array(), 'heldPages' => array() ) : $hold;
 			$hold['origins'][ $origin ] = array( 'reasons' => $reasons, 'at' => time() );
-			if ( 'variants' === $origin && '' !== (string) $sync_id && ! in_array( (string) $sync_id, $hold['heldSyncIds'], true ) ) {
-				$hold['heldSyncIds'][] = (string) $sync_id;
-				$hold['heldSyncIds']   = array_slice( $hold['heldSyncIds'], -20 );
+			if ( 'variants' === $origin && '' !== (string) $sync_id ) {
+				$sync = (string) $sync_id;
+				$list = isset( $hold['heldPages'][ $sync ] ) ? (array) $hold['heldPages'][ $sync ] : array();
+				$list[] = absint( $page );
+				$hold['heldPages'][ $sync ] = array_values( array_unique( array_map( 'absint', $list ) ) );
+				$hold['heldPages'] = array_slice( $hold['heldPages'], -20, null, true );
 			}
 			$this->write_attribute_hold( $product_id, $hold );
+			if ( 'variants' === $origin && '' === (string) $sync_id ) {
+				/* A hold from a delta: only a full authoritative generation can release it. */
+				$this->request_hold_snapshot( $product_id, $product_guid );
+			}
 			if ( function_exists( 'wc_delete_product_transients' ) ) {
 				wc_delete_product_transients( $product_id );
 			}
@@ -11797,13 +11876,18 @@ class Mobo_Core_Product_Sync {
 			}
 		}
 		if ( 'variants' === $origin ) {
-			$hold['heldSyncIds'] = array();
+			$hold['heldPages'] = array();
 		}
 		if ( ! $touched ) {
 			return false;
 		}
 		if ( ! empty( $hold['origins'] ) ) {
-			$this->write_attribute_hold( $product_id, $hold ); /* the other origin still holds the product */
+			$this->write_attribute_hold( $product_id, $hold, false ); /* the other origin still holds the product */
+			if ( isset( $hold['origins']['variants'] ) ) {
+				/* e.g. a clean ProductUpdated while the variants are still held: ask for
+				 * the full snapshot that can release them (throttled). */
+				$this->request_hold_snapshot( $product_id, $product_guid );
+			}
 			return false;
 		}
 		delete_post_meta( $product_id, self::ATTRIBUTE_HOLD_META );

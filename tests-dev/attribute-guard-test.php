@@ -76,7 +76,7 @@ $ps = (string) file_get_contents( $inc . 'class-mobo-core-product-sync.php' );
 $pre  = strpos( $ps, '$page_problems = $this->variant_page_attribute_problems( $desired_attributes, $variants );' );
 $topo = strpos( $ps, '$structure_changed = $this->product_attribute_structure_changed( $product, $desired_attributes );' );
 check( false !== $pre && false !== $topo && $pre < $topo, 'page pre-check runs before any parent attribute/topology mutation (no nameless merge)' );
-check( false !== strpos( $ps, "\$this->release_attribute_hold( \$product_id, 'variants', \$product_guid, false );" ) && 2 === substr_count( $ps, '$this->release_attribute_hold(' ), 'a variants hold is released only from the finalize block (plus the ProductUpdated product origin)' );
+check( false !== strpos( $ps, "\$this->release_attribute_hold( \$product_id, 'variants', \$product_guid, false );" ) && 3 === substr_count( $ps, '$this->release_attribute_hold(' ), 'a variants hold is released only by a complete authoritative generation (variable finalize or simple snapshot), plus the ProductUpdated product origin' );
 check( false !== strpos( $ps, "\$this->release_attribute_hold( \$existing_product_id, 'product', \$product_guid );" ), 'a clean ProductUpdated releases a product hold' );
 check( false !== strpos( $ps, "Mobo_Core_Revision_Recovery::request_full_snapshot( (string) \$product_guid, \$product_id, 'attribute_hold_released' );" ), 'release requests a full snapshot so the variants reconcile' );
 check( false !== strpos( $ps, "\$hold['origins'][ \$origin ] = array( 'reasons' => \$reasons, 'at' => time() );" ), 'origins are kept side by side; a release removes only its own origin' );
