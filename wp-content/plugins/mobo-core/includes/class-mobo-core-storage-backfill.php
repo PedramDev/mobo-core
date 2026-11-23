@@ -256,10 +256,16 @@ final class Mobo_Core_Storage_Backfill {
 		$excluded = self::excluded();
 		/* Variations of an excluded product stay with it (off sale through the
 		 * parent; mirrored together by its "retry"). */
-		$excluded_parents = array();
+		$excluded_parents      = array();
+		$excluded_parent_posts = array();
 		foreach ( $excluded as $entry ) {
-			if ( 'variation' !== ( $entry['kind'] ?? '' ) && '' !== (string) ( $entry['guid'] ?? '' ) ) {
-				$excluded_parents[ (string) $entry['guid'] ] = true;
+			if ( 'variation' !== ( $entry['kind'] ?? '' ) ) {
+				if ( '' !== (string) ( $entry['guid'] ?? '' ) ) {
+					$excluded_parents[ (string) $entry['guid'] ] = true;
+				}
+				if ( absint( $entry['postId'] ?? 0 ) > 0 ) {
+					$excluded_parent_posts[ absint( $entry['postId'] ) ] = true;
+				}
 			}
 		}
 
@@ -286,6 +292,7 @@ final class Mobo_Core_Storage_Backfill {
 			if ( self::blocked_map_id() > 0 ) {
 				self::clear_blocked();
 			}
+			self::prune_gone_excluded();
 			$final_status = $gaps > 0 ? 'completed-gaps' : 'completed';
 			self::persist_progress( $cursor, $gaps, $final_status, '', true, false );
 			$result['status']    = $final_status;
@@ -329,7 +336,7 @@ final class Mobo_Core_Storage_Backfill {
 			if ( $row_id <= 0 ) {
 				continue;
 			}
-			if ( isset( $excluded[ $row_id ] ) || ( Mobo_Core_Product_Map::TYPE_VARIATION === $object_type && isset( $excluded_parents[ (string) ( $row['parent_remote_guid'] ?? '' ) ] ) ) ) {
+			if ( isset( $excluded[ $row_id ] ) || ( Mobo_Core_Product_Map::TYPE_VARIATION === $object_type && self::is_child_of_excluded( $row, $post_id, $excluded_parents, $excluded_parent_posts ) ) ) {
 				/* Excluded by an administrator: legacy data kept, never mirrored. */
 				$cursor = $row_id;
 				$result['processed']++;
@@ -379,6 +386,7 @@ final class Mobo_Core_Storage_Backfill {
 				$attempt = 0 === $result['processed'] ? $failed_attempts + 1 : 1;
 				$blocked = $attempt >= self::BLOCK_AFTER;
 				$message = sprintf( 'Custom-storage backfill failed for %s %s at legacy map id %d (attempt %d).', $object_type, $guid, $row_id, $attempt );
+				self::clear_blocked_if_passed( $cursor ); // A different, later row fails now.
 				self::persist_progress( $cursor, $gaps, $blocked ? 'blocked' : 'retry', $message, false, false, false, $attempt );
 				if ( $blocked ) {
 					self::record_blocked( $row_id, $post_id, $guid, $object_type, $attempt );
@@ -416,6 +424,9 @@ final class Mobo_Core_Storage_Backfill {
 
 		self::clear_blocked_if_passed( $cursor );
 		$remaining = count( $rows ) >= $limit;
+		if ( ! $remaining ) {
+			self::prune_gone_excluded();
+		}
 		$next_status = $remaining ? 'running' : ( $gaps > 0 ? 'completed-gaps' : 'completed' );
 		self::persist_progress( $cursor, $gaps, $next_status, '', ! $remaining, false, ! $started );
 
@@ -692,22 +703,34 @@ final class Mobo_Core_Storage_Backfill {
 		if ( ! isset( $list[ $map_id ] ) ) {
 			return false;
 		}
+		if ( self::excluded_target_gone( $list[ $map_id ] ) ) {
+			self::drop_excluded( $map_id, $list[ $map_id ] );
+			return true; // Deleted / retargeted: nothing left to sell or to mirror.
+		}
 		$row = $wpdb->get_row( $wpdb->prepare( 'SELECT id, remote_guid, wp_post_id, object_type, parent_remote_guid, sync_incomplete FROM ' . Mobo_Core_Product_Map::table_name() . ' WHERE connection_id = %d AND id = %d LIMIT 1', self::connection_id(), $map_id ), ARRAY_A );
 		$ok  = is_array( $row ) && self::mirror_one_with_legacy_reads( $row );
+		$mirrored_variations = array();
 		if ( $ok && Mobo_Core_Product_Map::TYPE_PRODUCT === (string) $row['object_type'] ) {
-			/* Its variations were skipped with it: all of them must mirror too. */
-			$variations = $wpdb->get_results( $wpdb->prepare( 'SELECT id, remote_guid, wp_post_id, object_type, parent_remote_guid, sync_incomplete FROM ' . Mobo_Core_Product_Map::table_name() . ' WHERE connection_id = %d AND object_type = %s AND parent_remote_guid = %s ORDER BY id ASC LIMIT 500', self::connection_id(), Mobo_Core_Product_Map::TYPE_VARIATION, (string) $row['remote_guid'] ), ARRAY_A );
-			foreach ( is_array( $variations ) ? $variations : array() as $variation ) {
-				$vtype   = get_post_type( absint( $variation['wp_post_id'] ) );
-				$vstatus = sanitize_key( (string) get_post_status( absint( $variation['wp_post_id'] ) ) );
-				if ( 'product_variation' !== $vtype || in_array( $vstatus, array( 'trash', 'auto-draft' ), true ) ) {
-					continue; // Residue, as in the backfill.
+			/* Its variations were skipped with it (by parent GUID or by Woo parent):
+			 * all of them must mirror too, paged. */
+			$after = 0;
+			do {
+				$variations = $wpdb->get_results( $wpdb->prepare( 'SELECT id, remote_guid, wp_post_id, object_type, parent_remote_guid, sync_incomplete FROM ' . Mobo_Core_Product_Map::table_name() . " WHERE connection_id = %d AND object_type = %s AND id > %d AND ( parent_remote_guid = %s OR wp_post_id IN ( SELECT ID FROM {$wpdb->posts} WHERE post_parent = %d AND post_type = 'product_variation' ) ) ORDER BY id ASC LIMIT %d", self::connection_id(), Mobo_Core_Product_Map::TYPE_VARIATION, $after, (string) $row['remote_guid'], absint( $row['wp_post_id'] ), self::VARIATION_PAGE ), ARRAY_A );
+				$variations = is_array( $variations ) ? $variations : array();
+				foreach ( $variations as $variation ) {
+					$after   = absint( $variation['id'] );
+					$vtype   = get_post_type( absint( $variation['wp_post_id'] ) );
+					$vstatus = sanitize_key( (string) get_post_status( absint( $variation['wp_post_id'] ) ) );
+					if ( 'product_variation' !== $vtype || in_array( $vstatus, array( 'trash', 'auto-draft' ), true ) ) {
+						continue; // Residue, as in the backfill.
+					}
+					if ( ! self::mirror_one_with_legacy_reads( $variation ) ) {
+						$ok = false;
+						break 2;
+					}
+					$mirrored_variations[] = absint( $variation['wp_post_id'] );
 				}
-				if ( ! self::mirror_one_with_legacy_reads( $variation ) ) {
-					$ok = false;
-					break;
-				}
-			}
+			} while ( count( $variations ) >= self::VARIATION_PAGE );
 		}
 		if ( ! $ok ) {
 			$list[ $map_id ]['lastRetryAt'] = time();
@@ -721,15 +744,78 @@ final class Mobo_Core_Storage_Backfill {
 		if ( class_exists( 'Mobo_Core_Quarantine_Sale_Guard' ) && method_exists( 'Mobo_Core_Quarantine_Sale_Guard', 'release_excluded' ) ) {
 			Mobo_Core_Quarantine_Sale_Guard::release_excluded( $post_id );
 		}
-		if ( class_exists( 'Mobo_Core_Migration_Quarantine' ) && Mobo_Core_Migration_Quarantine::is_marked( $post_id ) ) {
-			/* A mark converted from an earlier quarantine build kept its legacy rows
-			 * for this retry; the Custom row now exists. */
-			Mobo_Core_Migration_Quarantine::unmark( $post_id );
+		/* Marks converted from an earlier quarantine build (worker "backfill") kept
+		 * their legacy rows for this retry; the Custom rows now exist. Marks of
+		 * other workers are not ours to remove. */
+		foreach ( array_merge( array( $post_id ), $mirrored_variations ) as $marked ) {
+			self::unmark_backfill( $marked );
 		}
 		if ( class_exists( 'Mobo_Core_Problem_Report' ) ) {
 			Mobo_Core_Problem_Report::resolve( self::EXCLUDED_PROBLEM, (string) $post_id );
 		}
 		return true;
+	}
+
+	/** Variation map rows looked up per page by a product retry. */
+	const VARIATION_PAGE = 500;
+
+	/** @return bool A variation row belongs to an excluded product (parent GUID or Woo parent post). */
+	private static function is_child_of_excluded( $row, $post_id, $parent_guids, $parent_posts ) {
+		if ( isset( $parent_guids[ (string) ( $row['parent_remote_guid'] ?? '' ) ] ) ) {
+			return true;
+		}
+		if ( empty( $parent_posts ) || absint( $post_id ) <= 0 || ! function_exists( 'wp_get_post_parent_id' ) ) {
+			return false;
+		}
+		return isset( $parent_posts[ absint( wp_get_post_parent_id( absint( $post_id ) ) ) ] );
+	}
+
+	/** Remove a Migration_Quarantine mark only when it is a backfill mark. @return void */
+	private static function unmark_backfill( $post_id ) {
+		$post_id = absint( $post_id );
+		if ( $post_id <= 0 || ! class_exists( 'Mobo_Core_Migration_Quarantine' ) || ! Mobo_Core_Migration_Quarantine::is_marked( $post_id ) ) {
+			return;
+		}
+		$marks = Mobo_Core_Migration_Quarantine::all();
+		if ( 'backfill' === (string) ( $marks[ $post_id ]['w'] ?? '' ) ) {
+			Mobo_Core_Migration_Quarantine::unmark( $post_id );
+		}
+	}
+
+	/** @return bool The excluded object's Woo post is gone or no longer of its kind. */
+	private static function excluded_target_gone( $entry ) {
+		$post_id = absint( $entry['postId'] ?? 0 );
+		if ( $post_id <= 0 ) {
+			return true;
+		}
+		$expected = 'variation' === ( $entry['kind'] ?? '' ) ? 'product_variation' : 'product';
+		return get_post_type( $post_id ) !== $expected;
+	}
+
+	/** Forget an excluded entry whose object is gone: release its hold, resolve its problem. */
+	private static function drop_excluded( $map_id, $entry ) {
+		$list = self::excluded();
+		unset( $list[ absint( $map_id ) ] );
+		update_option( self::scoped_option( self::EXCLUDED_OPTION ), $list, false );
+		$post_id = absint( $entry['postId'] ?? 0 );
+		if ( $post_id > 0 && class_exists( 'Mobo_Core_Quarantine_Sale_Guard' ) && method_exists( 'Mobo_Core_Quarantine_Sale_Guard', 'release_excluded' ) ) {
+			Mobo_Core_Quarantine_Sale_Guard::release_excluded( $post_id );
+		}
+		if ( class_exists( 'Mobo_Core_Problem_Report' ) ) {
+			Mobo_Core_Problem_Report::resolve( self::EXCLUDED_PROBLEM, (string) $post_id );
+		}
+	}
+
+	/** Drop excluded entries whose post was deleted or retargeted (bounded). @return int Dropped. */
+	public static function prune_gone_excluded( $limit = 50 ) {
+		$dropped = 0;
+		foreach ( array_slice( self::excluded(), 0, max( 1, absint( $limit ) ), true ) as $map_id => $entry ) {
+			if ( self::excluded_target_gone( $entry ) ) {
+				self::drop_excluded( $map_id, $entry );
+				$dropped++;
+			}
+		}
+		return $dropped;
 	}
 
 	/** Mirror one map row from the retained legacy values and prove a bound Custom row. @return bool */
@@ -793,6 +879,9 @@ final class Mobo_Core_Storage_Backfill {
 				Mobo_Core_Problem_Report::resolve_code( $code );
 			}
 		}
+		/* Read the quarantine-build entries before deleting them: their rows were
+		 * skipped by the cursor, with or without a mark (mark-failed). */
+		$skipped = self::earlier_build_entries();
 		foreach ( array( 'mobo_core_sbq_', 'mobo_core_storage_backfill_quarantine' ) as $prefix ) {
 			$wpdb->query( $wpdb->prepare( "DELETE FROM {$wpdb->options} WHERE option_name LIKE %s", $wpdb->esc_like( $prefix ) . '%' ) );
 		}
@@ -801,66 +890,185 @@ final class Mobo_Core_Storage_Backfill {
 		}
 		foreach ( array( 'products' => 'product_guid', 'variants' => 'variant_guid' ) as $key => $column ) {
 			$table = (string) Mobo_Core_Storage_Schema::table_name( $key );
-			if ( '' !== $table ) {
-				$wpdb->query( $wpdb->prepare( 'DELETE FROM `' . str_replace( '`', '``', $table ) . "` WHERE {$column} = %s", self::CANARY_GUID ) );
+			if ( '' === $table ) {
+				continue;
+			}
+			$table = '`' . str_replace( '`', '``', $table ) . '`';
+			/* Per Connection: the unique key (connection_id, guid) is used (no full scan). */
+			$cids = $wpdb->get_col( "SELECT DISTINCT connection_id FROM {$table}" );
+			foreach ( is_array( $cids ) ? $cids : array() as $cid ) {
+				$wpdb->query( $wpdb->prepare( "DELETE FROM {$table} WHERE connection_id = %d AND {$column} = %s", absint( $cid ), self::CANARY_GUID ) );
 			}
 		}
 		$migrations = self::migration_table();
 		$wpdb->query( $wpdb->prepare( "UPDATE {$migrations} SET status = 'completed' WHERE migration_key = %s AND status = 'completed-gaps' AND cursor_text = '0'", self::MIGRATION_KEY ) );
 		$wpdb->query( $wpdb->prepare( "UPDATE {$migrations} SET status = 'retry', attempt_count = 0 WHERE migration_key = %s AND status IN ('paused-systemic','blocked-systemic')", self::MIGRATION_KEY ) );
-		self::convert_backfill_marks();
+		self::convert_earlier_build_rows( $skipped );
 		update_option( self::CLEANUP_OPTION, time(), false );
 		return true;
 	}
 
-	/** Migration_Quarantine marks written by the quarantine builds (worker "backfill"). */
-	private static function convert_backfill_marks() {
+	/**
+	 * Entries of the quarantine builds (per-row mobo_core_sbq_<cid>_<key> options
+	 * and the older single-array store): {connectionId, mapId, postId} of every
+	 * member. Read before the cleanup deletes them.
+	 *
+	 * @return array<int,array{connectionId:int,mapId:int,postId:int}>
+	 */
+	private static function earlier_build_entries() {
 		global $wpdb;
-		if ( ! class_exists( 'Mobo_Core_Migration_Quarantine' ) ) {
+		$out  = array();
+		$rows = $wpdb->get_results( $wpdb->prepare( "SELECT option_name n, option_value v FROM {$wpdb->options} WHERE option_name LIKE %s OR option_name LIKE %s", $wpdb->esc_like( 'mobo_core_sbq_' ) . '%', $wpdb->esc_like( 'mobo_core_storage_backfill_quarantine' ) . '%' ), ARRAY_A );
+		foreach ( is_array( $rows ) ? $rows : array() as $row ) {
+			$cid   = preg_match( '/^mobo_core_sbq_(\d+)_/', (string) $row['n'], $m ) ? absint( $m[1] ) : 0;
+			$value = maybe_unserialize( $row['v'] );
+			self::collect_entries( $value, $cid, $out, 0 );
+		}
+		return $out;
+	}
+
+	/** Walk one stored value for entries with a mapId (members included). */
+	private static function collect_entries( $value, $cid, &$out, $depth ) {
+		if ( ! is_array( $value ) || $depth > 4 || count( $out ) > 5000 ) {
 			return;
 		}
-		$posts = array();
-		foreach ( Mobo_Core_Migration_Quarantine::all() as $post_id => $entry ) {
-			if ( 'backfill' === (string) ( $entry['w'] ?? '' ) ) {
-				$posts[] = absint( $post_id );
+		if ( isset( $value['mapId'] ) ) {
+			$cid = absint( $value['connectionId'] ?? $cid );
+			$out[] = array( 'connectionId' => $cid, 'mapId' => absint( $value['mapId'] ), 'postId' => absint( $value['postId'] ?? 0 ) );
+			if ( isset( $value['members'] ) && is_array( $value['members'] ) ) {
+				foreach ( $value['members'] as $member ) {
+					if ( is_array( $member ) && isset( $member['mapId'] ) ) {
+						$out[] = array( 'connectionId' => $cid, 'mapId' => absint( $member['mapId'] ), 'postId' => absint( $member['postId'] ?? 0 ) );
+					}
+				}
+			}
+			return;
+		}
+		foreach ( $value as $child ) {
+			self::collect_entries( $child, $cid, $out, $depth + 1 );
+		}
+	}
+
+	/** @return int[] Connection ids present in the legacy Product Map (index-led) plus the current one. */
+	private static function map_connection_ids() {
+		global $wpdb;
+		$cids = $wpdb->get_col( 'SELECT DISTINCT connection_id FROM ' . Mobo_Core_Product_Map::table_name() );
+		$cids = array_map( 'absint', is_array( $cids ) ? $cids : array() );
+		$cids[] = self::connection_id();
+		return array_values( array_unique( array_filter( $cids ) ) );
+	}
+
+	/**
+	 * Rows the quarantine builds skipped: Migration_Quarantine marks of worker
+	 * "backfill" and the entries of their own store (also the mark-failed ones).
+	 *  - before the fences: nothing was ever sold wrongly; unmark and rewind every
+	 *    Connection's cursor before its first such row, so it blocks again for an
+	 *    administrator decision;
+	 *  - after the fences: a row whose object has a bound Custom row is done
+	 *    (backfill mark removed); any other is listed as excluded (off sale,
+	 *    notice, open problem). A product's variations go with it. Marks stay
+	 *    (their legacy rows are kept for the retry).
+	 *
+	 * @param array $entries earlier_build_entries().
+	 * @return void
+	 */
+	private static function convert_earlier_build_rows( $entries ) {
+		global $wpdb;
+		$marked = array();
+		if ( class_exists( 'Mobo_Core_Migration_Quarantine' ) ) {
+			foreach ( Mobo_Core_Migration_Quarantine::all() as $post_id => $entry ) {
+				if ( 'backfill' === (string) ( $entry['w'] ?? '' ) ) {
+					$marked[] = absint( $post_id );
+				}
 			}
 		}
-		if ( empty( $posts ) ) {
+		$by_map = array(); // cid => map ids
+		foreach ( (array) $entries as $entry ) {
+			if ( absint( $entry['mapId'] ?? 0 ) > 0 ) {
+				$cid = absint( $entry['connectionId'] ?? 0 ) > 0 ? absint( $entry['connectionId'] ) : self::connection_id();
+				$by_map[ $cid ][ absint( $entry['mapId'] ) ] = true;
+			}
+		}
+		if ( empty( $marked ) && empty( $by_map ) ) {
 			return;
+		}
+		$fields = 'id, remote_guid, wp_post_id, object_type, parent_remote_guid';
+		$rows   = array(); // cid => map id => row
+		foreach ( self::map_connection_ids() as $cid ) {
+			$found = array();
+			if ( ! empty( $marked ) ) {
+				$r = $wpdb->get_results( $wpdb->prepare( "SELECT {$fields} FROM " . Mobo_Core_Product_Map::table_name() . ' WHERE connection_id = %d AND wp_post_id IN (' . implode( ',', array_fill( 0, count( $marked ), '%d' ) ) . ')', array_merge( array( $cid ), $marked ) ), ARRAY_A );
+				$found = array_merge( $found, is_array( $r ) ? $r : array() );
+			}
+			if ( ! empty( $by_map[ $cid ] ) ) {
+				$ids = array_keys( $by_map[ $cid ] );
+				$r   = $wpdb->get_results( $wpdb->prepare( "SELECT {$fields} FROM " . Mobo_Core_Product_Map::table_name() . ' WHERE connection_id = %d AND id IN (' . implode( ',', array_fill( 0, count( $ids ), '%d' ) ) . ')', array_merge( array( $cid ), $ids ) ), ARRAY_A );
+				$found = array_merge( $found, is_array( $r ) ? $r : array() );
+			}
+			foreach ( $found as $row ) {
+				$rows[ $cid ][ absint( $row['id'] ) ] = $row;
+			}
 		}
 		$fenced = class_exists( 'Mobo_Core_Storage_Operational_Meta_Retirement' ) && Mobo_Core_Storage_Operational_Meta_Retirement::is_fenced();
-		$rows   = $wpdb->get_results( $wpdb->prepare( 'SELECT id, remote_guid, wp_post_id, object_type FROM ' . Mobo_Core_Product_Map::table_name() . ' WHERE connection_id = %d AND wp_post_id IN (' . implode( ',', array_fill( 0, count( $posts ), '%d' ) ) . ')', array_merge( array( self::connection_id() ), $posts ) ), ARRAY_A );
-		$rows   = is_array( $rows ) ? $rows : array();
 		if ( ! $fenced ) {
-			/* Before the fences: nothing was ever sold wrongly. Unmark and rewind so
-			 * the row blocks again for an administrator decision. */
-			$min = 0;
-			foreach ( $rows as $row ) {
-				$min = 0 === $min ? absint( $row['id'] ) : min( $min, absint( $row['id'] ) );
-			}
-			foreach ( $posts as $post_id ) {
+			foreach ( $marked as $post_id ) {
 				Mobo_Core_Migration_Quarantine::unmark( $post_id );
 			}
-			if ( $min > 0 ) {
-				$wpdb->query( $wpdb->prepare( 'UPDATE ' . self::migration_table() . " SET status = 'running', cursor_bigint = LEAST(cursor_bigint, %d), attempt_count = 0, completed_at = NULL WHERE connection_id = %d AND migration_key = %s", $min - 1, self::connection_id(), self::MIGRATION_KEY ) );
+			foreach ( $rows as $cid => $list ) {
+				$min = min( array_keys( $list ) );
+				$wpdb->query( $wpdb->prepare( 'UPDATE ' . self::migration_table() . " SET status = 'running', cursor_bigint = LEAST(cursor_bigint, %d), attempt_count = 0, completed_at = NULL WHERE connection_id = %d AND migration_key = %s", $min - 1, $cid, self::MIGRATION_KEY ) );
 			}
 			return;
 		}
-		/* After the fences: list them as excluded (off sale, notice, open problem).
-		 * The mark stays (its legacy rows are kept for the retry) until a retry
-		 * mirrors the row. */
-		foreach ( $rows as $row ) {
-			self::add_excluded(
-				array(
-					'mapId'    => absint( $row['id'] ),
-					'postId'   => absint( $row['wp_post_id'] ),
-					'guid'     => substr( sanitize_text_field( (string) $row['remote_guid'] ), 0, 191 ),
-					'kind'     => 'variation' === sanitize_key( (string) $row['object_type'] ) ? 'variation' : 'product',
-					'reason'   => 'quarantined_by_earlier_build',
-					'attempts' => 0,
-					'since'    => time(),
-				)
-			);
+		foreach ( $rows as $cid => $list ) {
+			$convert = static function () use ( $list ) {
+				$products = array();
+				foreach ( $list as $row ) {
+					if ( Mobo_Core_Product_Map::TYPE_PRODUCT === (string) $row['object_type'] ) {
+						$products[ (string) $row['remote_guid'] ] = absint( $row['wp_post_id'] );
+					}
+				}
+				ksort( $list );
+				foreach ( $list as $row ) {
+					$post_id = absint( $row['wp_post_id'] );
+					$kind    = Mobo_Core_Product_Map::TYPE_VARIATION === (string) $row['object_type'] ? 'variation' : 'product';
+					if ( 'variation' === $kind && ( isset( $products[ (string) $row['parent_remote_guid'] ] ) || ( function_exists( 'wp_get_post_parent_id' ) && in_array( absint( wp_get_post_parent_id( $post_id ) ), $products, true ) ) ) ) {
+						continue; // Goes with its excluded product.
+					}
+					if ( self::has_bound_custom_row( $post_id, $kind ) ) {
+						self::unmark_backfill( $post_id );
+						continue;
+					}
+					self::add_excluded(
+						array(
+							'mapId'    => absint( $row['id'] ),
+							'postId'   => $post_id,
+							'guid'     => substr( sanitize_text_field( (string) $row['remote_guid'] ), 0, 191 ),
+							'kind'     => $kind,
+							'reason'   => 'quarantined_by_earlier_build',
+							'attempts' => 0,
+							'since'    => time(),
+						)
+					);
+				}
+			};
+			if ( class_exists( 'Mobo_Core_Connection_Context' ) && method_exists( 'Mobo_Core_Connection_Context', 'run' ) && $cid !== self::connection_id() ) {
+				Mobo_Core_Connection_Context::run( $cid, $convert );
+			} else {
+				$convert();
+			}
+		}
+	}
+
+	/** @return bool A Custom row bound to this Woo object exists (the migration reached it). */
+	private static function has_bound_custom_row( $post_id, $kind ) {
+		try {
+			if ( 'variation' === $kind ) {
+				return class_exists( 'Mobo_Core_Variant_State_Repository' ) && is_array( ( new Mobo_Core_Variant_State_Repository() )->get_by_woo_variation_id( absint( $post_id ) ) );
+			}
+			return class_exists( 'Mobo_Core_Product_State_Repository' ) && is_array( ( new Mobo_Core_Product_State_Repository() )->get_by_woo_product_id( absint( $post_id ) ) );
+		} catch ( Throwable $e ) {
+			return false;
 		}
 	}
 
@@ -959,7 +1167,10 @@ final class Mobo_Core_Storage_Backfill {
 		if ( ! function_exists( 'current_user_can' ) || ! current_user_can( 'manage_woocommerce' ) ) {
 			return;
 		}
-		$blocked  = self::blocked_object();
+		$blocked = self::blocked_object();
+		if ( ! empty( self::excluded() ) ) {
+			self::prune_gone_excluded( 20 ); // A deleted product is not kept off sale forever.
+		}
 		$excluded = self::excluded();
 		if ( ! is_array( $blocked ) && empty( $excluded ) ) {
 			return;

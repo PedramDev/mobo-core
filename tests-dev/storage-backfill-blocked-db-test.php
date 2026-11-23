@@ -21,7 +21,13 @@
  *  [4] the read paths are unchanged; admin actions are nonce/capability guarded;
  *      fingerprint and health names;
  *  [5] map_id mismatch, clear-on-passed, schema-wait;
- *  [6] one-time cleanup of the intermediate quarantine builds (pre/post fence).
+ *  [6] one-time cleanup of the intermediate quarantine builds (pre/post fence);
+ *  [7] review of e633127: stale blocked on the failure path, backfill-only
+ *      unmark, excluded entry of a deleted post, variations by Woo parent and
+ *      beyond one page;
+ *  [8] cleanup: canary rows per Connection, marks / mark-failed entries of
+ *      another Connection, sbq entries post-fence;
+ *  [9] the cleanup on a clean 10.33.67-shaped store is a no-op.
  *
  * REAL MySQL/MariaDB scratch database (created and dropped); skipped without
  * MOBO_TEST_MYSQL_* or tests-dev/.db-test.env - see tests-dev/README-db-tests.md.
@@ -70,9 +76,10 @@ function wp_cache_delete( $k, $g = '' ) { return true; }
 function wp_json_encode( $v ) { return json_encode( $v ); }
 function get_post_type( $id ) { return $GLOBALS['wpdb']->get_var( 'SELECT post_type FROM wp_posts WHERE ID = ' . (int) $id ) ?: false; }
 function get_post_status( $id ) { return $GLOBALS['wpdb']->get_var( 'SELECT post_status FROM wp_posts WHERE ID = ' . (int) $id ) ?: false; }
+function wp_get_post_parent_id( $id ) { return (int) $GLOBALS['wpdb']->get_var( 'SELECT post_parent FROM wp_posts WHERE ID = ' . (int) $id ); }
 
 final class Mysqli_WPDB {
-	public $prefix = 'wp_'; public $options = 'wp_options'; public $last_error = ''; private $l;
+	public $prefix = 'wp_'; public $options = 'wp_options'; public $posts = 'wp_posts'; public $last_error = ''; private $l;
 	public function esc_like( $t ) { return addcslashes( $t, '_%\\' ); }
 	public function __construct( $l ) { $this->l = $l; }
 	public function prepare( $q, ...$a ) {
@@ -140,7 +147,7 @@ final class Mobo_Core_Request_Deadline { public static $ok = true; public static
 require_once dirname( __DIR__ ) . '/wp-content/plugins/mobo-core/includes/class-mobo-core-storage-backfill.php';
 $B = 'Mobo_Core_Storage_Backfill';
 
-$link->query( 'CREATE TABLE wp_posts (ID bigint(20) unsigned NOT NULL, post_type varchar(20) NOT NULL, post_status varchar(20) NOT NULL, PRIMARY KEY (ID))' );
+$link->query( 'CREATE TABLE wp_posts (ID bigint(20) unsigned NOT NULL, post_type varchar(20) NOT NULL, post_status varchar(20) NOT NULL, post_parent bigint(20) unsigned NOT NULL DEFAULT 0, PRIMARY KEY (ID))' );
 $link->query( "CREATE TABLE wp_options (option_id bigint(20) unsigned NOT NULL AUTO_INCREMENT, option_name varchar(191) NOT NULL, option_value longtext NOT NULL, autoload varchar(20) NOT NULL DEFAULT 'yes', PRIMARY KEY (option_id), UNIQUE KEY option_name (option_name))" );
 $link->query( "CREATE TABLE wp_mobo_migrations (id bigint(20) unsigned NOT NULL AUTO_INCREMENT, connection_id bigint(20) unsigned NOT NULL DEFAULT 0, migration_key varchar(191) NOT NULL, migration_version int NOT NULL DEFAULT 1, status varchar(32) NOT NULL DEFAULT 'pending', cursor_bigint bigint(20) unsigned NOT NULL DEFAULT 0, cursor_text varchar(191) NOT NULL DEFAULT '0', attempt_count int NOT NULL DEFAULT 0, last_error text NULL, started_at datetime NULL, completed_at datetime NULL, created_at datetime NOT NULL, updated_at datetime NOT NULL, PRIMARY KEY (id), UNIQUE KEY migration_key (connection_id, migration_key(180)))" );
 $link->query( "CREATE TABLE wp_mobo_products (id bigint(20) unsigned NOT NULL AUTO_INCREMENT, connection_id bigint(20) unsigned NOT NULL DEFAULT 0, product_guid varchar(191) NOT NULL, woo_product_id bigint(20) unsigned NULL DEFAULT NULL, desired_hash varchar(64) NOT NULL DEFAULT '', created_at datetime NOT NULL, updated_at datetime NOT NULL, PRIMARY KEY (id), UNIQUE KEY product_guid (connection_id, product_guid(180)))" );
@@ -150,7 +157,7 @@ $link->query( "CREATE TABLE wp_mobo_product_map (id bigint(20) unsigned NOT NULL
 $rows = array( array( 674484, 'ahf595839-s7', 28491, 'product' ), array( 674512, 'ahf595839-s8', 28498, 'product' ), array( 674514, 'ahf595839-s8-v-c0', 28499, 'variation', 'ahf595839-s8' ), array( 674566, 'ahf595839-s9', 28505, 'product' ), array( 675168, 'ahf595839-s13s', 28540, 'product' ) );
 foreach ( $rows as $r ) {
 	$link->query( sprintf( "INSERT INTO wp_mobo_product_map (id, connection_id, remote_guid, wp_post_id, object_type, parent_remote_guid) VALUES (%d, 1, '%s', %d, '%s', '%s')", $r[0], $r[1], $r[2], $r[3], $r[4] ?? '' ) );
-	$link->query( sprintf( "INSERT INTO wp_posts VALUES (%d, '%s', '%s')", $r[2], 'variation' === $r[3] ? 'product_variation' : 'product', 28540 === $r[2] ? 'trash' : 'publish' ) );
+	$link->query( sprintf( "INSERT INTO wp_posts (ID, post_type, post_status) VALUES (%d, '%s', '%s')", $r[2], 'variation' === $r[3] ? 'product_variation' : 'product', 28540 === $r[2] ? 'trash' : 'publish' ) );
 }
 $age = static function ( $seconds ) use ( $link ) { $link->query( "UPDATE wp_mobo_migrations SET updated_at = DATE_SUB(UTC_TIMESTAMP(), INTERVAL {$seconds} SECOND)" ); };
 $state = static function () use ( $db ) { return $db->get_row( "SELECT status, cursor_bigint, cursor_text, attempt_count, last_error FROM wp_mobo_migrations WHERE migration_key = 'product_variant_state_v1'" ); };
@@ -171,17 +178,22 @@ $reset_all = static function () use ( $link ) {
 	Mobo_Core_Storage_Bridge::$fixed = false; Mobo_Core_Storage_Bridge::$bad = 'none'; Mobo_Core_Storage_Bridge::$bad_set = array(); Mobo_Core_Storage_Bridge::$calls = array();
 	Mobo_Core_Request_Deadline::$ok = true; Mobo_Core_Self_Runner::$kicks = array(); Mobo_Core_Quarantine_Sale_Guard::$held = array();
 };
-/** $families: list of [guid, variations]; ids are consecutive in that order. */
-$seed_families = static function ( $families ) use ( $link ) {
-	$id = 50000; $post = 90000;
+/** $families: list of [guid, variations, parent GUID written on the variation rows (default: guid)]; ids are consecutive in that order. */
+$seed_families = static function ( $families, $cid = 1, $id = 50000, $post = 90000 ) use ( $link ) {
 	foreach ( $families as $f ) {
 		$id++; $post++;
-		$link->query( sprintf( "INSERT INTO wp_mobo_product_map (id, connection_id, remote_guid, wp_post_id, object_type) VALUES (%d, 1, '%s', %d, 'product')", $id, $f[0], $post ) );
-		$link->query( sprintf( "INSERT INTO wp_posts VALUES (%d, 'product', 'publish')", $post ) );
+		$parent_post = $post;
+		$link->query( sprintf( "INSERT INTO wp_mobo_product_map (id, connection_id, remote_guid, wp_post_id, object_type) VALUES (%d, %d, '%s', %d, 'product')", $id, $cid, $f[0], $post ) );
+		$link->query( sprintf( "INSERT INTO wp_posts (ID, post_type, post_status) VALUES (%d, 'product', 'publish')", $post ) );
+		$values = array(); $posts = array();
 		for ( $v = 1; $v <= $f[1]; $v++ ) {
 			$id++; $post++;
-			$link->query( sprintf( "INSERT INTO wp_mobo_product_map (id, connection_id, remote_guid, wp_post_id, object_type, parent_remote_guid) VALUES (%d, 1, '%s-v%d', %d, 'variation', '%s')", $id, $f[0], $v, $post, $f[0] ) );
-			$link->query( sprintf( "INSERT INTO wp_posts VALUES (%d, 'product_variation', 'publish')", $post ) );
+			$values[] = sprintf( "(%d, %d, '%s-v%d', %d, 'variation', '%s')", $id, $cid, $f[0], $v, $post, $f[2] ?? $f[0] );
+			$posts[]  = sprintf( "(%d, 'product_variation', 'publish', %d)", $post, $parent_post );
+		}
+		if ( $values ) {
+			$link->query( 'INSERT INTO wp_mobo_product_map (id, connection_id, remote_guid, wp_post_id, object_type, parent_remote_guid) VALUES ' . implode( ',', $values ) );
+			$link->query( 'INSERT INTO wp_posts (ID, post_type, post_status, post_parent) VALUES ' . implode( ',', $posts ) );
 		}
 	}
 };
@@ -357,6 +369,115 @@ Mobo_Core_Storage_Operational_Meta_Retirement::$fenced = false;
 t_check( true === $B::retry_excluded( 50002 ) && ! isset( $GLOBALS['marks'][90002] ) && ! isset( Mobo_Core_Quarantine_Sale_Guard::$held[90002] ), '...a successful retry restores sale and removes the mark' );
 $mig = file_get_contents( $inc . 'class-mobo-core-migration.php' );
 t_check( 2 === substr_count( $mig, 'Mobo_Core_Storage_Backfill::cleanup_intermediate_builds();' ), 'the cleanup is wired into activation and the upgrade path (beside the pricing adoption)' );
+
+echo "\n[7] review of e633127\n";
+/* (2) a stale blocked object on the failure path. */
+$reset_all();
+$seed_families( array( array( 'f1', 0 ), array( 'f2', 0 ), array( 'f3', 0 ) ) );
+Mobo_Core_Storage_Bridge::$bad_set = array( 'f2' => true );
+$r = $drive( 50 );
+t_check( 'blocked' === $r['status'] && 50002 === $B::blocked_object()['mapId'], 'f2 blocks' );
+/* f2 becomes residue (retargeted) and the next row f3 fails once. */
+$link->query( "UPDATE wp_posts SET post_type = 'page' WHERE ID = 90002" );
+Mobo_Core_Storage_Bridge::$bad_set = array( 'f3' => true );
+$GLOBALS['resolved'] = array();
+$link->query( "UPDATE wp_mobo_migrations SET attempt_count = 0, status = 'retry' WHERE migration_key = 'product_variant_state_v1'" );
+$age( 700 );
+$r = $B::process_batch( 50 );
+t_check( 'retry' === $r['status'] && '50002' === $state()['cursor_bigint'] && null === $B::blocked_object() && in_array( $problem, $GLOBALS['resolved'], true ), 'the cursor passed the blocked row and a later row fails: the stale blocked notice and its problem are cleared on the failure path' );
+
+/* (3) retry unmarks only backfill marks; (6) variations by Woo parent, beyond one page. */
+$reset_all();
+$seed_families( array( array( 'g1', 0 ), array( 'g2', 501, 'G2-CASE' ), array( 'g3', 0 ) ) );
+Mobo_Core_Storage_Bridge::$bad_set = array( 'g2' => true );
+$r = $drive( 600 );
+t_check( 'blocked' === $r['status'] && 'g2' === $B::blocked_object()['guid'], 'g2 (501 variations whose parent GUID is written differently) blocks' );
+t_check( true === $B::exclude_blocked( 50002 ), 'g2 excluded' );
+$c0 = count( Mobo_Core_Storage_Bridge::$calls );
+$r  = $drive( 600 );
+$after = array_slice( Mobo_Core_Storage_Bridge::$calls, $c0 );
+t_check( 'completed' === $r['status'] && array( 'g3' ) === $after, 'its variations are found by their Woo parent (not only the parent GUID) and skipped with it; g3 is mirrored' );
+$GLOBALS['marks'] = array( 90002 => array( 'w' => 'identity', 'r' => 'other' ), 90003 => array( 'w' => 'backfill', 'r' => 'x' ) );
+Mobo_Core_Storage_Bridge::$fixed = true;
+$c0 = count( Mobo_Core_Storage_Bridge::$calls );
+t_check( true === $B::retry_excluded( 50002 ), 'retry of g2 succeeds' );
+t_same( 502, count( Mobo_Core_Storage_Bridge::$calls ) - $c0, '...the product and ALL 501 variations are mirrored (paged beyond 500)' );
+t_check( isset( $GLOBALS['marks'][90002] ) && ! isset( $GLOBALS['marks'][90003] ), '...an identity-worker mark is kept; only backfill marks are removed (here: a mirrored variation)' );
+
+/* (4) an excluded entry whose post was deleted. */
+$reset_all();
+$seed_families( array( array( 'h1', 0 ), array( 'h2', 0 ) ) );
+Mobo_Core_Storage_Bridge::$bad_set = array( 'h1' => true );
+$drive( 50 );
+$B::exclude_blocked( 50001 );
+$drive( 50 );
+$link->query( 'DELETE FROM wp_posts WHERE ID = 90001' );
+t_check( isset( $GLOBALS['problems']['storage_backfill_excluded|90001'] ) && isset( Mobo_Core_Quarantine_Sale_Guard::$held[90001] ), 'h1 excluded, then its product is deleted' );
+t_check( true === $B::retry_excluded( 50001 ) && ! isset( $B::excluded()[50001] ) && ! isset( Mobo_Core_Quarantine_Sale_Guard::$held[90001] ) && in_array( 'storage_backfill_excluded|90001', $GLOBALS['resolved'], true ), 'retry of a deleted product: the entry is removed, the hold released, the problem resolved (it can clear)' );
+$seed_families( array( array( 'h3', 0 ) ), 1, 50010, 90010 );
+Mobo_Core_Storage_Bridge::$bad_set = array( 'h3' => true );
+$link->query( "UPDATE wp_mobo_migrations SET status = 'running', attempt_count = 0 WHERE migration_key = 'product_variant_state_v1'" );
+$drive( 50 );
+$B::exclude_blocked( 50011 );
+$link->query( "UPDATE wp_posts SET post_type = 'page' WHERE ID = 90011" );
+$r = $drive( 50 );
+t_check( 'completed' === $r['status'] && ! isset( $B::excluded()[50011] ) && in_array( 'storage_backfill_excluded|90011', $GLOBALS['resolved'], true ), '...and the completion pass prunes an entry whose post changed type' );
+
+echo "\n[8] cleanup: canary per Connection, other Connections, mark-failed entries\n";
+$reset_all();
+$link->query( 'TRUNCATE wp_mobo_products' ); $link->query( 'TRUNCATE wp_mobo_variants' );
+$link->query( "INSERT INTO wp_mobo_products (connection_id, product_guid, created_at, updated_at) VALUES (1, '__mobo_backfill_canary__', UTC_TIMESTAMP(), UTC_TIMESTAMP()), (2, '__mobo_backfill_canary__', UTC_TIMESTAMP(), UTC_TIMESTAMP()), (2, 'keep', UTC_TIMESTAMP(), UTC_TIMESTAMP())" );
+$seed_families( array( array( 'k1', 0 ), array( 'k2', 0 ) ), 2, 70000, 95000 );
+$seed_families( array( array( 'j1', 0 ), array( 'j2', 0 ), array( 'j3', 0 ) ), 1, 60000, 93000 );
+foreach ( array( 1, 2 ) as $cid ) {
+	$link->query( "INSERT INTO wp_mobo_migrations (connection_id, migration_key, status, cursor_bigint, created_at, updated_at) VALUES ({$cid}, 'product_variant_state_v1', 'completed', 99999, UTC_TIMESTAMP(), UTC_TIMESTAMP())" );
+}
+$GLOBALS['marks'] = array( 95002 => array( 'w' => 'backfill', 'r' => 'mirror_failed' ) ); // a row of Connection 2
+update_option( 'mobo_core_sbq_1_60002', array( 'familyKey' => 'j2', 'mapId' => 60002, 'postId' => 93002, 'connectionId' => 1, 'members' => array( array( 'mapId' => 60002, 'postId' => 93002 ) ) ) ); // mark-failed: no mark
+Mobo_Core_Storage_Operational_Meta_Retirement::$fenced = false;
+t_check( true === $B::cleanup_intermediate_builds(), 'pre-fence cleanup runs' );
+t_same( '1', (string) $db->get_var( 'SELECT COUNT(*) FROM wp_mobo_products' ), 'canary rows of EVERY Connection deleted (per-Connection, index-led deletes); real rows kept' );
+$mig2 = $db->get_row( "SELECT status, cursor_bigint FROM wp_mobo_migrations WHERE connection_id = 2" );
+$mig1 = $db->get_row( "SELECT status, cursor_bigint FROM wp_mobo_migrations WHERE connection_id = 1" );
+t_check( ! isset( $GLOBALS['marks'][95002] ) && 'running' === $mig2['status'] && '70001' === $mig2['cursor_bigint'], 'a mark whose map row is in another Connection: unmarked AND that Connection rewound (no unmark without rewind)' );
+t_check( 'running' === $mig1['status'] && '60001' === $mig1['cursor_bigint'] && null === get_option( 'mobo_core_sbq_1_60002', null ), 'a mark-failed entry (sbq option, no mark): its Connection is rewound before it, then the option is deleted' );
+$bf = file_get_contents( $inc . 'class-mobo-core-storage-backfill.php' );
+t_check( false !== strpos( $bf, '"DELETE FROM {$table} WHERE connection_id = %d AND {$column} = %s"' ), 'canary DELETE leads with connection_id' );
+/* post-fence: a quarantined family recorded only in its sbq entry. */
+$reset_all();
+$seed_families( array( array( 'n1', 0 ), array( 'n2', 2 ), array( 'n3', 0 ) ) );
+Mobo_Core_Storage_Bridge::$fixed = true;
+$drive( 50 );
+update_option( 'mobo_core_sbq_1_n2', array( 'mapId' => 50002, 'postId' => 90002, 'connectionId' => 1, 'members' => array( array( 'mapId' => 50002, 'postId' => 90002 ), array( 'mapId' => 50003, 'postId' => 90003 ), array( 'mapId' => 50004, 'postId' => 90004 ) ) ) );
+Mobo_Core_Storage_Operational_Meta_Retirement::$fenced = true;
+t_check( true === $B::cleanup_intermediate_builds(), 'post-fence cleanup runs' );
+t_check( array( 50002 ) === array_keys( $B::excluded() ) && isset( Mobo_Core_Quarantine_Sale_Guard::$held[90002] ), '...a family recorded only in its sbq entry is excluded (product only; its variations go with it), off sale' );
+Mobo_Core_Storage_Operational_Meta_Retirement::$fenced = false;
+
+echo "\n[9] the cleanup on a clean 10.33.67-shaped store is a no-op\n";
+$reset_all();
+$link->query( 'TRUNCATE wp_mobo_products' ); $link->query( 'TRUNCATE wp_mobo_variants' );
+$seed_families( array( array( 'c1', 0 ), array( 'c2', 3 ), array( 'c3', 0 ) ) );
+update_option( 'mobo_core_settings', 'x' ); update_option( 'mobo_core_db_version', '10.33.67' );
+$GLOBALS['resolved_codes'] = array();
+$fp = static function () use ( $db ) {
+	return md5( implode( '|', array(
+		(string) $db->get_var( 'SELECT GROUP_CONCAT(CONCAT_WS(",", id, connection_id, remote_guid, wp_post_id, object_type, parent_remote_guid, sync_incomplete) ORDER BY id) FROM wp_mobo_product_map' ),
+		(string) $db->get_var( 'SELECT GROUP_CONCAT(CONCAT_WS(",", ID, post_type, post_status, post_parent) ORDER BY ID) FROM wp_posts' ),
+		(string) $db->get_var( 'SELECT COUNT(*) FROM wp_mobo_migrations' ),
+		(string) $db->get_var( 'SELECT COUNT(*) FROM wp_mobo_products' ) . '/' . (string) $db->get_var( 'SELECT COUNT(*) FROM wp_mobo_variants' ),
+	) ) );
+};
+$opts = static function () use ( $db ) { return (string) $db->get_var( 'SELECT GROUP_CONCAT(CONCAT(option_name, "=", option_value) ORDER BY option_name) FROM wp_options' ); };
+$before = $fp(); $opts_before = $opts();
+Mobo_Core_Storage_Schema::$ready = false;
+t_check( false === $B::cleanup_intermediate_builds() && $opts_before === $opts() && $before === $fp(), 'storage not ready yet (10.33.67 has no Custom Storage): nothing done, nothing written, retried later' );
+Mobo_Core_Storage_Schema::$ready = true;
+t_check( true === $B::cleanup_intermediate_builds(), 'storage ready: the step runs once' );
+t_same( $before, $fp(), '...map rows, products, migrations and Custom tables unchanged' );
+t_check( $opts_before === (string) $db->get_var( "SELECT GROUP_CONCAT(CONCAT(option_name, '=', option_value) ORDER BY option_name) FROM wp_options WHERE option_name <> 'mobo_core_backfill_simple_cleanup_v1'" ) && false !== get_option( 'mobo_core_backfill_simple_cleanup_v1', false ), '...the only option written is its own done-marker' );
+t_check( array() === $B::excluded() && array() === Mobo_Core_Quarantine_Sale_Guard::$held && array() === $GLOBALS['problems'] && array() === $GLOBALS['marks'] && array() === Mobo_Core_Self_Runner::$kicks, '...nothing excluded, nothing held off sale, no problem recorded, no mark, no kick' );
+t_check( false === $B::cleanup_intermediate_builds(), '...and it does not run again' );
 
 echo "\n" . $GLOBALS['checks'] . ' checks, ' . $GLOBALS['fails'] . ' failure(s) on PHP ' . PHP_VERSION . "\n";
 exit( $GLOBALS['fails'] > 0 ? 1 : 0 );

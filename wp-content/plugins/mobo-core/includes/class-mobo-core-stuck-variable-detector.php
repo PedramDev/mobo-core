@@ -936,13 +936,13 @@ final class Mobo_Core_Stuck_Variable_Detector {
 				Mobo_Core_Problem_Report::resolve( 'product_variable_stuck_simple', $item['objectId'], absint( $item['connectionId'] ) );
 			}
 		}
-		$markers = self::marker_times( $reported );
+		$origins = method_exists( 'Mobo_Core_Problem_Report', 'product_marker_origins' ) ? Mobo_Core_Problem_Report::product_marker_origins( $reported ) : array();
 		foreach ( $reported as $id ) {
 			$class = $classes[ $id ];
 			Mobo_Core_Problem_Report::record(
 				'product_variable_stuck_simple',
 				array(
-					'origin'        => method_exists( 'Mobo_Core_Problem_Report', 'marker_origin' ) ? Mobo_Core_Problem_Report::marker_origin( (string) ( $markers[ absint( $id ) ] ?? '' ) ) : '',
+					'origin'        => (string) ( $origins[ absint( $id ) ] ?? '' ),
 					/* warn while within the grace or while a full snapshot is on its
 					 * way; error when stuck past the grace (or the in-flight cap). */
 					'severity'      => self::severity_for( $class ),
@@ -956,24 +956,6 @@ final class Mobo_Core_Stuck_Variable_Detector {
 				)
 			);
 		}
-	}
-
-	/** @return array<int,string> Custom-row update time (GMT) per product id (marker age for the origin). */
-	private static function marker_times( $ids ) {
-		global $wpdb;
-		$ids = array_values( array_filter( array_map( 'absint', (array) $ids ) ) );
-		if ( empty( $ids ) || ! class_exists( 'Mobo_Core_Storage_Schema' ) || ! Mobo_Core_Storage_Schema::is_ready() ) {
-			return array();
-		}
-		$table = Mobo_Core_Storage_Schema::table_name( 'products' );
-		$prev  = $wpdb->suppress_errors( true );
-		$rows  = $wpdb->get_results( $wpdb->prepare( "SELECT woo_product_id id, updated_at u FROM {$table} WHERE woo_product_id IN (" . implode( ',', array_fill( 0, count( $ids ), '%d' ) ) . ')', $ids ), ARRAY_A );
-		$wpdb->suppress_errors( $prev );
-		$out = array();
-		foreach ( is_array( $rows ) ? $rows : array() as $row ) {
-			$out[ absint( $row['id'] ) ] = (string) $row['u'];
-		}
-		return $out;
 	}
 
 	/**

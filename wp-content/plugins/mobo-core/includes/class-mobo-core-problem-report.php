@@ -317,32 +317,132 @@ final class Mobo_Core_Problem_Report {
 	}
 
 	/**
-	 * Origin of a product marker (incomplete / stuck simple): 'preexisting' when
-	 * the marker predates the current upgrade gap, or the release residue repairs
-	 * have not completed yet; otherwise 'runtime'.
+	 * Origin of product markers (product_sync_incomplete, product_variable_stuck_simple).
 	 *
-	 * @param string $marker_gmt Marker time (GMT 'Y-m-d H:i:s'; '' unknown).
-	 * @return string
+	 * The Custom row's own times cannot tell: stores come from 10.33.67 (no
+	 * Custom Storage), so every Custom row is first written by the backfill after
+	 * the upgrade gap began (created_at = updated_at = then). The marker time is
+	 * therefore taken from the LEGACY Product Map row (its updated_at while it
+	 * carries sync_incomplete), and a Custom row the backfill mirrored after the
+	 * gap for a product that existed before it, untouched since, still carries the
+	 * mirrored (pre-existing) state. See marker_origin_from().
+	 *
+	 * @param int[] $product_ids Woo product ids.
+	 * @return array<int,string> Origin per product id.
 	 */
-	public static function marker_origin( $marker_gmt ) {
-		static $pending = null; // once per request (called per reported product)
+	public static function product_marker_origins( $product_ids ) {
+		static $pending = null; // once per request
+		$ids = array_values( array_unique( array_filter( array_map( 'absint', (array) $product_ids ) ) ) );
+		$out = array();
+		if ( empty( $ids ) ) {
+			return $out;
+		}
 		$gap = absint( get_option( 'mobo_core_upgrade_gap_started_at', 0 ) );
 		if ( null === $pending ) {
 			$pending = class_exists( 'Mobo_Core_Migration' ) && method_exists( 'Mobo_Core_Migration', 'release_repairs_pending' ) && Mobo_Core_Migration::release_repairs_pending();
 		}
-		return self::marker_origin_with( $gap, $marker_gmt, $pending );
+		$facts = $gap > 0 && ! $pending ? self::product_marker_facts( $ids ) : array();
+		foreach ( $ids as $id ) {
+			$out[ $id ] = self::marker_origin_from( $gap, $pending, $facts[ $id ] ?? array() );
+		}
+		return $out;
 	}
 
-	/** Pure: see marker_origin(). @return string */
-	public static function marker_origin_with( $gap_started_at, $marker_gmt, $repairs_pending ) {
-		if ( absint( $gap_started_at ) <= 0 ) {
+	/**
+	 * Pure: origin of one product marker from its facts (unix times, 0 unknown):
+	 * legacyUpdated / legacyIncomplete (legacy Product Map row), customCreated /
+	 * customUpdated (Custom products row), postCreated (Woo product post).
+	 *  1. no upgrade recorded -> runtime; release residue repairs pending -> preexisting;
+	 *  2. the legacy row carries the incomplete marker and was last written
+	 *     before the gap -> preexisting;
+	 *  3. the Custom row was created after the gap (by the backfill) for a product
+	 *     that existed before it and was not written again since -> preexisting
+	 *     (the mirrored legacy state);
+	 *  4. a Custom row last written before the gap -> preexisting;
+	 *  5. otherwise runtime.
+	 *
+	 * @return string
+	 */
+	public static function marker_origin_from( $gap_started_at, $repairs_pending, $facts ) {
+		$gap = absint( $gap_started_at );
+		if ( $gap <= 0 ) {
 			return 'runtime';
 		}
 		if ( $repairs_pending ) {
 			return 'preexisting';
 		}
-		$marker = '' !== trim( (string) $marker_gmt ) ? strtotime( (string) $marker_gmt . ' UTC' ) : 0;
-		return ( false !== $marker && $marker > 0 && $marker < absint( $gap_started_at ) ) ? 'preexisting' : 'runtime';
+		$f              = is_array( $facts ) ? $facts : array();
+		$legacy_updated = absint( $f['legacyUpdated'] ?? 0 );
+		$custom_created = absint( $f['customCreated'] ?? 0 );
+		$custom_updated = absint( $f['customUpdated'] ?? 0 );
+		$post_created   = absint( $f['postCreated'] ?? 0 );
+		if ( ! empty( $f['legacyIncomplete'] ) && $legacy_updated > 0 && $legacy_updated < $gap ) {
+			return 'preexisting';
+		}
+		if ( $custom_created >= $gap && $post_created > 0 && $post_created < $gap && $custom_updated <= $custom_created + self::MIRROR_TOUCH_SECONDS ) {
+			return 'preexisting';
+		}
+		if ( $custom_updated > 0 && $custom_updated < $gap ) {
+			return 'preexisting';
+		}
+		return 'runtime';
+	}
+
+	/** A Custom row written again within this many seconds of its creation is still the mirrored state. */
+	const MIRROR_TOUCH_SECONDS = 120;
+
+	/** @return array<int,array> Marker facts per product id (bounded, indexed lookups; never throws). */
+	private static function product_marker_facts( $ids ) {
+		global $wpdb;
+		$facts = array();
+		try {
+			if ( ! class_exists( 'Mobo_Core_Storage_Schema' ) || ! Mobo_Core_Storage_Schema::is_ready() ) {
+				return $facts;
+			}
+			$ids  = array_slice( $ids, 0, 500 );
+			$in   = implode( ',', array_fill( 0, count( $ids ), '%d' ) );
+			$time = static function ( $v ) {
+				$v = (string) $v;
+				$t = ( '' !== $v && '0000-00-00 00:00:00' !== $v ) ? strtotime( $v . ' UTC' ) : 0;
+				return false === $t ? 0 : (int) $t;
+			};
+			$prev   = $wpdb->suppress_errors( true );
+			$custom = $wpdb->get_results( $wpdb->prepare( 'SELECT woo_product_id id, connection_id c, product_guid g, created_at ca, updated_at ua FROM ' . Mobo_Core_Storage_Schema::table_name( 'products' ) . " WHERE woo_product_id IN ({$in})", $ids ), ARRAY_A );
+			$posts  = $wpdb->get_results( $wpdb->prepare( "SELECT ID id, post_date_gmt d FROM {$wpdb->posts} WHERE ID IN ({$in})", $ids ), ARRAY_A );
+			$wpdb->suppress_errors( $prev );
+			$guids = array();
+			$cids  = array();
+			foreach ( is_array( $custom ) ? $custom : array() as $row ) {
+				$id = absint( $row['id'] );
+				$facts[ $id ]  = array( 'customCreated' => $time( $row['ca'] ), 'customUpdated' => $time( $row['ua'] ) );
+				$guids[ $id ]  = (string) $row['g'];
+				$cids[ absint( $row['c'] ) ] = true;
+			}
+			foreach ( is_array( $posts ) ? $posts : array() as $row ) {
+				$facts[ absint( $row['id'] ) ]['postCreated'] = $time( $row['d'] );
+			}
+			if ( ! empty( $cids ) && class_exists( 'Mobo_Core_Product_Map' ) && Mobo_Core_Product_Map::table_exists() ) {
+				/* Index wp_post_id (connection_id, wp_post_id); the GUID is compared in
+				 * PHP (no cross-table collation in SQL). */
+				$cid_list = array_keys( $cids );
+				$sql      = 'SELECT wp_post_id id, remote_guid g, sync_incomplete i, updated_at ua FROM ' . Mobo_Core_Product_Map::table_name()
+					. ' WHERE connection_id IN (' . implode( ',', array_fill( 0, count( $cid_list ), '%d' ) ) . ") AND wp_post_id IN ({$in}) AND object_type = 'product'";
+				$prev   = $wpdb->suppress_errors( true );
+				$legacy = $wpdb->get_results( $wpdb->prepare( $sql, array_merge( $cid_list, $ids ) ), ARRAY_A );
+				$wpdb->suppress_errors( $prev );
+				foreach ( is_array( $legacy ) ? $legacy : array() as $row ) {
+					$id = absint( $row['id'] );
+					if ( isset( $guids[ $id ] ) && '' !== $guids[ $id ] && (string) $row['g'] !== $guids[ $id ] ) {
+						continue; // A retargeted legacy row of another Source product.
+					}
+					$facts[ $id ]['legacyUpdated']    = $time( $row['ua'] );
+					$facts[ $id ]['legacyIncomplete'] = ! empty( $row['i'] );
+				}
+			}
+		} catch ( Throwable $e ) {
+			return $facts;
+		}
+		return $facts;
 	}
 
 	/**
