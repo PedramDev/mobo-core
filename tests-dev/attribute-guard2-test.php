@@ -61,7 +61,7 @@ function check( $cond, $label ) {
 $collision = array( array( 'reason' => 'name_collision', 'attribute' => 'a', 'values' => array( 'a', 'b' ) ) );
 
 echo "Multi-page snapshot, page 1 held, page 2 clean\n";
-call( 'hold_attribute_problems', 10, 'g10', $collision, 'variants', 'gen-A' ); // page 1 of gen-A held
+call( 'hold_attribute_problems', 10, 'g10', $collision, 'variants', 'gen-A', 1 ); // page 1 of gen-A held
 check( true === call( 'generation_was_held', 10, 'gen-A' ), 'generation gen-A is marked held' );
 /* page 2 of gen-A is clean: the page code path has no release; finalize sees the held generation */
 check( null !== hold( 10 ), 'a clean page 2 does not release the hold (no page-level release exists)' );
@@ -73,15 +73,15 @@ echo "Single-variant webhook during a hold\n";
 check( null !== hold( 10 ), 'still held after a clean single-variant webhook' );
 
 echo "Complete clean generation releases the variants hold\n";
-call( 'forget_held_generation', 10, 'gen-B' );        // page 1 of a NEW generation (gen-B) is clean
+call( 'clear_held_page', 10, 'gen-B', 1 );            // page 1 of a NEW generation (gen-B) is clean
 check( false === call( 'generation_was_held', 10, 'gen-B' ), 'gen-B was never held' );
 check( true === call( 'release_attribute_hold', 10, 'variants', 'g10', false ), 'finalize of complete gen-B releases the variants hold' );
 check( null === hold( 10 ) && array() === $GLOBALS['t_snapshots'], 'hold gone, no snapshot request (this generation is the reconciliation)' );
 
 echo "Fallback / repeated syncId: page 1 starts the generation afresh\n";
-call( 'hold_attribute_problems', 11, 'g11', $collision, 'variants', 'no-sync-id-g11' );
-call( 'forget_held_generation', 11, 'no-sync-id-g11' );
-check( false === call( 'generation_was_held', 11, 'no-sync-id-g11' ) && null !== hold( 11 ), 'a clean page 1 un-marks the generation but keeps the hold until finalize' );
+call( 'hold_attribute_problems', 11, 'g11', $collision, 'variants', 'no-sync-id-g11', 1 );
+call( 'clear_held_page', 11, 'no-sync-id-g11', 1 );
+check( false === call( 'generation_was_held', 11, 'no-sync-id-g11' ) && null !== hold( 11 ), 'the clean redelivery of the held page un-marks it but keeps the hold until finalize' );
 
 echo "Product and variants origins coexist\n";
 call( 'hold_attribute_problems', 12, 'g12', $collision, 'product' );
