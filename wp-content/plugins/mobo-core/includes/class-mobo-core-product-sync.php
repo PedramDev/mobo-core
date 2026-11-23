@@ -3900,7 +3900,7 @@ class Mobo_Core_Product_Sync {
 		 * are held with a problem report instead of being merged / failing forever. */
 		$attribute_problems = $this->product_attribute_problems( $product_data );
 		if ( ! empty( $attribute_problems ) ) {
-			$this->hold_attribute_problems( $existing_product_id, $product_guid, $attribute_problems );
+			$this->hold_attribute_problems( $existing_product_id, $product_guid, $attribute_problems, 'product' );
 			$product_index++;
 			$payload['_moboProductIndex'] = $product_index;
 			$payload['_moboImageOffset']  = 0;
@@ -3911,7 +3911,7 @@ class Mobo_Core_Product_Sync {
 			return $this->result( true, 'ProductUpdated attribute values collide or cannot be built; the product is held (not sold) and reported.', array( 'deleteFile' => ! $more, 'productGuid' => $product_guid, 'productId' => $existing_product_id, 'healthSkipped' => true, 'skippedBecause' => 'attribute_hold' ) );
 		}
 		if ( $existing_product_id > 0 && $this->product_attributes_field_present( $product_data ) ) {
-			$this->release_attribute_hold( $existing_product_id );
+			$this->release_attribute_hold( $existing_product_id, 'product', $product_guid );
 		}
 
 		/* Never create a product that is not published on the Source. Acknowledge the
@@ -4544,6 +4544,19 @@ class Mobo_Core_Product_Sync {
 
 		$parent_mutated = false;
 
+		/* Attribute guard: names that sanitize to empty or collide (WooCommerce key or
+		 * Persian spelling), colliding/unbuildable values and duplicate selections are
+		 * held BEFORE any parent topology/attribute mutation (they used to be merged
+		 * into the parent, e.g. as a nameless attribute, and then fail identity
+		 * verification five times). A clean page releases a hold set by variant pages
+		 * and requests a full snapshot so the product reconciles. */
+		$page_problems = $this->variant_page_attribute_problems( $desired_attributes, $variants );
+		if ( ! empty( $page_problems ) ) {
+			$this->hold_attribute_problems( $product_id, $product_guid, $page_problems, 'variants' );
+			return $this->result( true, 'Variant attribute names/values collide or cannot be built in WooCommerce; the product is held (not sold) and reported, nothing was merged.', array( 'deleteFile' => true, 'productGuid' => $product_guid, 'productId' => $product_id, 'healthSkipped' => true, 'skippedBecause' => 'attribute_hold' ) );
+		}
+		$this->release_attribute_hold( $product_id, 'variants', $product_guid );
+
 		/* G4: same hold as ProductUpdated (A2-11). An explicit empty attribute set
 		 * on a variable product with live variations would orphan them. Hold it
 		 * until a separate delivery at least 1 hour later confirms; meanwhile only
@@ -4756,7 +4769,7 @@ class Mobo_Core_Product_Sync {
 		}
 		$attribute_problems = Mobo_Core_Variation_Identity_Policy::value_problems( $page_values, $this->postmeta_supports_supplementary() );
 		if ( ! empty( $attribute_problems ) ) {
-			$this->hold_attribute_problems( $product_id, $product_guid, $attribute_problems );
+			$this->hold_attribute_problems( $product_id, $product_guid, $attribute_problems, 'variants' );
 			return $this->result( true, 'Variant attribute values collide or cannot be built in WooCommerce; the product is held (not sold) and reported, nothing was merged.', array( 'deleteFile' => true, 'productGuid' => $product_guid, 'productId' => $product_id, 'healthSkipped' => true, 'skippedBecause' => 'attribute_hold' ) );
 		}
 
@@ -4878,7 +4891,19 @@ class Mobo_Core_Product_Sync {
 			}
 
 
-			$variation_result = $this->upsert_variation( $product, $variant_data, $product_guid );
+			try {
+				$variation_result = $this->upsert_variation( $product, $variant_data, $product_guid );
+			} catch ( RuntimeException $variation_error ) {
+				/* Attribute guard: an identity/attribute verification failure caused by an
+				 * attribute problem goes straight to the attribute hold (one problem, no
+				 * retry storm). Any other failure keeps the normal retry path. */
+				$identity_problems = $this->identity_failure_attribute_problems( $product_id, $variant_data, $desired_attributes, $variants );
+				if ( empty( $identity_problems ) ) {
+					throw $variation_error;
+				}
+				$this->hold_attribute_problems( $product_id, $product_guid, $identity_problems, 'variants' );
+				return $this->result( true, 'Variation identity could not be verified because of an attribute problem; the product is held (not sold) and reported instead of retrying.', array( 'deleteFile' => true, 'productGuid' => $product_guid, 'productId' => $product_id, 'healthSkipped' => true, 'skippedBecause' => 'attribute_hold', 'identityError' => sanitize_text_field( $variation_error->getMessage() ) ) );
+			}
 			$variation_id     = is_array( $variation_result ) && isset( $variation_result['id'] ) ? absint( $variation_result['id'] ) : absint( $variation_result );
 
 			if ( $variation_id > 0 ) {
@@ -9193,7 +9218,9 @@ class Mobo_Core_Product_Sync {
 
 			$name = $this->source_attribute_text( $this->get_value( $attribute_data, 'name', '' ) );
 
-			if ( '' === $name ) {
+			/* Attribute guard: never create a nameless attribute (its WooCommerce key
+			 * would be empty). Such names are held upstream; this is the last line. */
+			if ( '' === $name || '' === sanitize_title( $name ) ) {
 				continue;
 			}
 
@@ -11427,27 +11454,129 @@ class Mobo_Core_Product_Sync {
 		if ( ! is_array( $product_data ) || ! $this->product_attributes_field_present( $product_data ) ) {
 			return array();
 		}
+		return $this->attribute_rows_problems( (array) $this->get_value( $product_data, 'attributes', array() ) );
+	}
+
+	/**
+	 * Attribute guard (product attribute rows {name, values[]}): name problems
+	 * (empty after sanitizing, WooCommerce-key or Persian-spelling collisions) plus
+	 * the value problems of each attribute.
+	 *
+	 * @param array $attributes Attribute rows.
+	 * @return array
+	 */
+	private function attribute_rows_problems( $attributes ) {
+		$names        = array();
 		$by_attribute = array();
-		foreach ( (array) $this->get_value( $product_data, 'attributes', array() ) as $attribute ) {
+		foreach ( (array) $attributes as $attribute ) {
 			if ( ! is_array( $attribute ) ) {
 				continue;
 			}
-			$name = sanitize_title( $this->source_attribute_text( $this->get_value( $attribute, 'name', '' ) ) );
+			$raw_name = $this->source_attribute_text( $this->get_value( $attribute, 'name', '' ) );
+			$names[]  = $raw_name;
+			$name     = sanitize_title( $raw_name );
 			foreach ( (array) $this->get_value( $attribute, 'values', array() ) as $value_row ) {
 				if ( is_array( $value_row ) ) {
 					$by_attribute[ $name ][] = $this->source_attribute_text( $this->get_value( $value_row, 'value', '' ) );
 				}
 			}
 		}
-		return Mobo_Core_Variation_Identity_Policy::value_problems( $by_attribute, $this->postmeta_supports_supplementary() );
+		unset( $by_attribute[''] ); /* nameless attributes are reported by name_problems */
+		return array_merge(
+			Mobo_Core_Variation_Identity_Policy::name_problems( $names, true ),
+			Mobo_Core_Variation_Identity_Policy::value_problems( $by_attribute, $this->postmeta_supports_supplementary() )
+		);
+	}
+
+	/**
+	 * Attribute guard (UpdateVariant page): problems of the desired product
+	 * attributes and of the variants' raw attribute rows (names that sanitize to
+	 * empty or collide, colliding values, duplicate selections), before anything
+	 * is applied.
+	 *
+	 * @param array $desired_attributes Desired product attribute rows ([] when absent).
+	 * @param array $variants Variant rows of the page.
+	 * @return array
+	 */
+	private function variant_page_attribute_problems( $desired_attributes, $variants ) {
+		$problems   = $this->attribute_rows_problems( is_array( $desired_attributes ) ? $desired_attributes : array() );
+		$names      = array();
+		$values     = array();
+		$selections = array();
+		foreach ( is_array( $variants ) ? $variants : array() as $index => $variant ) {
+			if ( ! is_array( $variant ) ) {
+				continue;
+			}
+			$variant_names = array();
+			foreach ( (array) $this->get_value( $variant, 'attributes', array() ) as $row ) {
+				if ( is_array( $row ) ) {
+					$variant_names[] = $this->source_attribute_text( $this->get_value( $row, 'name', '' ) );
+				}
+			}
+			$names    = array_merge( $names, $variant_names );
+			/* within ONE variant every name must be unique (duplicate rows merge) */
+			$problems = array_merge( $problems, Mobo_Core_Variation_Identity_Policy::name_problems( $variant_names, true ) );
+			$normalized = $this->normalize_variation_attributes( $this->get_value( $variant, 'attributes', array() ) );
+			foreach ( $normalized as $key => $value ) {
+				$values[ $key ][] = $value;
+			}
+			$guid = strtolower( $this->extract_variant_guid( $variant ) );
+			$selections[ '' !== $guid ? $guid : 'index-' . $index ] = $normalized;
+		}
+		$all = array_merge(
+			$problems,
+			Mobo_Core_Variation_Identity_Policy::name_problems( $names ),
+			Mobo_Core_Variation_Identity_Policy::value_problems( $values, $this->postmeta_supports_supplementary() ),
+			Mobo_Core_Variation_Identity_Policy::duplicate_selection_problems( $selections )
+		);
+		/* The same problem can be seen in the desired attributes and the variant rows: report it once. */
+		$unique = array();
+		foreach ( $all as $problem ) {
+			$unique[ md5( wp_json_encode( $problem ) ) ] = $problem;
+		}
+		return array_values( $unique );
+	}
+
+	/**
+	 * Attribute guard: is a variation identity/attribute verification failure an
+	 * attribute problem? The page problems, plus this variant's rows against the
+	 * (fresh) parent: malformed/duplicate rows, or a selection the parent's
+	 * variation attributes cannot express.
+	 *
+	 * @param int   $product_id Parent id.
+	 * @param array $variant_data Failing variant row.
+	 * @param array $desired_attributes Desired product attribute rows.
+	 * @param array $variants Page variants.
+	 * @return array Problems ([] = not an attribute problem).
+	 */
+	private function identity_failure_attribute_problems( $product_id, $variant_data, $desired_attributes, $variants ) {
+		$problems = $this->variant_page_attribute_problems( $desired_attributes, $variants );
+		if ( ! empty( $problems ) ) {
+			return $problems;
+		}
+		$raw = $this->get_value( $variant_data, 'attributes', array() );
+		$row_check = $this->validate_raw_variation_attribute_payload( $raw );
+		if ( is_wp_error( $row_check ) ) {
+			return array( array( 'reason' => 'identity_unverifiable', 'attribute' => '', 'values' => array( $row_check->get_error_message() ) ) );
+		}
+		$parent = function_exists( 'wc_get_product' ) ? wc_get_product( absint( $product_id ) ) : null;
+		if ( $parent instanceof WC_Product ) {
+			$complete = $this->validate_variation_attribute_completeness( $parent, $this->normalize_variation_attributes( $raw ) );
+			if ( is_wp_error( $complete ) ) {
+				return array( array( 'reason' => 'identity_unverifiable', 'attribute' => '', 'values' => array( $complete->get_error_message() ) ) );
+			}
+		}
+		return array();
 	}
 
 	/** Mapping audit: hold the product (not sold) and report it. @return void */
-	private function hold_attribute_problems( $product_id, $product_guid, $problems ) {
+	private function hold_attribute_problems( $product_id, $product_guid, $problems, $origin = 'product' ) {
 		$product_id = absint( $product_id );
 		$reasons    = array_values( array_unique( array_map( function ( $p ) { return (string) $p['reason']; }, (array) $problems ) ) );
 		if ( $product_id > 0 ) {
-			update_post_meta( $product_id, self::ATTRIBUTE_HOLD_META, wp_json_encode( array( 'reasons' => $reasons, 'at' => time() ) ) );
+			/* origin: which event kind set the hold; only a clean event of the same kind
+			 * releases it (a clean ProductUpdated does not prove the variants are clean). */
+			update_post_meta( $product_id, self::ATTRIBUTE_HOLD_META, wp_json_encode( array( 'reasons' => $reasons, 'at' => time(), 'origin' => 'variants' === $origin ? 'variants' : 'product' ) ) );
 			if ( function_exists( 'wc_delete_product_transients' ) ) {
 				wc_delete_product_transients( $product_id );
 			}
@@ -11473,15 +11602,45 @@ class Mobo_Core_Product_Sync {
 		}
 	}
 
-	/** Mapping audit: a clean delivery releases the hold. @return void */
-	private function release_attribute_hold( $product_id ) {
+	/**
+	 * Attribute guard: a clean delivery of the kind that set the hold releases it
+	 * (a hold from before this build has no origin and is released by either), the
+	 * product is sellable again, and a full snapshot is requested so every variant
+	 * page is re-delivered and the variations are recreated / updated.
+	 *
+	 * @param int    $product_id Product id.
+	 * @param string $origin product|variants.
+	 * @param string $product_guid Product GUID (full snapshot request).
+	 * @return bool Released.
+	 */
+	private function release_attribute_hold( $product_id, $origin = '', $product_guid = '' ) {
 		$product_id = absint( $product_id );
-		if ( $product_id > 0 && '' !== (string) get_post_meta( $product_id, self::ATTRIBUTE_HOLD_META, true ) ) {
-			delete_post_meta( $product_id, self::ATTRIBUTE_HOLD_META );
-			if ( class_exists( 'Mobo_Core_Problem_Report' ) ) {
-				Mobo_Core_Problem_Report::resolve( 'product_attribute_hold', (string) $product_id );
+		$stored     = $product_id > 0 ? (string) get_post_meta( $product_id, self::ATTRIBUTE_HOLD_META, true ) : '';
+		if ( '' === $stored ) {
+			return false;
+		}
+		$hold = json_decode( $stored, true );
+		$held_origin = is_array( $hold ) && isset( $hold['origin'] ) ? (string) $hold['origin'] : '';
+		if ( '' !== $origin && '' !== $held_origin && $held_origin !== $origin ) {
+			return false;
+		}
+		delete_post_meta( $product_id, self::ATTRIBUTE_HOLD_META );
+		if ( function_exists( 'wc_delete_product_transients' ) ) {
+			wc_delete_product_transients( $product_id );
+		}
+		if ( class_exists( 'Mobo_Core_Problem_Report' ) ) {
+			Mobo_Core_Problem_Report::resolve( 'product_attribute_hold', (string) $product_id );
+			if ( '' !== (string) $product_guid ) {
+				Mobo_Core_Problem_Report::resolve( 'product_attribute_hold', (string) $product_guid );
 			}
 		}
+		if ( '' !== (string) $product_guid && class_exists( 'Mobo_Core_Revision_Recovery' ) ) {
+			Mobo_Core_Revision_Recovery::request_full_snapshot( (string) $product_guid, $product_id, 'attribute_hold_released' );
+		}
+		if ( class_exists( 'Mobo_Core_Logger' ) ) {
+			Mobo_Core_Logger::warning( 'Attribute hold released by a clean Source delivery; a full snapshot was requested to reconcile the variants.', array( 'productId' => $product_id, 'origin' => $origin ) );
+		}
+		return true;
 	}
 
 	/** Mapping audit #2: hold variation sales until the new structure's variants land. @return void */
@@ -11535,7 +11694,9 @@ class Mobo_Core_Product_Sync {
 
 			$name = $this->source_attribute_text( $this->get_value( $attribute_data, 'name', '' ) );
 
-			if ( '' === $name ) {
+			/* Attribute guard: never create a nameless attribute (its WooCommerce key
+			 * would be empty). Such names are held upstream; this is the last line. */
+			if ( '' === $name || '' === sanitize_title( $name ) ) {
 				continue;
 			}
 
