@@ -93,7 +93,10 @@ t_same( 'runtime', $P::marker_origin_from( $g, false, array( 'customCreated' => 
 t_same( 'runtime', $P::marker_origin_from( $g, false, array( 'legacyUpdated' => $g + 600, 'legacyIncomplete' => true, 'customCreated' => $g + 600, 'customUpdated' => $g + 7200, 'postCreated' => $g - 86400 ) ), 'legacy marker written after the gap (dual write of a runtime sync) -> runtime' );
 t_same( 'runtime', $P::marker_origin_from( $g, false, array( 'legacyUpdated' => $g - 86400, 'legacyIncomplete' => false, 'customCreated' => $g + 600, 'customUpdated' => $g + 7200, 'postCreated' => $g - 86400 ) ), 'legacy row without the marker, Custom row written later -> runtime' );
 t_same( 'runtime', $P::marker_origin_from( $g, false, array( 'legacyUpdated' => $g + 600, 'legacyIncomplete' => true, 'customCreated' => $g + 300, 'customUpdated' => $g + 300, 'postCreated' => $g - 86400 * 90 ) ), 'legacy row marked incomplete AFTER the gap (a post-gap failure) -> runtime, even with an untouched backfill-written Custom row (rule 3 not applied)' );
-t_same( 'runtime', $P::marker_origin_from( $g, false, array( 'legacyUpdated' => $g - 86400, 'legacyIncomplete' => false, 'customCreated' => $g + 300, 'customUpdated' => $g + 300, 'postCreated' => $g - 86400 * 90 ) ), 'legacy row clean since before the gap: rule 3 not applied -> runtime' );
+t_same( 'preexisting', $P::marker_origin_from( $g, false, array( 'legacyUpdated' => $g - 86400, 'legacyIncomplete' => false, 'customCreated' => $g + 300, 'customUpdated' => $g + 300, 'postCreated' => $g - 86400 * 90 ) ), '10.33.67 meta-only marker (legacy row incomplete=0, written before the gap), untouched backfill-written Custom row: rule 3 -> preexisting' );
+t_same( 'preexisting', $P::marker_origin_from( $g, false, array( 'legacyCreated' => $g + 200, 'legacyUpdated' => $g + 250, 'legacyIncomplete' => true, 'customCreated' => $g + 300, 'customUpdated' => $g + 300, 'postCreated' => $g - 86400 * 90 ) ), 'legacy row seeded after the gap for a pre-gap product and not written since (marker carried over): falls through to rule 3 -> preexisting' );
+t_same( 'runtime', $P::marker_origin_from( $g, false, array( 'legacyCreated' => $g + 200, 'legacyUpdated' => $g + 9000, 'legacyIncomplete' => true, 'customCreated' => $g + 300, 'customUpdated' => $g + 300, 'postCreated' => $g - 86400 * 90 ) ), '...but written again later (a real post-gap failure) -> runtime' );
+t_same( 'runtime', $P::marker_origin_from( $g, false, array( 'legacyCreated' => $g + 200, 'legacyUpdated' => $g + 250, 'legacyIncomplete' => true, 'customCreated' => $g + 300, 'customUpdated' => $g + 300, 'postCreated' => $g + 100 ) ), '...or a product created after the gap -> runtime' );
 t_same( 'preexisting', $P::marker_origin_from( $g, false, array( 'legacyUpdated' => $g + 900, 'legacyIncomplete' => false, 'customCreated' => $g + 300, 'customUpdated' => $g + 300, 'postCreated' => $g - 86400 * 90 ) ), 'legacy row cleared after the gap, Custom row still the mirrored state: rule 3 -> preexisting' );
 t_same( 'preexisting', $P::marker_origin_from( $g, true, array() ), 'release residue repairs pending -> preexisting' );
 t_same( 'runtime', $P::marker_origin_from( 0, true, array( 'legacyUpdated' => 1, 'legacyIncomplete' => true ) ), 'no upgrade recorded -> runtime' );
@@ -123,7 +126,7 @@ final class Marker_WPDB {
 		}
 		if ( false !== strpos( $q, 'FROM wp_mobo_product_map' ) ) {
 			return array(
-				array( 'id' => 12, 'g' => 'G12', 'i' => 1, 'ua' => $t( $g - 86400 ) ),   // legacy marker before the gap
+				array( 'id' => 12, 'g' => 'G12', 'i' => 1, 'ca' => $t( $g - 86400 * 60 ), 'ua' => $t( $g - 86400 ) ),   // legacy marker before the gap
 				array( 'id' => 13, 'g' => 'OTHER', 'i' => 1, 'ua' => $t( $g - 86400 ) ), // retargeted row of another product
 			);
 		}
@@ -135,7 +138,7 @@ $GLOBALS['t_opt'] = array( 'mobo_core_upgrade_gap_started_at' => $g );
 $facts = new ReflectionMethod( $P, 'product_marker_facts' ); $facts->setAccessible( true );
 $fx = $facts->invoke( null, array( 11, 12, 13 ) );
 t_check( $fx[11]['customCreated'] === $g + 3600 && $fx[11]['postCreated'] === $g - 86400 * 30 && ! isset( $fx[11]['legacyUpdated'] ), 'facts: Custom row and post times (GMT) read' );
-t_check( $fx[12]['legacyUpdated'] === $g - 86400 && true === $fx[12]['legacyIncomplete'] && ! isset( $fx[13]['legacyUpdated'] ), 'facts: the legacy row of the same Source product (GUID compared in PHP); a retargeted row is ignored' );
+t_check( $fx[12]['legacyUpdated'] === $g - 86400 && $fx[12]['legacyCreated'] === $g - 86400 * 60 && true === $fx[12]['legacyIncomplete'] && ! isset( $fx[13]['legacyUpdated'] ), 'facts: the legacy row of the same Source product (GUID compared in PHP); a retargeted row is ignored' );
 t_same( array( 'preexisting', 'preexisting', 'runtime' ), array( $P::marker_origin_from( $g, false, $fx[11] ), $P::marker_origin_from( $g, false, $fx[12] ), $P::marker_origin_from( $g, false, $fx[13] ) ), 'origins: backfill-written untouched row and legacy pre-gap marker -> preexisting; a later-written row without a legacy marker -> runtime' );
 $legacy_sql = (string) end( $GLOBALS['wpdb']->sql );
 t_check( false !== strpos( $legacy_sql, 'WHERE connection_id IN (' ) && false !== strpos( $legacy_sql, "object_type = 'product'" ), 'legacy lookup is index-led (connection_id, wp_post_id) and product rows only' );
