@@ -353,4 +353,31 @@ t_check( false === strpos( $ls3, 'مثل نسخه قبل، فقط ارقام خ�
 $ad3 = file_get_contents( $t_inc . 'class-mobo-core-admin.php' );
 t_check( 2 === substr_count( $ad3, 'Mobo_Core_Dynamic_Price_Rules::parse_benefit( $row[\'benefit\']' ), 'the rule editor saves/validates benefits with the same parser' );
 
+echo "\n[10] hold rechecks rotate by order id, not by position\n";
+$R = array( 'Mobo_Core_Checkout_Validator', 'hold_rotation_slice' );
+$idx = array();
+foreach ( array( 105, 101, 110, 103, 120, 108 ) as $id ) { $idx[ $id ] = time(); } // insertion order != id order
+t_same( array( 101, 103, 105 ), call_user_func( $R, $idx, 0, 3 ), 'first pass: the smallest ids' );
+t_same( array( 108, 110, 120 ), call_user_func( $R, $idx, 105, 3 ), 'next pass: the ids after the last one visited' );
+t_same( array( 101, 103, 105 ), call_user_func( $R, $idx, 120, 3 ), 'after the largest id the rotation wraps' );
+/* Removed entries do not shift anything: pass 1 visits 101,103,105 and drops 101 and 103. */
+$after = 105; unset( $idx[101], $idx[103] );
+t_same( array( 108, 110, 120 ), call_user_func( $R, $idx, $after, 3 ), 'entries removed in a pass do not make the next ones wait (positional cursor skipped 108 and 110 here)' );
+/* A pass that stops before visiting anything keeps its start. */
+$cv_rot = file_get_contents( $t_inc . 'class-mobo-core-checkout-validator.php' );
+$ra4 = substr( $cv_rot, strpos( $cv_rot, 'private function recheck_address_holds()' ), 9000 );
+t_check( strpos( $ra4, '$visited++;' ) < strpos( $ra4, '$last_id = absint( $order_id );' ) && false !== strpos( $ra4, "if ( \$last_id > 0 ) {\n\t\t\tupdate_option( 'mobo_core_address_hold_after', \$last_id, false );" ) && false === strpos( $ra4, 'max( 1, $visited )' ), 'address recheck: the next start is the last order actually visited; a pass that visited nothing keeps its start' );
+t_same( array( 108, 110, 120 ), call_user_func( $R, $idx, $after, 3 ), '...so the same orders come first again (none skipped)' );
+t_check( false === strpos( $cv_rot, 'hold_recheck_cursor' ), 'no positional cursor is left in either recheck' );
+/* Every order is visited within ceil(n/size) passes, whatever is removed meanwhile. */
+$idx = array(); for ( $i = 1; $i <= 23; $i++ ) { $idx[ 1000 + $i * 7 ] = 1; }
+$seen = array(); $after = 0;
+for ( $pass = 0; $pass < 5; $pass++ ) {
+	$sl = call_user_func( $R, $idx, $after, 5 );
+	foreach ( $sl as $id ) { $seen[ $id ] = true; if ( 0 === $id % 2 ) { unset( $idx[ $id ] ); } }
+	$after = end( $sl );
+}
+t_same( 23, count( $seen ), '23 held orders, 5 per pass, even ids removed as they are visited: all 23 are visited in 5 passes' );
+t_same( array(), call_user_func( $R, array(), 0, 50 ), 'empty index: nothing to visit' );
+
 t_done();

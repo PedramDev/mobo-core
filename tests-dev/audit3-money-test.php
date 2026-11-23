@@ -321,10 +321,13 @@ $GLOBALS['orders'] = array(); $idx = array();
 for ( $i = 4400; $i < 4460; $i++ ) { $GLOBALS['orders'][ $i ] = order_at( $i, 3600, array( '_mobo_order_submit_status' => 'held_shipping_mapping' ) ); $idx[ $i ] = 'm:1'; }
 $GLOBALS['opts'] = array( Mobo_Core_Checkout_Validator::SHIPPING_HOLD_INDEX_OPTION => $idx );
 call( $cv, 'recheck_shipping_mapping_holds' );
-$c1 = get_option( 'mobo_core_shipping_hold_recheck_cursor' );
+$c1 = get_option( 'mobo_core_shipping_hold_after' );
 unset( $GLOBALS['opts']['mobo_core_shipping_hold_recheck_at'] );
 call( $cv, 'recheck_shipping_mapping_holds' );
-check( 50 === $c1 && 0 === get_option( 'mobo_core_shipping_hold_recheck_cursor' ), 'item 6: 60 held orders -> pass 1 reads 0-49, pass 2 reads 50-59 and wraps' );
+$c2 = get_option( 'mobo_core_shipping_hold_after' );
+unset( $GLOBALS['opts']['mobo_core_shipping_hold_recheck_at'] );
+call( $cv, 'recheck_shipping_mapping_holds' );
+check( 4449 === $c1 && 4459 === $c2 && 4449 === get_option( 'mobo_core_shipping_hold_after' ), 'item 6: 60 held orders -> pass 1 reads #4400-4449, pass 2 #4450-4459, pass 3 wraps (rotation by order id)' );
 
 /* ------------------------------------------------------------------ */
 echo "\n[R4] item 5: purchase time budget\n";

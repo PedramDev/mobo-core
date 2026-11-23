@@ -10696,14 +10696,13 @@ class Mobo_Core_Checkout_Validator {
 			return 0;
 		}
 		update_option( 'mobo_core_shipping_hold_recheck_at', time(), false );
-		/* Round 3 item 6: rotate through the whole index, 50 per pass. */
-		$keys   = array_keys( $index );
-		$cursor = absint( get_option( 'mobo_core_shipping_hold_recheck_cursor', 0 ) );
-		if ( $cursor >= count( $keys ) ) {
-			$cursor = 0;
+		/* Round 3 item 6: rotate through the whole index, 50 per pass, by a stable
+		 * key (the order id after the last one visited), never by position. This
+		 * pass visits its whole slice, so its last id is the next start. */
+		$slice = self::hold_rotation_slice( $index, get_option( 'mobo_core_shipping_hold_after', 0 ), 50 );
+		if ( ! empty( $slice ) ) {
+			update_option( 'mobo_core_shipping_hold_after', (int) end( $slice ), false );
 		}
-		$slice = array_slice( $keys, $cursor, 50 );
-		update_option( 'mobo_core_shipping_hold_recheck_cursor', $cursor + 50 >= count( $keys ) ? 0 : $cursor + 50, false );
 		$ready_index = get_option( self::SHIPPING_READY_INDEX_OPTION, array() );
 		$ready_index = is_array( $ready_index ) ? $ready_index : array();
 		$ready     = 0;
@@ -10880,17 +10879,13 @@ class Mobo_Core_Checkout_Validator {
 			return 0;
 		}
 		update_option( 'mobo_core_address_hold_recheck_at', time(), false );
-		$keys   = array_keys( $index );
-		$cursor = absint( get_option( 'mobo_core_address_hold_recheck_cursor', 0 ) );
-		if ( $cursor >= count( $keys ) ) {
-			$cursor = 0;
-		}
 		/* Review 4: at most 5 resolver calls per pass, 5 s each, never past the
 		 * runner budget (the queue pass already ran). Review2 3/4: entries that are
 		 * skipped (not purchasable now) or dropped do not use the 5 call slots; at
 		 * most 50 entries are visited and the whole recheck takes at most 10 s. */
-		$slice   = array_slice( $keys, $cursor, 50 );
+		$slice   = self::hold_rotation_slice( $index, get_option( 'mobo_core_address_hold_after', 0 ), 50 );
 		$visited = 0;
+		$last_id = 0;
 		$calls   = 0;
 		$started = microtime( true );
 		$has_php_limit = class_exists( 'Mobo_Core_Environment' ) && absint( Mobo_Core_Environment::ini( 'max_execution_time', '0' ) ) > 0;
@@ -10910,6 +10905,7 @@ class Mobo_Core_Checkout_Validator {
 				break;
 			}
 			$visited++;
+			$last_id = absint( $order_id );
 			$order = wc_get_order( absint( $order_id ) );
 			if ( ! $order instanceof WC_Order || self::ADDRESS_HOLD_STATUS !== sanitize_key( (string) $order->get_meta( '_mobo_order_submit_status', true ) ) || self::order_is_gone( $order ) ) {
 				unset( $index[ $order_id ] );
@@ -10962,10 +10958,43 @@ class Mobo_Core_Checkout_Validator {
 		} finally {
 			remove_filter( 'http_request_args', $cap, 999 );
 		}
-		$next = $cursor + max( 1, $visited );
-		update_option( 'mobo_core_address_hold_recheck_cursor', $next >= count( $keys ) ? 0 : $next, false );
+		/* Rotate by order id: the next pass starts after the last order actually
+		 * visited. A pass that stopped before visiting anything keeps its start, so
+		 * no entry is skipped; removed entries do not shift anything. */
+		if ( $last_id > 0 ) {
+			update_option( 'mobo_core_address_hold_after', $last_id, false );
+		}
 		update_option( self::ADDRESS_HOLD_INDEX_OPTION, $index, false );
 		return $ready;
+	}
+
+	/**
+	 * Hold rechecks rotate by a stable key: up to $size order ids (ascending) after
+	 * $after; when none is left the rotation wraps to the smallest id. Positions are
+	 * never used, so entries removed from the index cannot make others wait longer.
+	 *
+	 * @param array $index Hold index keyed by order id.
+	 * @param mixed $after Last order id visited by the previous pass (0 = start).
+	 * @param int   $size  Slice size.
+	 * @return array<int,int>
+	 */
+	public static function hold_rotation_slice( $index, $after, $size ) {
+		if ( ! is_array( $index ) || empty( $index ) ) {
+			return array();
+		}
+		$ids = array_values( array_unique( array_filter( array_map( 'absint', array_keys( $index ) ) ) ) );
+		sort( $ids, SORT_NUMERIC );
+		$after = absint( $after );
+		$tail  = array();
+		foreach ( $ids as $id ) {
+			if ( $id > $after ) {
+				$tail[] = $id;
+			}
+		}
+		if ( empty( $tail ) ) {
+			$tail = $ids;
+		}
+		return array_slice( $tail, 0, max( 1, (int) $size ) );
 	}
 
 	/** Review2 3: a cancelled / refunded / failed / trashed order leaves every held list. */
