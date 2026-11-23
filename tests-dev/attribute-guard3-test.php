@@ -84,9 +84,10 @@ echo "3 product + variants holds, clean ProductUpdated\n";
 $GLOBALS['t_snapshots'] = array();
 call( 'hold_attribute_problems', 22, 'g22', $collision, 'product' );
 call( 'hold_attribute_problems', 22, 'g22', $collision, 'variants', 'gen-P', 1 );
-check( array() === $GLOBALS['t_snapshots'], 'authoritative holds do not request on their own' );
+check( array( 'attribute_hold_pending+renew' ) === $GLOBALS['t_snapshots'], 'an authoritative-page variants hold also requests the snapshot (guard4)' );
+age_snapshot_request( 22, 1801 );
 check( false === call( 'release_attribute_hold', 22, 'product', 'g22', true ), 'a clean ProductUpdated leaves the variants origin (still held) ...' );
-check( array( 'attribute_hold_pending+renew' ) === $GLOBALS['t_snapshots'], '... and requests the full snapshot that can release it' );
+check( 2 === count( $GLOBALS['t_snapshots'] ), '... and requests the full snapshot that can release it' );
 check( true === call( 'release_attribute_hold', 22, 'variants', 'g22', false ) && null === hold( 22 ), 'the snapshot releases the rest: sellable without manual Repair' );
 
 echo "4 page 2 held, page 1 redelivered\n";
@@ -97,7 +98,7 @@ call( 'clear_held_page', 23, 'gen-M', 2 );                                   // 
 check( false === call( 'generation_was_held', 23, 'gen-M' ) && null !== hold( 23 ), 'only the clean redelivery of page 2 clears it (hold stays until finalize)' );
 update_post_meta( 24, '_mbcore_attribute_hold', json_encode( array( 'origins' => array( 'variants' => array( 'reasons' => array( 'x' ), 'at' => 1 ) ), 'heldSyncIds' => array( 'old-gen' ) ) ) );
 call( 'clear_held_page', 24, 'old-gen', 1 );
-check( true === call( 'generation_was_held', 24, 'old-gen' ), 'a previous-format generation mark (heldSyncIds) is never cleared by one page' );
+check( false === call( 'generation_was_held', 24, 'old-gen' ), 'a previous-format generation mark (heldSyncIds = page 0) is cleared by a clean page 1 (guard4)' );
 $skip = strpos( $src, 'if ( $snapshot_complete && $generation_held ) {' );
 $fin  = strpos( $src, '$finalize_result = $this->finalize_missing_variants( $product, $product_guid, $sync_id );' );
 check( false !== $skip && false !== $fin && $skip < $fin, 'finalize consults the per-page held marks first' );
