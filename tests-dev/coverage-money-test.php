@@ -650,9 +650,33 @@ $doc8 = substr( $rq8, strpos( $rq8, 'public static function maybe_start_pending_
 t_check( false !== strpos( $doc8, 'Start a targeted re-apply for products' ) && false !== strpos( $doc8, '@param string $source Source label.' ), 'its docblock is attached to the method again' );
 $mg8 = file_get_contents( $t_inc . 'class-mobo-core-migration.php' );
 $va8 = substr( $mg8, strpos( $mg8, 'private static function ownership_object_validity(' ), 2600 );
-t_check( false !== strpos( $va8, 'Mobo_Core_Storage_Identity_Meta_Retirement::is_fenced()' ) && false !== strpos( $va8, 'self::ownership_custom_guid( $id,' ) && false !== strpos( $mg8, '->get_by_woo_variation_id( $woo_id )' ) && false !== strpos( $mg8, '->get_by_woo_product_id( $woo_id )' ), 'conflict scoring reads the GUID from the Custom identity repository once identity meta is retired (fenced)' );
+t_check( false !== strpos( $va8, 'Mobo_Core_Storage_Identity_Meta_Retirement::is_fenced()' ) && false !== strpos( $va8, 'self::ownership_custom_guid( $id,' ) && false !== strpos( $mg8, "\$column = \$variation ? 'variant_guid' : 'product_guid';" ), 'conflict scoring reads the GUID from the Custom identity tables once identity meta is retired (fenced)' );
 $bf8 = file_get_contents( $t_inc . 'class-mobo-core-storage-backfill.php' );
 $pp8 = substr( $bf8, strpos( $bf8, 'private static function persist_progress(' ) - 900, 900 );
 t_check( false !== strpos( $pp8, 'Persist the durable backfill cursor and status.' ) && false === strpos( $pp8, 'Process at most one ordered legacy-map batch.' ), 'backfill: persist_progress has its own docblock; process_batch has the batch docblock' );
+
+echo "\n[16] migration status snapshot: progress moves only when something progresses\n";
+require_once $t_inc . 'class-mobo-core-migration-quarantine.php';
+if ( ! function_exists( 'wp_json_encode' ) ) { function wp_json_encode( $v ) { return json_encode( $v ); } }
+$MQ = 'Mobo_Core_Migration_Quarantine';
+delete_option( $MQ::STATUS_OPTION );
+$MQ::save_status_snapshot( array( 'databaseVersion' => '10.33.67', 'workers' => array( 'operational' => array( 'status' => 'waiting-backfill' ) ) ) );
+$s1 = $MQ::status_snapshot();
+$o = $s1; $o['progressAt'] = 1000; $o['updatedAt'] = 1000; update_option( $MQ::STATUS_OPTION, $o );
+$MQ::save_status_snapshot( array( 'databaseVersion' => '10.33.67', 'workers' => array( 'operational' => array( 'status' => 'waiting-backfill' ) ) ) );
+$s2 = $MQ::status_snapshot();
+t_check( 1000 === $s2['progressAt'] && 1000 === $s2['updatedAt'] && $s2['lastRunAt'] > 1000, 'an identical run keeps progressAt/updatedAt (MigrationStalled can fire); lastRunAt shows liveness' );
+$MQ::save_status_snapshot( array( 'databaseVersion' => '10.33.67', 'workers' => array( 'operational' => array( 'status' => 'proving' ) ) ) );
+$s3 = $MQ::status_snapshot();
+t_check( $s3['progressAt'] > 1000 && $s3['updatedAt'] === $s3['progressAt'], 'a changed phase moves progressAt (and updatedAt)' );
+$a = $MQ::progress_fingerprint( array( 'backfill' => array( 'status' => 'retry', 'cursor' => 5, 'attempts' => 1, 'nextRetryAt' => 100 ) ) );
+$b = $MQ::progress_fingerprint( array( 'backfill' => array( 'status' => 'retry', 'cursor' => 5, 'attempts' => 4, 'nextRetryAt' => 900 ) ) );
+$c = $MQ::progress_fingerprint( array( 'backfill' => array( 'status' => 'retry', 'cursor' => 6, 'attempts' => 1, 'nextRetryAt' => 100 ) ) );
+t_check( $a === $b && $a !== $c, 'retries (attempts / nextRetryAt) are not progress; a moved backfill cursor is' );
+$mq9 = file_get_contents( $t_inc . 'class-mobo-core-migration-quarantine.php' );
+t_check( false !== strpos( $mq9, "'systemic'    => absint( \$health['systemic'] ?? 0 )," ) && false !== strpos( $mq9, "'nextRetryAt' => absint( \$health['nextRetryAt'] ?? 0 )," ), 'the snapshot carries backfill {status, systemic, blocked, quarantined, gaps, cursor, attempts, nextRetryAt}' );
+$mg9 = file_get_contents( $t_inc . 'class-mobo-core-migration.php' );
+$cg9 = substr( $mg9, strpos( $mg9, 'private static function ownership_custom_guid(' ), 1400 );
+t_check( false !== strpos( $cg9, 'WHERE {$woo} = %d LIMIT 1' ) && false === strpos( $cg9, 'get_by_woo_' ) && false === strpos( $cg9, 'cached_row' ), 'ownership GUID fallback: a direct owner read by Woo id (no current-Connection lookup, no request cache)' );
 
 t_done();

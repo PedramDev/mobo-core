@@ -637,11 +637,70 @@ final class Mobo_Core_Migration_Quarantine {
 		return is_array( $raw ) ? $raw : array();
 	}
 
-	/** Persist a compact snapshot (called by the budgeted slice). @return void */
+	/**
+	 * Persist a compact snapshot (called by the budgeted slice).
+	 *
+	 * Review: the Backend reads updatedAt as "progress at"; stamping it on every
+	 * run hid a stalled migration. Now:
+	 *  - backfill: {status, systemic, blocked, quarantined, gaps, cursor, attempts,
+	 *    nextRetryAt} from the custom-storage backfill;
+	 *  - progressFingerprint: hash of everything except timestamps and retry
+	 *    counters (attempts / nextRetryAt are retries, not progress);
+	 *  - updatedAt and progressAt move ONLY when that fingerprint changes;
+	 *  - lastRunAt is the time of this run (liveness).
+	 *
+	 * @param array $snapshot Snapshot.
+	 * @return void
+	 */
 	public static function save_status_snapshot( $snapshot ) {
 		if ( ! is_array( $snapshot ) ) { return; }
-		$snapshot['updatedAt'] = time();
+		if ( class_exists( 'Mobo_Core_Storage_Backfill' ) && method_exists( 'Mobo_Core_Storage_Backfill', 'health' ) ) {
+			try {
+				$health = Mobo_Core_Storage_Backfill::health();
+				$snapshot['backfill'] = array(
+					'status'      => sanitize_key( (string) ( $health['status'] ?? '' ) ),
+					'systemic'    => absint( $health['systemic'] ?? 0 ),
+					'blocked'     => absint( $health['blocked'] ?? 0 ),
+					'quarantined' => absint( $health['quarantined'] ?? 0 ),
+					'gaps'        => absint( $health['gaps'] ?? 0 ),
+					'cursor'      => absint( $health['cursor'] ?? 0 ),
+					'attempts'    => absint( $health['attempts'] ?? 0 ),
+					'nextRetryAt' => absint( $health['nextRetryAt'] ?? 0 ),
+				);
+			} catch ( Throwable $e ) {
+				$snapshot['backfill'] = array( 'status' => 'unavailable' );
+			}
+		}
+		$previous    = self::status_snapshot();
+		$fingerprint = self::progress_fingerprint( $snapshot );
+		$now         = time();
+		$moved       = ! isset( $previous['progressFingerprint'] ) || ! hash_equals( (string) $previous['progressFingerprint'], $fingerprint );
+		$snapshot['progressFingerprint'] = $fingerprint;
+		$snapshot['progressAt']          = $moved ? $now : absint( $previous['progressAt'] ?? ( $previous['updatedAt'] ?? $now ) );
+		$snapshot['updatedAt']           = $snapshot['progressAt'];
+		$snapshot['lastRunAt']           = $now;
 		update_option( self::STATUS_OPTION, $snapshot, false );
+	}
+
+	/** @return string Hash of the snapshot without timestamps and retry counters. */
+	public static function progress_fingerprint( $snapshot ) {
+		$copy = is_array( $snapshot ) ? $snapshot : array();
+		foreach ( array( 'updatedAt', 'progressAt', 'lastRunAt', 'progressFingerprint' ) as $volatile ) {
+			unset( $copy[ $volatile ] );
+		}
+		if ( isset( $copy['backfill'] ) && is_array( $copy['backfill'] ) ) {
+			unset( $copy['backfill']['attempts'], $copy['backfill']['nextRetryAt'] );
+		}
+		$normalize = static function ( $value ) use ( &$normalize ) {
+			if ( is_array( $value ) ) {
+				ksort( $value );
+				foreach ( $value as $k => $v ) {
+					$value[ $k ] = $normalize( $v );
+				}
+			}
+			return $value;
+		};
+		return md5( (string) wp_json_encode( $normalize( $copy ) ) );
 	}
 
 	/** @return array<string,string> */
