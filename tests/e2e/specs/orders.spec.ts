@@ -87,9 +87,12 @@ test.describe('Order screen: Mobo submission meta box', () => {
     const id = ids[0];
     const statusBefore = orderMeta(id, '_mobo_order_submit_status');
     const box = await openOrder(page, id);
-    const btn = box.locator('form:has(input[name="action"][value="mobo_core_clear_mobo_order_log"]) button[type="submit"]');
+    /* The order box no longer nests <form>s (invalid inside the post form): each
+     * action is a .mobo-box-action block whose button builds and submits a form. */
+    const btn = box.locator('.mobo-box-action[data-mobo-action="mobo_core_clear_mobo_order_log"] button[data-mobo-submit]');
     await reveal(btn);
     await expect(btn).toHaveText('پاک کردن لاگ فنی');
+    page.once('dialog', (dialog) => dialog.accept());
     await Promise.all([page.waitForEvent('load'), btn.click()]);
     await page.waitForLoadState('domcontentloaded');
     expect(orderMeta(id, '_mobo_order_submission_log'), 'log meta deleted').toBeNull();

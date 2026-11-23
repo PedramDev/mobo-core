@@ -27,6 +27,18 @@ final class Mobo_Core_Stuck_Variable_Detector {
 	const COUNT_TRANSIENT = 'mobo_core_stuck_variable_count';
 	const ACTION          = 'mobo_core_requeue_stuck_variable';
 
+	/* Staging retest: right after the post-upgrade one-time resend, variable
+	 * products are created Simple first and their variants arrive moments later;
+	 * reporting them as ERROR held the Backend soak. A candidate is only an error
+	 * when nothing is in flight for it and the grace has passed. */
+	const GRACE_SECONDS        = 1800;
+	const REFRESH_INTERVAL     = 300;
+	const REFRESH_OPTION       = 'mobo_core_stuck_variable_refreshed_at';
+	const CLASS_IN_FLIGHT      = 'in_flight';
+	const CLASS_GRACE          = 'grace';
+	const CLASS_RECOVERING     = 'recovering';
+	const CLASS_STUCK          = 'stuck';
+
 	/**
 	 * SQL selecting affected product ids (ordered, bounded).
 	 *
@@ -70,6 +82,160 @@ final class Mobo_Core_Stuck_Variable_Detector {
 		return array_values( array_map( 'absint', is_array( $ids ) ? $ids : array() ) );
 	}
 
+	/**
+	 * Pure: classify one candidate from its in-flight signals.
+	 *
+	 * @param array $signals pendingEvents(bool), revisionBehind(bool), lastReceivedAt(int unix), snapshotRequested(bool).
+	 * @param int   $now     Unix time.
+	 * @param int   $grace   Grace seconds after the last delivery.
+	 * @return string in_flight|grace|recovering|stuck
+	 */
+	public static function classify( $signals, $now, $grace = self::GRACE_SECONDS ) {
+		$signals = is_array( $signals ) ? $signals : array();
+		if ( ! empty( $signals['pendingEvents'] ) || ! empty( $signals['revisionBehind'] ) ) {
+			return self::CLASS_IN_FLIGHT;
+		}
+		$last = absint( $signals['lastReceivedAt'] ?? 0 );
+		if ( $last > 0 && absint( $now ) - $last < absint( $grace ) ) {
+			return self::CLASS_GRACE;
+		}
+		if ( ! empty( $signals['snapshotRequested'] ) ) {
+			return self::CLASS_RECOVERING;
+		}
+		return self::CLASS_STUCK;
+	}
+
+	/** Pure: problem severity for a class ('' = not reported). @return string */
+	public static function severity_for( $class ) {
+		if ( self::CLASS_STUCK === $class ) {
+			return 'error';
+		}
+		if ( self::CLASS_GRACE === $class || self::CLASS_RECOVERING === $class ) {
+			return 'warn';
+		}
+		return '';
+	}
+
+	/**
+	 * In-flight signals for candidates (batched, bounded): pending/processing
+	 * events for the GUID, revision lag of the product or its variants, the
+	 * last delivery time, and an open full-snapshot request.
+	 *
+	 * @param int[] $ids Candidate product ids.
+	 * @return array<int,array> id => signals
+	 */
+	public static function signals_for( $ids ) {
+		global $wpdb;
+		$ids = array_values( array_filter( array_map( 'absint', (array) $ids ) ) );
+		$out = array();
+		if ( empty( $ids ) || ! isset( $wpdb ) ) {
+			return $out;
+		}
+		$ph   = implode( ',', array_fill( 0, count( $ids ), '%d' ) );
+		$rows = $wpdb->get_results( $wpdb->prepare( "SELECT wp_post_id, remote_guid, connection_id FROM {$wpdb->prefix}mobo_product_map WHERE object_type = 'product' AND wp_post_id IN ({$ph})", $ids ), ARRAY_A );
+		$guid_of = array();
+		foreach ( is_array( $rows ) ? $rows : array() as $r ) {
+			$guid = (string) ( $r['remote_guid'] ?? '' );
+			if ( '' !== $guid ) {
+				$guid_of[ absint( $r['wp_post_id'] ) ] = $guid;
+			}
+			$out[ absint( $r['wp_post_id'] ) ] = array( 'guid' => $guid, 'pendingEvents' => false, 'revisionBehind' => false, 'lastReceivedAt' => 0, 'snapshotRequested' => false );
+		}
+		$guids = array_values( array_unique( array_values( $guid_of ) ) );
+		if ( empty( $guids ) ) {
+			return $out;
+		}
+		$gph = implode( ',', array_fill( 0, count( $guids ), '%s' ) );
+		$pending = array();
+		if ( class_exists( 'Mobo_Core_Sync_Event_Store' ) ) {
+			$t = Mobo_Core_Sync_Event_Store::table_name();
+			$wpdb->last_error = '';
+			$found = $wpdb->get_col( $wpdb->prepare( "SELECT DISTINCT entity_guid FROM {$t} WHERE status IN ('pending','processing') AND entity_guid IN ({$gph})", $guids ) );
+			foreach ( is_array( $found ) ? $found : array() as $g ) {
+				$pending[ (string) $g ] = true;
+			}
+		}
+		$state = array();
+		foreach ( array( 'Mobo_Core_Product_State_Repository', 'Mobo_Core_Variant_State_Repository' ) as $repo ) {
+			if ( ! class_exists( $repo ) ) {
+				continue;
+			}
+			$t = call_user_func( array( $repo, 'table_name' ) );
+			$wpdb->last_error = '';
+			$rs = $wpdb->get_results( $wpdb->prepare( "SELECT product_guid, MAX(desired_revision > applied_revision) AS behind, MAX(last_received_at) AS received FROM {$t} WHERE product_guid IN ({$gph}) GROUP BY product_guid", $guids ), ARRAY_A );
+			if ( '' !== (string) $wpdb->last_error || ! is_array( $rs ) ) {
+				continue;
+			}
+			foreach ( $rs as $r ) {
+				$g = (string) $r['product_guid'];
+				$received = ! empty( $r['received'] ) ? (int) strtotime( (string) $r['received'] . ' UTC' ) : 0;
+				$state[ $g ] = array(
+					'behind'   => ! empty( $state[ $g ]['behind'] ) || ! empty( $r['behind'] ),
+					'received' => max( absint( $state[ $g ]['received'] ?? 0 ), max( 0, $received ) ),
+				);
+			}
+		}
+		$requests = class_exists( 'Mobo_Core_Revision_Recovery' ) && method_exists( 'Mobo_Core_Revision_Recovery', 'requests' ) ? (array) Mobo_Core_Revision_Recovery::requests() : array();
+		foreach ( $guid_of as $id => $g ) {
+			$out[ $id ]['pendingEvents']     = isset( $pending[ $g ] );
+			$out[ $id ]['revisionBehind']    = ! empty( $state[ $g ]['behind'] );
+			$out[ $id ]['lastReceivedAt']    = absint( $state[ $g ]['received'] ?? 0 );
+			$out[ $id ]['snapshotRequested'] = isset( $requests[ $g ] );
+		}
+		return $out;
+	}
+
+	/**
+	 * Classify candidates: id => class.
+	 *
+	 * @param int[] $found Candidate ids.
+	 * @return array<int,string>
+	 */
+	public static function classify_found( $found ) {
+		$found   = array_values( array_map( 'absint', (array) $found ) );
+		$signals = self::signals_for( array_slice( $found, 0, 200 ) );
+		$now     = time();
+		$out     = array();
+		foreach ( $found as $id ) {
+			$out[ $id ] = isset( $signals[ $id ] ) ? self::classify( $signals[ $id ], $now ) : self::CLASS_STUCK;
+		}
+		return $out;
+	}
+
+	/**
+	 * Refresh the detector (find, classify, report, cache). Bounded: at most 1000
+	 * candidates, signals for 200.
+	 *
+	 * @return array{count:int,ids:int[],inFlight:int}
+	 */
+	public static function refresh() {
+		$found   = self::find( 1000 );
+		$classes = self::classify_found( $found );
+		$stuck   = array_keys( array_filter( $classes, static function ( $c ) { return self::CLASS_STUCK === $c; } ) );
+		$value   = array( 'count' => count( $stuck ), 'ids' => array_slice( $stuck, 0, 10 ), 'inFlight' => count( $found ) - count( $stuck ) );
+		set_transient( self::COUNT_TRANSIENT, $value, HOUR_IN_SECONDS );
+		update_option( self::REFRESH_OPTION, time(), false );
+		self::report( $found, $classes );
+		return $value;
+	}
+
+	/**
+	 * Cron path: refresh every REFRESH_INTERVAL so a resolved problem clears within
+	 * minutes and the Health report is current (not only on admin page loads).
+	 *
+	 * @param int|null $now Unix time.
+	 * @return bool Whether it refreshed.
+	 */
+	public static function maybe_refresh_from_runner( $now = null ) {
+		$now  = null === $now ? time() : absint( $now );
+		$last = absint( get_option( self::REFRESH_OPTION, 0 ) );
+		if ( $last > 0 && $last <= $now && $now - $last < self::REFRESH_INTERVAL ) {
+			return false;
+		}
+		self::refresh();
+		return true;
+	}
+
 	/** @return int Cached count (1 h). */
 	public static function cached_count() {
 		$cached = self::cached();
@@ -87,11 +253,8 @@ final class Mobo_Core_Stuck_Variable_Detector {
 		if ( is_array( $value ) && isset( $value['count'], $value['ids'] ) ) {
 			return array( 'count' => absint( $value['count'] ), 'ids' => array_map( 'absint', (array) $value['ids'] ) );
 		}
-		$found = self::find( 1000 );
-		$value = array( 'count' => count( $found ), 'ids' => array_slice( $found, 0, 10 ) );
-		set_transient( self::COUNT_TRANSIENT, $value, HOUR_IN_SECONDS );
-		self::report( $found );
-		return $value;
+		$value = self::refresh();
+		return array( 'count' => absint( $value['count'] ), 'ids' => array_map( 'absint', (array) $value['ids'] ) );
 	}
 
 	/**
@@ -101,26 +264,38 @@ final class Mobo_Core_Stuck_Variable_Detector {
 	 * @param int[] $found Affected product ids.
 	 * @return void
 	 */
-	public static function report( $found ) {
+	public static function report( $found, $classes = null ) {
 		if ( ! class_exists( 'Mobo_Core_Problem_Report' ) ) {
 			return;
 		}
+		$found   = array_values( array_map( 'absint', (array) $found ) );
+		$classes = is_array( $classes ) ? $classes : self::classify_found( $found );
+		/* Variants in flight: not a problem (yet). Resolve an earlier report. */
+		$reported = array();
+		foreach ( array_slice( $found, 0, 200 ) as $id ) {
+			if ( '' !== self::severity_for( $classes[ $id ] ?? self::CLASS_STUCK ) ) {
+				$reported[] = $id;
+			}
+		}
 		foreach ( Mobo_Core_Problem_Report::open_items( 500 ) as $item ) {
-			if ( 'product_variable_stuck_simple' === $item['code'] && ! in_array( absint( $item['objectId'] ), $found, true ) ) {
+			if ( 'product_variable_stuck_simple' === $item['code'] && ! in_array( absint( $item['objectId'] ), $reported, true ) ) {
 				Mobo_Core_Problem_Report::resolve( 'product_variable_stuck_simple', $item['objectId'], absint( $item['connectionId'] ) );
 			}
 		}
-		foreach ( array_slice( $found, 0, 200 ) as $id ) {
+		foreach ( $reported as $id ) {
+			$class = $classes[ $id ] ?? self::CLASS_STUCK;
 			Mobo_Core_Problem_Report::record(
 				'product_variable_stuck_simple',
 				array(
-					'severity'    => 'error',
+					/* warn while within the grace or while a full snapshot is on its
+					 * way; error only when stuck past the grace with nothing in flight. */
+					'severity'    => self::severity_for( $class ),
 					'scope'       => 'product',
 					'object_type' => 'product',
 					'object_id'   => absint( $id ),
 					'title'       => 'محصول متغیر موبو هنوز «ساده» و ناقص است (تنوع‌ها ساخته نشده‌اند)',
 					'detail'      => 'Mobo product with variant evidence is still WooCommerce Simple, incomplete and without variations.',
-					'data'        => array( 'productType' => 'simple', 'variations' => 0, 'syncIncomplete' => true ),
+					'data'        => array( 'productType' => 'simple', 'variations' => 0, 'syncIncomplete' => true, 'state' => $class, 'graceSeconds' => self::GRACE_SECONDS ),
 				)
 			);
 		}
@@ -187,7 +362,7 @@ final class Mobo_Core_Stuck_Variable_Detector {
 				$done++;
 			}
 		}
-		self::report( $ids );
+		self::report( $ids ); /* classified: just-requested snapshots are 'recovering' (warn) */
 		delete_transient( self::COUNT_TRANSIENT );
 		if ( $done > 0 && class_exists( 'Mobo_Core_Logger' ) ) {
 			Mobo_Core_Logger::warning( 'Requested a full Source snapshot for ' . $done . ' Mobo variable product(s) stuck as Simple (one automatic re-queue after the update).', array( 'ids' => array_slice( $ids, 0, 50 ) ) );
