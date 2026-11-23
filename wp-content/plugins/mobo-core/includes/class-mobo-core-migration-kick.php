@@ -275,6 +275,8 @@ final class Mobo_Core_Migration_Kick {
 			'webhookProcessed'  => absint( $webhook['processed'] ?? 0 ),
 			'webhookFailed'     => absint( $webhook['failed'] ?? 0 ),
 			'migrationStatus'   => sanitize_key( (string) ( $migration['status'] ?? '' ) ),
+			'backfillBlocked'     => absint( $migration['backfillBlocked'] ?? 0 ),
+			'backfillQuarantined' => absint( $migration['backfillQuarantined'] ?? 0 ),
 		);
 	}
 
@@ -566,12 +568,56 @@ final class Mobo_Core_Migration_Kick {
 				$workers[ sanitize_key( (string) $name ) ] = sanitize_key( (string) ( $worker['status'] ?? '' ) );
 			}
 		}
+		$progress = self::progress_view();
 		return array(
-			'status'            => sanitize_key( (string) ( $slice['status'] ?? '' ) ),
-			'needsContinuation' => ! empty( $slice['needsContinuation'] ),
-			'elapsedMs'         => absint( $slice['elapsedMs'] ?? 0 ),
-			'iterations'        => absint( $slice['iterations'] ?? 0 ),
-			'workers'           => $workers,
+			'status'              => sanitize_key( (string) ( $slice['status'] ?? '' ) ),
+			'needsContinuation'   => ! empty( $slice['needsContinuation'] ),
+			'elapsedMs'           => absint( $slice['elapsedMs'] ?? 0 ),
+			'iterations'          => absint( $slice['iterations'] ?? 0 ),
+			'workers'             => $workers,
+			/* Review: the Backend kicker needs the backfill state and the progress
+			 * fingerprint to tell "stalled" from "slow but progressing". */
+			'backfill'            => self::compact_backfill( isset( $slice['backfill'] ) && is_array( $slice['backfill'] ) ? $slice['backfill'] : null ),
+			'progressFingerprint' => $progress['progressFingerprint'],
+			'progressAt'          => $progress['progressAt'],
+		);
+	}
+
+	/**
+	 * Backfill state for the Backend: {status, systemic, blocked, quarantined,
+	 * gaps, nextRetryAt}. Read live when the slice did not carry it.
+	 *
+	 * @param array|null $backfill Slice backfill block.
+	 * @return array
+	 */
+	private static function compact_backfill( $backfill = null ) {
+		if ( ! is_array( $backfill ) && class_exists( 'Mobo_Core_Storage_Backfill' ) && method_exists( 'Mobo_Core_Storage_Backfill', 'health' ) ) {
+			try {
+				$backfill = Mobo_Core_Storage_Backfill::health();
+			} catch ( Throwable $e ) {
+				$backfill = null;
+			}
+		}
+		if ( ! is_array( $backfill ) ) {
+			return array( 'status' => 'unavailable', 'systemic' => 0, 'blocked' => 0, 'degraded' => 0, 'quarantined' => 0, 'gaps' => 0, 'nextRetryAt' => 0 );
+		}
+		return array(
+			'status'      => sanitize_key( (string) ( $backfill['status'] ?? '' ) ),
+			'systemic'    => absint( $backfill['systemic'] ?? 0 ),
+			'blocked'     => absint( $backfill['blocked'] ?? 0 ),
+			'degraded'    => absint( $backfill['degraded'] ?? 0 ),
+			'quarantined' => absint( $backfill['quarantined'] ?? 0 ),
+			'gaps'        => absint( $backfill['gaps'] ?? 0 ),
+			'nextRetryAt' => absint( $backfill['nextRetryAt'] ?? 0 ),
+		);
+	}
+
+	/** @return array{progressFingerprint:string,progressAt:int} From the saved migration status snapshot. */
+	private static function progress_view() {
+		$snapshot = class_exists( 'Mobo_Core_Migration_Quarantine' ) ? Mobo_Core_Migration_Quarantine::status_snapshot() : array();
+		return array(
+			'progressFingerprint' => sanitize_key( (string) ( $snapshot['progressFingerprint'] ?? '' ) ),
+			'progressAt'          => absint( $snapshot['progressAt'] ?? 0 ),
 		);
 	}
 
@@ -592,7 +638,9 @@ final class Mobo_Core_Migration_Kick {
 			'foundationReady'   => false,
 			'runtimeReady'      => false,
 			'runtimeReason'     => '',
+			'backfill'          => self::compact_backfill(),
 		);
+		$state = array_merge( $state, self::progress_view() );
 		try {
 			if ( class_exists( 'Mobo_Core_Migration' ) ) {
 				$state['complete']        = ! Mobo_Core_Migration::needs_budgeted_migration_slice();

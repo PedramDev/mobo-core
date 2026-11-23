@@ -557,6 +557,14 @@ class Mobo_Core_Migration {
 			'deferredRepairsPending' => self::deferred_release_repairs_pending(),
 			'workers'            => $compact,
 			'markedCount'        => Mobo_Core_Migration_Quarantine::count(),
+			/* Review (HIGH): the compact worker view drops every cursor/counter, so
+			 * long single-status phases (proof, physical cleanup, reconcile,
+			 * normalize, release repairs, seed) froze progressAt while really
+			 * progressing. This hash of the full progress fingerprint (all cursors
+			 * and counters, no state revision) moves whenever any of them advances. */
+			'progressSource'     => md5( self::migration_progress_fingerprint( false ) ),
+			/* Capability for the Backend gate: the fingerprint covers worker cursors. */
+			'progressFingerprintCoversCursors' => true,
 		) );
 	}
 
@@ -2617,7 +2625,7 @@ class Mobo_Core_Migration {
 				'connection_ownership_conflict',
 				array(
 					'severity'    => 'warn',
-					'scope'       => 'data',
+					'scope'       => 'storage',
 					'object_type' => 'site',
 					'object_id'   => 'ownership_' . md5( $entry['table'] . '|' . $entry['legacyId'] . '|' . $entry['defaultId'] . '|' . $entry['key'] ),
 					'title'       => 0 === strpos( $outcome, 'secondary-cleared' )

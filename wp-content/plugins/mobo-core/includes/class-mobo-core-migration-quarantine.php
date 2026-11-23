@@ -660,6 +660,7 @@ final class Mobo_Core_Migration_Quarantine {
 				$snapshot['backfill'] = array(
 					'status'      => sanitize_key( (string) ( $health['status'] ?? '' ) ),
 					'systemic'    => absint( $health['systemic'] ?? 0 ),
+					'degraded'    => absint( $health['degraded'] ?? 0 ),
 					'blocked'     => absint( $health['blocked'] ?? 0 ),
 					'quarantined' => absint( $health['quarantined'] ?? 0 ),
 					'gaps'        => absint( $health['gaps'] ?? 0 ),
