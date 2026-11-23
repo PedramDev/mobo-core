@@ -454,6 +454,20 @@ class Mobo_Core_Migration {
 	 * @param string|null $reason Receives a short machine reason when not ready.
 	 * @return bool
 	 */
+	/**
+	 * Release blocker: Connection-scoped rows may be written only when the
+	 * migration has completed for this build, or the Connection ownership of the
+	 * legacy rows is proven (no connection_id=0 row can collide any more).
+	 *
+	 * @return bool
+	 */
+	public static function connection_scoped_writes_allowed() {
+		if ( defined( 'MOBO_CORE_VERSION' ) && MOBO_CORE_VERSION === trim( (string) get_option( 'mobo_core_db_version', '' ) ) ) {
+			return true;
+		}
+		return class_exists( 'Mobo_Core_Connection_Repository' ) && Mobo_Core_Connection_Repository::connection_ownership_ready();
+	}
+
 	public static function normal_runtime_ready( &$reason = null ) {
 		$reason = '';
 		$db_version = trim( (string) get_option( 'mobo_core_db_version', '' ) );
@@ -1860,7 +1874,11 @@ class Mobo_Core_Migration {
 
 		if ( class_exists( 'Mobo_Core_Sync_Event_Store' ) && Mobo_Core_Sync_Event_Store::table_exists() ) {
 			$table = Mobo_Core_Sync_Event_Store::table_name();
-			if ( ! self::assign_unowned_rows_chunked( '`' . str_replace( '`', '``', (string) $table ) . '`', (string) $table, $default_id, 'mobo_core_103412_connection_migration_error' ) ) {
+			$quoted_events = '`' . str_replace( '`', '``', (string) $table ) . '`';
+			if ( ! self::resolve_ownership_conflicts( $quoted_events, (string) $table, $default_id, 'mobo_core_103412_connection_migration_error' ) ) {
+				return false;
+			}
+			if ( ! self::assign_unowned_rows_chunked( $quoted_events, (string) $table, $default_id, 'mobo_core_103412_connection_migration_error' ) ) {
 				return false;
 			}
 			$unowned = absint( $wpdb->get_var( "SELECT COUNT(*) FROM {$table} WHERE connection_id = 0" ) );
@@ -2095,6 +2113,11 @@ class Mobo_Core_Migration {
 				update_option( 'mobo_core_103414_connection_ownership_error', 'Legacy category map rows could not be merged into the Default Connection yet.', false );
 				return false;
 			}
+			/* Release blocker: a Connection row created by runtime code during the
+			 * upgrade window must never block the reassignment forever. */
+			if ( ! self::resolve_ownership_conflicts( $quoted, (string) $table, $default_id ) ) {
+				return false;
+			}
 			if ( ! self::assign_unowned_rows_chunked( $quoted, (string) $table, $default_id ) ) {
 				return false;
 			}
@@ -2139,6 +2162,147 @@ class Mobo_Core_Migration {
 	 * @param string $error_option Option that receives the failure/deferral reason.
 	 * @return bool True when no unowned row is left to assign in this pass.
 	 */
+	/**
+	 * Release blocker (live repro): before connection_id=0 rows are reassigned to
+	 * the Default Connection, resolve every pair that would collide on a unique
+	 * key containing connection_id (a Default row already exists for the same
+	 * key, e.g. created by runtime code during the upgrade window):
+	 *  - both rows point at the same Woo object (or the table has no Woo object
+	 *    column): the connection_id=0 row is the duplicate -> deleted;
+	 *  - they point at different Woo objects: the legacy row is kept (it is
+	 *    reassigned next), the runtime-created row is deleted and a problem is
+	 *    recorded.
+	 * Bounded (500 pairs per query, deadline-aware); a failed read or delete
+	 * stops this request and the next one continues.
+	 *
+	 * @param string $quoted     Quoted table name.
+	 * @param string $table      Table name.
+	 * @param int    $default_id Default Connection id.
+	 * @return bool
+	 */
+	private static function resolve_ownership_conflicts( $quoted, $table, $default_id, $error_option = 'mobo_core_103414_connection_ownership_error' ) {
+		global $wpdb;
+		$default_id = absint( $default_id );
+		$wpdb->last_error = '';
+		$index_rows = $wpdb->get_results( "SHOW INDEX FROM {$quoted}", ARRAY_A );
+		$column_rows = $wpdb->get_col( "SHOW COLUMNS FROM {$quoted}" );
+		if ( '' !== trim( (string) $wpdb->last_error ) || ! is_array( $index_rows ) || ! is_array( $column_rows ) ) {
+			update_option( $error_option, 'Could not read the unique keys of ' . $table . ' for the ownership conflict check.', false );
+			return false;
+		}
+		$columns = array_map( 'strval', $column_rows );
+		if ( ! in_array( 'id', $columns, true ) ) {
+			return true; // Every Source-owned table has an id primary key; nothing to resolve otherwise.
+		}
+		$object_column = '';
+		foreach ( array( 'wp_post_id', 'woo_product_id', 'woo_variation_id', 'last_wp_product_id', 'wp_term_id', 'attachment_id', 'woo_order_id' ) as $candidate ) {
+			if ( in_array( $candidate, $columns, true ) ) {
+				$object_column = $candidate;
+				break;
+			}
+		}
+		$keys = array();
+		foreach ( $index_rows as $index ) {
+			if ( ! is_array( $index ) || 'PRIMARY' === (string) ( $index['Key_name'] ?? '' ) || '0' !== (string) ( $index['Non_unique'] ?? '1' ) ) {
+				continue;
+			}
+			$keys[ (string) $index['Key_name'] ][ absint( $index['Seq_in_index'] ?? 0 ) ] = array(
+				'column' => (string) ( $index['Column_name'] ?? '' ),
+				'sub'    => absint( $index['Sub_part'] ?? 0 ),
+			);
+		}
+		foreach ( $keys as $key_name => $parts ) {
+			ksort( $parts );
+			$names = array();
+			foreach ( $parts as $part ) {
+				$names[] = $part['column'];
+			}
+			if ( ! in_array( 'connection_id', $names, true ) || count( $names ) < 2 ) {
+				continue; // Not Connection-scoped: reassignment cannot collide on it.
+			}
+			$conditions = array();
+			foreach ( $parts as $part ) {
+				if ( 'connection_id' === $part['column'] || '' === $part['column'] ) {
+					continue;
+				}
+				$column = '`' . str_replace( '`', '``', $part['column'] ) . '`';
+				$conditions[] = $part['sub'] > 0
+					? 'LEFT(d.' . $column . ',' . $part['sub'] . ') = LEFT(l.' . $column . ',' . $part['sub'] . ')'
+					: 'd.' . $column . ' = l.' . $column;
+			}
+			$object_select = '' !== $object_column ? ', l.`' . $object_column . '` AS legacy_object, d.`' . $object_column . '` AS runtime_object' : '';
+			for ( $round = 0; $round < 40; $round++ ) {
+				$wpdb->last_error = '';
+				$pairs = $wpdb->get_results(
+					$wpdb->prepare(
+						"SELECT l.id AS legacy_id, d.id AS runtime_id{$object_select} FROM {$quoted} l INNER JOIN {$quoted} d ON d.connection_id = %d AND " . implode( ' AND ', $conditions ) . ' WHERE l.connection_id = 0 LIMIT 500',
+						$default_id
+					),
+					ARRAY_A
+				);
+				if ( '' !== trim( (string) $wpdb->last_error ) || ! is_array( $pairs ) ) {
+					update_option( $error_option, 'Could not read ownership conflicts in ' . $table . '.', false );
+					return false;
+				}
+				if ( empty( $pairs ) ) {
+					break;
+				}
+				foreach ( $pairs as $pair ) {
+					$same = '' === $object_column || (string) ( $pair['legacy_object'] ?? '' ) === (string) ( $pair['runtime_object'] ?? '' );
+					if ( $same ) {
+						$deleted = $wpdb->query( $wpdb->prepare( "DELETE FROM {$quoted} WHERE id = %d AND connection_id = 0", absint( $pair['legacy_id'] ) ) );
+					} else {
+						$deleted = $wpdb->query( $wpdb->prepare( "DELETE FROM {$quoted} WHERE id = %d AND connection_id = %d", absint( $pair['runtime_id'] ), $default_id ) );
+						self::record_ownership_conflict( $table, (string) $key_name, $object_column, $pair );
+					}
+					if ( false === $deleted ) {
+						update_option( $error_option, 'Could not resolve an ownership conflict in ' . $table . '; database query failed.', false );
+						return false;
+					}
+				}
+				if ( class_exists( 'Mobo_Core_Request_Deadline' ) && ! Mobo_Core_Request_Deadline::has_time( 3.0 ) ) {
+					update_option( $error_option, 'Ownership conflicts of ' . $table . ' continue in the next request (chunked).', false );
+					return false;
+				}
+			}
+		}
+		return true;
+	}
+
+	/** One problem (and a capped diagnostic list) per runtime row dropped for a legacy row. */
+	private static function record_ownership_conflict( $table, $key_name, $object_column, $pair ) {
+		$entry = array(
+			'table'         => (string) $table,
+			'key'           => (string) $key_name,
+			'legacyId'      => absint( $pair['legacy_id'] ?? 0 ),
+			'droppedId'     => absint( $pair['runtime_id'] ?? 0 ),
+			'objectColumn'  => (string) $object_column,
+			'legacyObject'  => absint( $pair['legacy_object'] ?? 0 ),
+			'droppedObject' => absint( $pair['runtime_object'] ?? 0 ),
+			'at'            => time(),
+		);
+		$list = get_option( 'mobo_core_103414_ownership_conflicts', array() );
+		$list = is_array( $list ) ? $list : array();
+		if ( count( $list ) < 50 ) {
+			$list[] = $entry;
+			update_option( 'mobo_core_103414_ownership_conflicts', $list, false );
+		}
+		if ( class_exists( 'Mobo_Core_Problem_Report' ) ) {
+			Mobo_Core_Problem_Report::record(
+				'connection_ownership_conflict',
+				array(
+					'severity'    => 'warn',
+					'scope'       => 'data',
+					'object_type' => 'site',
+					'object_id'   => 'ownership_' . md5( $entry['table'] . '|' . $entry['legacyId'] . '|' . $entry['droppedId'] ),
+					'title'       => sprintf( 'در انتقال مالکیت داده‌ها به اتصال پیش‌فرض، ردیف تکراری جدول %s (شیء %d) کنار گذاشته شد و ردیف قبلی (شیء %d) حفظ شد', $entry['table'], $entry['droppedObject'], $entry['legacyObject'] ),
+					'detail'      => 'Connection ownership migration: a runtime-created row collided with a legacy row pointing at a different object; the legacy row was kept.',
+					'data'        => $entry,
+				)
+			);
+		}
+	}
+
 	private static function assign_unowned_rows_chunked( $quoted, $table, $default_id, $error_option = 'mobo_core_103414_connection_ownership_error' ) {
 		global $wpdb;
 		do {

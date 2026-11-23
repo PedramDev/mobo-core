@@ -1572,6 +1572,13 @@ class Mobo_Core_Cron_Runner {
 				if ( class_exists( 'Mobo_Core_Attribute_Hold' ) ) {
 					$round['attributeHoldSweep'] = Mobo_Core_Attribute_Hold::sweep( Mobo_Core_Attribute_Hold::SWEEP_LIMIT );
 				}
+				/* Q23 follow-up: the one decimal re-price of an upgraded store starts
+				 * here (no admin visit needed). Gated inside on the normal runtime and
+				 * the custom storage, run in the Default Connection context; the
+				 * Reprice stage below then works it in this same invocation. */
+				if ( class_exists( 'Mobo_Core_Pricing_Legacy_Semantics' ) && method_exists( 'Mobo_Core_Pricing_Legacy_Semantics', 'maybe_queue_reprice' ) ) {
+					$round['pricingSemanticsReprice'] = Mobo_Core_Pricing_Legacy_Semantics::maybe_queue_reprice();
+				}
 			} catch ( Throwable $e ) {
 				$round['pricingSelfHealError'] = sanitize_key( get_class( $e ) );
 			}

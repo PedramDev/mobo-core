@@ -12666,7 +12666,62 @@ https://source.example/products/test-product/
 		if ( 'dynamic-price' !== $type || ! class_exists( 'Mobo_Core_Dynamic_Price_Rules' ) ) {
 			return array();
 		}
-		return Mobo_Core_Dynamic_Price_Rules::coverage_problems( $this->collect_dynamic_price_rows_from_post() );
+		return array_merge( $this->dynamic_benefit_input_problems(), Mobo_Core_Dynamic_Price_Rules::coverage_problems( $this->collect_dynamic_price_rows_from_post() ) );
+	}
+
+	/**
+	 * Q23 follow-up: the editor saves the parsed NUMBER, so an unclear benefit
+	 * ("12,5" as a percentage, "50.000", "5%" in a fixed row, "-5", "12a") would
+	 * be resolved silently and never reported. The administrator is present:
+	 * refuse the save with the row and the reason (the saved rules stay in force,
+	 * so sales are never affected).
+	 *
+	 * @return array<int,string> Persian errors.
+	 */
+	private function dynamic_benefit_input_problems() {
+		if ( ! class_exists( 'Mobo_Core_Dynamic_Price_Rules' ) ) {
+			return array();
+		}
+		$low_values   = isset( $_POST['mobo_dynamic_low'] ) && is_array( $_POST['mobo_dynamic_low'] ) ? wp_unslash( $_POST['mobo_dynamic_low'] ) : array();
+		$high_values  = isset( $_POST['mobo_dynamic_high'] ) && is_array( $_POST['mobo_dynamic_high'] ) ? wp_unslash( $_POST['mobo_dynamic_high'] ) : array();
+		$type_values  = isset( $_POST['mobo_dynamic_benefit_type'] ) && is_array( $_POST['mobo_dynamic_benefit_type'] ) ? wp_unslash( $_POST['mobo_dynamic_benefit_type'] ) : array();
+		$values       = isset( $_POST['mobo_dynamic_benefit'] ) && is_array( $_POST['mobo_dynamic_benefit'] ) ? wp_unslash( $_POST['mobo_dynamic_benefit'] ) : array();
+		$count        = max( count( $low_values ), count( $high_values ), count( $values ) );
+		$errors       = array();
+		$row_number   = 0;
+		for ( $i = 0; $i < $count; $i++ ) {
+			$low  = isset( $low_values[ $i ] ) && is_scalar( $low_values[ $i ] ) ? trim( (string) $low_values[ $i ] ) : '';
+			$high = isset( $high_values[ $i ] ) && is_scalar( $high_values[ $i ] ) ? trim( (string) $high_values[ $i ] ) : '';
+			$raw  = isset( $values[ $i ] ) && is_scalar( $values[ $i ] ) ? trim( sanitize_text_field( (string) $values[ $i ] ) ) : '';
+			if ( '' === $low && '' === $high && '' === $raw ) {
+				continue; // Same rows the collector skips.
+			}
+			$row_number++;
+			if ( '' === $raw ) {
+				continue;
+			}
+			$type   = isset( $type_values[ $i ] ) && 'percentage' === sanitize_key( (string) $type_values[ $i ] ) ? 'percentage' : 'static';
+			$parsed = Mobo_Core_Dynamic_Price_Rules::parse_benefit( $raw, $type );
+			$shown  = substr( $raw, 0, 32 );
+			if ( ! empty( $parsed['ambiguous'] ) ) {
+				$errors[] = sprintf( 'ردیف %d: سود «%s» مبهم است؛ مبلغ را بدون نقطه هزارگان بنویسید (مثلاً 50000).', $row_number, $shown );
+			}
+			switch ( (string) $parsed['problem'] ) {
+				case 'negative':
+					$errors[] = sprintf( 'ردیف %d: سود «%s» منفی است؛ سود نمی‌تواند منفی باشد.', $row_number, $shown );
+					break;
+				case 'unrecognized':
+					$errors[] = sprintf( 'ردیف %d: سود «%s» کاراکتر نامعتبر دارد؛ فقط عدد وارد کنید.', $row_number, $shown );
+					break;
+				case 'percent_separator':
+					$errors[] = sprintf( 'ردیف %d: سود درصدی «%s» مبهم است؛ برای اعشار از نقطه استفاده کنید (مثلاً 12.5).', $row_number, $shown );
+					break;
+				case 'unit_mismatch':
+					$errors[] = sprintf( 'ردیف %d: واحد سود «%s» با نوع سود (%s) نمی‌خواند.', $row_number, $shown, 'percentage' === $type ? 'درصدی' : 'مبلغ ثابت' );
+					break;
+			}
+		}
+		return $errors;
 	}
 
 	/**
