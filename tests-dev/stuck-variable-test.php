@@ -66,7 +66,7 @@ class T_WPDB {
 	public function get_results( $q, $o = null ) {
 		$this->sqls[] = $q;
 		if ( preg_match( '/m\.connection_id = (\d+) AND m\.wp_post_id/', $q, $m ) ) {
-			$out = array(); foreach ( $this->cand[ (int) $m[1] ] ?? array() as $id ) { $out[] = array( 'ID' => $id, 'connection_id' => (int) $m[1] ); } return $out;
+			if ( false !== strpos( $q, 'p.ID > 0' ) ) { $out = array(); foreach ( $this->cand[ (int) $m[1] ] ?? array() as $id ) { $out[] = array( 'ID' => $id, 'connection_id' => (int) $m[1], 'remote_guid' => 'g' . $id, 'has_vm' => '1' ); } return $out; } return array(); /* page 2: nothing more */
 		}
 		if ( false !== strpos( $q, 'FROM wp_mobo_sync_events' ) && false !== strpos( $q, 'GROUP BY entity_guid' ) ) { return $this->ev_rows(); }
 		if ( false !== strpos( $q, 'FROM wp_mobo_products ' ) ) { return $this->state_rows( true ); }

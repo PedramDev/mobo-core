@@ -204,22 +204,36 @@ $add( 606, array( 'simpleGuid' => true, 'variants' => array( 1, 1, 1 ) ) );     
 $add( 607, array( 'variants' => array( 2, 2 ) ) );                                                           // two variants of ANOTHER Connection
 $add( 608, array( 'cids' => array( 0 ), 'vmap' => array( 1 ), 'variants' => array( 1, 1 ) ) );               // legacy 0 map row, evidence only under 1
 require $inc . 'class-mobo-core-stuck-variable-detector.php';
-$run_sql = static function ( $tables ) use ( $db ) {
-	$out = array();
+$sql_runs = static function ( $tables ) use ( $db ) {
 	foreach ( array( 0, 1, 2 ) as $cid ) {
 		$st = $db->pdo->query( Mobo_Core_Stuck_Variable_Detector::sql( 'wp_', 100, $cid, $tables ) );
-		check( false !== $st, '  SQL runs for Connection ' . $cid . ( '' === ( $tables['variants'] ?? 'x' ) ? ' (custom tables missing)' : '' ) . ( false === $st ? ': ' . implode( ' ', $db->pdo->errorInfo() ) : '' ) );
-		foreach ( $st ? $st->fetchAll( PDO::FETCH_NUM ) : array() as $r ) { $out[] = $cid . ':' . (int) $r[0]; }
+		check( false !== $st, '  pre-selection SQL runs for Connection ' . $cid . ( '' === $tables['variants'] ? ' (custom tables missing)' : '' ) . ( false === $st ? ': ' . implode( ' ', $db->pdo->errorInfo() ) : '' ) );
 	}
-	sort( $out );
-	return $out;
 };
-$after = $run_sql( array( 'products' => 'wp_mobo_products', 'variants' => 'wp_mobo_variants' ) );
+$saved_wpdb = $GLOBALS['wpdb'] ?? null;
+$GLOBALS['wpdb'] = $db;
+$keys = static function () { $out = array(); foreach ( Mobo_Core_Stuck_Variable_Detector::find_rows( 1000 ) as $r ) { $out[] = $r['cid'] . ':' . $r['id']; } sort( $out ); return $out; };
+$sql_runs( array( 'products' => 'wp_mobo_products', 'variants' => 'wp_mobo_variants' ) );
+$after = $keys();
 check( array( '0:700', '1:131922', '1:200' ) === $after, 'after the migration: exactly the products with positive evidence (' . implode( ',', $after ) . ')' );
-$during = $run_sql( array( 'products' => '', 'variants' => '' ) );
+$db->pdo->exec( 'ALTER TABLE wp_mobo_products RENAME TO off_mobo_products' );
+$db->pdo->exec( 'ALTER TABLE wp_mobo_variants RENAME TO off_mobo_variants' );
+check( array( 'products' => '', 'variants' => '' ) === Mobo_Core_Stuck_Variable_Detector::state_tables(), '  custom tables detected as missing (migration not done yet)' );
+$sql_runs( array( 'products' => '', 'variants' => '' ) );
+$during = $keys();
+$db->pdo->exec( 'ALTER TABLE off_mobo_products RENAME TO wp_mobo_products' );
+$db->pdo->exec( 'ALTER TABLE off_mobo_variants RENAME TO wp_mobo_variants' );
 check( array( '0:700', '1:200' ) === $during, 'during the migration (no custom tables): only Mobo variation map evidence (' . implode( ',', $during ) . ')' );
-$plain = array_values( array_filter( array_merge( $after, $during ), static function ( $k ) { return (int) substr( $k, strpos( $k, ':' ) + 1 ) >= 600 && (int) substr( $k, strpos( $k, ':' ) + 1 ) < 700; } ) );
+$plain = array_values( array_filter( array_merge( $after, $during ), static function ( $k ) { $id = (int) substr( $k, strpos( $k, ':' ) + 1 ); return $id >= 600 && $id < 700; } ) );
 check( array() === $plain, 'plain simple Mobo products (is_variation attributes, incomplete, legacy Connection 0 rows, one Source variant, stale evidence after Source made them simple, other Connection) -> 0 candidates' );
+/* Paging: 1100 plain incomplete simple products ahead of one real candidate. */
+$db->pdo->beginTransaction();
+for ( $i = 10001; $i <= 11100; $i++ ) { $add( $i, array() ); }
+$add( 11101, array( 'attr' => false, 'vmap' => array( 1 ) ) );
+$db->pdo->commit();
+$paged = $keys();
+check( in_array( '1:11101', $paged, true ) && ! array_filter( $paged, static function ( $k ) { $id = (int) substr( $k, 2 ); return $id >= 10001 && $id <= 11100; } ), 'pre-selection pages past 1100 plain products to the real candidate (bounded pages), none of the plain ones listed' );
+$GLOBALS['wpdb'] = $saved_wpdb;
 $src_sql = Mobo_Core_Stuck_Variable_Detector::sql( 'wp_', 100, 1 );
 check( false === strpos( $src_sql, 'is_variation' ) && false !== strpos( $src_sql, "s.meta_key = '_mobo_simple_variant_mapped'" ) && false !== strpos( $src_sql, 'sp.woo_product_id = p.ID' ), 'is_variation attributes are no evidence; products the Source made simple are excluded' );
 check( false !== strpos( file_get_contents( $inc . 'class-mobo-core-stuck-variable-detector.php' ), "update_post_meta( \$id, '_mobo_desired_state_rebuild_pending', '1' );" ), 're-queue requests a full snapshot (never deletes)' );

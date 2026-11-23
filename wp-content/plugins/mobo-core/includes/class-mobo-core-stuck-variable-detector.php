@@ -65,49 +65,48 @@ final class Mobo_Core_Stuck_Variable_Detector {
 	const CLASS_UNKNOWN         = 'unknown';
 
 	/**
-	 * SQL selecting affected products of ONE Connection (ordered, bounded).
-	 * Review 2: every Mobo index leads with connection_id, so the map join and
-	 * the variation-evidence subqueries are Connection-scoped (index lookups).
+	 * Pre-selection SQL for ONE Connection (ordered, bounded, after an ID):
+	 * Simple, incomplete, no live variations, not held, not made simple by the
+	 * Source; has_vm flags Mobo variation map rows for its GUID (same table, same
+	 * collation, index parent_object). The Source-variant evidence is checked by
+	 * find_rows() with GUID literals (no Map<->Custom column join: collation-safe
+	 * and index-friendly on (connection_id, product_guid)).
+	 * Review 2: every Mobo index leads with connection_id.
 	 * Review 4: positive evidence only (see the class comment).
 	 *
 	 * @param string     $prefix        Table prefix.
 	 * @param int        $limit         Limit.
 	 * @param int        $connection_id Connection.
 	 * @param array|null $tables        products/variants custom table names ('' = table missing, e.g. during the migration); null = default names.
+	 * @param int        $after_id      Only products with a larger ID (paging).
 	 * @return string
 	 */
-	public static function sql( $prefix, $limit = 200, $connection_id = 0, $tables = null ) {
+	public static function sql( $prefix, $limit = 200, $connection_id = 0, $tables = null, $after_id = 0 ) {
 		$p        = preg_replace( '/[^A-Za-z0-9_]/', '', (string) $prefix );
 		$limit    = max( 1, min( 1000, absint( $limit ) ) );
 		$cid      = absint( $connection_id );
+		$after    = absint( $after_id );
 		$tables   = is_array( $tables ) ? $tables : array( 'products' => $p . 'mobo_products', 'variants' => $p . 'mobo_variants' );
 		$products = preg_replace( '/[^A-Za-z0-9_]/', '', (string) ( $tables['products'] ?? '' ) );
-		$variants = preg_replace( '/[^A-Za-z0-9_]/', '', (string) ( $tables['variants'] ?? '' ) );
 		/* Source made it simple: never a candidate. */
 		$not_simple = "AND NOT EXISTS ( SELECT 1 FROM {$p}postmeta s WHERE s.post_id = p.ID AND s.meta_key = '_mobo_simple_variant_mapped' AND s.meta_value = '1' )";
 		if ( '' !== $products ) {
 			$not_simple .= "
 			  AND NOT EXISTS ( SELECT 1 FROM {$products} sp WHERE sp.woo_product_id = p.ID AND sp.simple_variant_guid IS NOT NULL AND sp.simple_variant_guid <> '' )";
 		}
-		/* Positive evidence: Mobo variation map rows, or two Source variants. */
-		$evidence = "EXISTS ( SELECT 1 FROM {$p}mobo_product_map vm WHERE vm.connection_id = m.connection_id AND vm.parent_remote_guid = m.remote_guid AND vm.object_type = 'variation' )";
-		if ( '' !== $variants ) {
-			$evidence .= "
-			     OR EXISTS ( SELECT 1 FROM {$variants} va WHERE va.connection_id = m.connection_id AND va.product_guid = m.remote_guid
-			        AND EXISTS ( SELECT 1 FROM {$variants} vb WHERE vb.connection_id = va.connection_id AND vb.product_guid = va.product_guid AND vb.variant_guid <> va.variant_guid ) )";
-		}
-		return "SELECT p.ID, m.connection_id FROM {$p}posts p
+		return "SELECT p.ID, m.connection_id, m.remote_guid,
+			  EXISTS ( SELECT 1 FROM {$p}mobo_product_map vm WHERE vm.connection_id = m.connection_id AND vm.parent_remote_guid = m.remote_guid AND vm.object_type = 'variation' ) AS has_vm
+			FROM {$p}posts p
 			JOIN {$p}term_relationships r ON r.object_id = p.ID
 			JOIN {$p}term_taxonomy tt ON tt.term_taxonomy_id = r.term_taxonomy_id AND tt.taxonomy = 'product_type'
 			JOIN {$p}terms t ON t.term_id = tt.term_id AND t.slug = 'simple'
 			JOIN {$p}mobo_product_map m ON m.connection_id = {$cid} AND m.wp_post_id = p.ID AND m.object_type = 'product'
-			WHERE p.post_type = 'product' AND p.post_status NOT IN ('trash','auto-draft')
+			WHERE p.post_type = 'product' AND p.post_status NOT IN ('trash','auto-draft') AND p.ID > {$after}
 			  AND m.remote_guid <> ''
 			  AND ( m.sync_incomplete = 1 OR EXISTS ( SELECT 1 FROM {$p}postmeta i WHERE i.post_id = p.ID AND i.meta_key = 'mobo_sync_incomplete' AND i.meta_value = '1' ) )
 			  AND NOT EXISTS ( SELECT 1 FROM {$p}posts v WHERE v.post_parent = p.ID AND v.post_type = 'product_variation' AND v.post_status <> 'trash' )
 			  AND NOT EXISTS ( SELECT 1 FROM {$p}postmeta h WHERE h.post_id = p.ID AND h.meta_key = '_mbcore_attribute_hold' AND h.meta_value <> '' )
 			  {$not_simple}
-			  AND ( {$evidence} )
 			ORDER BY p.ID ASC LIMIT {$limit}";
 	}
 
@@ -130,7 +129,44 @@ final class Mobo_Core_Stuck_Variable_Detector {
 	}
 
 	/**
-	 * Affected products with their owning Connection, bounded.
+	 * Source variant rows per product GUID of one Connection (GUID literals,
+	 * index (connection_id, product_guid), chunks of 200).
+	 *
+	 * @param int      $cid   Connection.
+	 * @param string[] $guids Product GUIDs.
+	 * @param string   $table Variant table ('' = missing).
+	 * @return array<string,int> lower-case GUID => rows
+	 */
+	public static function variant_counts( $cid, $guids, $table ) {
+		global $wpdb;
+		$out   = array();
+		$table = preg_replace( '/[^A-Za-z0-9_]/', '', (string) $table );
+		$guids = array_values( array_unique( array_filter( array_map( 'strval', (array) $guids ), 'strlen' ) ) );
+		if ( '' === $table || empty( $guids ) ) {
+			return $out;
+		}
+		foreach ( array_chunk( $guids, 200 ) as $chunk ) {
+			$ph    = implode( ',', array_fill( 0, count( $chunk ), '%s' ) );
+			$wpdb->last_error = '';
+			$found = $wpdb->get_results( $wpdb->prepare( "SELECT product_guid, COUNT(*) AS n FROM {$table} WHERE connection_id = %d AND product_guid IN ({$ph}) GROUP BY product_guid", array_merge( array( absint( $cid ) ), $chunk ) ), ARRAY_A );
+			if ( '' !== (string) $wpdb->last_error || ! is_array( $found ) ) {
+				continue;
+			}
+			foreach ( $found as $r ) {
+				$g         = strtolower( (string) ( $r['product_guid'] ?? '' ) );
+				$out[ $g ] = ( $out[ $g ] ?? 0 ) + absint( $r['n'] ?? 0 );
+			}
+		}
+		return $out;
+	}
+
+	const PRESELECT_PAGE  = 1000;
+	const PRESELECT_PAGES = 5;
+
+	/**
+	 * Affected products with their owning Connection, bounded. Positive evidence
+	 * (review 4): Mobo variation map rows, or at least two Source variants for
+	 * the GUID in the same Connection.
 	 *
 	 * @param int $limit Limit.
 	 * @return array<int,array{id:int,cid:int}>
@@ -144,18 +180,41 @@ final class Mobo_Core_Stuck_Variable_Detector {
 		if ( $table !== $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $table ) ) ) ) {
 			return array();
 		}
+		$limit  = max( 1, min( 1000, absint( $limit ) ) );
 		$tables = self::state_tables();
 		/* Index-only: (connection_id, object_type) prefix. */
 		$cids = $wpdb->get_col( "SELECT DISTINCT connection_id FROM {$table}" ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- internal table.
 		$rows = array();
 		foreach ( array_map( 'absint', is_array( $cids ) ? $cids : array() ) as $cid ) {
-			$found = $wpdb->get_results( self::sql( $wpdb->prefix, $limit, $cid, $tables ), ARRAY_A );
-			foreach ( is_array( $found ) ? $found : array() as $r ) {
-				$rows[] = array( 'id' => absint( $r['ID'] ?? 0 ), 'cid' => absint( $r['connection_id'] ?? $cid ) );
+			$after = 0;
+			$kept  = 0;
+			for ( $page = 0; $page < self::PRESELECT_PAGES && $kept < $limit; $page++ ) {
+				$pre = $wpdb->get_results( self::sql( $wpdb->prefix, self::PRESELECT_PAGE, $cid, $tables, $after ), ARRAY_A );
+				$pre = is_array( $pre ) ? $pre : array();
+				if ( empty( $pre ) ) {
+					break;
+				}
+				$need = array();
+				foreach ( $pre as $r ) {
+					if ( empty( $r['has_vm'] ) ) {
+						$need[] = (string) ( $r['remote_guid'] ?? '' );
+					}
+				}
+				$counts = self::variant_counts( $cid, $need, $tables['variants'] );
+				foreach ( $pre as $r ) {
+					$after = max( $after, absint( $r['ID'] ?? 0 ) );
+					if ( ! empty( $r['has_vm'] ) || ( $counts[ strtolower( (string) ( $r['remote_guid'] ?? '' ) ) ] ?? 0 ) >= 2 ) {
+						$rows[] = array( 'id' => absint( $r['ID'] ?? 0 ), 'cid' => absint( $r['connection_id'] ?? $cid ) );
+						$kept++;
+					}
+				}
+				if ( count( $pre ) < self::PRESELECT_PAGE ) {
+					break;
+				}
 			}
 		}
 		usort( $rows, static function ( $a, $b ) { return $a['id'] - $b['id']; } );
-		return array_slice( $rows, 0, max( 1, min( 1000, absint( $limit ) ) ) );
+		return array_slice( $rows, 0, $limit );
 	}
 
 	/**
