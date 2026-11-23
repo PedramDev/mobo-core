@@ -918,6 +918,9 @@ global $wpdb;
 	/** A partial scan older than this restarts from the beginning. */
 	const SCAN_STATE_MAX_AGE = 3600;
 
+	/** Converge-page: hard cap of one paged scan, however steadily it progresses (seconds). */
+	const SCAN_STATE_MAX_TOTAL_AGE = 86400;
+
 	/** Persist the scan cursor at least this often while classifying (seconds). */
 	const SCAN_PERSIST_SECONDS = 2.0;
 
@@ -988,7 +991,11 @@ global $wpdb;
 			&& absint( $state['limit'] ?? -1 ) === absint( $limit )
 			&& isset( $state['operational'], $state['lists'] ) && is_array( $state['operational'] ) && is_array( $state['lists'] )
 			&& absint( $state['startedAt'] ?? 0 ) > 0
-			&& ( absint( $now ) - absint( $state['startedAt'] ) ) < self::SCAN_STATE_MAX_AGE;
+			/* Converge-page: stale = no progress for SCAN_STATE_MAX_AGE (not "started
+			 * an hour ago"): a large catalog under 3 s kick slices needs longer than an
+			 * hour, and restarting it from zero was a livelock of its own. */
+			&& ( absint( $now ) - max( absint( $state['startedAt'] ), absint( $state['updatedAt'] ?? 0 ) ) ) < self::SCAN_STATE_MAX_AGE
+			&& ( absint( $now ) - absint( $state['startedAt'] ) ) < self::SCAN_STATE_MAX_TOTAL_AGE;
 	}
 
 	/** Option of one independent paged scan (cursor + partial counters). @return string */
@@ -1130,6 +1137,7 @@ global $wpdb;
 		$state['deaths'] = absint( $state['deaths'] ?? 0 ) + ( $decision['died'] ? 1 : 0 );
 		$state['inflight'] = array( 'startCursor' => $cursor, 'at' => $now );
 		update_option( $option, $state, false );
+		$state_cursor_at_start = $cursor;
 		$last_persist = microtime( true );
 
 		$sql_page = static function ( $after, $size ) use ( $wpdb, $map_table, $health_select, $health_join, $connection_id ) {
@@ -1231,7 +1239,7 @@ global $wpdb;
 				$done_in_chunk++;
 				if ( microtime( true ) - $last_persist >= self::SCAN_PERSIST_SECONDS ) {
 					/* Incremental durable cursor: a hard kill loses at most a few seconds. */
-					$state['cursor'] = $cursor; $state['operational'] = $operational; $state['lists'] = $lists;
+					$state['cursor'] = $cursor; $state['operational'] = $operational; $state['lists'] = $lists; $state['updatedAt'] = time();
 					$state['inflight'] = array( 'startCursor' => $cursor, 'at' => time() );
 					update_option( $option, $state, false );
 					$last_persist = microtime( true );
@@ -1270,6 +1278,9 @@ global $wpdb;
 			$state['operational'] = $operational;
 			$state['lists']       = $lists;
 			$state['slices']      = absint( $state['slices'] ?? 0 ) + 1;
+			if ( $cursor > $state_cursor_at_start || ! empty( $out['processed'] ) ) {
+				$state['updatedAt'] = time(); /* progress made in this slice */
+			}
 			unset( $state['inflight'] );
 			update_option( $option, $state, false );
 			$out['status'] = 'in-progress';

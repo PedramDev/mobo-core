@@ -597,6 +597,10 @@ $c2 = $H::run_operational_scan_page( 1000, microtime( true ) + 60, 200, 1, 'conv
 check( 'snapshot refresh and convergence scan keep separate cursors', false === $c1['complete'] && true === $snap['complete'] && 600 === $c1['cursor'] && 1200 === $c2['cursor'] );
 check( '  scan option names are independent', $H::scan_state_option( 1, 'conv' ) !== $H::scan_state_option( 1, '' ) && $H::SCAN_STATE_OPTION_PREFIX . '1' === $H::scan_state_option( 1, '' ) );
 $prog = $H::scan_progress( 'conv' );
+check( 'a scan that keeps progressing is resumable past one hour from its start', true === $H::scan_state_resumable( array( 'connectionId' => 1, 'limit' => 1000, 'operational' => array(), 'lists' => array(), 'startedAt' => time() - 5400, 'updatedAt' => time() - 30 ), 1, 1000, time() ) );
+check( '  ... but not after an hour without progress, nor past the 24 h cap', false === $H::scan_state_resumable( array( 'connectionId' => 1, 'limit' => 1000, 'operational' => array(), 'lists' => array(), 'startedAt' => time() - 7200, 'updatedAt' => time() - 3700 ), 1, 1000, time() ) && false === $H::scan_state_resumable( array( 'connectionId' => 1, 'limit' => 1000, 'operational' => array(), 'lists' => array(), 'startedAt' => time() - 90000, 'updatedAt' => time() - 10 ), 1, 1000, time() ) );
+$st_conv = get_option( $H::scan_state_option( 1, 'conv' ) );
+check( '  progress stamps updatedAt on the stored state', absint( $st_conv['updatedAt'] ?? 0 ) >= time() - 5 );
 check( '  progress readable for Health without classification', true === $prog['running'] && 400 === $prog['processed'] && 1200 === $prog['cursor'] && 2 === $prog['slices'] );
 check( 'convergence stage deadline: 60 % of the slice, inside the safety margin', abs( 1000.0 + 0.6 * 17.0 - Mobo_Core_Cron_Runner::convergence_stage_deadline( 1000.0, 1020.0, 3.0 ) ) < 0.001 && 1017.0 >= Mobo_Core_Cron_Runner::convergence_stage_deadline( 1000.0, 1020.0, 3.0 ) );
 check( '  kick slice (8 s budget, 3 s margin): 3 s of scanning', abs( 1003.0 - Mobo_Core_Cron_Runner::convergence_stage_deadline( 1000.0, 1008.0, 3.0 ) ) < 0.001 );
