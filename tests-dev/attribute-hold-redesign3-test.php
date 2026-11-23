@@ -96,7 +96,10 @@ class T_Wpdb {
 			if ( false !== strpos( $q, 'CAST(d.meta_value' ) ) {
 				$due = isset( $meta['_mbcore_attr_recheck_due'] ) ? (int) $meta['_mbcore_attr_recheck_due'] : null;
 				if ( null !== $due && $due <= time() && $this->conn_ok( $meta, (int) $a[3] ) ) { $out[] = $id; }
-			} elseif ( false !== strpos( $q, "p.post_status = 'trash'" ) ) {
+			} elseif ( false !== strpos( $q, "p.post_status <> 'trash'" ) ) { /* parked holds restored by any path */
+				$post = $GLOBALS['t_posts'][ $id ] ?? null;
+				if ( (string) $a[2] === ( $meta['_mbcore_attr_recheck_due'] ?? '' ) && null !== $post && 'trash' !== $post->post_status && $this->conn_ok( $meta, (int) $a[3] ) ) { $out[] = $id; }
+			} elseif ( false !== strpos( $q, 'p.ID IS NULL AND' ) ) { /* gone: post missing */
 				$post = $GLOBALS['t_posts'][ $id ] ?? null;
 				if ( $held && null === $post && $this->conn_ok( $meta, (int) $a[2] ) ) { $out[] = $id; }
 			} elseif ( false !== strpos( $q, 'd.meta_id IS NULL' ) ) {
@@ -258,7 +261,7 @@ check( 1 === $dropped && null === hold( 42 ) && in_array( 'g42', $GLOBALS['t_res
 check( null !== hold( 43 ), "another Connection's held product is left to its own Connection" );
 check( false !== strpos( $src_st, "if ( \$changed && 'mobo_core_excluded_product_urls' === \$key && function_exists( 'do_action' ) ) {" )
 	&& 2 === substr_count( $src_st, 'self::maybe_signal_exclusions( $key, ' ), 'Mobo_Core_Settings signals exclusion changes (update and delete; the list is Connection-scoped, option hooks miss it)' );
-check( false !== strpos( $src_mc, "add_action( 'wp_trash_post', array( 'Mobo_Core_Attribute_Hold', 'handle_post_trashed' ), 10, 1 );" )
+check( false !== strpos( $src_mc, "add_action( 'trashed_post', array( 'Mobo_Core_Attribute_Hold', 'handle_post_trashed' ), 10, 1 );" )
 	&& false !== strpos( $src_mc, "add_action( 'before_delete_post', array( 'Mobo_Core_Attribute_Hold', 'handle_post_removed' ), 10, 1 );" )
 	&& false !== strpos( $src_mc, "add_action( 'mobo_core_product_exclusions_changed', array( 'Mobo_Core_Attribute_Hold', 'handle_exclusions_changed' ), 10, 0 );" ), 'the hooks are registered' );
 

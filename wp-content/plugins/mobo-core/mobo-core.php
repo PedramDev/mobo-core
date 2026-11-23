@@ -566,8 +566,18 @@ add_action( 'untrashed_post', array( 'Mobo_Core_Storage_Reconciler', 'handle_unt
 
 /* Attribute hold: a held product that is deleted or excluded from sync drops its hold (recheck,
  * report) immediately; a trashed one keeps it (rechecks parked) and a restore schedules a recheck. */
-add_action( 'wp_trash_post', array( 'Mobo_Core_Attribute_Hold', 'handle_post_trashed' ), 10, 1 );
-add_action( 'untrashed_post', array( 'Mobo_Core_Attribute_Hold', 'handle_post_untrashed' ), 10, 1 );
+add_action( 'trashed_post', array( 'Mobo_Core_Attribute_Hold', 'handle_post_trashed' ), 10, 1 );
+add_action(
+	'transition_post_status',
+	static function ( $new_status, $old_status, $post ) {
+		/* Cheap guard first: the class is loaded only for a status change out of the Trash. */
+		if ( 'trash' === $old_status && 'trash' !== $new_status ) {
+			Mobo_Core_Attribute_Hold::handle_status_transition( $new_status, $old_status, $post );
+		}
+	},
+	10,
+	3
+);
 add_action( 'before_delete_post', array( 'Mobo_Core_Attribute_Hold', 'handle_post_removed' ), 10, 1 );
 add_action( 'mobo_core_product_exclusions_changed', array( 'Mobo_Core_Attribute_Hold', 'handle_exclusions_changed' ), 10, 0 );
 

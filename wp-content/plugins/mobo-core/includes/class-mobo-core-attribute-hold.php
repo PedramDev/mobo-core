@@ -589,14 +589,16 @@ final class Mobo_Core_Attribute_Hold {
 				if ( '' === $raw ) {
 					return array( 'ok' => true, 'changed' => false, 'hold' => null );
 				}
-				self::cas_delete( $product_id, self::META, $raw );
-				if ( '' === self::raw( $product_id ) ) {
-					delete_post_meta( $product_id, self::DUE_META );
-					delete_post_meta( $product_id, self::LEDGER_META );
-					delete_post_meta( $product_id, self::CONN_META );
-					return array( 'ok' => true, 'changed' => true, 'hold' => null );
+				/* A landed compare-and-delete is the success (never re-read: a hold written
+				 * right after it is a new hold, not ours to delete again); only a failed one
+				 * (changed / deleted concurrently) re-reads and re-applies. */
+				if ( ! self::cas_delete( $product_id, self::META, $raw ) ) {
+					continue;
 				}
-				continue;
+				delete_post_meta( $product_id, self::DUE_META );
+				delete_post_meta( $product_id, self::LEDGER_META );
+				delete_post_meta( $product_id, self::CONN_META );
+				return array( 'ok' => true, 'changed' => true, 'hold' => null );
 			}
 			unset( $next['_taints'] );
 			$next['reasons'] = self::union_reasons( $next['origins'] );
@@ -1052,13 +1054,32 @@ final class Mobo_Core_Attribute_Hold {
 	 */
 	public static function sweep( $limit = self::SWEEP_LIMIT ) {
 		global $wpdb;
-		$out = array( 'checked' => 0, 'requested' => 0, 'released' => 0, 'dropped' => 0, 'parked' => 0, 'busy' => 0, 'foreign' => 0 );
+		$out = array( 'checked' => 0, 'requested' => 0, 'released' => 0, 'dropped' => 0, 'parked' => 0, 'unparked' => 0, 'busy' => 0, 'foreign' => 0 );
 		if ( ! isset( $wpdb ) || ! is_object( $wpdb ) ) {
 			return $out;
 		}
 		$limit      = max( 1, min( 100, absint( $limit ) ) );
 		$now        = time();
 		$connection = self::current_connection_id();
+		/* Parked holds (trashed products) whose post is no longer in the Trash, restored by a
+		 * path that fires no hook (direct SQL) or before this build: rescheduled soon. Own
+		 * small budget, so a full due queue never starves it. */
+		$restored = $wpdb->get_col(
+			$wpdb->prepare(
+				"SELECT d.post_id FROM {$wpdb->postmeta} d INNER JOIN {$wpdb->posts} p ON p.ID = d.post_id LEFT JOIN {$wpdb->postmeta} c ON c.post_id = d.post_id AND c.meta_key = %s WHERE d.meta_key = %s AND d.meta_value = %s AND p.post_status <> 'trash' AND ( %d = 0 OR c.meta_id IS NULL OR c.meta_value = %s ) LIMIT %d",
+				self::CONN_META,
+				self::DUE_META,
+				(string) self::PARKED_DUE,
+				$connection,
+				(string) $connection,
+				max( 1, (int) ceil( $limit / 4 ) )
+			)
+		);
+		foreach ( is_array( $restored ) ? array_values( array_unique( array_map( 'absint', $restored ) ) ) : array() as $product_id ) {
+			if ( $product_id > 0 && ! self::is_trashed( $product_id ) && self::reschedule_soon( $product_id ) ) {
+				$out['unparked']++;
+			}
+		}
 		$ids        = $wpdb->get_col(
 			$wpdb->prepare(
 				"SELECT d.post_id FROM {$wpdb->postmeta} d LEFT JOIN {$wpdb->postmeta} c ON c.post_id = d.post_id AND c.meta_key = %s WHERE d.meta_key = %s AND CAST(d.meta_value AS UNSIGNED) <= %d AND ( %d = 0 OR c.meta_id IS NULL OR c.meta_value = %s ) ORDER BY CAST(d.meta_value AS UNSIGNED) ASC LIMIT %d",
@@ -1165,8 +1186,8 @@ final class Mobo_Core_Attribute_Hold {
 
 	/* ============================================================== hooks */
 
-	/* Hooked in mobo-core.php: before_delete_post -> handle_post_removed; wp_trash_post ->
-	 * handle_post_trashed; untrashed_post -> handle_post_untrashed;
+	/* Hooked in mobo-core.php: before_delete_post -> handle_post_removed; trashed_post ->
+	 * handle_post_trashed; transition_post_status (out of the Trash) -> handle_status_transition;
 	 * mobo_core_product_exclusions_changed (fired by Mobo_Core_Settings) -> handle_exclusions_changed. */
 
 	/**
@@ -1177,11 +1198,28 @@ final class Mobo_Core_Attribute_Hold {
 	 */
 	public static function handle_post_trashed( $post_id ) {
 		$post_id = absint( $post_id );
-		$post    = $post_id > 0 && function_exists( 'get_post' ) ? get_post( $post_id ) : null;
-		if ( ! $post || 'product' !== $post->post_type || ! self::exists( $post_id ) ) {
+		/* trashed_post fires after the status change: a trash that failed never parks. */
+		if ( $post_id <= 0 || ! self::is_trashed( $post_id ) || ! self::exists( $post_id ) ) {
 			return;
 		}
 		self::park( $post_id );
+	}
+
+	/**
+	 * Any status change OUT of the Trash (wp_untrash_post, WC REST status=publish, WP-CLI
+	 * post update, bulk editors): a held product stays held and its recheck is scheduled
+	 * soon (un-parked). Hooked on transition_post_status.
+	 *
+	 * @param string $new_status New status.
+	 * @param string $old_status Old status.
+	 * @param object $post       Post.
+	 * @return void
+	 */
+	public static function handle_status_transition( $new_status, $old_status, $post ) {
+		if ( 'trash' !== (string) $old_status || 'trash' === (string) $new_status || ! is_object( $post ) || 'product' !== ( isset( $post->post_type ) ? $post->post_type : '' ) ) {
+			return;
+		}
+		self::handle_post_untrashed( isset( $post->ID ) ? $post->ID : 0 );
 	}
 
 	/**
@@ -1196,20 +1234,32 @@ final class Mobo_Core_Attribute_Hold {
 		if ( ! $post || 'product' !== $post->post_type || ! self::exists( $post_id ) ) {
 			return;
 		}
-		$now = time();
-		self::mutate(
-			$post_id,
+		self::reschedule_soon( $post_id );
+		if ( function_exists( 'wc_delete_product_transients' ) ) {
+			wc_delete_product_transients( $post_id );
+		}
+	}
+
+	/**
+	 * Schedule the recheck of a held product soon (CLEAN_DELAY, never sooner than MIN_GAP
+	 * after the previous request, daily cap kept). The due meta is rewritten from the
+	 * record, which un-parks a parked hold.
+	 *
+	 * @return bool The hold exists and was rescheduled.
+	 */
+	private static function reschedule_soon( $product_id ) {
+		$now    = time();
+		$result = self::mutate(
+			$product_id,
 			static function ( $hold ) use ( $now ) {
 				if ( null === $hold ) {
 					return false;
 				}
 				$hold['recheckDueAt'] = self::cap_due( $hold, max( $now + self::CLEAN_DELAY, absint( $hold['lastRequestAt'] ) + self::MIN_GAP ), $now );
-				return $hold; /* the due meta is rewritten from the record: un-parked */
+				return $hold;
 			}
 		);
-		if ( function_exists( 'wc_delete_product_transients' ) ) {
-			wc_delete_product_transients( $post_id );
-		}
+		return $result['ok'] && null !== $result['hold'];
 	}
 
 	/**
