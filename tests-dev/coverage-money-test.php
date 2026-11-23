@@ -653,7 +653,7 @@ $va8 = substr( $mg8, strpos( $mg8, 'private static function ownership_object_val
 t_check( false !== strpos( $va8, 'Mobo_Core_Storage_Identity_Meta_Retirement::is_fenced()' ) && false !== strpos( $va8, 'self::ownership_custom_guid( $id,' ) && false !== strpos( $mg8, "\$column = \$variation ? 'variant_guid' : 'product_guid';" ), 'conflict scoring reads the GUID from the Custom identity tables once identity meta is retired (fenced)' );
 $bf8 = file_get_contents( $t_inc . 'class-mobo-core-storage-backfill.php' );
 $pp8 = substr( $bf8, strpos( $bf8, 'private static function persist_progress(' ) - 900, 900 );
-t_check( false !== strpos( $pp8, 'Persist the durable backfill cursor and status.' ) && false === strpos( $pp8, 'Process at most one ordered legacy-map batch.' ), 'backfill: persist_progress has its own docblock; process_batch has the batch docblock' );
+t_check( false !== strpos( $pp8, 'Persist one durable cursor checkpoint.' ) && false === strpos( $pp8, 'Process at most one ordered legacy-map batch.' ), 'backfill: persist_progress has its own docblock; process_batch has the batch docblock' );
 
 echo "\n[16] migration status snapshot: progress moves only when something progresses\n";
 require_once $t_inc . 'class-mobo-core-migration-quarantine.php';
@@ -678,24 +678,5 @@ t_check( false !== strpos( $mq9, "'systemic'    => absint( \$health['systemic'] 
 $mg9 = file_get_contents( $t_inc . 'class-mobo-core-migration.php' );
 $cg9 = substr( $mg9, strpos( $mg9, 'private static function ownership_custom_guid(' ), 1400 );
 t_check( false !== strpos( $cg9, 'WHERE {$woo} = %d LIMIT 1' ) && false === strpos( $cg9, 'get_by_woo_' ) && false === strpos( $cg9, 'cached_row' ), 'ownership GUID fallback: a direct owner read by Woo id (no current-Connection lookup, no request cache)' );
-
-echo "\n[17] review of 1e28af7: verification rule and retained-legacy reads\n";
-require_once $t_inc . 'class-mobo-core-storage-bridge.php';
-$BR = 'Mobo_Core_Storage_Bridge';
-$snap = array( 'product_seen_revision' => 10, 'product_applied_revision' => 10, 'variant_seen_revision' => 4, 'variant_applied_revision' => 4, 'product_source_hash' => 'abc', 'sync_incomplete_meta' => false, 'meta_presence' => array( 'product_seen_revision' => true, 'product_applied_revision' => true, 'variant_seen_revision' => true, 'variant_applied_revision' => true ) );
-$row  = array( 'product_seen_revision' => 10, 'product_applied_revision' => 10, 'variant_seen_revision' => 4, 'variant_applied_revision' => 4, 'product_source_hash' => 'abc', 'sync_incomplete_meta' => 0, 'product_seen_revision_present' => 1, 'product_applied_revision_present' => 1, 'variant_seen_revision_present' => 1, 'variant_applied_revision_present' => 1 );
-t_check( true === $BR::row_covers_snapshot( $row, $snap, 'product' ), 'equal watermarks, same hash/flag/presence -> covered' );
-$zero = array_merge( $row, array( 'product_seen_revision' => 0, 'product_applied_revision' => 0, 'variant_seen_revision' => 0, 'variant_applied_revision' => 0, 'product_source_hash' => '' ) );
-t_check( false === $BR::row_covers_snapshot( $zero, $snap, 'product' ), 'HIGH: a row mirrored from EMPTY post-fence reads (zeros) does not cover the real legacy values -> not pruned' );
-t_check( false === $BR::row_covers_snapshot( array_merge( $row, array( 'product_source_hash' => 'zzz' ) ), $snap, 'product' ), 'equal watermarks, different hash -> not covered' );
-t_check( false === $BR::row_covers_snapshot( array_merge( $row, array( 'sync_incomplete_meta' => 1 ) ), $snap, 'product' ), 'equal watermarks, different incomplete flag -> not covered' );
-t_check( true === $BR::row_covers_snapshot( array_merge( $row, array( 'product_seen_revision' => 11, 'product_source_hash' => 'new' ) ), $snap, 'product' ), 'a newer Custom row (dominating watermark) covers stale legacy values' );
-t_check( false === $BR::row_covers_snapshot( null, $snap, 'product' ), 'no Custom row -> not covered' );
-$vs = array( 'variant_seen_revision' => 3, 'variant_applied_revision' => 3, 'variant_source_hash' => 'h', 'sync_incomplete_meta' => true, 'meta_presence' => array() );
-t_check( true === $BR::row_covers_snapshot( array( 'variant_seen_revision' => 3, 'variant_applied_revision' => 3, 'variant_source_hash' => 'h', 'sync_incomplete_meta' => 1 ), $vs, 'variation' ) && false === $BR::row_covers_snapshot( array( 'variant_seen_revision' => 2, 'variant_applied_revision' => 3, 'variant_source_hash' => 'h', 'sync_incomplete_meta' => 1 ), $vs, 'variation' ), 'variations: same rule on the variant watermarks/hash' );
-update_option( Mobo_Core_Migration_Quarantine::OPTION, array( 777 => array( 'w' => 'backfill', 'r' => 'mirror_failed' ) ) );
-$rq = new ReflectionProperty( 'Mobo_Core_Migration_Quarantine', 'items' ); $rq->setAccessible( true ); $rq->setValue( null, null );
-t_check( true === Mobo_Core_Migration_Quarantine::retains_legacy( 777 ) && false === Mobo_Core_Migration_Quarantine::retains_legacy( 778 ), 'retains_legacy(): true only for marked (quarantined) posts' );
-$rq->setValue( null, null );
 
 t_done();

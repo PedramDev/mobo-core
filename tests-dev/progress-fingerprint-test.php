@@ -126,22 +126,19 @@ echo "\n[5] after completion the health snapshot reports the LIVE backfill state
 $MQ = 'Mobo_Core_Migration_Quarantine';
 update_option( 'mobo_core_db_version', MOBO_CORE_VERSION ); // the migration is complete: no more slices
 $frozen = $MQ::status_snapshot();
-$frozen['backfill'] = array( 'status' => 'completed-gaps', 'degraded' => 1, 'quarantined' => 12 );
+$frozen['backfill'] = array( 'status' => 'blocked', 'blocked' => 1, 'blockedObject' => array( 'postId' => 28498, 'guid' => 'x', 'kind' => 'product', 'reason' => 'repository_write_failed', 'attempts' => 9, 'since' => 1 ) );
 unset( $frozen['targetVersion'] );
 update_option( $MQ::STATUS_OPTION, $frozen );
-update_option( Mobo_Core_Storage_Backfill::DEGRADED_OPTION, time() );
-$h1 = $MQ::health_payload();
-t_same( 1, $h1['snapshot']['backfill']['degraded'], 'completed with many quarantined families: health shows degraded=1' );
-delete_option( Mobo_Core_Storage_Backfill::DEGRADED_OPTION ); // the repair path drained the quarantine (refresh_degraded clears it)
+$live = $MQ::live_backfill_block();
 $h2 = $MQ::health_payload();
-t_same( 0, $h2['snapshot']['backfill']['degraded'], 'review: the repair recovered -> health shows degraded=0 although no slice re-saved the snapshot (live block)' );
+t_check( $live === $h2['snapshot']['backfill'] && 'blocked' !== $h2['snapshot']['backfill']['status'] && 0 === $h2['snapshot']['backfill']['blocked'], 'a saved snapshot still saying "blocked" is replaced by the LIVE backfill block in health (the row mirrored or was excluded meanwhile)' );
+t_check( array_key_exists( 'blockedObject', $live ) && array_key_exists( 'excluded', $live ), '...the live block carries blockedObject and excluded' );
 t_same( MOBO_CORE_VERSION, $h2['snapshot']['targetVersion'], '...and the snapshot carries targetVersion' );
 $MQ::refresh_backfill_snapshot();
 $saved = $MQ::status_snapshot();
-t_check( 0 === $saved['backfill']['degraded'] && MOBO_CORE_VERSION === $saved['targetVersion'], 'refresh_backfill_snapshot(): the SAVED snapshot is updated too (degraded=0, targetVersion)' );
-$bf5 = file_get_contents( $t_inc . 'class-mobo-core-storage-backfill.php' );
-$rd5 = substr( $bf5, strpos( $bf5, 'private static function refresh_degraded(' ), 2600 );
-$rq5 = substr( $bf5, strpos( $bf5, 'public static function retry_quarantined(' ) );
-t_check( false !== strpos( $rd5, 'Mobo_Core_Migration_Quarantine::refresh_backfill_snapshot();' ) && false !== strpos( $rq5, 'Mobo_Core_Migration_Quarantine::refresh_backfill_snapshot();' ), 'refresh_degraded() (on a change) and a successful repair refresh the saved snapshot' );
+t_check( 'blocked' !== $saved['backfill']['status'] && MOBO_CORE_VERSION === $saved['targetVersion'], 'refresh_backfill_snapshot(): the SAVED snapshot is updated too' );
+$a5 = $MQ::progress_fingerprint( array( 'backfill' => array( 'status' => 'blocked', 'blocked' => 1, 'cursor' => 9, 'blockedObject' => array( 'attempts' => 5 ), 'attempts' => 5, 'nextRetryAt' => 10 ) ) );
+$b5 = $MQ::progress_fingerprint( array( 'backfill' => array( 'status' => 'retry', 'blocked' => 0, 'cursor' => 9, 'blockedObject' => array( 'attempts' => 9 ), 'attempts' => 9, 'nextRetryAt' => 900 ) ) );
+t_same( $a5, $b5, 'blocked retry rounds (attempts, next retry, blockedObject) are not progress' );
 
 t_done();

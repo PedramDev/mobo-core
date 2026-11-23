@@ -315,11 +315,7 @@ final class Mobo_Core_Storage_Identity_Meta_Retirement {
 	public static function filter_read( $check, $object_id, $meta_key, $single = false ) {
 		if ( self::is_legacy_read_bypassed() || null !== $check || ! self::is_fenced() || ! self::key_applies_to_object( $object_id, $meta_key ) ) { return $check; }
 		$current = self::terminal_current( $object_id, $meta_key );
-		if ( empty( $current['present'] ) ) {
-			/* A quarantined (marked) object keeps its legacy identity rows: read them. */
-			if ( class_exists( 'Mobo_Core_Migration_Quarantine' ) && Mobo_Core_Migration_Quarantine::retains_legacy( $object_id ) ) { return $check; }
-			return $single ? '' : array();
-		}
+		if ( empty( $current['present'] ) ) { return $single ? '' : array(); }
 		/* Return a one-item array for present single values. get_metadata_raw()
 		 * unwraps it, while metadata_exists() sees a truthy array even for valid
 		 * false-y values such as '', '0' or false. */

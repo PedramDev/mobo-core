@@ -109,7 +109,7 @@ $h = $P::health_payload();
 check( 1 === $h['schemaVersion'] && isset( $h['generatedAt'], $h['totalOpen'], $h['byCode'], $h['items'] ), 'schemaVersion, generatedAt, totalOpen, byCode, items' );
 check( count( $h['items'] ) <= 200 && $h['totalOpen'] === array_sum( $h['byCode'] ) && 100 === $h['byCode']['err'], 'at most 200 items; byCode counts all open items' );
 $it = $h['items'][0];
-$keys = array( 'id', 'code', 'severity', 'scope', 'connectionId', 'providerKey', 'sourceKey', 'objectType', 'objectId', 'remoteGuid', 'title', 'detail', 'data', 'attempts', 'firstSeenAt', 'lastSeenAt', 'status', 'resolvedAt' );
+$keys = array( 'id', 'code', 'severity', 'scope', 'connectionId', 'providerKey', 'sourceKey', 'objectType', 'objectId', 'remoteGuid', 'title', 'detail', 'origin', 'data', 'attempts', 'firstSeenAt', 'lastSeenAt', 'status', 'resolvedAt' );
 check( $keys === array_keys( $it ), 'item keys exactly as agreed with the Backend' );
 check( 'portal' === $it['providerKey'] && 'mobo1' === $it['sourceKey'] && 'open' === $it['status'] && 1 === preg_match( '/^\d{4}-\d\d-\d\dT/', (string) $it['lastSeenAt'] ), 'provider/source keys from the Connection, ISO timestamps' );
 check( in_array( $it['severity'], array( 'info', 'warn', 'error' ), true ) && in_array( $it['scope'], array( 'product', 'variation', 'order', 'queue', 'migration', 'storage', 'config', 'plugin_conflict' ), true ), 'severity/scope from the agreed enums' );

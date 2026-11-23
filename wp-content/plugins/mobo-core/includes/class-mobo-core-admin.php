@@ -68,6 +68,10 @@ class Mobo_Core_Admin {
 				Mobo_Core_Pricing_Legacy_Semantics::register_hooks();
 			}
 		}
+		/* Custom-storage backfill: blocked-row notice with "retry now" / "exclude". */
+		if ( class_exists( 'Mobo_Core_Storage_Backfill' ) && method_exists( 'Mobo_Core_Storage_Backfill', 'register_hooks' ) ) {
+			Mobo_Core_Storage_Backfill::register_hooks();
+		}
 		/* Data health: "سلامت داده" tab handlers, AJAX slices, hourly tick schedule. */
 		Mobo_Core_Data_Health_Admin::register_hooks();
 		add_action( 'admin_menu', array( $this, 'register_menu' ) );

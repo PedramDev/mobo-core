@@ -36,6 +36,17 @@ final class Mobo_Core_Problem_Report {
 
 	const SEVERITIES = array( 'info', 'warn', 'error' );
 	const SCOPES     = array( 'product', 'variation', 'order', 'queue', 'migration', 'storage', 'config', 'plugin_conflict' );
+	/**
+	 * Where a problem comes from, for the Backend soak:
+	 *  - migration   derived from legacy data during or by the migration;
+	 *  - preexisting a data problem that already existed before the upgrade and
+	 *                was only discovered after it (e.g. an attribute hold found on
+	 *                an existing product during the post-upgrade resend);
+	 *  - runtime     everything else (a new problem of the running store).
+	 */
+	const ORIGINS    = array( 'migration', 'preexisting', 'runtime' );
+	/** Codes derived from legacy data by the migration (scope 'migration' is migration too). */
+	const MIGRATION_CODES = array( 'storage_backfill_blocked', 'connection_ownership_conflict', 'pricing_rule_semantics_changed', 'pricing_rule_benefit_as_written', 'inherited_run_frozen' );
 
 	/** @var bool|null */
 	private static $table_ready = null;
@@ -255,8 +266,31 @@ final class Mobo_Core_Problem_Report {
 			'remote_guid'   => $remote_guid,
 			'title'         => self::cut( sanitize_text_field( (string) ( $args['title'] ?? $code ) ), 190 ),
 			'detail'        => self::cut( self::scrub_string( self::textarea( (string) ( $args['detail'] ?? '' ) ) ), 1000 ),
-			'data_json'     => self::encode_data( isset( $args['data'] ) && is_array( $args['data'] ) ? $args['data'] : array() ),
+			/* origin first: it survives data truncation (the tail is dropped). */
+			'data_json'     => self::encode_data( array( '_origin' => self::origin_for( $code, $scope, $args['origin'] ?? '' ) ) + ( isset( $args['data'] ) && is_array( $args['data'] ) ? $args['data'] : array() ) ),
 		);
+	}
+
+	/**
+	 * Pure: the origin of a problem: an explicit valid 'origin' argument wins;
+	 * otherwise migration-scoped items and the known migration codes are
+	 * 'migration', everything else 'runtime'.
+	 *
+	 * @param string $code     Problem code.
+	 * @param string $scope    Problem scope.
+	 * @param string $explicit Origin passed by the caller ('' = default).
+	 * @return string
+	 */
+	public static function origin_for( $code, $scope, $explicit = '' ) {
+		$explicit = sanitize_key( (string) $explicit );
+		if ( in_array( $explicit, self::ORIGINS, true ) ) {
+			return $explicit;
+		}
+		$code = sanitize_key( (string) $code );
+		if ( 'migration' === (string) $scope || 0 === strpos( $code, 'migration_' ) || 0 === strpos( $code, 'storage_backfill_' ) || in_array( $code, self::MIGRATION_CODES, true ) ) {
+			return 'migration';
+		}
+		return 'runtime';
 	}
 
 	/**
@@ -326,6 +360,7 @@ final class Mobo_Core_Problem_Report {
 			'remoteGuid'   => (string) $r['remote_guid'],
 			'title'        => (string) $r['title'],
 			'detail'       => (string) $r['detail'],
+			'origin'       => is_array( $data ) && in_array( (string) ( $data['_origin'] ?? '' ), self::ORIGINS, true ) ? (string) $data['_origin'] : self::origin_for( (string) $r['code'], (string) $r['scope'] ),
 			'data'         => is_array( $data ) ? $data : array(),
 			'attempts'     => absint( $r['attempts'] ),
 			'firstSeenAt'  => $ts( $r['first_seen_at'] ?? null ),

@@ -875,10 +875,51 @@ final class Mobo_Core_Attribute_Hold {
 					'title'       => 'مقادیر ویژگی محصول در ووکامرس قابل تفکیک یا ساخت نیستند؛ محصول تا اصلاح در منبع فروخته نمی‌شود',
 					'detail'      => implode( ' | ', $detail ),
 					'data'        => array( 'reasons' => $reasons, 'origin' => 'product' === $origin ? 'product' : 'variants' ),
+					/* Problem origin for the Backend soak (not the hold's own origin above). */
+					'origin'      => self::problem_origin( $product_id ),
 				)
 			);
 		}
 		return $ok;
+	}
+
+	/** Post-upgrade resend window in which holds on EXISTING products are pre-existing data. */
+	const PREEXISTING_WINDOW = 1209600; // 14 days
+
+	/**
+	 * Pure-ish: a hold discovered on a product that existed before the upgrade,
+	 * within PREEXISTING_WINDOW after the upgrade began (the post-upgrade resend),
+	 * is a pre-existing data problem ('preexisting'), not a new regression;
+	 * anything else is 'runtime'.
+	 *
+	 * @param int $product_id Product id.
+	 * @return string
+	 */
+	public static function problem_origin( $product_id ) {
+		$gap = function_exists( 'get_option' ) ? absint( get_option( 'mobo_core_upgrade_gap_started_at', 0 ) ) : 0;
+		return self::problem_origin_with( $gap, self::product_created_at( $product_id ), time() );
+	}
+
+	/** Pure: see problem_origin(). @return string */
+	public static function problem_origin_with( $gap_started_at, $product_created_at, $now ) {
+		$gap_started_at     = absint( $gap_started_at );
+		$product_created_at = absint( $product_created_at );
+		if ( $gap_started_at <= 0 || $product_created_at <= 0 || $product_created_at >= $gap_started_at ) {
+			return 'runtime';
+		}
+		return absint( $now ) - $gap_started_at <= self::PREEXISTING_WINDOW ? 'preexisting' : 'runtime';
+	}
+
+	/** @return int Product creation time (GMT unix; 0 unknown). */
+	private static function product_created_at( $product_id ) {
+		$product_id = absint( $product_id );
+		if ( $product_id <= 0 || ! function_exists( 'get_post' ) ) {
+			return 0;
+		}
+		$post = get_post( $product_id );
+		$date = is_object( $post ) && isset( $post->post_date_gmt ) ? (string) $post->post_date_gmt : '';
+		$time = '' !== $date && '0000-00-00 00:00:00' !== $date ? strtotime( $date . ' UTC' ) : 0;
+		return false === $time ? 0 : (int) $time;
 	}
 
 	/** A clean event while held: may bring the recheck forward (see on_clean_event). @return void */

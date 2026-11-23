@@ -1627,10 +1627,6 @@ class Mobo_Core_Cron_Runner {
 				if ( class_exists( 'Mobo_Core_Pricing_Legacy_Semantics' ) && method_exists( 'Mobo_Core_Pricing_Legacy_Semantics', 'maybe_queue_reprice' ) ) {
 					$round['pricingSemanticsReprice'] = Mobo_Core_Pricing_Legacy_Semantics::maybe_queue_reprice();
 				}
-				/* Bounded repair path for rows quarantined by the custom-storage backfill. */
-				if ( class_exists( 'Mobo_Core_Storage_Backfill' ) && method_exists( 'Mobo_Core_Storage_Backfill', 'retry_quarantined' ) ) {
-					$round['backfillQuarantineRetry'] = Mobo_Core_Storage_Backfill::retry_quarantined( 3 );
-				}
 				/* A category re-apply requested during the upgrade window starts now. */
 				if ( class_exists( 'Mobo_Core_Recategorize_Queue' ) && method_exists( 'Mobo_Core_Recategorize_Queue', 'maybe_start_deferred_reapply' ) ) {
 					$round['deferredCategoryReapply'] = Mobo_Core_Recategorize_Queue::maybe_start_deferred_reapply();
