@@ -468,9 +468,24 @@ class Mobo_Core_Settings {
 	public static function update( $key, $value, $autoload = false ) {
 		$key = (string) $key;
 		if ( class_exists( 'Mobo_Core_Connection_Settings' ) && Mobo_Core_Connection_Settings::is_scoped_key( $key ) ) {
-			return Mobo_Core_Connection_Settings::update_option( $key, $value, $autoload );
+			$updated = Mobo_Core_Connection_Settings::update_option( $key, $value, $autoload );
+		} else {
+			$updated = update_option( $key, $value, $autoload );
 		}
-		return update_option( $key, $value, $autoload );
+		self::maybe_signal_exclusions( $key, $updated );
+		return $updated;
+	}
+
+	/**
+	 * The excluded-products list is stored per Connection (custom table), so option hooks do
+	 * not see it: signal its changes for listeners (attribute holds of excluded products).
+	 *
+	 * @return void
+	 */
+	private static function maybe_signal_exclusions( $key, $changed ) {
+		if ( $changed && 'mobo_core_excluded_product_urls' === $key && function_exists( 'do_action' ) ) {
+			do_action( 'mobo_core_product_exclusions_changed' );
+		}
 	}
 
 	/**
@@ -482,9 +497,12 @@ class Mobo_Core_Settings {
 	public static function delete( $key ) {
 		$key = (string) $key;
 		if ( class_exists( 'Mobo_Core_Connection_Settings' ) && Mobo_Core_Connection_Settings::is_scoped_key( $key ) ) {
-			return Mobo_Core_Connection_Settings::delete_option( $key );
+			$deleted = Mobo_Core_Connection_Settings::delete_option( $key );
+		} else {
+			$deleted = delete_option( $key );
 		}
-		return delete_option( $key );
+		self::maybe_signal_exclusions( $key, $deleted );
+		return $deleted;
 	}
 
 	/**

@@ -551,6 +551,59 @@ Mobo_Core_Connection_Context::run(
 		$after = ahf_requests( $p );
 		ahf_check( is_array( $before ) && is_array( $after ) && 'attribute_hold_recheck' === $after['reason'] && (int) $after['at'] === (int) $before['at'], '(e) S14: no authoritative_answer_incomplete re-ask; the hold recheck keeps owning the request' );
 		ahf_check( null !== ahf_state( $p )['hold'] && 6 === ahf_state( $p )['variations'], '(a)(d) S14: still held, nothing retired' );
+
+		/* ---- S15 a held MIDDLE page of an answer: the clean last page neither re-asks nor resets the backoff */
+		echo "\nS15 held middle page of a recheck answer, clean last page\n";
+		$p = ahf_guid( 's15' );
+		$create( $p );
+		ahf_send( array( ahf_delta( $p, ahf_rev(), $bad_page( $p ) ) ), 'S15 held delta' );
+		ahf_recheck( $p );
+		$before = ahf_requests( $p );
+		ahf_send( $snapshot( $p, $clean, array( 'mid' => $bad_page( $p ), 'midAttrs' => $bad, 'authoritative' => true ) ), 'S15 answer whose page 2 is held (pages 1, 3 clean)' );
+		$after = ahf_requests( $p );
+		$s     = ahf_state( $p );
+		ahf_check( is_array( $before ) && is_array( $after ) && 'attribute_hold_recheck' === $after['reason'] && (int) $after['at'] === (int) $before['at'], '(e) S15: the clean last page sent no authoritative_answer_incomplete re-ask' );
+		ahf_check( null !== $s['hold'] && 1 === (int) $s['hold']['answerHeld'] && 6 === $s['variations'], '(a)(d) S15: still held; the clean pages did not count as a clean answer' );
+		$due = (int) $s['hold']['recheckDueAt'];
+		ahf_send( array( ahf_delta( $p, ahf_rev(), array( ahf_variant( $p, 'c0', array( $N['color'] => $N['red'] ), 431500 ) ) ) ), 'S15 unrelated clean delta' );
+		$s = ahf_state( $p );
+		ahf_check( (int) $s['hold']['recheckDueAt'] === $due && 0 === (int) $s['hold']['dueByClean'], '(e) S15: a clean event after the held answer does not reset the backoff' );
+
+		/* ---- S16 a merchant-trashed variant duplicating another's selection never holds the product */
+		echo "\nS16 merchant-trashed variant with a duplicate selection\n";
+		$p = ahf_guid( 's16' );
+		$create( $p );
+		$trashed = ahf_pid_variation( $p . '-v-c1' );
+		wp_trash_post( $trashed );
+		$list = $pages( $p );
+		$list[0][1] = ahf_variant( $p, 'c1', array( $N['color'] => $N['red'] ) ); // same selection as c0
+		foreach ( $snapshot( $p, $clean, array( 'pages' => $list ) ) as $env ) { ahf_enqueue( $env ); }
+		for ( $i = 0; $i < 6; $i++ ) { ahf_new_request(); ( new Mobo_Core_Webhook_Queue() )->process( 20, 50 ); }
+		$s = ahf_state( $p );
+		ahf_check( 'trash' === get_post_status( $trashed ) && null === $s['hold'] && 0 === ahf_report_open( $p ), '(b) S16: the trashed variant (kept in Trash) is not checked: no hold, no report' );
+		ahf_retire( $p );
+
+		/* ---- S17 trashing a held product drops its hold now */
+		echo "\nS17 a held product is trashed / excluded\n";
+		$p = ahf_guid( 's17' );
+		$create( $p );
+		ahf_send( array( ahf_delta( $p, ahf_rev(), $bad_page( $p ) ) ), 'S17 held delta' );
+		$id = ahf_pid( $p );
+		ahf_check( null !== ahf_state( $p )['hold'] && 1 === ahf_report_open( $p ), 'S17: held and reported' );
+		wp_trash_post( $id );
+		wp_cache_flush();
+		ahf_check( '' === (string) get_post_meta( $id, '_mbcore_attribute_hold', true ) && '' === (string) get_post_meta( $id, '_mbcore_attr_recheck_due', true ) && 0 === ahf_report_open( $p ), '(b) S17: trashing drops the hold, its recheck and closes the report immediately' );
+		$q = ahf_guid( 's17x' );
+		$create( $q );
+		ahf_send( array( ahf_delta( $q, ahf_rev(), $bad_page( $q ) ) ), 'S17 held delta (exclusion case)' );
+		$prev = Mobo_Core_Settings::get( 'mobo_core_excluded_product_urls', '' );
+		try {
+			Mobo_Core_Settings::update( 'mobo_core_excluded_product_urls', trim( (string) $prev . "\n" . 'http://127.0.0.1:5999/p/' . $q ), false );
+			wp_cache_flush();
+			ahf_check( null === ahf_state( $q )['hold'] && 0 === ahf_report_open( $q ), '(b) S17: excluding a held product drops its hold immediately' );
+		} finally {
+			Mobo_Core_Settings::update( 'mobo_core_excluded_product_urls', $prev, false );
+		}
 	}
 );
 
