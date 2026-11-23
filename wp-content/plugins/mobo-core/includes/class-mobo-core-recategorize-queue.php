@@ -89,15 +89,6 @@ class Mobo_Core_Recategorize_Queue {
 		}
 	}
 
-	/**
-	 * Start a targeted re-apply for products that received a temporary fallback
-	 * category because their Source category was not yet synced/mapped. Called
-	 * after category snapshots and manual mapping saves. Never interrupts an
-	 * active run (a full run already covers every product).
-	 *
-	 * @param string $source Source label.
-	 * @return array
-	 */
 	/** Re-apply requested during the upgrade window (started later by the runner). */
 	const DEFERRED_REAPPLY_OPTION = 'mobo_core_recategorize_reapply_deferred';
 
@@ -110,6 +101,17 @@ class Mobo_Core_Recategorize_Queue {
 		return self::maybe_start_pending_reapply( (string) $source );
 	}
 
+	/**
+	 * Start a targeted re-apply for products that received a temporary fallback
+	 * category because their Source category was not yet synced/mapped. Called
+	 * after category snapshots and manual mapping saves. Never interrupts an
+	 * active run (a full run already covers every product). During the upgrade
+	 * window it is deferred; the deferral is cleared only once it is resolved
+	 * (started, already running, or nothing pending) - never on a busy lock.
+	 *
+	 * @param string $source Source label.
+	 * @return array
+	 */
 	public static function maybe_start_pending_reapply( $source = 'category-sync' ) {
 		/* Upgrade window (Connection ownership pending): no Recategorize run now.
 		 * A category-mapping save keeps working; the re-apply is deferred and the
@@ -118,15 +120,16 @@ class Mobo_Core_Recategorize_Queue {
 			update_option( self::DEFERRED_REAPPLY_OPTION, sanitize_key( (string) $source ), false );
 			return array( 'success' => false, 'status' => 'upgrade-in-progress' );
 		}
-		delete_option( self::DEFERRED_REAPPLY_OPTION );
 		$queue = new self();
 		$state = $queue->get_state();
 		if ( in_array( $state['status'], array( 'running', 'waiting' ), true ) ) {
+			delete_option( self::DEFERRED_REAPPLY_OPTION ); // A full run covers it.
 			return array( 'success' => true, 'status' => 'already-running' );
 		}
 		$queue->mode = self::MODE_PENDING;
 		$total = $queue->count_items();
 		if ( $total <= 0 ) {
+			delete_option( self::DEFERRED_REAPPLY_OPTION );
 			return array( 'success' => true, 'status' => 'nothing-pending' );
 		}
 		$control_lock = Mobo_Core_Lock::acquire( 'recategorize_queue_worker', 30 );
@@ -152,6 +155,9 @@ class Mobo_Core_Recategorize_Queue {
 				'failureAttempts' => array(),
 			);
 			$ok = $queue->persist_state_verified( $state );
+			if ( $ok ) {
+				delete_option( self::DEFERRED_REAPPLY_OPTION ); // Only once the run has started.
+			}
 			return array( 'success' => $ok, 'status' => $ok ? 'started' : 'checkpoint-failed', 'total' => $total );
 		} finally {
 			Mobo_Core_Lock::release( 'recategorize_queue_worker', $control_lock );

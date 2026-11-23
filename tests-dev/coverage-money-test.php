@@ -641,4 +641,18 @@ t_check( false !== strpos( $sp7, '! Mobo_Core_Migration::connection_scoped_write
 $cr7 = file_get_contents( $t_inc . 'class-mobo-core-cron-runner.php' );
 t_check( false !== strpos( $cr7, "\$round['deferredCategoryReapply'] = Mobo_Core_Recategorize_Queue::maybe_start_deferred_reapply();" ), '...and the cron runner starts the deferred re-apply once writes are allowed' );
 
+echo "\n[15] review of the backfill quarantine: deferred re-apply kept until it starts; GUID fallback after identity retirement\n";
+$rq8 = file_get_contents( $t_inc . 'class-mobo-core-recategorize-queue.php' );
+$sp8 = substr( $rq8, strpos( $rq8, 'public static function maybe_start_pending_reapply(' ), 3200 );
+t_check( false !== strpos( $sp8, "Mobo_Core_Lock::acquire( 'recategorize_queue_worker', 30 );" ) && false === strpos( substr( $sp8, 0, strpos( $sp8, '$queue = new self();' ) ), 'delete_option( self::DEFERRED_REAPPLY_OPTION )' ), 'the deferral is no longer cleared before the lock (a busy lock keeps it)' );
+t_check( false !== strpos( $sp8, "if ( \$ok ) {\n\t\t\t\tdelete_option( self::DEFERRED_REAPPLY_OPTION ); // Only once the run has started." ) && 3 === substr_count( $sp8, 'delete_option( self::DEFERRED_REAPPLY_OPTION )' ), '...cleared only when resolved: started, already running, or nothing pending' );
+$doc8 = substr( $rq8, strpos( $rq8, 'public static function maybe_start_pending_reapply(' ) - 700, 700 );
+t_check( false !== strpos( $doc8, 'Start a targeted re-apply for products' ) && false !== strpos( $doc8, '@param string $source Source label.' ), 'its docblock is attached to the method again' );
+$mg8 = file_get_contents( $t_inc . 'class-mobo-core-migration.php' );
+$va8 = substr( $mg8, strpos( $mg8, 'private static function ownership_object_validity(' ), 2600 );
+t_check( false !== strpos( $va8, 'Mobo_Core_Storage_Identity_Meta_Retirement::is_fenced()' ) && false !== strpos( $va8, 'self::ownership_custom_guid( $id,' ) && false !== strpos( $mg8, '->get_by_woo_variation_id( $woo_id )' ) && false !== strpos( $mg8, '->get_by_woo_product_id( $woo_id )' ), 'conflict scoring reads the GUID from the Custom identity repository once identity meta is retired (fenced)' );
+$bf8 = file_get_contents( $t_inc . 'class-mobo-core-storage-backfill.php' );
+$pp8 = substr( $bf8, strpos( $bf8, 'private static function persist_progress(' ) - 900, 900 );
+t_check( false !== strpos( $pp8, 'Persist the durable backfill cursor and status.' ) && false === strpos( $pp8, 'Process at most one ordered legacy-map batch.' ), 'backfill: persist_progress has its own docblock; process_batch has the batch docblock' );
+
 t_done();
