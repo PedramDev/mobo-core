@@ -64,6 +64,15 @@ class Mobo_Core_Migration {
 	/* Bounds for the post-retirement convergence self-heal / singleton dedupe. */
 	const SELFHEAL_EVENT_SCAN_CAP     = 2000;
 	const SELFHEAL_PAYLOAD_LOOKUP_CAP = 100;
+	/* Converge-stale 2: the post-upgrade convergence waits for the deferred
+	 * release repairs, but never longer than this after its first wait, or
+	 * than this many consecutive residue-finalizer deferrals. */
+	const CONVERGENCE_NORMALIZATION_WAIT_MAX  = 21600;
+	const CONVERGENCE_SELFHEAL_DEFERRALS_MAX  = 30;
+	const CONVERGENCE_WAIT_STARTED_OPTION     = 'mobo_core_103473_convergence_wait_started_at';
+	const CONVERGENCE_NORMALIZED_AT_OPTION    = 'mobo_core_103473_convergence_normalized_at';
+	const CONVERGENCE_WAIT_BYPASS_OPTION      = 'mobo_core_103473_convergence_wait_bypassed';
+	const SELFHEAL_DEFERRALS_OPTION           = 'mobo_core_103353_convergence_residue_selfheal_deferrals';
 	const SINGLETON_DEDUPE_WINDOW     = 5000;
 	const ORDINARY_PASS_OPTION   = 'mobo_core_migration_last_ordinary_pass_at';
 	/* G U7: set when this DB connection path cannot hold MySQL session locks (proxy). */
@@ -1068,23 +1077,40 @@ class Mobo_Core_Migration {
 		 * every stale marker as a target. Wait until the migration's deferred
 		 * repairs are done (migration complete), and drop any decision scan
 		 * state recorded before, so the scan only sees normalized live state. */
+		$now = time();
 		if ( self::deferred_release_repairs_pending() ) {
-			if ( false === get_option( 'mobo_core_103473_convergence_normalization_reset_at', false )
-				&& method_exists( 'Mobo_Core_Product_Sync', 'reset_convergence_scan' ) ) {
-				$reset = static function () {
-					Mobo_Core_Product_Sync::reset_convergence_scan( Mobo_Core_Product_Sync::CONVERGENCE_SCAN_START );
-					return true;
-				};
-				if ( class_exists( 'Mobo_Core_Connection_Context' ) ) {
-					Mobo_Core_Connection_Context::run( $default_id, $reset );
-				} else {
-					$reset();
-				}
-				update_option( 'mobo_core_103473_convergence_normalization_reset_at', time(), false );
+			/* Converge-stale 2: the residue finalizer fails closed under a large
+			 * event backlog and its failed rows live 30 days, so the wait is
+			 * bounded; the reason is recorded. */
+			$wait_started = absint( get_option( self::CONVERGENCE_WAIT_STARTED_OPTION, 0 ) );
+			if ( $wait_started <= 0 || $wait_started > $now ) {
+				$wait_started = $now;
+				update_option( self::CONVERGENCE_WAIT_STARTED_OPTION, $wait_started, false );
 			}
-			update_option( 'mobo_core_103473_post_upgrade_convergence_deferred_reason', 'awaiting-normalization', false );
-			update_option( 'mobo_core_103473_post_upgrade_convergence_deferred_at', time(), false );
-			return array( 'status' => 'awaiting-normalization' );
+			$deferrals = absint( get_option( self::SELFHEAL_DEFERRALS_OPTION, 0 ) );
+			$bypass    = self::convergence_wait_bypass( $now - $wait_started, $deferrals );
+			if ( '' === $bypass ) {
+				update_option( 'mobo_core_103473_post_upgrade_convergence_deferred_reason', 'awaiting-normalization', false );
+				update_option( 'mobo_core_103473_post_upgrade_convergence_deferred_at', $now, false );
+				return array( 'status' => 'awaiting-normalization' );
+			}
+			update_option( self::CONVERGENCE_WAIT_BYPASS_OPTION, array( 'reason' => $bypass, 'at' => $now, 'waitedSeconds' => $now - $wait_started, 'selfhealDeferrals' => $deferrals, 'selfhealDeferredReason' => sanitize_key( (string) get_option( 'mobo_core_103353_convergence_residue_selfheal_deferred_reason', '' ) ) ), false );
+		}
+		/* The first slice that may start marks the normalization time; a decision
+		 * scan started before it (e.g. a store updated mid-scan from a build
+		 * without this gate) classified stale markers and is dropped. */
+		$normalized_at = absint( get_option( self::CONVERGENCE_NORMALIZED_AT_OPTION, 0 ) );
+		if ( $normalized_at <= 0 || $normalized_at > $now ) {
+			$normalized_at = $now;
+			update_option( self::CONVERGENCE_NORMALIZED_AT_OPTION, $normalized_at, false );
+		}
+		if ( class_exists( 'Mobo_Core_Sync_Health' ) && method_exists( 'Mobo_Core_Sync_Health', 'scan_state_option' ) && class_exists( 'Mobo_Core_Product_Sync' ) ) {
+			$scan_option = Mobo_Core_Sync_Health::scan_state_option( $default_id, Mobo_Core_Product_Sync::CONVERGENCE_SCAN_START );
+			$scan_state  = get_option( $scan_option, null );
+			if ( self::convergence_scan_is_stale( $scan_state, $normalized_at ) ) {
+				delete_option( $scan_option );
+				update_option( 'mobo_core_103473_convergence_stale_scan_reset_at', $now, false );
+			}
 		}
 		delete_option( 'mobo_core_103473_post_upgrade_convergence_deferred_reason' );
 		$deadline = (float) $deadline;
@@ -1106,9 +1132,45 @@ class Mobo_Core_Migration {
 		delete_option( 'mobo_core_103473_post_upgrade_convergence_progress' );
 		if ( is_array( $start ) && ! empty( $start['success'] ) ) {
 			delete_option( 'mobo_core_103473_post_upgrade_convergence_pending' );
+			/* The next upgrade's convergence measures its own wait and normalization. */
+			delete_option( self::CONVERGENCE_WAIT_STARTED_OPTION );
+			delete_option( self::CONVERGENCE_NORMALIZED_AT_OPTION );
+			delete_option( 'mobo_core_103473_convergence_normalization_reset_at' );
 			return array( 'status' => 'started', 'detail' => array( 'targetCount' => absint( $start['data']['targetCount'] ?? 0 ), 'alreadyAccepted' => ! empty( $start['data']['alreadyAccepted'] ) ) );
 		}
 		return array( 'status' => 'not-started', 'detail' => is_array( $start ) ? sanitize_text_field( (string) ( $start['message'] ?? '' ) ) : '' );
+	}
+
+	/**
+	 * Pure (converge-stale 2): why the normalization wait ends early: ''
+	 * (keep waiting), 'wait-timeout' (CONVERGENCE_NORMALIZATION_WAIT_MAX since
+	 * the first wait) or 'selfheal-deferred' (CONVERGENCE_SELFHEAL_DEFERRALS_MAX
+	 * consecutive residue-finalizer deferrals).
+	 *
+	 * @param int $waited_seconds Seconds since the first wait.
+	 * @param int $deferrals      Consecutive residue-finalizer deferrals.
+	 * @return string
+	 */
+	public static function convergence_wait_bypass( $waited_seconds, $deferrals ) {
+		if ( absint( $waited_seconds ) >= self::CONVERGENCE_NORMALIZATION_WAIT_MAX ) {
+			return 'wait-timeout';
+		}
+		if ( absint( $deferrals ) >= self::CONVERGENCE_SELFHEAL_DEFERRALS_MAX ) {
+			return 'selfheal-deferred';
+		}
+		return '';
+	}
+
+	/**
+	 * Pure (converge-stale 2): a decision scan started before the normalization
+	 * time classified stale markers.
+	 *
+	 * @param mixed $scan_state    Stored paged-scan state.
+	 * @param int   $normalized_at Normalization time.
+	 * @return bool
+	 */
+	public static function convergence_scan_is_stale( $scan_state, $normalized_at ) {
+		return is_array( $scan_state ) && absint( $scan_state['startedAt'] ?? 0 ) > 0 && absint( $scan_state['startedAt'] ) < absint( $normalized_at );
 	}
 
 	/**
@@ -5781,9 +5843,11 @@ class Mobo_Core_Migration {
 		$busy = self::residue_selfheal_busy_guids( $default_id, wp_list_pluck( $candidates, 'product_guid' ), $event_table, $product_table, $variant_table );
 		if ( null === $busy ) {
 			update_option( 'mobo_core_103353_convergence_residue_selfheal_deferred_reason', 'event-ownership-unresolved-or-backlog', false );
+			update_option( self::SELFHEAL_DEFERRALS_OPTION, absint( get_option( self::SELFHEAL_DEFERRALS_OPTION, 0 ) ) + 1, false );
 			return false;
 		}
 		delete_option( 'mobo_core_103353_convergence_residue_selfheal_deferred_reason' );
+		delete_option( self::SELFHEAL_DEFERRALS_OPTION );
 		$active_product_guids   = $busy['active'];
 		$terminal_product_guids = $busy['terminal'];
 
@@ -6090,9 +6154,36 @@ class Mobo_Core_Migration {
 			$guid = sanitize_text_field( (string) $guid );
 			if ( '' !== $guid ) { $candidates[ $guid ] = true; }
 		}
-		$out = array( 'active' => array(), 'terminal' => array() );
+		$out = array( 'active' => array(), 'terminal' => array(), 'unattributed' => 0 );
 		if ( empty( $candidates ) ) { return $out; }
 		$like = $wpdb->esc_like( 'Incomplete Mobo variant attributes.' ) . '%';
+		/* Converge-stale 2: historical failed rows (kept 30 days) are looked up
+		 * only for THIS batch's candidates and their variants (index
+		 * event_entity_id), so a store-wide pile of them can no longer exceed the
+		 * scan cap and fail the whole finalizer closed. */
+		$entity_owner = array();
+		foreach ( array_keys( $candidates ) as $guid ) { $entity_owner[ $guid ] = $guid; }
+		$cand_list = array_keys( $candidates );
+		foreach ( array_chunk( $cand_list, 200 ) as $chunk ) {
+			$ph = implode( ',', array_fill( 0, count( $chunk ), '%s' ) );
+			$wpdb->last_error = '';
+			$vrows = $wpdb->get_results( $wpdb->prepare( "SELECT variant_guid,product_guid FROM {$variant_table} WHERE connection_id=%d AND product_guid IN ({$ph})", array_merge( array( absint( $connection_id ) ), $chunk ) ), ARRAY_A );
+			if ( '' !== trim( (string) $wpdb->last_error ) || ! is_array( $vrows ) ) { return null; }
+			foreach ( $vrows as $vrow ) {
+				$vg = sanitize_text_field( (string) ( $vrow['variant_guid'] ?? '' ) );
+				if ( '' !== $vg ) { $entity_owner[ $vg ] = (string) ( $vrow['product_guid'] ?? '' ); }
+			}
+		}
+		foreach ( array_chunk( array_keys( $entity_owner ), 500 ) as $chunk ) {
+			$ph = implode( ',', array_fill( 0, count( $chunk ), '%s' ) );
+			$wpdb->last_error = '';
+			$failed = $wpdb->get_col( $wpdb->prepare( "SELECT DISTINCT entity_guid FROM {$event_table} WHERE connection_id=%d AND event_type='UpdateVariant' AND entity_guid IN ({$ph}) AND status='failed' AND try_count>=5 AND last_error LIKE %s", array_merge( array( absint( $connection_id ) ), $chunk, array( $like ) ) ) );
+			if ( '' !== trim( (string) $wpdb->last_error ) || ! is_array( $failed ) ) { return null; }
+			foreach ( $failed as $fg ) {
+				$owner = $entity_owner[ (string) $fg ] ?? '';
+				if ( isset( $candidates[ $owner ] ) ) { $out['terminal'][ $owner ] = true; }
+			}
+		}
 		$cursor = 0;
 		$scanned = 0;
 		$payload_reads = 0;
@@ -6101,10 +6192,9 @@ class Mobo_Core_Migration {
 			$rows = $wpdb->get_results( $wpdb->prepare(
 				"SELECT id,event_type,entity_type,entity_guid,status FROM {$event_table}
 				 WHERE connection_id=%d AND id>%d AND event_type IN ('ProductUpdated','UpdateVariant')
-				   AND ( status IN ('pending','processing','retry','deferred')
-				         OR (event_type='UpdateVariant' AND status='failed' AND try_count>=5 AND last_error LIKE %s) )
+				   AND status IN ('pending','processing','retry','deferred')
 				 ORDER BY id ASC LIMIT 200",
-				absint( $connection_id ), $cursor, $like
+				absint( $connection_id ), $cursor
 			), ARRAY_A );
 			if ( '' !== trim( (string) $wpdb->last_error ) || ! is_array( $rows ) ) { return null; }
 			if ( empty( $rows ) ) { break; }
@@ -6144,17 +6234,26 @@ class Mobo_Core_Migration {
 				} elseif ( '' !== $entity_guid && ( isset( $candidates[ $entity_guid ] ) || isset( $known_products[ $entity_guid ] ) ) ) {
 					$owner = $entity_guid;
 				} else {
-					/* Unknown entity: read only this one event's payload. */
-					if ( ++$payload_reads > self::SELFHEAL_PAYLOAD_LOOKUP_CAP ) { return null; }
-					$wpdb->last_error = '';
-					$payload_json = $wpdb->get_var( $wpdb->prepare( "SELECT payload_json FROM {$event_table} WHERE id=%d LIMIT 1", absint( $row['id'] ?? 0 ) ) );
-					if ( '' !== trim( (string) $wpdb->last_error ) ) { return null; }
-					$payload = json_decode( (string) $payload_json, true );
-					unset( $payload_json );
-					$owner = is_array( $payload ) ? self::extract_product_guid_for_residue_repair( $payload ) : '';
-					unset( $payload );
+					/* Unknown entity: read only this one event's payload, within the cap.
+					 * Converge-stale 2: an event that stays unattributable (cap reached,
+					 * no GUID) is skipped instead of failing the whole finalizer closed.
+					 * Safe: intake already recorded its desired revision, so the
+					 * per-product proof rejects a product whose event is still due. */
+					$owner = '';
+					if ( ++$payload_reads <= self::SELFHEAL_PAYLOAD_LOOKUP_CAP ) {
+						$wpdb->last_error = '';
+						$payload_json = $wpdb->get_var( $wpdb->prepare( "SELECT payload_json FROM {$event_table} WHERE id=%d LIMIT 1", absint( $row['id'] ?? 0 ) ) );
+						if ( '' !== trim( (string) $wpdb->last_error ) ) { return null; }
+						$payload = json_decode( (string) $payload_json, true );
+						unset( $payload_json );
+						$owner = is_array( $payload ) ? self::extract_product_guid_for_residue_repair( $payload ) : '';
+						unset( $payload );
+					}
 					if ( '' === $owner && $entity_is_product && preg_match( '/^[0-9a-f-]{32,36}$/i', $entity_guid ) ) { $owner = $entity_guid; }
-					if ( '' === $owner ) { return null; }
+					if ( '' === $owner ) {
+						$out['unattributed']++;
+						continue;
+					}
 				}
 				if ( ! isset( $candidates[ $owner ] ) ) { continue; }
 				if ( 'failed' === sanitize_key( (string) ( $row['status'] ?? '' ) ) ) {
