@@ -548,6 +548,25 @@ t_check( isset( $GLOBALS['marks'][90004] ) && in_array( 'migration_object_quaran
 t_check( isset( $GLOBALS['marks'][90006] ) && in_array( 'migration_object_quarantined|90006', $open, true ), '...a variation of a still-excluded product is untouched' );
 t_check( ! in_array( 'storage_backfill_excluded|90007', $open, true ), '...a stale exclusion problem of an object no longer excluded resolves' );
 t_check( false === $B::heal_released_families(), '...and does not run again' );
+
+echo "\n[11] every gone excluded entry is pruned (not only the first 50 / 20)\n";
+$reset_all(); $GLOBALS['bound'] = array();
+$xl = array();
+$posts = array();
+for ( $i = 1; $i <= 120; $i++ ) {
+	$xl[ 80000 + $i ] = array( 'mapId' => 80000 + $i, 'postId' => 96000 + $i, 'guid' => 'z' . $i, 'kind' => 'product', 'reason' => 'x', 'excludedAt' => time() );
+	if ( 0 !== $i % 3 ) { $posts[] = sprintf( "(%d, 'product', 'publish')", 96000 + $i ); } // every 3rd post deleted
+}
+$xl[80200] = array( 'mapId' => 80200, 'postId' => 96200, 'guid' => 'zv', 'kind' => 'variation', 'reason' => 'x', 'excludedAt' => time() );
+$posts[] = "(96200, 'product', 'publish')"; // retargeted: no longer a variation
+$link->query( 'INSERT INTO wp_posts (ID, post_type, post_status) VALUES ' . implode( ',', $posts ) );
+update_option( 'mobo_core_storage_backfill_excluded_1', $xl );
+t_same( 41, $B::prune_gone_excluded(), '121 entries: the 40 deleted posts (spread over all of them) and the retargeted one are dropped' );
+$left = $B::excluded();
+t_check( 80 === count( $left ) && isset( $left[80001] ) && ! isset( $left[80003] ) && ! isset( $left[80120] ) && ! isset( $left[80200] ), '...the 80 live entries are kept' );
+t_check( in_array( 'storage_backfill_excluded|96120', $GLOBALS['resolved'], true ), '...an entry far beyond the first 50 resolves its problem' );
+$bf5 = file_get_contents( $inc . 'class-mobo-core-storage-backfill.php' );
+t_check( false !== strpos( $bf5, 'SELECT ID, post_type FROM {$wpdb->posts} WHERE ID IN (' ) && false !== strpos( $bf5, 'array_chunk( array_values( array_unique( $ids ) ), self::PRUNE_CHUNK )' ), '...one chunked SELECT ID, post_type (no per-entry lookups)' );
 $mig = file_get_contents( $inc . 'class-mobo-core-migration.php' );
 t_check( 2 === substr_count( $mig, 'Mobo_Core_Storage_Backfill::heal_released_families();' ), 'the heal is wired beside the cleanup (activation and upgrade path)' );
 

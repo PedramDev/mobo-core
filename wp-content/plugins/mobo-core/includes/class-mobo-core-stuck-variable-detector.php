@@ -907,7 +907,7 @@ final class Mobo_Core_Stuck_Variable_Detector {
 	 * @param array      $cids    id => owning Connection.
 	 * @return void
 	 */
-	public static function report( $found, $classes = null, $cids = array() ) {
+	public static function report( $found, $classes = null, $cids = array(), $repairs_pending = null ) {
 		if ( ! class_exists( 'Mobo_Core_Problem_Report' ) ) {
 			return;
 		}
@@ -936,7 +936,7 @@ final class Mobo_Core_Stuck_Variable_Detector {
 				Mobo_Core_Problem_Report::resolve( 'product_variable_stuck_simple', $item['objectId'], absint( $item['connectionId'] ) );
 			}
 		}
-		$origins = method_exists( 'Mobo_Core_Problem_Report', 'product_marker_origins' ) ? Mobo_Core_Problem_Report::product_marker_origins( $reported ) : array();
+		$origins = method_exists( 'Mobo_Core_Problem_Report', 'product_marker_origins' ) ? Mobo_Core_Problem_Report::product_marker_origins( $reported, $repairs_pending ) : array();
 		foreach ( $reported as $id ) {
 			$class = $classes[ $id ];
 			Mobo_Core_Problem_Report::record(
@@ -1007,6 +1007,11 @@ final class Mobo_Core_Stuck_Variable_Detector {
 	 */
 	public static function auto_requeue_once() {
 		global $wpdb;
+		/* Origin: read "release residue repairs pending" BEFORE claiming this
+		 * build's run - the claim itself ends that state (auto_requeue_due() is
+		 * one of the pending repairs), which would label the pre-existing stuck
+		 * products found here "runtime". */
+		$repairs_pending = class_exists( 'Mobo_Core_Migration' ) && method_exists( 'Mobo_Core_Migration', 'release_repairs_pending' ) ? Mobo_Core_Migration::release_repairs_pending() : null;
 		update_option( self::AUTO_REQUEUE_OPTION, defined( 'MOBO_CORE_VERSION' ) ? MOBO_CORE_VERSION : '', false );
 		/* Review 5 (ghaborg on 520870b: 197 convergence targets from 200 false
 		 * candidates): each request marks Sync Health behind, which makes the
@@ -1034,7 +1039,7 @@ final class Mobo_Core_Stuck_Variable_Detector {
 				$done++;
 			}
 		}
-		self::report( $ids ); /* classified: just-requested snapshots are 'recovering' (warn) */
+		self::report( $ids, null, array(), $repairs_pending ); /* classified: just-requested snapshots are 'recovering' (warn) */
 		delete_transient( self::COUNT_TRANSIENT );
 		if ( $done > 0 && class_exists( 'Mobo_Core_Logger' ) ) {
 			Mobo_Core_Logger::warning( 'Requested a full Source snapshot for ' . $done . ' Mobo variable product(s) stuck as Simple (one automatic re-queue after the update).', array( 'ids' => array_slice( $ids, 0, 50 ) ) );

@@ -92,6 +92,9 @@ t_same( 'runtime', $P::marker_origin_from( $g, false, array( 'customCreated' => 
 t_same( 'runtime', $P::marker_origin_from( $g, false, array( 'customCreated' => $g + 3600, 'customUpdated' => $g + 3600, 'postCreated' => $g + 600 ) ), 'a product created after the gap -> runtime' );
 t_same( 'runtime', $P::marker_origin_from( $g, false, array( 'legacyUpdated' => $g + 600, 'legacyIncomplete' => true, 'customCreated' => $g + 600, 'customUpdated' => $g + 7200, 'postCreated' => $g - 86400 ) ), 'legacy marker written after the gap (dual write of a runtime sync) -> runtime' );
 t_same( 'runtime', $P::marker_origin_from( $g, false, array( 'legacyUpdated' => $g - 86400, 'legacyIncomplete' => false, 'customCreated' => $g + 600, 'customUpdated' => $g + 7200, 'postCreated' => $g - 86400 ) ), 'legacy row without the marker, Custom row written later -> runtime' );
+t_same( 'runtime', $P::marker_origin_from( $g, false, array( 'legacyUpdated' => $g + 600, 'legacyIncomplete' => true, 'customCreated' => $g + 300, 'customUpdated' => $g + 300, 'postCreated' => $g - 86400 * 90 ) ), 'legacy row marked incomplete AFTER the gap (a post-gap failure) -> runtime, even with an untouched backfill-written Custom row (rule 3 not applied)' );
+t_same( 'runtime', $P::marker_origin_from( $g, false, array( 'legacyUpdated' => $g - 86400, 'legacyIncomplete' => false, 'customCreated' => $g + 300, 'customUpdated' => $g + 300, 'postCreated' => $g - 86400 * 90 ) ), 'legacy row clean since before the gap: rule 3 not applied -> runtime' );
+t_same( 'preexisting', $P::marker_origin_from( $g, false, array( 'legacyUpdated' => $g + 900, 'legacyIncomplete' => false, 'customCreated' => $g + 300, 'customUpdated' => $g + 300, 'postCreated' => $g - 86400 * 90 ) ), 'legacy row cleared after the gap, Custom row still the mirrored state: rule 3 -> preexisting' );
 t_same( 'preexisting', $P::marker_origin_from( $g, true, array() ), 'release residue repairs pending -> preexisting' );
 t_same( 'runtime', $P::marker_origin_from( 0, true, array( 'legacyUpdated' => 1, 'legacyIncomplete' => true ) ), 'no upgrade recorded -> runtime' );
 t_same( 'runtime', $P::marker_origin_from( $g, false, array() ), 'nothing known -> runtime' );
@@ -139,8 +142,10 @@ t_check( false !== strpos( $legacy_sql, 'WHERE connection_id IN (' ) && false !=
 $pw = file_get_contents( $inc . 'class-mobo-core-problem-wiring.php' );
 t_check( false !== strpos( $pw, 'Mobo_Core_Problem_Report::product_marker_origins(' ) && false !== strpos( $pw, "'origin' => (string) ( \$origins[ absint( \$row['id'] ) ] ?? '' )" ), 'product_sync_incomplete passes the marker origin' );
 $sd = file_get_contents( $inc . 'class-mobo-core-stuck-variable-detector.php' );
-t_check( false !== strpos( $sd, 'Mobo_Core_Problem_Report::product_marker_origins( $reported )' ) && false === strpos( $sd, 'marker_times' ), 'product_variable_stuck_simple passes the marker origin (no Custom-row-only marker time)' );
+t_check( false !== strpos( $sd, 'Mobo_Core_Problem_Report::product_marker_origins( $reported, $repairs_pending )' ) && false === strpos( $sd, 'marker_times' ), 'product_variable_stuck_simple passes the marker origin (no Custom-row-only marker time)' );
 $pr = file_get_contents( $inc . 'class-mobo-core-problem-report.php' );
+$po = substr( $pr, strpos( $pr, 'public static function product_marker_origins(' ), 1200 );
+t_check( false === strpos( $po, 'static $pending' ) && false !== strpos( $po, '$repairs_pending = null' ), 'product_marker_origins(): repairs-pending read per call or passed by the caller (no stale per-request cache)' );
 t_check( false === strpos( $pr, 'function marker_origin(' ) && false === strpos( $pr, 'function marker_origin_with(' ), 'the Custom-row-time origin is gone' );
 $mg = file_get_contents( $inc . 'class-mobo-core-migration.php' );
 t_check( false !== strpos( $mg, 'public static function release_repairs_pending() {' ), 'Migration::release_repairs_pending() (the residue finalizer state) is public' );

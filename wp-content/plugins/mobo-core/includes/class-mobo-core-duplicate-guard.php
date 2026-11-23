@@ -23,6 +23,11 @@ final class Mobo_Core_Duplicate_Guard {
 		'portal_product_id', 'mobo_portal_product_id', '_mobo_portal_product_id', 'PortalProductId',
 		'portal_variant_id', 'mobo_portal_variant_id', '_mobo_portal_variant_id', 'PortalVariantId',
 		'_mobo_external_variant_id', '_mobo_simple_variant_mapped',
+		/* Sale holds of the ORIGINAL (backfill exclusion, migration quarantine):
+		 * copied, they would hold the merchant's new product forever and send its
+		 * orders to manual review. */
+		'_mobo_backfill_excluded_hold',
+		'_mobo_quarantine_sale_blocked', '_mobo_quarantine_prev_visibility', '_mobo_quarantine_released',
 	);
 
 	/** @return void */

@@ -78,6 +78,9 @@ foreach ( array( 'product_guid', 'variant_guid', '_mobo_variant_guid', 'portal_p
 	check( in_array( $key, $ex, true ), "Duplicate excludes {$key}" );
 }
 check( in_array( '_existing', $ex, true ), 'existing exclusions are kept' );
+foreach ( array( '_mobo_backfill_excluded_hold', '_mobo_quarantine_sale_blocked', '_mobo_quarantine_prev_visibility', '_mobo_quarantine_released' ) as $key ) {
+	check( in_array( $key, $ex, true ), "Duplicate excludes the sale hold {$key} (no permanent hold / false review on the copy)" );
+}
 
 // Lookup gap, lock name case, shared canonical rule (source contracts).
 $cc = (string) file_get_contents( $inc . 'class-mobo-core-product-concurrency.php' );

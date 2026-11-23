@@ -936,17 +936,48 @@ final class Mobo_Core_Storage_Backfill {
 		}
 	}
 
-	/** Drop excluded entries whose post was deleted or retargeted (bounded). @return int Dropped. */
-	public static function prune_gone_excluded( $limit = 50 ) {
+	/**
+	 * Drop excluded entries whose post was deleted or retargeted: ALL entries
+	 * are checked, with one SELECT ID, post_type per chunk.
+	 *
+	 * @return int Dropped.
+	 */
+	public static function prune_gone_excluded() {
+		global $wpdb;
+		$list = self::excluded();
+		if ( empty( $list ) ) {
+			return 0;
+		}
+		$ids = array();
+		foreach ( $list as $entry ) {
+			if ( absint( $entry['postId'] ?? 0 ) > 0 ) {
+				$ids[] = absint( $entry['postId'] );
+			}
+		}
+		$types = array();
+		foreach ( array_chunk( array_values( array_unique( $ids ) ), self::PRUNE_CHUNK ) as $chunk ) {
+			$rows = $wpdb->get_results( $wpdb->prepare( "SELECT ID, post_type FROM {$wpdb->posts} WHERE ID IN (" . implode( ',', array_fill( 0, count( $chunk ), '%d' ) ) . ')', $chunk ), ARRAY_A );
+			if ( ! is_array( $rows ) ) {
+				return 0; // Unknown (query failed): never drop on missing data.
+			}
+			foreach ( $rows as $row ) {
+				$types[ absint( $row['ID'] ) ] = (string) $row['post_type'];
+			}
+		}
 		$dropped = 0;
-		foreach ( array_slice( self::excluded(), 0, max( 1, absint( $limit ) ), true ) as $map_id => $entry ) {
-			if ( self::excluded_target_gone( $entry ) ) {
+		foreach ( $list as $map_id => $entry ) {
+			$post_id  = absint( $entry['postId'] ?? 0 );
+			$expected = 'variation' === ( $entry['kind'] ?? '' ) ? 'product_variation' : 'product';
+			if ( $post_id <= 0 || ( $types[ $post_id ] ?? '' ) !== $expected ) {
 				self::drop_excluded( $map_id, $entry );
 				$dropped++;
 			}
 		}
 		return $dropped;
 	}
+
+	/** Post ids per prune query. */
+	const PRUNE_CHUNK = 500;
 
 	/** Mirror one map row from the retained legacy values and prove a bound Custom row. @return bool */
 	private static function mirror_one_with_legacy_reads( $row ) {
@@ -1299,7 +1330,7 @@ final class Mobo_Core_Storage_Backfill {
 		}
 		$blocked = self::blocked_object();
 		if ( ! empty( self::excluded() ) ) {
-			self::prune_gone_excluded( 20 ); // A deleted product is not kept off sale forever.
+			self::prune_gone_excluded(); // A deleted product is not kept off sale forever.
 		}
 		$excluded = self::excluded();
 		if ( ! is_array( $blocked ) && empty( $excluded ) ) {
