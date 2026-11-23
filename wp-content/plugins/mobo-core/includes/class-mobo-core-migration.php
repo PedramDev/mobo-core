@@ -1010,6 +1010,9 @@ class Mobo_Core_Migration {
 	 * /health). Requires the migration stamp, so the stamp and the gate fields
 	 * never wait for it; the classification is a paged scan with a durable
 	 * cursor, resumed slice by slice, and the start is recorded when it completes.
+	 * Converge-stale: it also waits until the deferred release repairs are done
+	 * (the residue finalizer clears stale incomplete markers), i.e. until the
+	 * migration is complete apart from periodic quarantine re-probes.
 	 *
 	 * @param float $deadline Absolute microtime deadline for this step.
 	 * @return array{status:string,detail?:mixed}
@@ -1042,6 +1045,34 @@ class Mobo_Core_Migration {
 			update_option( 'mobo_core_103473_post_upgrade_convergence_deferred_reason', 'awaiting-provisioning', false );
 			update_option( 'mobo_core_103473_post_upgrade_convergence_deferred_at', time(), false );
 			return array( 'status' => 'awaiting-provisioning' );
+		}
+		/* Converge-stale (ghaborg on 8bafefa: 521 targets instead of ~20): the
+		 * decision scan classifies incomplete markers (map sync_incomplete and the
+		 * custom-storage incomplete flag behind mobo_sync_incomplete), and the
+		 * deferred release repairs - above all the residue finalizer
+		 * (run_103353_convergence_residue_selfheal), which clears the stale
+		 * pre-upgrade markers of products that already converged - run after the
+		 * stamp. Starting between the stamp and the end of those repairs froze
+		 * every stale marker as a target. Wait until the migration's deferred
+		 * repairs are done (migration complete), and drop any decision scan
+		 * state recorded before, so the scan only sees normalized live state. */
+		if ( self::deferred_release_repairs_pending() ) {
+			if ( false === get_option( 'mobo_core_103473_convergence_normalization_reset_at', false )
+				&& method_exists( 'Mobo_Core_Product_Sync', 'reset_convergence_scan' ) ) {
+				$reset = static function () {
+					Mobo_Core_Product_Sync::reset_convergence_scan( Mobo_Core_Product_Sync::CONVERGENCE_SCAN_START );
+					return true;
+				};
+				if ( class_exists( 'Mobo_Core_Connection_Context' ) ) {
+					Mobo_Core_Connection_Context::run( $default_id, $reset );
+				} else {
+					$reset();
+				}
+				update_option( 'mobo_core_103473_convergence_normalization_reset_at', time(), false );
+			}
+			update_option( 'mobo_core_103473_post_upgrade_convergence_deferred_reason', 'awaiting-normalization', false );
+			update_option( 'mobo_core_103473_post_upgrade_convergence_deferred_at', time(), false );
+			return array( 'status' => 'awaiting-normalization' );
 		}
 		delete_option( 'mobo_core_103473_post_upgrade_convergence_deferred_reason' );
 		$deadline = (float) $deadline;
