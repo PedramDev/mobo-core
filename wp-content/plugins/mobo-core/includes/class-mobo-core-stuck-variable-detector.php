@@ -20,6 +20,13 @@
  * simple -> variable conversion is reported as product_type_not_persisted by
  * Mobo_Core_Product_Type_Policy. Read-only SQL; requeue() never deletes anything.
  *
+ * By design (review 5): in legacy mode (no custom tables yet) a product left
+ * Simple by an older build, with no Mobo variation map rows, is not reported
+ * here. It is covered on its next variant event: UpdateVariant ->
+ * process_update_variant_payload_unlocked() -> ensure_product_type_for_variants()
+ * -> Mobo_Core_Product_Type_Policy::to_variable(), which records
+ * product_type_not_persisted (error) when the conversion does not persist.
+ *
  * PHP 7.4 compatible.
  */
 
@@ -58,6 +65,11 @@ final class Mobo_Core_Stuck_Variable_Detector {
 	const QUEUE_PAUSE_CEILING   = 43200;
 	const RUNNER_OUTAGE_GAP     = 3600;
 	const BEAT_OPTION           = 'mobo_core_stuck_variable_runner_beat';
+	/* Review 5: a refresh older than this runs before the rounds whatever its
+	 * last duration (with at least FORCE_BUDGET_SECONDS of slice left). */
+	const FORCE_BEFORE_AGE      = 7200;
+	const FORCE_BUDGET_SECONDS  = 15;
+	const PRESELECT_CURSOR_OPTION = 'mobo_core_stuck_variable_preselect_cursor';
 	const REFRESH_INTERVAL      = 300;
 	const SLOW_REFRESH_SECONDS  = 3.0;
 	const SLOW_REFRESH_INTERVAL = 1800;
@@ -171,16 +183,24 @@ final class Mobo_Core_Stuck_Variable_Detector {
 	const PRESELECT_PAGE  = 1000;
 	const PRESELECT_PAGES = 5;
 
+	/** @var array<int,array>|null cid => scanned (after, upto] ID ranges of the last find_rows(). */
+	private static $scanned = null;
+
 	/**
 	 * Affected products with their owning Connection, bounded. Positive evidence
 	 * (review 4): Mobo variation map rows, or at least two Source variants for
-	 * the GUID in the same Connection.
+	 * the GUID in the same Connection. Review 5: the pre-selection resumes from
+	 * a persistent per-Connection cursor and wraps, so candidates beyond
+	 * PRESELECT_PAGES x PRESELECT_PAGE incomplete products are reached in later
+	 * refreshes; the scanned ID ranges are kept so that only clocks inside them
+	 * are pruned.
 	 *
 	 * @param int $limit Limit.
 	 * @return array<int,array{id:int,cid:int}>
 	 */
 	public static function find_rows( $limit = 200 ) {
 		global $wpdb;
+		self::$scanned = null;
 		if ( ! isset( $wpdb ) || ! is_object( $wpdb ) ) {
 			return array();
 		}
@@ -188,19 +208,29 @@ final class Mobo_Core_Stuck_Variable_Detector {
 		if ( $table !== $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $table ) ) ) ) {
 			return array();
 		}
-		$limit  = max( 1, min( 1000, absint( $limit ) ) );
-		$tables = self::state_tables();
+		$limit   = max( 1, min( 1000, absint( $limit ) ) );
+		$tables  = self::state_tables();
+		$cursors = get_option( self::PRESELECT_CURSOR_OPTION, array() );
+		$cursors = is_array( $cursors ) ? $cursors : array();
+		$next_cursors = array();
+		$scanned      = array();
 		/* Index-only: (connection_id, object_type) prefix. */
 		$cids = $wpdb->get_col( "SELECT DISTINCT connection_id FROM {$table}" ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- internal table.
 		$rows = array();
 		foreach ( array_map( 'absint', is_array( $cids ) ? $cids : array() ) as $cid ) {
-			$after = 0;
-			$kept  = 0;
-			for ( $page = 0; $page < self::PRESELECT_PAGES && $kept < $limit; $page++ ) {
-				$pre = $wpdb->get_results( self::sql( $wpdb->prefix, self::PRESELECT_PAGE, $cid, $tables, $after ), ARRAY_A );
-				$pre = is_array( $pre ) ? $pre : array();
-				if ( empty( $pre ) ) {
-					break;
+			$start  = absint( $cursors[ $cid ] ?? 0 );
+			$after  = $start;
+			$wrap   = false;
+			$next   = 0;
+			$ranges = array();
+			for ( $page = 0; $page < self::PRESELECT_PAGES && count( $rows ) < $limit; $page++ ) {
+				$pre  = $wpdb->get_results( self::sql( $wpdb->prefix, self::PRESELECT_PAGE, $cid, $tables, $after ), ARRAY_A );
+				$pre  = is_array( $pre ) ? array_values( $pre ) : array();
+				$full = count( $pre ) >= self::PRESELECT_PAGE;
+				if ( $wrap ) {
+					$kept_pre = array_values( array_filter( $pre, static function ( $r ) use ( $start ) { return absint( $r['ID'] ?? 0 ) <= $start; } ) );
+					$full     = $full && count( $kept_pre ) === count( $pre );
+					$pre      = $kept_pre;
 				}
 				$need = array();
 				foreach ( $pre as $r ) {
@@ -208,21 +238,67 @@ final class Mobo_Core_Stuck_Variable_Detector {
 						$need[] = (string) ( $r['remote_guid'] ?? '' );
 					}
 				}
-				$counts = self::variant_counts( $cid, $need, $tables['variants'] );
+				$counts  = self::variant_counts( $cid, $need, $tables['variants'] );
+				$last    = $after;
+				$stopped = false;
 				foreach ( $pre as $r ) {
-					$after = max( $after, absint( $r['ID'] ?? 0 ) );
+					if ( count( $rows ) >= $limit ) {
+						$stopped = true;
+						break;
+					}
+					$last = max( $last, absint( $r['ID'] ?? 0 ) );
 					if ( ! empty( $r['has_vm'] ) || ( $counts[ strtolower( (string) ( $r['remote_guid'] ?? '' ) ) ] ?? 0 ) >= 2 ) {
 						$rows[] = array( 'id' => absint( $r['ID'] ?? 0 ), 'cid' => absint( $r['connection_id'] ?? $cid ) );
-						$kept++;
 					}
 				}
-				if ( count( $pre ) < self::PRESELECT_PAGE ) {
-					break;
+				if ( $full || $stopped ) {
+					$ranges[] = array( $after, $last );
+					$after    = $last;
+					$next     = $last;
+					continue;
 				}
+				/* The end of this pass. */
+				$ranges[] = array( $after, $wrap ? $start : PHP_INT_MAX );
+				if ( ! $wrap && $start > 0 ) {
+					$wrap  = true;
+					$after = 0;
+					$next  = 0;
+					continue;
+				}
+				$next = 0;
+				break;
+			}
+			$scanned[ $cid ] = $ranges;
+			if ( $next > 0 ) {
+				$next_cursors[ $cid ] = $next;
 			}
 		}
+		if ( $next_cursors !== $cursors ) {
+			update_option( self::PRESELECT_CURSOR_OPTION, $next_cursors, false );
+		}
+		self::$scanned = $scanned;
 		usort( $rows, static function ( $a, $b ) { return $a['id'] - $b['id']; } );
 		return array_slice( $rows, 0, $limit );
+	}
+
+	/**
+	 * Whether the last find_rows() examined this product (its clock may be
+	 * pruned when it is no longer a candidate). Without scan data: true.
+	 *
+	 * @param int $cid Connection.
+	 * @param int $id  Product ID.
+	 * @return bool
+	 */
+	public static function was_scanned( $cid, $id ) {
+		if ( ! is_array( self::$scanned ) ) {
+			return true;
+		}
+		foreach ( self::$scanned[ absint( $cid ) ] ?? array() as $range ) {
+			if ( absint( $id ) > $range[0] && absint( $id ) <= $range[1] ) {
+				return true;
+			}
+		}
+		return ! isset( self::$scanned[ absint( $cid ) ] );
 	}
 
 	/**
@@ -372,6 +448,26 @@ final class Mobo_Core_Stuck_Variable_Detector {
 	}
 
 	/**
+	 * Pure (review 5): uncounted outage seconds of the gap since the last runner
+	 * beat, also while it is still open (cron still down). countedUntil marks
+	 * what an earlier refresh already took, so nothing is counted twice.
+	 *
+	 * @param int $at            Last runner beat.
+	 * @param int $counted_until Outage counted up to this time (0 = none).
+	 * @param int $now           Unix time.
+	 * @return int
+	 */
+	public static function open_outage( $at, $counted_until, $now ) {
+		$at  = absint( $at );
+		$now = absint( $now );
+		if ( $at <= 0 || $at > $now || $now - $at <= self::RUNNER_OUTAGE_GAP ) {
+			return 0;
+		}
+		$start = max( $at + self::REFRESH_INTERVAL, absint( $counted_until ) );
+		return $now > $start ? $now - $start : 0;
+	}
+
+	/**
 	 * Runner heartbeat (called at the start of every runner invocation):
 	 * accumulates outage seconds from gaps between invocations (one option
 	 * write per minute at most).
@@ -387,25 +483,33 @@ final class Mobo_Core_Stuck_Variable_Detector {
 		if ( $at > 0 && $at <= $now && $now - $at < 60 ) {
 			return;
 		}
-		$outage = absint( $beat['outage'] ?? 0 );
-		if ( $at > 0 && $at <= $now ) {
-			$outage = min( 30 * DAY_IN_SECONDS, $outage + self::outage_for_gap( $now - $at ) );
-		}
-		update_option( self::BEAT_OPTION, array( 'at' => $now, 'outage' => $outage ), false );
+		$outage = min( 30 * DAY_IN_SECONDS, absint( $beat['outage'] ?? 0 ) + self::open_outage( $at, absint( $beat['countedUntil'] ?? 0 ), $now ) );
+		update_option( self::BEAT_OPTION, array( 'at' => $now, 'outage' => $outage, 'countedUntil' => 0 ), false );
 	}
 
 	/**
-	 * Outage seconds accumulated since the last refresh (and reset).
+	 * Outage seconds accumulated since the last refresh (and reset), plus the
+	 * still-open gap since the last runner beat (review 5: an admin refresh during
+	 * a long cron outage must not age candidates), marked as counted.
 	 *
+	 * @param int|null $now Unix time.
 	 * @return int
 	 */
-	public static function take_outage() {
+	public static function take_outage( $now = null ) {
+		$now  = null === $now ? time() : absint( $now );
 		$beat = get_option( self::BEAT_OPTION, array() );
-		if ( ! is_array( $beat ) || absint( $beat['outage'] ?? 0 ) <= 0 ) {
+		if ( ! is_array( $beat ) ) {
 			return 0;
 		}
-		$outage         = absint( $beat['outage'] );
+		$open   = self::open_outage( absint( $beat['at'] ?? 0 ), absint( $beat['countedUntil'] ?? 0 ), $now );
+		$outage = min( 30 * DAY_IN_SECONDS, absint( $beat['outage'] ?? 0 ) + $open );
+		if ( $outage <= 0 ) {
+			return 0;
+		}
 		$beat['outage'] = 0;
+		if ( $open > 0 ) {
+			$beat['countedUntil'] = $now;
+		}
 		update_option( self::BEAT_OPTION, $beat, false );
 		return $outage;
 	}
@@ -424,20 +528,27 @@ final class Mobo_Core_Stuck_Variable_Detector {
 	/**
 	 * Queue state of one Connection: the newest event PROCESSED within
 	 * DRAIN_WINDOW (claimed: try_count > 0; not superseded or retired at
-	 * enqueue; index status_updated_id), and enabled. A product's own queue
-	 * drains only while no such row is newer than its oldest waiting row.
+	 * enqueue; index status_updated_id) per claim class (ProductUpdated /
+	 * other), and enabled. A product's own queue drains only while no processed
+	 * row of the SAME claim class is newer than its oldest waiting row of that
+	 * class (a waiting UpdateVariant is legitimately overtaken by ProductUpdated).
 	 *
 	 * @param int $cid Connection.
 	 * @param int $now Unix time.
-	 * @return array{draining:bool,doneMaxId:int,disabled:bool}
+	 * @return array{draining:bool,doneMaxId:int,doneMaxPu:int,doneMaxOther:int,disabled:bool}
 	 */
 	public static function queue_state( $cid, $now ) {
 		global $wpdb;
-		$out = array( 'draining' => false, 'doneMaxId' => 0, 'disabled' => false );
+		$out = array( 'draining' => false, 'doneMaxId' => 0, 'doneMaxPu' => 0, 'doneMaxOther' => 0, 'disabled' => false );
 		if ( class_exists( 'Mobo_Core_Sync_Event_Store' ) && isset( $wpdb ) ) {
 			$t   = Mobo_Core_Sync_Event_Store::table_name();
-			$out['doneMaxId'] = absint( $wpdb->get_var( $wpdb->prepare( "SELECT MAX(id) FROM {$t} WHERE connection_id = %d AND status = 'done' AND updated_at >= %s AND try_count > 0 AND ( progress_json IS NULL OR INSTR(progress_json, '\"superseded\":true') = 0 )", absint( $cid ), gmdate( 'Y-m-d H:i:s', absint( $now ) - self::DRAIN_WINDOW ) ) ) );
-			$out['draining']  = $out['doneMaxId'] > 0;
+			/* Review 5: claims run ProductUpdated first, then by id, so the
+			 * newest processed id is kept per claim class. */
+			$row = $wpdb->get_row( $wpdb->prepare( "SELECT MAX(CASE WHEN event_type = 'ProductUpdated' THEN id END) AS pu, MAX(CASE WHEN event_type <> 'ProductUpdated' THEN id END) AS other FROM {$t} WHERE connection_id = %d AND status = 'done' AND updated_at >= %s AND try_count > 0 AND ( progress_json IS NULL OR INSTR(progress_json, '\"superseded\":true') = 0 )", absint( $cid ), gmdate( 'Y-m-d H:i:s', absint( $now ) - self::DRAIN_WINDOW ) ), ARRAY_A );
+			$out['doneMaxPu']    = absint( is_array( $row ) ? ( $row['pu'] ?? 0 ) : 0 );
+			$out['doneMaxOther'] = absint( is_array( $row ) ? ( $row['other'] ?? 0 ) : 0 );
+			$out['doneMaxId']    = max( $out['doneMaxPu'], $out['doneMaxOther'] );
+			$out['draining']     = $out['doneMaxId'] > 0;
 		}
 		if ( absint( $cid ) > 0 && class_exists( 'Mobo_Core_Connection_Repository' ) && method_exists( 'Mobo_Core_Connection_Repository', 'get_by_id' ) ) {
 			$conn = Mobo_Core_Connection_Repository::get_by_id( absint( $cid ) );
@@ -508,18 +619,23 @@ final class Mobo_Core_Stuck_Variable_Detector {
 			$pending = array();
 			$queued  = array();
 			$oldest  = array();
+			$passed  = array();
 			if ( class_exists( 'Mobo_Core_Sync_Event_Store' ) ) {
 				$t = Mobo_Core_Sync_Event_Store::table_name();
 				/* Index event_entity_id (connection_id, event_type, entity_guid). */
-				$found = $wpdb->get_results( $wpdb->prepare( "SELECT entity_guid, MAX(updated_at >= %s) AS fresh, MIN(CASE WHEN ( last_error IS NULL OR last_error = '' ) AND ( progress_json IS NULL OR INSTR(progress_json, '\"waitingForProduct\":true') = 0 ) THEN id END) AS oldest_waiting FROM {$t} WHERE connection_id = %d AND event_type IN ('ProductUpdated','UpdateVariant') AND entity_guid IN ({$gph}) AND status IN ('pending','processing') GROUP BY entity_guid", array_merge( array( $cutoff, $cid ), $guids ) ), ARRAY_A );
+				$found = $wpdb->get_results( $wpdb->prepare( "SELECT entity_guid, MAX(updated_at >= %s) AS fresh, MIN(CASE WHEN ( last_error IS NULL OR last_error = '' ) AND ( progress_json IS NULL OR INSTR(progress_json, '\"waitingForProduct\":true') = 0 ) AND event_type = 'ProductUpdated' THEN id END) AS oldest_pu, MIN(CASE WHEN ( last_error IS NULL OR last_error = '' ) AND ( progress_json IS NULL OR INSTR(progress_json, '\"waitingForProduct\":true') = 0 ) AND event_type <> 'ProductUpdated' THEN id END) AS oldest_other FROM {$t} WHERE connection_id = %d AND event_type IN ('ProductUpdated','UpdateVariant') AND entity_guid IN ({$gph}) AND status IN ('pending','processing') GROUP BY entity_guid", array_merge( array( $cutoff, $cid ), $guids ) ), ARRAY_A );
 				foreach ( is_array( $found ) ? $found : array() as $e ) {
 					$g = (string) ( $e['entity_guid'] ?? '' );
 					if ( ! empty( $e['fresh'] ) ) {
 						$pending[ $g ] = true;
 					}
-					if ( absint( $e['oldest_waiting'] ?? 0 ) > 0 ) {
+					$opu = absint( $e['oldest_pu'] ?? 0 );
+					$oot = absint( $e['oldest_other'] ?? 0 );
+					if ( $opu > 0 || $oot > 0 ) {
 						$queued[ $g ] = true;
-						$oldest[ $g ] = absint( $e['oldest_waiting'] );
+						$oldest[ $g ] = true;
+						/* Passed only by a newer processed row of the same claim class. */
+						$passed[ $g ] = ( $opu > 0 && $queue['doneMaxPu'] > $opu ) || ( $oot > 0 && $queue['doneMaxOther'] > $oot );
 					}
 				}
 			}
@@ -546,7 +662,7 @@ final class Mobo_Core_Stuck_Variable_Detector {
 			foreach ( $guid_of as $id => $g ) {
 				$out[ $id ]['pendingEvents']     = isset( $pending[ $g ] );
 				$out[ $id ]['queuedEvents']      = isset( $queued[ $g ] );
-				$out[ $id ]['queueDraining']     = isset( $oldest[ $g ] ) && $queue['draining'] && $queue['doneMaxId'] < $oldest[ $g ];
+				$out[ $id ]['queueDraining']     = isset( $oldest[ $g ] ) && $queue['draining'] && empty( $passed[ $g ] );
 				$out[ $id ]['revisionBehind']    = isset( $behind[ $g ] );
 				$out[ $id ]['applied']           = isset( $applied[ $g ] ) ? $applied[ $g ] : -1;
 				$out[ $id ]['snapshotRequested'] = isset( $requests[ $g ] );
@@ -608,7 +724,15 @@ final class Mobo_Core_Stuck_Variable_Detector {
 			}
 			$seen[ (string) $key ] = $e;
 		}
-		$next = $partial ? $seen : array();
+		$next = array();
+		foreach ( $seen as $key => $e ) {
+			/* Partial mode keeps every clock; full mode prunes only clocks of
+			 * products the pre-selection examined (review 5: rotating cursor). */
+			$parts = explode( ':', (string) $key );
+			if ( $partial || ( 2 === count( $parts ) && ! self::was_scanned( absint( $parts[0] ), absint( $parts[1] ) ) ) ) {
+				$next[ $key ] = $e;
+			}
+		}
 		foreach ( $cids as $id => $cid ) {
 			$key          = $cid . ':' . $id;
 			$next[ $key ] = isset( $seen[ $key ] ) ? $seen[ $key ] : array( 'f' => $now, 't' => $now, 'r' => -1, 'q' => 0 );
@@ -676,7 +800,7 @@ final class Mobo_Core_Stuck_Variable_Detector {
 		$t0      = microtime( true );
 		/* Review 3: an outage (cron down, sync paused) does not age candidates.
 		 * Review 4: measured from the runner's heartbeat gaps, not this refresh's. */
-		$shift   = self::take_outage();
+		$shift   = self::take_outage( $now );
 		$rows    = self::find_rows( 1000 );
 		$res     = self::classify_rows( $rows, $now, $shift );
 		$classes = $res['classes'];
@@ -712,12 +836,27 @@ final class Mobo_Core_Stuck_Variable_Detector {
 	 * Review 4: the runner refreshes BEFORE the queue rounds only when overdue AND
 	 * the last refresh was fast (a slow or killed one runs after the rounds,
 	 * from leftover budget, so a host kill at 30 s cannot cost the whole slice).
+	 * Review 5: also when the last refresh is older than FORCE_BEFORE_AGE and at
+	 * least FORCE_BUDGET_SECONDS of the slice remain.
 	 *
-	 * @param int|null $now Unix time.
+	 * @param int|null   $now               Unix time.
+	 * @param float|null $remaining_seconds Seconds left in the runner slice.
 	 * @return bool
 	 */
-	public static function run_before_rounds( $now = null ) {
-		return self::is_overdue( $now ) && (float) get_option( self::DURATION_OPTION, 0 ) <= self::SLOW_REFRESH_SECONDS;
+	public static function run_before_rounds( $now = null, $remaining_seconds = null ) {
+		$now = null === $now ? time() : absint( $now );
+		if ( ! self::is_overdue( $now ) ) {
+			return false;
+		}
+		if ( (float) get_option( self::DURATION_OPTION, 0 ) <= self::SLOW_REFRESH_SECONDS ) {
+			return true;
+		}
+		/* Review 5: a slow store (or a killed refresh, provisional duration)
+		 * must not starve under backlog: refresh before the rounds anyway once
+		 * the last refresh is older than FORCE_BEFORE_AGE, with enough budget. */
+		$last = absint( get_option( self::REFRESH_OPTION, 0 ) );
+		return ( $last <= 0 || $last > $now || $now - $last > self::FORCE_BEFORE_AGE )
+			&& null !== $remaining_seconds && (float) $remaining_seconds >= self::FORCE_BUDGET_SECONDS;
 	}
 
 	/**
@@ -847,6 +986,7 @@ final class Mobo_Core_Stuck_Variable_Detector {
 	}
 
 	const AUTO_REQUEUE_OPTION = 'mobo_core_stuck_variable_auto_requeue_version';
+	const AUTO_REQUEUE_MAX    = 200;
 
 	/** #92: one automatic re-queue per build, after the stamp. @return bool */
 	public static function auto_requeue_due() {
@@ -866,10 +1006,24 @@ final class Mobo_Core_Stuck_Variable_Detector {
 	public static function auto_requeue_once() {
 		global $wpdb;
 		update_option( self::AUTO_REQUEUE_OPTION, defined( 'MOBO_CORE_VERSION' ) ? MOBO_CORE_VERSION : '', false );
-		$ids  = self::find( 200 );
+		/* Review 5 (ghaborg on 520870b: 197 convergence targets from 200 false
+		 * candidates): each request marks Sync Health behind, which makes the
+		 * product a post-upgrade convergence target and a Source snapshot fetch.
+		 * Only candidates with positive evidence (find_rows) that are not already
+		 * in flight are requested, at most AUTO_REQUEUE_MAX, once per build. */
+		$rows = self::find_rows( self::AUTO_REQUEUE_MAX );
+		$pre  = self::classify_rows( $rows, null, 0, true );
+		$ids  = array();
+		$cid_of = array();
+		foreach ( $rows as $r ) {
+			if ( self::CLASS_IN_FLIGHT !== ( $pre['classes'][ $r['id'] ] ?? self::CLASS_UNKNOWN ) ) {
+				$ids[]              = $r['id'];
+				$cid_of[ $r['id'] ] = $r['cid'];
+			}
+		}
 		$done = 0;
 		foreach ( $ids as $id ) {
-			$guid = (string) $wpdb->get_var( $wpdb->prepare( "SELECT remote_guid FROM {$wpdb->prefix}mobo_product_map WHERE wp_post_id = %d AND object_type = 'product' LIMIT 1", $id ) );
+			$guid = (string) $wpdb->get_var( $wpdb->prepare( "SELECT remote_guid FROM {$wpdb->prefix}mobo_product_map WHERE connection_id = %d AND wp_post_id = %d AND object_type = 'product' LIMIT 1", $cid_of[ $id ], $id ) );
 			if ( '' === $guid ) {
 				continue;
 			}
