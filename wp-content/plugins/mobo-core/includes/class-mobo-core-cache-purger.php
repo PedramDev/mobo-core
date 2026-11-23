@@ -65,6 +65,10 @@ final class Mobo_Core_Cache_Purger {
 	const SAFE_MAX_DEFERRED_URLS_PER_PASS       = 200;
 	const AGGRESSIVE_MAX_DEFERRED_URLS_PER_PASS = 1000;
 	const DEFERRED_CONTINUATION_SECONDS = 60;
+	/** Archive interval 0: product URLs beyond the immediate cap are carried (bounded) to later passes. */
+	const OPTION_OVERFLOW         = 'mobo_core_cache_purge_overflow';
+	const OVERFLOW_MAX_URLS       = 1000;
+	const OVERFLOW_MAX_PRODUCTS   = 1000;
 	const CLAIM_SECONDS = 180;
 
 	/**
@@ -463,9 +467,11 @@ final class Mobo_Core_Cache_Purger {
 					$deferred_product_ids  = array_slice( $product_ids, $cap );
 				}
 				if ( $archive_interval <= 0 && ( ! empty( $deferred_urls ) || ! empty( $deferred_product_ids ) ) ) {
-					/* No deferred queue configured: leave these pages to the cache
-					 * plugin's own lifespan instead of purging without bound. */
-					$stale_count          = max( count( $deferred_urls ), count( $deferred_product_ids ) );
+					/* No deferred queue configured: the overflow used to be dropped and
+					 * those cached pages kept showing old prices. Carry it (bounded) to the
+					 * next pass instead; only what exceeds the bound is left to the cache
+					 * plugin's own lifespan (staleUrlCount). The runner drains it. */
+					$stale_count          = self::carry_overflow( $deferred_urls, $deferred_product_ids );
 					$deferred_urls        = array();
 					$deferred_product_ids = array();
 				}
@@ -849,6 +855,10 @@ final class Mobo_Core_Cache_Purger {
 				if ( class_exists( 'Mobo_Core_State_Store' ) ) { Mobo_Core_State_Store::delete( self::STATE_ARCHIVE_QUEUE ); }
 				self::delete_legacy_archive_queue();
 			}
+			$drained = self::drain_overflow();
+			if ( ! empty( $drained['drained'] ) ) {
+				return array( 'success' => true, 'status' => 'overflow-drained', 'processed' => true, 'urlCount' => absint( $drained['urls'] ), 'productCount' => absint( $drained['products'] ), 'overflowRemaining' => absint( $drained['remaining'] ) );
+			}
 			return array( 'success' => true, 'status' => 'disabled', 'processed' => false, 'urlCount' => 0, 'productCount' => 0 );
 		}
 
@@ -1157,6 +1167,59 @@ final class Mobo_Core_Cache_Purger {
 	 *
 	 * @return array
 	 */
+	/**
+	 * Merge product URLs / ids beyond the immediate cap into the bounded overflow
+	 * (oldest kept first). Returns how many could not be carried (bound reached).
+	 *
+	 * @param array $urls URLs.
+	 * @param array $product_ids Product ids.
+	 * @return int Items dropped beyond the bound.
+	 */
+	public static function carry_overflow( $urls, $product_ids ) {
+		$overflow = get_option( self::OPTION_OVERFLOW, array() );
+		$overflow = is_array( $overflow ) ? $overflow : array();
+		$all_urls = array_values( array_unique( array_filter( array_merge( (array) ( $overflow['urls'] ?? array() ), array_map( 'strval', (array) $urls ) ) ) ) );
+		$all_ids  = array_values( array_unique( array_filter( array_map( 'absint', array_merge( (array) ( $overflow['productIds'] ?? array() ), (array) $product_ids ) ) ) ) );
+		$dropped  = max( max( 0, count( $all_urls ) - self::OVERFLOW_MAX_URLS ), max( 0, count( $all_ids ) - self::OVERFLOW_MAX_PRODUCTS ) );
+		$all_urls = array_slice( $all_urls, 0, self::OVERFLOW_MAX_URLS );
+		$all_ids  = array_slice( $all_ids, 0, self::OVERFLOW_MAX_PRODUCTS );
+		if ( empty( $all_urls ) && empty( $all_ids ) ) {
+			delete_option( self::OPTION_OVERFLOW );
+			return $dropped;
+		}
+		update_option( self::OPTION_OVERFLOW, array( 'urls' => $all_urls, 'productIds' => $all_ids, 'updatedAt' => time() ), false );
+		return $dropped;
+	}
+
+	/**
+	 * Purge one bounded slice of the carried overflow (runner, archive interval 0):
+	 * the items are queued as a normal request change and flushed; flush() purges up
+	 * to the immediate cap and carries the rest again.
+	 *
+	 * @return array{drained:bool,urls:int,products:int,remaining:int}
+	 */
+	public static function drain_overflow() {
+		$overflow = get_option( self::OPTION_OVERFLOW, array() );
+		if ( ! is_array( $overflow ) || ( empty( $overflow['urls'] ) && empty( $overflow['productIds'] ) ) || self::$flushing ) {
+			return array( 'drained' => false, 'urls' => 0, 'products' => 0, 'remaining' => 0 );
+		}
+		delete_option( self::OPTION_OVERFLOW );
+		$urls = array_values( array_filter( array_map( 'strval', (array) ( $overflow['urls'] ?? array() ) ) ) );
+		$ids  = array_values( array_filter( array_map( 'absint', (array) ( $overflow['productIds'] ?? array() ) ) ) );
+		foreach ( $urls as $url ) {
+			self::$urls[ $url ] = true;
+		}
+		foreach ( $ids as $id ) {
+			self::$product_ids[ $id ] = true;
+		}
+		self::$reasons['overflow-drain'] = true;
+		self::$has_change = true;
+		self::flush();
+		$left = get_option( self::OPTION_OVERFLOW, array() );
+		$remaining = is_array( $left ) ? max( count( (array) ( $left['urls'] ?? array() ) ), count( (array) ( $left['productIds'] ?? array() ) ) ) : 0;
+		return array( 'drained' => true, 'urls' => count( $urls ), 'products' => count( $ids ), 'remaining' => $remaining );
+	}
+
 	public static function get_archive_queue_status() {
 		$queue = self::read_archive_queue();
 		$last  = self::read_archive_last_result();

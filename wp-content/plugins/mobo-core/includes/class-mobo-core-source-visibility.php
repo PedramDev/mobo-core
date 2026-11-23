@@ -78,6 +78,7 @@ final class Mobo_Core_Source_Visibility {
 		add_filter( 'woocommerce_product_is_in_stock', array( __CLASS__, 'filter_in_stock' ), 50, 2 );
 		add_filter( 'woocommerce_product_get_stock_status', array( __CLASS__, 'filter_stock_status' ), 50, 2 );
 		add_filter( 'woocommerce_product_variation_get_stock_status', array( __CLASS__, 'filter_stock_status' ), 50, 2 );
+		add_filter( 'woocommerce_get_availability_text', array( __CLASS__, 'filter_availability_text' ), 50, 2 );
 	}
 
 	/**
@@ -669,19 +670,51 @@ final class Mobo_Core_Source_Visibility {
 			|| '1' === (string) get_post_meta( $parent_id, self::META_QUARANTINE_BLOCKED, true ) );
 	}
 
+	/** Customer-facing note for a temporary sales hold (stock is not changed). */
+	const HOLD_AVAILABILITY_TEXT = 'موقتاً قابل سفارش نیست';
+
 	/** @return bool */
 	public static function filter_purchasable( $purchasable, $product = null ) {
-		if ( $purchasable && self::apply_stuck( $product ) ) {
-			return false; /* G9: its last apply died halfway and nothing completed since */
-		}
-		if ( $purchasable && is_object( $product ) && method_exists( $product, 'get_id' ) && class_exists( 'Mobo_Core_Product_Sync' )
-			&& method_exists( 'Mobo_Core_Product_Sync', 'price_hold_blocks' ) && Mobo_Core_Product_Sync::price_hold_blocks( absint( $product->get_id() ) ) ) {
-			return false; /* G3: held price would sell below the new cost */
-		}
-		if ( $purchasable && self::attribute_hold_blocks( $product ) ) {
-			return false; /* mapping audit #1-#3: attribute hold / structure rebuild */
+		if ( $purchasable && self::temporary_hold_blocks( $product ) ) {
+			return false; /* G9 apply-stuck, G3 price hold, attribute hold */
 		}
 		return ( $purchasable && self::is_blocked( $product ) ) ? false : $purchasable;
+	}
+
+	/**
+	 * Temporary sales holds that keep the stock untouched: G9 (the last apply died
+	 * halfway), G3 (held price would sell below the new cost) and the mapping-audit
+	 * attribute / structure hold.
+	 *
+	 * @param mixed $product Product.
+	 * @return bool
+	 */
+	public static function temporary_hold_blocks( $product ) {
+		if ( self::apply_stuck( $product ) ) {
+			return true;
+		}
+		if ( is_object( $product ) && method_exists( $product, 'get_id' ) && class_exists( 'Mobo_Core_Product_Sync' )
+			&& method_exists( 'Mobo_Core_Product_Sync', 'price_hold_blocks' ) && Mobo_Core_Product_Sync::price_hold_blocks( absint( $product->get_id() ) ) ) {
+			return true;
+		}
+		return self::attribute_hold_blocks( $product );
+	}
+
+	/**
+	 * A held product stays "in stock" (no stock change) but has no buy button; tell
+	 * the customer why on the product page instead of a bare "in stock". Products
+	 * blocked by the Source (hidden/inactive/quarantine) keep WooCommerce's own
+	 * out-of-stock text.
+	 *
+	 * @param string $text Availability text.
+	 * @param mixed  $product Product.
+	 * @return string
+	 */
+	public static function filter_availability_text( $text, $product = null ) {
+		if ( ! is_object( $product ) || self::is_blocked( $product ) || ! self::temporary_hold_blocks( $product ) ) {
+			return $text;
+		}
+		return self::HOLD_AVAILABILITY_TEXT;
 	}
 
 	/**

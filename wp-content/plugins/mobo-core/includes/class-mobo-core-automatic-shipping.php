@@ -56,6 +56,36 @@ class Mobo_Core_Automatic_Shipping {
 		 * Remove the retired Mobo shipping method even if stale/third-party code
 		 * attempts to register our legacy callback again. */
 		add_filter( 'woocommerce_shipping_methods', array( $this, 'enforce_mapping_only_shipping_methods' ), PHP_INT_MAX );
+		if ( function_exists( 'is_admin' ) && is_admin() ) {
+			add_action( 'admin_notices', array( $this, 'render_retired_methods_notice' ) );
+		}
+	}
+
+	/** Option: "methodId:instanceId" => time each legacy instance was disabled (once). */
+	const OPTION_RETIRED_INSTANCES = 'mobo_core_shipping_retired_instances';
+
+	/** Option: pending one-time admin notice about disabled legacy methods. */
+	const OPTION_RETIRED_NOTICE = 'mobo_core_shipping_retired_notice';
+
+	/**
+	 * One-time admin notice after legacy Mobo shipping methods were disabled.
+	 *
+	 * @return void
+	 */
+	public function render_retired_methods_notice() {
+		$notice = get_option( self::OPTION_RETIRED_NOTICE, array() );
+		if ( ! is_array( $notice ) || empty( $notice['count'] ) ) {
+			return;
+		}
+		if ( function_exists( 'current_user_can' ) && ! current_user_can( 'manage_woocommerce' ) ) {
+			return;
+		}
+		delete_option( self::OPTION_RETIRED_NOTICE );
+		$text = sprintf(
+			'Mobo Core %d روش ارسال قدیمی خود را یک‌بار غیرفعال کرد (ارسال اکنون فقط از نگاشت روش‌های ارسال موبو استفاده می‌کند). اگر یکی از آن‌ها را دوباره فعال کنید، دیگر تغییری داده نمی‌شود.',
+			absint( $notice['count'] )
+		);
+		echo '<div class="notice notice-info is-dismissible"><p>' . esc_html( $text ) . '</p></div>';
 	}
 
 	/**
@@ -95,18 +125,21 @@ class Mobo_Core_Automatic_Shipping {
 		);
 		$source_key = sanitize_key( (string) $source );
 		$force = in_array( $source_key, array( 'admin-mapping-repair', 'repair-integrity' ), true );
+		/* Once the policy is applied, every legacy instance was disabled once (as
+		 * 10.33.67 did). Return before any read: the merchant may deliberately re-enable
+		 * a method, which must not be disabled again on every wp-admin request (that
+		 * also cost ~4 uncached SELECTs per Connection per request). Only an explicit
+		 * admin repair (force) re-checks. The retired custom method stays unregistered
+		 * by the woocommerce_shipping_methods filter regardless. */
+		if ( $already_applied && ! $force ) {
+			return $result;
+		}
 		$managed = Mobo_Core_Settings::get( self::OPTION_MANAGED_RATES, array() );
 		$fallbacks = Mobo_Core_Settings::get( self::OPTION_STORE_FALLBACKS, array() );
 		$mirrors = Mobo_Core_Settings::get( self::OPTION_STORE_EXISTING_MIRRORS, array() );
-		/* The policy marker is only a migration checkpoint. Re-prove all plugin-owned
-		 * residues on wp-admin: the retired custom method plus recorded fallback/mirror
-		 * instances. Ordinary storefront requests rely on the registry fail-closed
-		 * filter and keep the historical cheap early-return. */
-		if ( $already_applied && ! $force ) {
-			if ( ! is_admin() || ( $this->legacy_mobo_runtime_is_retired() && $this->legacy_auxiliary_runtime_is_retired( $fallbacks, $mirrors ) ) ) {
-				return $result;
-			}
-		}
+		$retired = get_option( self::OPTION_RETIRED_INSTANCES, array() );
+		$retired = is_array( $retired ) ? $retired : array();
+		$newly_disabled = 0;
 
 		$failures = array();
 		$legacy_mobo_instances = array();
@@ -125,7 +158,12 @@ class Mobo_Core_Automatic_Shipping {
 		foreach ( array_keys( $legacy_mobo_instances ) as $instance_id ) {
 			$instance_id = absint( $instance_id );
 			if ( $instance_id <= 0 ) { continue; }
+			if ( ! $force && isset( $retired[ self::METHOD_ID . ':' . $instance_id ] ) ) { continue; }
 			$disabled = $this->disable_legacy_instance_result( self::METHOD_ID, $instance_id );
+			if ( ! empty( $disabled['success'] ) ) {
+				$retired[ self::METHOD_ID . ':' . $instance_id ] = time();
+				$newly_disabled += ! empty( $disabled['wasEnabled'] ) ? 1 : 0;
+			}
 			if ( ! empty( $disabled['wasEnabled'] ) ) {
 				$result['disabledMoboMethods']++;
 			}
@@ -139,7 +177,14 @@ class Mobo_Core_Automatic_Shipping {
 			if ( $instance_id <= 0 ) {
 				continue;
 			}
+			if ( ! $force && isset( $retired[ 'flat_rate:' . $instance_id ] ) ) {
+				continue;
+			}
 			$disabled = $this->disable_legacy_instance_result( 'flat_rate', $instance_id );
+			if ( ! empty( $disabled['success'] ) ) {
+				$retired[ 'flat_rate:' . $instance_id ] = time();
+				$newly_disabled += ! empty( $disabled['wasEnabled'] ) ? 1 : 0;
+			}
 			if ( ! empty( $disabled['wasEnabled'] ) ) {
 				$result['disabledFallbackMethods']++;
 			}
@@ -156,7 +201,14 @@ class Mobo_Core_Automatic_Shipping {
 				if ( '' === $method_id || $instance_id <= 0 ) {
 					continue;
 				}
+				if ( ! $force && isset( $retired[ $method_id . ':' . $instance_id ] ) ) {
+					continue;
+				}
 				$disabled = $this->disable_legacy_instance_result( $method_id, $instance_id );
+				if ( ! empty( $disabled['success'] ) ) {
+					$retired[ $method_id . ':' . $instance_id ] = time();
+					$newly_disabled += ! empty( $disabled['wasEnabled'] ) ? 1 : 0;
+				}
 				if ( ! empty( $disabled['wasEnabled'] ) ) {
 					$result['disabledMirrorMethods']++;
 				}
@@ -166,11 +218,20 @@ class Mobo_Core_Automatic_Shipping {
 			}
 		}
 
+		update_option( self::OPTION_RETIRED_INSTANCES, $retired, false );
+		if ( $newly_disabled > 0 ) {
+			$notice = get_option( self::OPTION_RETIRED_NOTICE, array() );
+			$notice = is_array( $notice ) ? $notice : array();
+			update_option( self::OPTION_RETIRED_NOTICE, array( 'count' => absint( $notice['count'] ?? 0 ) + $newly_disabled, 'at' => time() ), false );
+		}
+
 		$result['deletedLegacyZones'] = $this->delete_empty_legacy_mobo_zones( $managed, $fallbacks, $mirrors );
-		if ( empty( $failures ) && ! $this->legacy_mobo_runtime_is_retired() ) {
+		/* Instances already disabled once and re-enabled by the merchant are theirs now:
+		 * they do not count as "still active" (the policy would otherwise never settle). */
+		if ( empty( $failures ) && ! $this->legacy_mobo_runtime_is_retired( $force ? array() : $retired ) ) {
 			$failures[] = array( 'methodId' => self::METHOD_ID, 'reason' => 'legacy-mobo-method-still-active' );
 		}
-		if ( empty( $failures ) && ! $this->legacy_auxiliary_runtime_is_retired( $fallbacks, $mirrors ) ) {
+		if ( empty( $failures ) && ! $this->legacy_auxiliary_runtime_is_retired( $fallbacks, $mirrors, $force ? array() : $retired ) ) {
 			$failures[] = array( 'reason' => 'legacy-auxiliary-shipping-still-active' );
 		}
 		$result['failures'] = $failures;
@@ -216,7 +277,11 @@ class Mobo_Core_Automatic_Shipping {
 	 *
 	 * @return bool
 	 */
-	private function legacy_mobo_runtime_is_retired() {
+	private function legacy_mobo_runtime_is_retired( $skip = array() ) {
+		$skip = is_array( $skip ) ? $skip : array();
+		if ( ! empty( $skip ) ) {
+			$this->legacy_runtime_retired_cache = null;
+		}
 		if ( null !== $this->legacy_runtime_retired_cache ) {
 			return (bool) $this->legacy_runtime_retired_cache;
 		}
@@ -231,6 +296,9 @@ class Mobo_Core_Automatic_Shipping {
 		}
 		foreach ( $rows as $row ) {
 			$instance_id = absint( isset( $row['instance_id'] ) ? $row['instance_id'] : 0 );
+			if ( isset( $skip[ self::METHOD_ID . ':' . $instance_id ] ) ) {
+				continue;
+			}
 			if ( ! empty( $row['is_enabled'] ) ) {
 				$this->legacy_runtime_retired_cache = false;
 				return false;
@@ -255,8 +323,12 @@ class Mobo_Core_Automatic_Shipping {
 	 * @param array $mirrors Recorded Mobo-created mirror maps.
 	 * @return bool
 	 */
-	private function legacy_auxiliary_runtime_is_retired( $fallbacks, $mirrors ) {
+	private function legacy_auxiliary_runtime_is_retired( $fallbacks, $mirrors, $skip = array() ) {
+		$skip = is_array( $skip ) ? $skip : array();
 		foreach ( is_array( $fallbacks ) ? $fallbacks : array() as $instance_id ) {
+			if ( isset( $skip[ 'flat_rate:' . absint( $instance_id ) ] ) ) {
+				continue;
+			}
 			if ( ! $this->legacy_instance_is_disabled( 'flat_rate', absint( $instance_id ) ) ) {
 				return false;
 			}
@@ -265,6 +337,9 @@ class Mobo_Core_Automatic_Shipping {
 			foreach ( is_array( $zone_map ) ? $zone_map : array() as $source_key => $instance_id ) {
 				$parts = explode( ':', (string) $source_key );
 				$method_id = isset( $parts[1] ) ? sanitize_key( (string) $parts[1] ) : '';
+				if ( '' !== $method_id && isset( $skip[ $method_id . ':' . absint( $instance_id ) ] ) ) {
+					continue;
+				}
 				if ( '' !== $method_id && ! $this->legacy_instance_is_disabled( $method_id, absint( $instance_id ) ) ) {
 					return false;
 				}

@@ -296,15 +296,27 @@ class Mobo_Core_Maintenance {
 		$preserved = 0;
 		$blocked = 0;
 		$likely = false;
+		$can_preserve = class_exists( 'Mobo_Core_Sync_Health' ) && method_exists( 'Mobo_Core_Sync_Health', 'preserve_terminal_update_variant_evidence' );
+		/* Terminal attribute failures that can NEVER be preserved (no owning
+		 * Connection, or no Sync Health store) are kept as evidence but excluded from
+		 * the cleanup scan: they used to be selected first (ORDER BY id) on every pass,
+		 * counted as "blocked", which kept likelyRemaining=true (maintenance pinned to
+		 * the 5-minute catch-up interval forever) and stopped the pass before any
+		 * newer failed row could be cleaned. They are counted and reported once. */
+		$terminal_sql = "event_type='UpdateVariant' AND try_count >= 5 AND last_error LIKE 'Incomplete Mobo variant attributes.%%'"; // always used inside prepare(): %% is a literal %
+		$unpreservable_sql = $can_preserve ? "( {$terminal_sql} AND connection_id = 0 )" : "( {$terminal_sql} )";
+		$unpreservable = self::report_unpreservable_failed_events( $table, $cutoff, $unpreservable_sql );
 
 		while ( self::has_time( $deadline, 0.03 ) && $total < $max_rows ) {
 			$limit = min( self::DELETE_CHUNK_SIZE, $max_rows - $total );
 			$wpdb->last_error = '';
+			/* Metadata only: payload_json (can be large) is loaded per row only for the
+			 * terminal rows whose evidence must be preserved. */
 			$rows = $wpdb->get_results(
 				$wpdb->prepare(
-					"SELECT id, connection_id, event_type, entity_type, entity_guid, event_version, try_count, payload_json, last_error, updated_at
+					"SELECT id, connection_id, event_type, entity_type, entity_guid, event_version, try_count, last_error, updated_at
 					 FROM {$table}
-					 WHERE status='failed' AND updated_at < %s
+					 WHERE status='failed' AND updated_at < %s AND NOT {$unpreservable_sql}
 					 ORDER BY id ASC
 					 LIMIT %d",
 					$cutoff,
@@ -332,7 +344,13 @@ class Mobo_Core_Maintenance {
 					&& 0 === strpos( $error, 'Incomplete Mobo variant attributes.' );
 
 				if ( $is_terminal ) {
-					$payload = json_decode( (string) ( isset( $row['payload_json'] ) ? $row['payload_json'] : '' ), true );
+					$wpdb->last_error = '';
+					$payload_json = $wpdb->get_var( $wpdb->prepare( "SELECT payload_json FROM {$table} WHERE id = %d", $id ) );
+					if ( '' !== trim( (string) $wpdb->last_error ) ) {
+						$blocked++;
+						continue;
+					}
+					$payload = json_decode( (string) $payload_json, true );
 					$connection_id = absint( isset( $row['connection_id'] ) ? $row['connection_id'] : 0 );
 					$ok = false;
 					if ( class_exists( 'Mobo_Core_Sync_Health' ) && method_exists( 'Mobo_Core_Sync_Health', 'preserve_terminal_update_variant_evidence' ) && $connection_id > 0 ) {
@@ -383,8 +401,63 @@ class Mobo_Core_Maintenance {
 			'deleted'                   => $total,
 			'preservedTerminalEvidence' => $preserved,
 			'blocked'                   => $blocked,
+			'unpreservable'             => $unpreservable,
 			'likelyRemaining'           => $likely,
 		);
+	}
+
+	/** Option: last reported count of unpreservable terminal failed events. */
+	const OPTION_UNPRESERVABLE_REPORTED = 'mobo_core_maintenance_unpreservable_failed_events';
+
+	/**
+	 * Count terminal failed events that can never be preserved and report them once
+	 * (again only when the count grows). They are kept, never deleted silently.
+	 *
+	 * @param string $table Sync-event table.
+	 * @param string $cutoff UTC cutoff.
+	 * @param string $unpreservable_sql Internal SQL predicate.
+	 * @return int Count (0 on a read failure).
+	 */
+	private static function report_unpreservable_failed_events( $table, $cutoff, $unpreservable_sql ) {
+		global $wpdb;
+		$wpdb->last_error = '';
+		$count = absint( $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$table} WHERE status='failed' AND updated_at < %s AND {$unpreservable_sql}", $cutoff ) ) );
+		if ( '' !== trim( (string) $wpdb->last_error ) ) {
+			return 0;
+		}
+		$reported = get_option( self::OPTION_UNPRESERVABLE_REPORTED, array() );
+		$reported = is_array( $reported ) ? $reported : array();
+		if ( 0 === $count ) {
+			if ( ! empty( $reported ) ) {
+				delete_option( self::OPTION_UNPRESERVABLE_REPORTED );
+			}
+			return 0;
+		}
+		if ( $count > absint( $reported['count'] ?? 0 ) ) {
+			update_option( self::OPTION_UNPRESERVABLE_REPORTED, array( 'count' => $count, 'reportedAt' => time() ), false );
+			if ( class_exists( 'Mobo_Core_Logger' ) ) {
+				Mobo_Core_Logger::warning( 'Terminal failed sync events without an owning Connection cannot be preserved; they are kept and skipped by cleanup.', array( 'count' => $count ) );
+			}
+			if ( class_exists( 'Mobo_Core_Problem_Report' ) ) {
+				try {
+					Mobo_Core_Problem_Report::record(
+						'sync_event_unpreservable',
+						array(
+							'severity'    => 'warn',
+							'scope'       => 'queue',
+							'object_type' => 'sync_event',
+							'object_id'   => 'failed-terminal',
+							'title'       => 'رویدادهای ناموفق نهایی بدون اتصال مالک قابل نگهداری در سلامت همگام‌سازی نیستند',
+							'detail'      => $count . ' terminal UpdateVariant failures have no owning Connection; they are kept and skipped by maintenance cleanup.',
+							'data'        => array( 'count' => $count ),
+						)
+					);
+				} catch ( Throwable $e ) {
+					unset( $e );
+				}
+			}
+		}
+		return $count;
 	}
 
 	/** Delete selected failed event IDs only if their retained state is unchanged. */
