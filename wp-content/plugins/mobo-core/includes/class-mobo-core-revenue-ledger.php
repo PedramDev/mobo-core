@@ -715,7 +715,12 @@ class Mobo_Core_Revenue_Ledger {
 	/**
 	 * A flagless (pre-costConverted) record holds a possibly unconverted cost: it
 	 * is wrong only when the Source unit of its Connection needs a conversion to the
-	 * order currency (e.g. Source IRR, order IRT). Unknown unit = not different.
+	 * order currency (e.g. Source IRR, order IRT).
+	 *
+	 * Review2 6: when the Connection's unit is unknown (e.g. not provisioned any
+	 * more), the record's own costSourceUnit decides: a different unit (or MIXED)
+	 * is legacy; no stored unit (10.33.x records) keeps the record as it is -
+	 * counted normally, never guessed as converted or unconverted.
 	 *
 	 * @param array $record Ledger record.
 	 * @return bool
@@ -727,7 +732,13 @@ class Mobo_Core_Revenue_Ledger {
 		}
 		$unit = $this->source_unit_cache[ $connection_id ];
 		if ( '' === trim( $unit ) ) {
-			return false;
+			$unit = strtoupper( trim( (string) ( $record['costSourceUnit'] ?? '' ) ) );
+			if ( '' === $unit ) {
+				return false;
+			}
+			if ( 'MIXED' === $unit ) {
+				return true;
+			}
 		}
 		$one = self::convert_cost_to_order_currency( 1.0, $unit, (string) ( $record['currency'] ?? '' ) );
 		return null === $one || abs( (float) $one - 1.0 ) > 0.000001;

@@ -576,11 +576,21 @@ class Mobo_Core_Price_Calculator {
 
 	/** One aggregated problem report per request (count + sample). */
 	public static function flush_rounding_floor_report() {
-		if ( empty( self::$rounding_floor_hits ) || ! class_exists( 'Mobo_Core_Problem_Report' ) ) {
+		if ( empty( self::$rounding_floor_hits ) ) {
 			return;
 		}
 		$hits = array_values( array_unique( array_map( 'absint', self::$rounding_floor_hits ) ) );
 		self::$rounding_floor_hits = array();
+		/* Review2 6: a running total across runs (each product counted once - its
+		 * meta flag is written once); the sample keeps the latest ids. */
+		$total = get_option( 'mobo_core_rounding_floor_total', array() );
+		$total = is_array( $total ) ? $total : array();
+		$total['count']  = absint( $total['count'] ?? 0 ) + count( $hits );
+		$total['sample'] = array_slice( array_values( array_unique( array_merge( $hits, array_map( 'absint', (array) ( $total['sample'] ?? array() ) ) ) ) ), 0, 20 );
+		update_option( 'mobo_core_rounding_floor_total', $total, false );
+		if ( ! class_exists( 'Mobo_Core_Problem_Report' ) ) {
+			return;
+		}
 		Mobo_Core_Problem_Report::record(
 			'price_rounding_below_cost',
 			array(
@@ -590,7 +600,7 @@ class Mobo_Core_Price_Calculator {
 				'object_id'   => 'price_rounding',
 				'title'       => 'گرد کردن قیمت به پایین، قیمت برخی محصولات را کمتر از قیمت خرید از منبع می‌کرد؛ قیمت آن‌ها به بالا گرد شد',
 				'detail'      => 'Rounding down/nearest would have priced below the Source cost; rounded up instead.',
-				'data'        => array( 'count' => count( $hits ), 'sample' => array_slice( $hits, 0, 20 ) ),
+				'data'        => array( 'count' => $total['count'], 'lastRun' => count( $hits ), 'sample' => $total['sample'] ),
 			)
 		);
 	}
