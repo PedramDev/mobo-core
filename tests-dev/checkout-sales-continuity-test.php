@@ -652,7 +652,7 @@ $GLOBALS['orders'][6101] = $uo;
 $box = substr( $src, strpos( $src, '$pending_remote_order_id = absint( $order->get_meta( \'_mobo_order_pending_remote_id\', true ) );' ), 4000 );
 $box = substr( $box, 0, strpos( $box, 'return $state;' ) );
 check( false !== strpos( $box, "\$state['remoteOrderId'] = \$pending_remote_order_id;" ) && false !== strpos( $box, "'بررسی دوباره پرداخت در موبو'" ) && false === strpos( $box, "requiresVerifiedAbsent'] = true" ), 'order box: remote order unpaid -> "re-check payment" + "I cancelled it on the Source" (no misleading "verified absent" retry)' );
-check( false !== strpos( $src, "if ( ! empty( \$state['remoteOrderId'] ) ) {\n\t\t\techo '<form method=\"post\"" ) && false !== strpos( $src, 'name="remote_order_id" required' ), 'cancel form asks for the remote order number and a confirmation' );
+check( false !== strpos( $src, "\$this->render_box_action( 'mobo_core_confirm_remote_cancelled', \$order_id," ) && false !== strpos( $src, 'data-mobo-name="remote_order_id" data-mobo-required="1"' ) && false !== strpos( $src, 'data-mobo-name="mobo_confirm" value="1" data-mobo-required="1"' ), 'cancel action asks for the remote order number and a confirmation (no nested form)' );
 $bad = call( $cv, 'confirm_remote_order_cancelled', $uo, 778, 1 );
 check( is_wp_error( $bad ) && 'mobo_core_remote_id_mismatch' === $bad->get_error_code() && 777 === absint( $uo->get_meta( '_mobo_order_pending_remote_id' ) ), 'typed remote id must equal the durable one (nothing changes otherwise)' );
 Mobo_Core_Problem_Report::$log = array();

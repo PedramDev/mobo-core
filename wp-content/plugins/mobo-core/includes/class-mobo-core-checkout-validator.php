@@ -9973,6 +9973,10 @@ class Mobo_Core_Checkout_Validator {
 		$this->resolve_order_problems( $order );
 		$order->update_meta_data( '_mobo_order_submitted', 'yes' );
 		$order->update_meta_data( '_mobo_order_submit_status', 'success' );
+		/* Orderbox defect 2: holds/reviews before the purchase are settled by it;
+		 * a later post-payment divergence keeps its own flag. */
+		$order->delete_meta_data( '_mobo_order_requires_review' );
+		$order->delete_meta_data( '_mobo_order_stale_reason' );
 		$order->delete_meta_data( '_mobo_order_submit_queued' );
 		$order->delete_meta_data( '_mobo_order_submit_context' );
 		$order->update_meta_data( '_mobo_order_submitted_at', time() );
@@ -11838,7 +11842,24 @@ class Mobo_Core_Checkout_Validator {
 			return $state;
 		}
 
-		if ( 'processing' !== sanitize_key( (string) $order->get_status() ) ) {
+		/* Orderbox defect 2: held orders say what they wait for; their Send / Dismiss
+		 * buttons are rendered next to this state (no second Retry button). */
+		$held_labels = array(
+			'held_stale'                  => array( 'منتظر تصمیم شما: ارسال یا رد', 'این سفارش برای خرید خودکار نگه داشته شد. اگر قبلاً دستی در موبو ثبت نشده، «ارسال به موبو» را بزنید؛ وگرنه «رد».' ),
+			self::COMPLETED_REVIEW_STATUS => array( 'تکمیل‌شده پیش از خرید؛ منتظر تصمیم شما', 'سفارش پیش از تمام شدن خرید از موبو «تکمیل‌شده» شد و خودکار خریده نمی‌شود. «ارسال به موبو» یا «رد» را انتخاب کنید.' ),
+			self::ADDRESS_HOLD_STATUS     => array( 'منتظر تعیین تکلیف آدرس', 'آدرس این سفارش هنوز در سامانه مرکزی تطبیق آدرس تعیین تکلیف نشده است. پس از اصلاح آدرس یا تأیید آن، سفارش آماده ارسال می‌شود.' ),
+			self::SHIPPING_HOLD_STATUS    => array( 'منتظر نگاشت روش ارسال', 'روش ارسال این سفارش به روش ارسال موبو نگاشت نشده است. پس از افزودن نگاشت، سفارش آماده ارسال می‌شود.' ),
+		);
+		if ( isset( $held_labels[ $submit_status ] ) && ! in_array( $attempt_state, array( 'running_recent', 'running_stale', 'uncertain' ), true ) ) {
+			$state['label']   = $held_labels[ $submit_status ][0];
+			$state['tone']    = 'warning';
+			$state['message'] = $held_labels[ $submit_status ][1];
+			return $state;
+		}
+
+		/* A completed order the administrator released (admin_send) or the gateway
+		 * completed (payment_complete) is still eligible: same rule as the purchase. */
+		if ( ! $this->order_status_allows_submission( $order ) ) {
 			$state['label']   = 'خارج از وضعیت ارسال';
 			$state['message'] = 'ارسال سفارش موبو فقط زمانی مجاز است که سفارش WooCommerce در وضعیت «در حال انجام (processing)» باشد.';
 			return $state;
@@ -11946,25 +11967,73 @@ class Mobo_Core_Checkout_Validator {
 		$confirm = $verified_absent
 			? 'تأیید می‌کنم در موبو بررسی کرده‌ام و این سفارش/پرداخت ایجاد نشده است. ارسال مجدد انجام شود؟'
 			: ( ! empty( $state['confirmText'] ) ? (string) $state['confirmText'] : 'ارسال این سفارش به موبو انجام شود؟' );
-		echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '" style="margin-top:10px;">';
-		echo '<input type="hidden" name="action" value="mobo_core_retry_mobo_order_submission">';
-		echo '<input type="hidden" name="order_id" value="' . esc_attr( (string) $order_id ) . '">';
-		if ( $verified_absent ) {
-			echo '<input type="hidden" name="verified_absent" value="1">';
-		}
-		wp_nonce_field( 'mobo_core_retry_mobo_order_submission_' . $order_id );
-		echo '<button type="submit" class="button button-primary" onclick="return confirm(' . esc_attr( wp_json_encode( $confirm ) ) . ');">' . esc_html( (string) $state['retryLabel'] ) . '</button>';
-		echo '</form>';
+		$this->render_box_action(
+			'mobo_core_retry_mobo_order_submission',
+			$order_id,
+			(string) $state['retryLabel'],
+			'button button-primary',
+			$confirm,
+			$verified_absent ? array( 'verified_absent' => '1' ) : array()
+		);
 		if ( ! empty( $state['remoteOrderId'] ) ) {
-			echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '" style="margin-top:10px;">';
-			echo '<input type="hidden" name="action" value="mobo_core_confirm_remote_cancelled">';
-			echo '<input type="hidden" name="order_id" value="' . esc_attr( (string) $order_id ) . '">';
-			wp_nonce_field( 'mobo_core_confirm_remote_cancelled_' . $order_id );
-			echo '<p><label>شماره سفارش موبو که لغو کردید: <input type="number" name="remote_order_id" required min="1" style="width:9em"></label></p>';
-			echo '<p><label><input type="checkbox" name="mobo_confirm" value="1" required> سفارش موبو #' . esc_html( (string) absint( $state['remoteOrderId'] ) ) . ' را در پنل موبو لغو کردم (اگر پرداخت شده بود، بازگشت وجه آن را در موبو پیگیری می‌کنم).</label></p>';
-			echo '<button type="submit" class="button">سفارش را در موبو لغو کردم</button>';
-			echo '</form>';
+			$inner  = '<p><label>شماره سفارش موبو که لغو کردید: <input type="number" data-mobo-name="remote_order_id" data-mobo-required="1" min="1" style="width:9em"></label></p>';
+			$inner .= '<p><label><input type="checkbox" data-mobo-name="mobo_confirm" value="1" data-mobo-required="1"> سفارش موبو #' . esc_html( (string) absint( $state['remoteOrderId'] ) ) . ' را در پنل موبو لغو کردم (اگر پرداخت شده بود، بازگشت وجه آن را در موبو پیگیری می‌کنم).</label></p>';
+			$this->render_box_action( 'mobo_core_confirm_remote_cancelled', $order_id, 'سفارش را در موبو لغو کردم', 'button', '', array(), $inner );
 		}
+	}
+
+	/** @var bool The order-box submit script was printed on this page. */
+	private static $box_script_printed = false;
+
+	/**
+	 * Order-box action WITHOUT a nested <form>. The Mobo box sits inside
+	 * WooCommerce's order form (HPOS and legacy post screens); browsers drop a
+	 * nested form, so the old box buttons never reached the plugin. The button
+	 * builds a temporary form appended to <body> (outside the order form) and
+	 * POSTs to admin-post.php with the same action, per-order nonce and referer;
+	 * the handlers keep their capability/nonce checks. The button disables itself
+	 * after the first click (double-click protection).
+	 *
+	 * @param string $action admin-post action.
+	 * @param int    $order_id Order.
+	 * @param string $label Button label.
+	 * @param string $class Button classes.
+	 * @param string $confirm Confirmation text ('' = none).
+	 * @param array  $fields Extra hidden fields.
+	 * @param string $inner_html Extra inputs (data-mobo-name instead of name, so the
+	 *                           order form never submits them).
+	 * @return void
+	 */
+	private function render_box_action( $action, $order_id, $label, $class, $confirm = '', $fields = array(), $inner_html = '' ) {
+		$order_id = absint( $order_id );
+		echo '<div class="mobo-box-action" style="margin-top:10px;" data-mobo-action="' . esc_attr( sanitize_key( (string) $action ) ) . '" data-mobo-order="' . esc_attr( (string) $order_id ) . '" data-mobo-nonce="' . esc_attr( wp_create_nonce( sanitize_key( (string) $action ) . '_' . $order_id ) ) . '" data-mobo-confirm="' . esc_attr( (string) $confirm ) . '" data-mobo-fields="' . esc_attr( (string) wp_json_encode( is_array( $fields ) ? $fields : array() ) ) . '">';
+		echo $inner_html; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- built from escaped parts by the callers.
+		echo '<button type="button" class="' . esc_attr( (string) $class ) . '" data-mobo-submit="1">' . esc_html( (string) $label ) . '</button>';
+		echo '</div>';
+		$this->print_box_action_script();
+	}
+
+	/** Print the order-box submit script once per page. */
+	private function print_box_action_script() {
+		if ( self::$box_script_printed ) {
+			return;
+		}
+		self::$box_script_printed = true;
+		$url = wp_json_encode( admin_url( 'admin-post.php' ) );
+		$required = wp_json_encode( 'لطفاً همه موارد لازم را تکمیل و تأیید کنید.' );
+		echo '<script>(function(){if(window.moboBoxActions){return;}window.moboBoxActions=true;'
+			. 'document.addEventListener("click",function(e){var b=e.target&&e.target.closest?e.target.closest("[data-mobo-submit]"):null;if(!b){return;}e.preventDefault();'
+			. 'var box=b.closest(".mobo-box-action");if(!box||b.disabled){return;}'
+			. 'var c=box.getAttribute("data-mobo-confirm");if(c&&!window.confirm(c)){return;}'
+			. 'var f=document.createElement("form");f.method="post";f.action=' . $url . ';f.style.display="none";'
+			. 'var add=function(n,v){var i=document.createElement("input");i.type="hidden";i.name=n;i.value=v;f.appendChild(i);};'
+			. 'add("action",box.getAttribute("data-mobo-action"));add("order_id",box.getAttribute("data-mobo-order"));add("_wpnonce",box.getAttribute("data-mobo-nonce"));add("_wp_http_referer",window.location.pathname+window.location.search);'
+			. 'var extra={};try{extra=JSON.parse(box.getAttribute("data-mobo-fields")||"{}");}catch(x){extra={};}'
+			. 'Object.keys(extra).forEach(function(k){add(k,extra[k]);});'
+			. 'var inputs=box.querySelectorAll("[data-mobo-name]");for(var k=0;k<inputs.length;k++){var i=inputs[k];var req="1"===i.getAttribute("data-mobo-required");'
+			. 'if("checkbox"===i.type){if(req&&!i.checked){window.alert(' . $required . ');return;}if(i.checked){add(i.getAttribute("data-mobo-name"),i.value);}}'
+			. 'else{if(req&&""===String(i.value).trim()){window.alert(' . $required . ');i.focus();return;}add(i.getAttribute("data-mobo-name"),i.value);}}'
+			. 'b.disabled=true;b.setAttribute("aria-busy","true");document.body.appendChild(f);f.submit();});})();</script>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- static script, JSON-encoded values.
 	}
 
 	/**
@@ -11988,10 +12057,7 @@ class Mobo_Core_Checkout_Validator {
 			array( 'mobo_core_stale_order_send', 'ارسال به موبو', 'button button-primary', 'مطمئن هستید این سفارش قبلاً دستی در موبو ثبت نشده و اکنون باید خرید شود؟' ),
 			array( 'mobo_core_stale_order_dismiss', 'رد (ارسال نشود)', 'button', 'این سفارش هرگز خودکار به موبو ارسال نمی‌شود. ادامه می‌دهید؟' ),
 		) as $action ) {
-			echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '" style="display:inline;margin-inline-end:6px;" onsubmit="return confirm(' . esc_attr( wp_json_encode( $action[3] ) ) . ');">';
-			echo '<input type="hidden" name="action" value="' . esc_attr( $action[0] ) . '"><input type="hidden" name="order_id" value="' . esc_attr( (string) $order_id ) . '">';
-			wp_nonce_field( $action[0] . '_' . $order_id );
-			echo '<button type="submit" class="' . esc_attr( $action[2] ) . '">' . esc_html( $action[1] ) . '</button></form>';
+			$this->render_box_action( $action[0], $order_id, $action[1], $action[2], $action[3] );
 		}
 	}
 
@@ -12038,12 +12104,7 @@ class Mobo_Core_Checkout_Validator {
 		if ( ! empty( $log_array ) ) {
 			echo '<textarea readonly onclick="this.select();" style="width:100%;min-height:220px;font-family:monospace;font-size:11px;direction:ltr;">' . esc_textarea( $copy ) . '</textarea>';
 			echo '<p class="description">این لاگ برای پشتیبانی است. فیلدهای حساس شناخته‌شده ماسک می‌شوند و body غیر JSON به‌صورت خام ذخیره نمی‌شود. پاک‌کردن لاگ، وضعیت ارسال/Retry guard یا شناسه سفارش موبو را تغییر نمی‌دهد.</p>';
-			echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '" style="margin-top:8px;">';
-			echo '<input type="hidden" name="action" value="mobo_core_clear_mobo_order_log">';
-			echo '<input type="hidden" name="order_id" value="' . esc_attr( (string) $order_id ) . '">';
-			wp_nonce_field( 'mobo_core_clear_mobo_order_log_' . $order_id );
-			echo '<button type="submit" class="button" onclick="return confirm(&quot;فقط لاگ فنی این سفارش پاک شود؟ وضعیت ارسال و guardهای ایمنی حفظ می‌شوند.&quot;);">پاک کردن لاگ فنی</button>';
-			echo '</form>';
+			$this->render_box_action( 'mobo_core_clear_mobo_order_log', $order_id, 'پاک کردن لاگ فنی', 'button', 'فقط لاگ فنی این سفارش پاک شود؟ وضعیت ارسال و guardهای ایمنی حفظ می‌شوند.' );
 		} else {
 			echo '<p class="description">برای این سفارش هنوز لاگ فنی موبو ثبت نشده است.</p>';
 		}

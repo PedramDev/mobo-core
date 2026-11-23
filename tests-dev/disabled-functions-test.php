@@ -330,6 +330,7 @@ $suites = array(
 	'audit2-money-test.php'             => array( 'getmypid' ), // audit 2 money path: G1 hold+dequeue, G11 race, G13 budget, G3 (temp dir named with getmypid()).
 	'audit3-money-test.php'             => array( 'getmypid' ), // round 3 money review.
 	'coverage-money-test.php'           => array(), // coverage audit: pricing semantics, rounding floor, wallet alert, address hold, wording.
+	'orderbox-test.php'                 => array(), // order box without nested forms; state after Send.
 	'environment-gaps-test.php'         => array( 'exec' ), // the harness spawns the mobo-cron.php child with exec().
 	/* Data health scanner/repairs: deadline/memory guards, random ids, file probes. */
 	'data-health-test.php'              => array(),

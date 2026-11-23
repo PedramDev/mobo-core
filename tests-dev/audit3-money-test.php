@@ -549,7 +549,7 @@ call( $cv, 'release_held_order_by_admin', $hr, 'admin_retry_as_send' );
 check( 'admin_send' === $hr->get_meta( '_mobo_order_paid_trigger' ) && ! isset( get_option( Mobo_Core_Checkout_Validator::STALE_INDEX_OPTION )[5006] ) && in_array( array( 'resolve', 'order_completed_review', '5006', 1 ), Mobo_Core_Problem_Report::$log, true ), 'administrator Send (shared by notice, order screen and Retry): explicit trigger, out of the held list, problem resolved' );
 $retry = substr( $src, strpos( $src, 'public function handle_admin_retry_mobo_order_submission()' ), 3200 );
 check( false !== strpos( $retry, "\$this->release_held_order_by_admin( \$order, 'admin_retry_as_send' );" ) && strpos( $retry, "check_admin_referer( 'mobo_core_retry_mobo_order_submission_' . \$order_id );" ) < strpos( $retry, 'release_held_order_by_admin' ) && strpos( $retry, "current_user_can( 'manage_woocommerce' )" ) < strpos( $retry, 'release_held_order_by_admin' ), 'Retry acts as Send for held orders, after the capability and nonce checks' );
-check( false !== strpos( $src, '$this->render_held_order_actions( $order );' ) && false !== strpos( $src, "wp_nonce_field( \$action[0] . '_' . \$order_id );" ), 'order edit screen shows Send/Dismiss for held_stale and held_completed_review (manage_woocommerce, per-order nonce)' );
+check( false !== strpos( $src, '$this->render_held_order_actions( $order );' ) && false !== strpos( $src, '$this->render_box_action( $action[0], $order_id, $action[1], $action[2], $action[3] );' ), 'order edit screen shows Send/Dismiss for held_stale and held_completed_review (manage_woocommerce, per-order nonce; no nested form)' );
 
 echo PHP_EOL . ( $failures ? "FAILED: $failures of $checks" : "ALL $checks CHECKS PASSED" ) . PHP_EOL;
 exit( $failures ? 1 : 0 );
