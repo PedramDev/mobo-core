@@ -582,6 +582,18 @@ class Mobo_Core_Migration {
 		$started     = microtime( true );
 		try {
 			$result = self::run_budgeted_slice_scoped( $source, $time_budget_seconds, $max_iterations );
+			/* Truthful kick answer: a product that cannot be mirrored is reported
+			 * (blocked / next retry / quarantined), never a silent success. */
+			if ( is_array( $result ) && class_exists( 'Mobo_Core_Storage_Backfill' ) && method_exists( 'Mobo_Core_Storage_Backfill', 'health' ) ) {
+				try {
+					$backfill = Mobo_Core_Storage_Backfill::health();
+					$result['backfill']            = $backfill;
+					$result['backfillBlocked']     = absint( $backfill['blocked'] );
+					$result['backfillQuarantined'] = absint( $backfill['quarantined'] );
+				} catch ( Throwable $e ) {
+					$result['backfill'] = array( 'status' => 'unavailable' );
+				}
+			}
 			if ( class_exists( 'Mobo_Core_Error_Log' ) ) {
 				Mobo_Core_Error_Log::record_event( 'migration', $slice_id, is_array( $result ) && isset( $result['status'] ) ? (string) $result['status'] : 'unknown', (int) round( ( microtime( true ) - $started ) * 1000 ), array( 'source' => sanitize_key( (string) $source ) ) );
 				Mobo_Core_Error_Log::capture_db_error( 'migration-slice' );

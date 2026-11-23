@@ -1,0 +1,175 @@
+<?php
+/**
+ * Live finding (griffinstore, 10.34.78 retest): "Custom-storage backfill failed
+ * for product ahf595839-s8 at legacy map id 674512", 150+ attempts; the
+ * operational retirement stayed in waiting-backfill, the migration could never
+ * stamp and every kick answered 200 in about 1 s.
+ *
+ * The bridge recorded repository_write_failed for an object whose Custom row
+ * already existed: the repository fails closed when the Custom row's revision
+ * watermarks cross the legacy snapshot (or are equal with a different state),
+ * so the row could never mirror and the cursor never moved.
+ *
+ * Requirement: no single product blocks the migration forever.
+ *  [1] a failing row is retried with backoff (not on every kick) and reported
+ *      truthfully (blocked, attempts, next retry);
+ *  [2] after 5 failures it is quarantined: problem with the reason and the
+ *      legacy map id, legacy data untouched, the backfill continues and
+ *      completes (completed-gaps -> the retirement and the stamp can proceed);
+ *  [3] the bounded repair path retries it later and resolves the problem.
+ *
+ * REAL MySQL/MariaDB scratch database (created and dropped); skipped without
+ * MOBO_TEST_MYSQL_HOST / _PORT / _USER / _PASS.
+ *
+ * Run: php tests-dev/storage-backfill-quarantine-db-test.php   (PHP 7.4 and 8.x)
+ */
+
+define( 'ABSPATH', __DIR__ . '/' );
+define( 'ARRAY_A', 'ARRAY_A' );
+if ( ! defined( 'HOUR_IN_SECONDS' ) ) { define( 'HOUR_IN_SECONDS', 3600 ); }
+$host = getenv( 'MOBO_TEST_MYSQL_HOST' );
+$pass = getenv( 'MOBO_TEST_MYSQL_PASS' );
+if ( false === $host || false === $pass || ! class_exists( 'mysqli' ) ) {
+	echo "skipped: no test database configured (MOBO_TEST_MYSQL_*)\n";
+	exit( 0 );
+}
+mysqli_report( MYSQLI_REPORT_OFF );
+$link = new mysqli( $host, (string) ( getenv( 'MOBO_TEST_MYSQL_USER' ) ?: 'root' ), $pass, '', (int) ( getenv( 'MOBO_TEST_MYSQL_PORT' ) ?: 3306 ) );
+if ( $link->connect_error ) { echo "skipped: test database unreachable\n"; exit( 0 ); }
+$link->set_charset( 'utf8mb4' );
+$dbname = 'mobo_backfill_quarantine_test_' . getmypid();
+$link->query( "CREATE DATABASE `{$dbname}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci" );
+$link->select_db( $dbname );
+register_shutdown_function( static function () use ( $link, $dbname ) { $link->query( "DROP DATABASE IF EXISTS `{$dbname}`" ); } );
+
+$GLOBALS['checks'] = 0; $GLOBALS['fails'] = 0; $GLOBALS['opts'] = array(); $GLOBALS['problems'] = array(); $GLOBALS['resolved'] = array();
+function t_check( $c, $l ) { $GLOBALS['checks']++; if ( $c ) { echo "  ok   - {$l}\n"; return; } $GLOBALS['fails']++; echo "  FAIL - {$l}\n"; }
+function t_same( $e, $a, $l ) { t_check( $e === $a, $l . ( $e === $a ? '' : ' (expected ' . var_export( $e, true ) . ', got ' . var_export( $a, true ) . ')' ) ); }
+
+/* --- minimal WordPress --- */
+function absint( $v ) { return abs( (int) $v ); }
+function sanitize_key( $k ) { return preg_replace( '/[^a-z0-9_\-]/', '', strtolower( (string) $k ) ); }
+function sanitize_text_field( $t ) { return trim( (string) $t ); }
+function current_time( $t, $gmt = 0 ) { return gmdate( 'Y-m-d H:i:s' ); }
+function get_option( $n, $d = false ) { return array_key_exists( $n, $GLOBALS['opts'] ) ? $GLOBALS['opts'][ $n ] : $d; }
+function update_option( $n, $v, $a = null ) { $GLOBALS['opts'][ $n ] = $v; return true; }
+function delete_option( $n ) { unset( $GLOBALS['opts'][ $n ] ); return true; }
+function wp_list_pluck( $l, $f ) { return array_map( static function ( $r ) use ( $f ) { return $r[ $f ]; }, $l ); }
+function update_meta_cache( $t, $ids ) { return true; }
+function wp_cache_delete( $k, $g = '' ) { return true; }
+function wp_json_encode( $v ) { return json_encode( $v ); }
+function get_post_type( $id ) { return $GLOBALS['wpdb']->get_var( 'SELECT post_type FROM wp_posts WHERE ID = ' . (int) $id ) ?: false; }
+function get_post_status( $id ) { return $GLOBALS['wpdb']->get_var( 'SELECT post_status FROM wp_posts WHERE ID = ' . (int) $id ) ?: false; }
+
+final class Mysqli_WPDB {
+	public $prefix = 'wp_'; public $last_error = ''; private $l;
+	public function __construct( $l ) { $this->l = $l; }
+	public function prepare( $q, ...$a ) {
+		if ( 1 === count( $a ) && is_array( $a[0] ) ) { $a = $a[0]; }
+		$i = 0; $l = $this->l;
+		return preg_replace_callback( '/%[dsf]/', static function ( $m ) use ( &$i, $a, $l ) { $v = $a[ $i++ ]; if ( null === $v ) { return 'NULL'; } return '%d' === $m[0] ? (string) (int) $v : ( '%f' === $m[0] ? (string) (float) $v : "'" . $l->real_escape_string( (string) $v ) . "'" ); }, $q );
+	}
+	private function run( $q ) { $r = $this->l->query( $q ); $this->last_error = $r ? '' : (string) $this->l->error; return $r; }
+	public function query( $q ) { $r = $this->run( $q ); if ( false === $r ) { return false; } return true === $r ? $this->l->affected_rows : $r->num_rows; }
+	public function get_results( $q, $o = null ) { $r = $this->run( $q ); if ( ! $r || true === $r ) { return $r ? array() : null; } $out = array(); while ( $row = $r->fetch_assoc() ) { $out[] = $row; } return $out; }
+	public function get_row( $q, $o = null ) { $r = $this->run( $q ); if ( ! $r || true === $r ) { return null; } $row = $r->fetch_assoc(); return $row ? $row : null; }
+	public function get_var( $q ) { $r = $this->run( $q ); if ( ! $r || true === $r ) { return null; } $row = $r->fetch_row(); return $row ? $row[0] : null; }
+}
+$db = new Mysqli_WPDB( $link );
+$GLOBALS['wpdb'] = $db;
+
+/* --- Mobo collaborators (fakes) --- */
+final class Mobo_Core_Storage_Mode { public static function writes_custom() { return true; } }
+final class Mobo_Core_Storage_Schema { public static function is_ready() { return true; } public static function table_name( $k ) { return 'wp_mobo_' . $k; } }
+final class Mobo_Core_Product_Map { const TYPE_PRODUCT = 'product'; const TYPE_VARIATION = 'variation'; public static function table_name() { return 'wp_mobo_product_map'; } public static function table_exists() { return true; } }
+final class Mobo_Core_Connection_Context { public static $id = 1; public static function get_effective_connection_id() { return self::$id; } public static function legacy_default_owner_allowed() { return true; } public static function run( $id, $cb ) { $o = self::$id; self::$id = $id; try { return $cb(); } finally { self::$id = $o; } } }
+final class Mobo_Core_Connection_Repository { public static function table_exists() { return true; } public static function get_by_id( $id ) { return array( 'id' => $id, 'is_enabled' => 1, 'is_default' => 1 ); } }
+final class Mobo_Core_Remote_Identity_Policy { public static function is_valid( $g ) { return '' !== (string) $g; } }
+final class Mobo_Core_Migration { public static function connection_scoped_writes_allowed() { return true; } }
+final class Mobo_Core_Problem_Report {
+	public static function record( $code, $args ) { $GLOBALS['problems'][ $code . '|' . $args['object_id'] ] = $args; return 'id'; }
+	public static function resolve( $code, $object_id ) { $GLOBALS['resolved'][] = $code . '|' . $object_id; unset( $GLOBALS['problems'][ $code . '|' . $object_id ] ); return true; }
+}
+/** Bridge: one product can never mirror (as on griffinstore) until $fixed. */
+final class Mobo_Core_Storage_Bridge {
+	public static $bad = 'ahf595839-s8'; public static $fixed = false; public static $calls = array();
+	private static function attempt( $guid, $id ) {
+		self::$calls[] = $guid;
+		if ( $guid === self::$bad && ! self::$fixed ) {
+			update_option( 'mobo_core_storage_dual_write_last_error', json_encode( array( 'entityType' => 'product', 'guid' => $guid, 'objectId' => $id, 'message' => 'repository_write_failed' ) ) );
+			return false;
+		}
+		return true;
+	}
+	public static function mirror_product_legacy_state( $g, $id, $inc = false ) { return self::attempt( $g, $id ); }
+	public static function mirror_variant_legacy_state( $g, $id, $p, $inc = false ) { return self::attempt( $g, $id ); }
+}
+
+require_once dirname( __DIR__ ) . '/wp-content/plugins/mobo-core/includes/class-mobo-core-storage-backfill.php';
+$B = 'Mobo_Core_Storage_Backfill';
+
+$link->query( 'CREATE TABLE wp_posts (ID bigint(20) unsigned NOT NULL, post_type varchar(20) NOT NULL, post_status varchar(20) NOT NULL, PRIMARY KEY (ID))' );
+$link->query( "CREATE TABLE wp_mobo_migrations (id bigint(20) unsigned NOT NULL AUTO_INCREMENT, connection_id bigint(20) unsigned NOT NULL DEFAULT 0, migration_key varchar(191) NOT NULL, migration_version int NOT NULL DEFAULT 1, status varchar(32) NOT NULL DEFAULT 'pending', cursor_bigint bigint(20) unsigned NOT NULL DEFAULT 0, cursor_text varchar(191) NOT NULL DEFAULT '0', attempt_count int NOT NULL DEFAULT 0, last_error text NULL, started_at datetime NULL, completed_at datetime NULL, created_at datetime NOT NULL, updated_at datetime NOT NULL, PRIMARY KEY (id), UNIQUE KEY migration_key (connection_id, migration_key(180)))" );
+$link->query( "CREATE TABLE wp_mobo_product_map (id bigint(20) unsigned NOT NULL AUTO_INCREMENT, connection_id bigint(20) unsigned NOT NULL DEFAULT 0, remote_guid varchar(191) NOT NULL, wp_post_id bigint(20) unsigned NOT NULL, object_type varchar(20) NOT NULL, parent_remote_guid varchar(191) NOT NULL DEFAULT '', last_hash varchar(64) NOT NULL DEFAULT '', sync_incomplete tinyint(1) NOT NULL DEFAULT 0, PRIMARY KEY (id))" );
+/* The griffinstore shape: attribute-hold test products s7, s8 (unmirrorable), s9, one trashed (s13s). */
+$rows = array( array( 674484, 'ahf595839-s7', 28491, 'product' ), array( 674512, 'ahf595839-s8', 28498, 'product' ), array( 674514, 'ahf595839-s8-v-c0', 28499, 'variation', 'ahf595839-s8' ), array( 674566, 'ahf595839-s9', 28505, 'product' ), array( 675168, 'ahf595839-s13s', 28540, 'product' ) );
+foreach ( $rows as $r ) {
+	$link->query( sprintf( "INSERT INTO wp_mobo_product_map (id, connection_id, remote_guid, wp_post_id, object_type, parent_remote_guid) VALUES (%d, 1, '%s', %d, '%s', '%s')", $r[0], $r[1], $r[2], $r[3], $r[4] ?? '' ) );
+	$link->query( sprintf( "INSERT INTO wp_posts VALUES (%d, '%s', '%s')", $r[2], 'variation' === $r[3] ? 'product_variation' : 'product', 28540 === $r[2] ? 'trash' : 'publish' ) );
+}
+$age = static function ( $seconds ) use ( $link ) { $link->query( "UPDATE wp_mobo_migrations SET updated_at = DATE_SUB(UTC_TIMESTAMP(), INTERVAL {$seconds} SECOND)" ); };
+$state = static function () use ( $db ) { return $db->get_row( "SELECT status, cursor_bigint, cursor_text, attempt_count, last_error FROM wp_mobo_migrations WHERE migration_key = 'product_variant_state_v1'" ); };
+
+echo "[1] a failing row: backoff + truthful report\n";
+$r = $B::process_batch( 50 );
+$s = $state();
+t_check( 'retry' === $r['status'] && '674484' === $s['cursor_bigint'] && '1' === $s['attempt_count'] && false !== strpos( $s['last_error'], 'legacy map id 674512 (attempt 1 of 5' ), 'first failure: s7 mirrored, the cursor stops before s8 (map id 674512), attempt 1 of 5' );
+$calls = count( Mobo_Core_Storage_Bridge::$calls );
+$r = $B::process_batch( 50 );
+t_check( 'retry-wait' === $r['status'] && $calls === count( Mobo_Core_Storage_Bridge::$calls ) && $r['nextRetryAt'] > time(), 'an immediate kick does not hammer the product: retry-wait until the backoff (30 s) has passed' );
+$h = $B::health();
+t_check( 1 === $h['blocked'] && 1 === $h['attempts'] && $h['nextRetryAt'] > time() && 0 === $h['quarantined'] && false !== strpos( $h['lastError'], '674512' ), 'health reports blocked=1, attempts, next retry and the failing map id (no silent "ok")' );
+for ( $i = 2; $i <= 4; $i++ ) { $age( 700 ); $B::process_batch( 50 ); }
+$s = $state();
+t_check( '4' === $s['attempt_count'] && '674484' === $s['cursor_bigint'], 'attempts 2-4 (with backoff): still the same row, still reported' );
+
+echo "\n[2] the 5th failure quarantines it: the backfill completes\n";
+$age( 700 );
+$r = $B::process_batch( 50 );
+$s = $state();
+t_check( 'completed-gaps' === $r['status'] && 1 === $r['quarantined'] && '675168' === $s['cursor_bigint'], 'quarantined on attempt 5; s8\'s variation, s9 and the trashed s13s are processed; status completed-gaps (accepted by the operational retirement -> the migration can stamp)' );
+$q = $B::quarantined();
+t_check( isset( $q[674512] ) && 'ahf595839-s8' === $q[674512]['guid'] && 28498 === $q[674512]['postId'] && 'repository_write_failed' === $q[674512]['reason'] && 5 === $q[674512]['attempts'], 'quarantine entry: map id, guid, post, the bridge reason, attempts' );
+$p = $GLOBALS['problems']['storage_backfill_quarantined|backfill_674512'] ?? null;
+t_check( is_array( $p ) && false !== strpos( $p['title'], '674512' ) && false !== strpos( $p['title'], 'repository_write_failed' ) && false !== strpos( $p['title'], 'دست‌نخورده' ), 'problem recorded with the reason and the legacy map id (Persian)' );
+t_same( '5', (string) $db->get_var( 'SELECT COUNT(*) FROM wp_mobo_product_map' ), 'legacy data untouched: every map row is still there' );
+t_same( 'publish', get_post_status( 28498 ), '...and the product itself is untouched' );
+$h = $B::health();
+t_check( 0 === $h['blocked'] && 1 === $h['quarantined'] && 'completed-gaps' === $h['status'], 'health: no longer blocked, 1 quarantined' );
+$mg = file_get_contents( dirname( __DIR__ ) . '/wp-content/plugins/mobo-core/includes/class-mobo-core-migration.php' );
+t_check( false !== strpos( $mg, "\$result['backfillBlocked']     = absint( \$backfill['blocked'] );" ) && false !== strpos( $mg, "\$result['backfillQuarantined'] = absint( \$backfill['quarantined'] );" ), 'every migration slice (the kick answer) carries backfillBlocked / backfillQuarantined' );
+$cr = file_get_contents( dirname( __DIR__ ) . '/wp-content/plugins/mobo-core/includes/class-mobo-core-cron-runner.php' );
+t_check( false !== strpos( $cr, "'backfillQuarantined' => absint( \$migration['backfillQuarantined'] ?? 0 )," ) && false !== strpos( $cr, 'Mobo_Core_Storage_Backfill::retry_quarantined( 3 )' ), 'the runner answer includes them; the runner calls the bounded repair path' );
+
+echo "\n[3] bounded repair path\n";
+$o = $B::retry_quarantined( 3 );
+t_check( 1 === $o['tried'] && 0 === $o['mirrored'] && 1 === $o['remaining'], 'still unmirrorable: tried once, stays quarantined' );
+$o = $B::retry_quarantined( 3 );
+t_same( 0, $o['tried'], '...at most once an hour' );
+Mobo_Core_Storage_Bridge::$fixed = true;
+$GLOBALS['opts'][ Mobo_Core_Storage_Backfill::QUARANTINE_RETRY_AT_OPTION ] = time() - 4000;
+$o = $B::retry_quarantined( 3 );
+t_check( 1 === $o['mirrored'] && 0 === $o['remaining'] && in_array( 'storage_backfill_quarantined|backfill_674512', $GLOBALS['resolved'], true ), 'once it can mirror: it leaves the quarantine and its problem resolves' );
+
+/* A quarantined product that was deleted meanwhile is residue, not work. */
+Mobo_Core_Storage_Bridge::$fixed = false;
+$link->query( "UPDATE wp_mobo_migrations SET status='pending', cursor_bigint=674484, cursor_text='0', attempt_count=4" );
+$age( 700 );
+$B::process_batch( 50 );
+$link->query( "UPDATE wp_posts SET post_status='trash' WHERE ID=28498" );
+$GLOBALS['opts'][ Mobo_Core_Storage_Backfill::QUARANTINE_RETRY_AT_OPTION ] = 0;
+$o = $B::retry_quarantined( 3 );
+t_check( 1 === $o['removed'] && 0 === $o['remaining'], 'a quarantined product trashed meanwhile leaves the quarantine (nothing left to mirror)' );
+
+echo "\n" . $GLOBALS['checks'] . ' checks, ' . $GLOBALS['fails'] . ' failure(s) on PHP ' . PHP_VERSION . "\n";
+exit( $GLOBALS['fails'] > 0 ? 1 : 0 );

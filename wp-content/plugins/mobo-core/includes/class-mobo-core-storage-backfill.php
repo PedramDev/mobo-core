@@ -19,6 +19,15 @@ final class Mobo_Core_Storage_Backfill {
 	const DEFAULT_BATCH     = 50;
 	const MAX_BATCH         = 250;
 
+	/** No single product may block the migration forever: quarantine after this many failures. */
+	const QUARANTINE_AFTER  = 5;
+	/** Backoff before the next attempt of a failing row: 30 s, 60 s, 120 s, 240 s (max 600 s). */
+	const RETRY_BASE_SECONDS = 30;
+	/** Quarantined rows (legacy untouched), retried later by retry_quarantined(). */
+	const QUARANTINE_OPTION = 'mobo_core_storage_backfill_quarantine';
+	const QUARANTINE_RETRY_AT_OPTION = 'mobo_core_storage_backfill_quarantine_retry_at';
+	const QUARANTINE_CAP    = 200;
+
 	/** @return string */
 	private static function migration_table() {
 		return Mobo_Core_Storage_Schema::table_name( 'migrations' );
@@ -175,6 +184,7 @@ final class Mobo_Core_Storage_Backfill {
 			'processed' => 0,
 			'mirrored'  => 0,
 			'skipped'   => 0,
+			'quarantined' => 0,
 			'failed'    => 0,
 			'gaps'      => 0,
 			'cursor'    => 0,
@@ -218,6 +228,19 @@ final class Mobo_Core_Storage_Backfill {
 			$result['status']    = $status;
 			$result['remaining'] = false;
 			return $result;
+		}
+
+		/* A failing row is retried with backoff, not on every kick. */
+		$failed_attempts = absint( isset( $state['attempt_count'] ) ? $state['attempt_count'] : 0 );
+		if ( 'retry' === $status && $failed_attempts > 0 ) {
+			$next_retry_at = self::next_retry_at( $failed_attempts, (string) ( isset( $state['updated_at'] ) ? $state['updated_at'] : '' ) );
+			if ( $next_retry_at > time() ) {
+				$result['status']      = 'retry-wait';
+				$result['remaining']   = true;
+				$result['nextRetryAt'] = $next_retry_at;
+				$result['attempts']    = $failed_attempts;
+				return $result;
+			}
 		}
 
 		$map_table = Mobo_Core_Product_Map::table_name();
@@ -318,14 +341,31 @@ final class Mobo_Core_Storage_Backfill {
 			}
 
 			if ( ! $mirrored ) {
-				$message = sprintf( 'Custom-storage backfill failed for %s %s at legacy map id %d.', $object_type, $guid, $row_id );
-				self::persist_progress( $cursor, $gaps, 'retry', $message, false, true );
+				/* Consecutive failures of THIS row (earlier rows of this batch succeeded
+				 * -> it is its first failure). */
+				$attempt = 0 === $result['processed'] ? $failed_attempts + 1 : 1;
+				if ( $attempt >= self::QUARANTINE_AFTER ) {
+					/* No single product may block the migration forever: quarantine it
+					 * (legacy data untouched, problem recorded, retried later) and go on. */
+					self::quarantine( $row, $guid, $post_id, $object_type, $attempt );
+					$gaps++;
+					$cursor = $row_id;
+					$result['processed']++;
+					$result['skipped']++;
+					$result['quarantined'] = absint( $result['quarantined'] ?? 0 ) + 1;
+					$failed_attempts = 0;
+					continue;
+				}
+				$message = sprintf( 'Custom-storage backfill failed for %s %s at legacy map id %d (attempt %d of %d before quarantine).', $object_type, $guid, $row_id, $attempt, self::QUARANTINE_AFTER );
+				self::persist_progress( $cursor, $gaps, 'retry', $message, false, true, false, $attempt );
 				$result['success']   = false;
 				$result['status']    = 'retry';
 				$result['failed']    = 1;
 				$result['cursor']    = $cursor;
 				$result['gaps']      = $gaps;
 				$result['remaining'] = true;
+				$result['attempts']  = $attempt;
+				$result['nextRetryAt'] = self::next_retry_at( $attempt, gmdate( 'Y-m-d H:i:s' ) );
 				return $result;
 			}
 
@@ -401,7 +441,165 @@ final class Mobo_Core_Storage_Backfill {
 	 *
 	 * @return bool
 	 */
-	private static function persist_progress( $cursor, $gaps, $status, $last_error = '', $complete = false, $increment_attempt = false, $set_started = false ) {
+	/** @return int Unix time of the next allowed attempt after $attempts consecutive failures. */
+	private static function next_retry_at( $attempts, $updated_at_gmt ) {
+		$attempts = max( 1, absint( $attempts ) );
+		$delay    = min( 600, self::RETRY_BASE_SECONDS * (int) pow( 2, $attempts - 1 ) );
+		$last     = '' !== trim( (string) $updated_at_gmt ) ? strtotime( (string) $updated_at_gmt . ' UTC' ) : 0;
+		return ( false === $last || $last <= 0 ) ? 0 : $last + $delay;
+	}
+
+	/**
+	 * Take one unmirrorable row out of the backfill: its legacy data (map row,
+	 * post, meta) stays untouched; a problem names the reason and the legacy map
+	 * id; retry_quarantined() tries it again later.
+	 */
+	private static function quarantine( $row, $guid, $post_id, $object_type, $attempts ) {
+		$reason = self::bridge_failure_reason( $guid, $post_id );
+		$entry  = array(
+			'mapId'        => absint( $row['id'] ?? 0 ),
+			'guid'         => substr( sanitize_text_field( (string) $guid ), 0, 191 ),
+			'postId'       => absint( $post_id ),
+			'objectType'   => sanitize_key( (string) $object_type ),
+			'parentGuid'   => substr( sanitize_text_field( (string) ( $row['parent_remote_guid'] ?? '' ) ), 0, 191 ),
+			'incomplete'   => ! empty( $row['sync_incomplete'] ) ? 1 : 0,
+			'connectionId' => self::connection_id(),
+			'reason'       => $reason,
+			'attempts'     => absint( $attempts ),
+			'at'           => time(),
+			'retries'      => 0,
+		);
+		$list = get_option( self::QUARANTINE_OPTION, array() );
+		$list = is_array( $list ) ? $list : array();
+		$list[ $entry['mapId'] ] = $entry;
+		if ( count( $list ) > self::QUARANTINE_CAP ) {
+			$list = array_slice( $list, -self::QUARANTINE_CAP, null, true );
+		}
+		update_option( self::QUARANTINE_OPTION, $list, false );
+		if ( class_exists( 'Mobo_Core_Problem_Report' ) ) {
+			Mobo_Core_Problem_Report::record(
+				'storage_backfill_quarantined',
+				array(
+					'severity'    => 'warn',
+					'scope'       => 'data',
+					'object_type' => 'site',
+					'object_id'   => 'backfill_' . $entry['mapId'],
+					'title'       => sprintf( 'انتقال %s «%s» (شناسه نگاشت %d) به ذخیره‌سازی جدید پس از %d تلاش ناموفق کنار گذاشته شد تا ارتقا متوقف نماند؛ داده‌های قبلی آن دست‌نخورده است و بعداً خودکار دوباره تلاش می‌شود (علت: %s)', 'variation' === $entry['objectType'] ? 'تنوع' : 'محصول', $entry['guid'], $entry['mapId'], $entry['attempts'], $reason ),
+					'detail'      => 'Custom-storage backfill quarantined one legacy map row after repeated mirror failures; legacy data untouched; retried by the bounded repair path.',
+					'data'        => $entry,
+				)
+			);
+		}
+	}
+
+	/** @return string The storage bridge's recorded reason for this object, or a generic one. */
+	private static function bridge_failure_reason( $guid, $post_id ) {
+		$raw = null;
+		if ( class_exists( 'Mobo_Core_State_Store' ) && Mobo_Core_State_Store::is_available() ) {
+			$raw = Mobo_Core_State_Store::get( 'mobo_core_storage_dual_write_last_error', null );
+		}
+		if ( null === $raw ) {
+			$raw = get_option( 'mobo_core_storage_dual_write_last_error', '' );
+		}
+		$decoded = is_string( $raw ) ? json_decode( $raw, true ) : ( is_array( $raw ) ? $raw : null );
+		if ( is_array( $decoded ) && (string) ( $decoded['guid'] ?? '' ) === (string) $guid && absint( $decoded['objectId'] ?? 0 ) === absint( $post_id ) && '' !== (string) ( $decoded['message'] ?? '' ) ) {
+			return sanitize_key( (string) $decoded['message'] );
+		}
+		return 'mirror_failed';
+	}
+
+	/** @return array<int,array> Quarantined rows keyed by legacy map id. */
+	public static function quarantined() {
+		$list = get_option( self::QUARANTINE_OPTION, array() );
+		return is_array( $list ) ? $list : array();
+	}
+
+	/**
+	 * Truthful state for the kick / runner response: blocked (a row is failing
+	 * and waiting for its next attempt), attempts, next retry and the number of
+	 * quarantined rows.
+	 *
+	 * @return array
+	 */
+	public static function health() {
+		$status = self::get_status();
+		$blocked = 'retry' === (string) $status['status'] && absint( $status['attemptCount'] ) > 0;
+		return array(
+			'status'      => (string) $status['status'],
+			'blocked'     => $blocked ? 1 : 0,
+			'attempts'    => absint( $status['attemptCount'] ),
+			'nextRetryAt' => $blocked ? self::next_retry_at( absint( $status['attemptCount'] ), (string) $status['updatedAt'] ) : 0,
+			'lastError'   => $blocked ? (string) $status['lastError'] : '',
+			'quarantined' => count( self::quarantined() ),
+		);
+	}
+
+	/**
+	 * Bounded repair path: retry up to $limit quarantined rows (at most once an
+	 * hour). A row that mirrors now, or whose Woo object is gone (residue), leaves
+	 * the quarantine and its problem resolves; a row that still fails stays.
+	 *
+	 * @param int $limit Rows per call.
+	 * @return array{tried:int,mirrored:int,removed:int,remaining:int}
+	 */
+	public static function retry_quarantined( $limit = 3 ) {
+		$out  = array( 'tried' => 0, 'mirrored' => 0, 'removed' => 0, 'remaining' => 0 );
+		$list = self::quarantined();
+		$out['remaining'] = count( $list );
+		if ( empty( $list ) || ! class_exists( 'Mobo_Core_Storage_Bridge' ) ) {
+			return $out;
+		}
+		if ( time() - absint( get_option( self::QUARANTINE_RETRY_AT_OPTION, 0 ) ) < HOUR_IN_SECONDS ) {
+			return $out;
+		}
+		if ( class_exists( 'Mobo_Core_Migration' ) && method_exists( 'Mobo_Core_Migration', 'connection_scoped_writes_allowed' ) && ! Mobo_Core_Migration::connection_scoped_writes_allowed() ) {
+			return $out;
+		}
+		update_option( self::QUARANTINE_RETRY_AT_OPTION, time(), false );
+		uasort( $list, static function ( $a, $b ) { return absint( $a['retries'] ?? 0 ) <=> absint( $b['retries'] ?? 0 ); } );
+		foreach ( $list as $map_id => $entry ) {
+			if ( $out['tried'] >= max( 1, absint( $limit ) ) ) {
+				break;
+			}
+			$out['tried']++;
+			$post_id  = absint( $entry['postId'] ?? 0 );
+			$type     = 'variation' === (string) ( $entry['objectType'] ?? '' ) ? 'variation' : 'product';
+			$expected = 'variation' === $type ? 'product_variation' : 'product';
+			$status   = $post_id > 0 ? sanitize_key( (string) get_post_status( $post_id ) ) : '';
+			if ( $post_id <= 0 || get_post_type( $post_id ) !== $expected || in_array( $status, array( 'trash', 'auto-draft' ), true ) ) {
+				$ok = true; // Residue now: nothing left to mirror.
+				$out['removed']++;
+			} else {
+				$run = static function () use ( $type, $entry, $post_id ) {
+					return 'variation' === $type
+						? Mobo_Core_Storage_Bridge::mirror_variant_legacy_state( (string) $entry['guid'], $post_id, (string) ( $entry['parentGuid'] ?? '' ), ! empty( $entry['incomplete'] ) )
+						: Mobo_Core_Storage_Bridge::mirror_product_legacy_state( (string) $entry['guid'], $post_id, ! empty( $entry['incomplete'] ) );
+				};
+				$connection = absint( $entry['connectionId'] ?? 0 );
+				try {
+					$ok = $connection > 0 && class_exists( 'Mobo_Core_Connection_Context' ) ? (bool) Mobo_Core_Connection_Context::run( $connection, $run ) : (bool) $run();
+				} catch ( Throwable $e ) {
+					$ok = false;
+				}
+				if ( $ok ) {
+					$out['mirrored']++;
+				}
+			}
+			if ( $ok ) {
+				unset( $list[ $map_id ] );
+				if ( class_exists( 'Mobo_Core_Problem_Report' ) ) {
+					Mobo_Core_Problem_Report::resolve( 'storage_backfill_quarantined', 'backfill_' . absint( $map_id ) );
+				}
+			} else {
+				$list[ $map_id ]['retries'] = absint( $entry['retries'] ?? 0 ) + 1;
+			}
+		}
+		update_option( self::QUARANTINE_OPTION, $list, false );
+		$out['remaining'] = count( $list );
+		return $out;
+	}
+
+	private static function persist_progress( $cursor, $gaps, $status, $last_error = '', $complete = false, $increment_attempt = false, $set_started = false, $attempt_count = null ) {
 		global $wpdb;
 
 		$connection_id = self::connection_id();
@@ -414,7 +612,7 @@ final class Mobo_Core_Storage_Backfill {
 			SET status = %s,
 				cursor_bigint = %d,
 				cursor_text = %s,
-				attempt_count = " . ( $increment_attempt ? 'attempt_count + 1' : '0' ) . ",
+				attempt_count = " . ( null !== $attempt_count ? (string) absint( $attempt_count ) : ( $increment_attempt ? 'attempt_count + 1' : '0' ) ) . ",
 				last_error = %s,
 				started_at = " . ( $set_started ? 'IFNULL(started_at, %s)' : 'started_at' ) . ",
 				completed_at = " . ( $complete ? '%s' : 'NULL' ) . ",

@@ -104,6 +104,8 @@ class Mobo_Core_Cron_Runner {
 					 * instead of spinning loopback requests. */
 					'needsContinuation' => ! empty( $migration['needsContinuation'] ) && $progressed,
 					'runtimeBlockedReason' => $runtime_blocked_reason,
+					'backfillBlocked' => absint( $migration['backfillBlocked'] ?? 0 ),
+					'backfillQuarantined' => absint( $migration['backfillQuarantined'] ?? 0 ),
 					'databaseMigration' => $migration,
 				);
 				if ( ! empty( $migration['success'] ) && self::is_real_scheduler_source( $source ) ) {
@@ -1596,6 +1598,10 @@ class Mobo_Core_Cron_Runner {
 				 * Reprice stage below then works it in this same invocation. */
 				if ( class_exists( 'Mobo_Core_Pricing_Legacy_Semantics' ) && method_exists( 'Mobo_Core_Pricing_Legacy_Semantics', 'maybe_queue_reprice' ) ) {
 					$round['pricingSemanticsReprice'] = Mobo_Core_Pricing_Legacy_Semantics::maybe_queue_reprice();
+				}
+				/* Bounded repair path for rows quarantined by the custom-storage backfill. */
+				if ( class_exists( 'Mobo_Core_Storage_Backfill' ) && method_exists( 'Mobo_Core_Storage_Backfill', 'retry_quarantined' ) ) {
+					$round['backfillQuarantineRetry'] = Mobo_Core_Storage_Backfill::retry_quarantined( 3 );
 				}
 				/* A category re-apply requested during the upgrade window starts now. */
 				if ( class_exists( 'Mobo_Core_Recategorize_Queue' ) && method_exists( 'Mobo_Core_Recategorize_Queue', 'maybe_start_deferred_reapply' ) ) {
