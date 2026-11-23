@@ -6,14 +6,12 @@
  * pre-upgrade incomplete markers - are done, and must classify normalized
  * live state only (a decision scan recorded before is dropped).
  *
- * Converge-stale 2: the wait is bounded (6 h / 30 finalizer deferrals, reason
- * recorded); a decision scan started before normalization is dropped by
- * timestamp; the residue finalizer skips unattributable rows and looks up
- * failed rows only for its own candidates instead of failing closed.
- * Converge-stale 3: the deferral bypass is time-based (many finalizer calls in
- * one slice count once); a bypassed start leaves products the finalizer has not
- * examined out (partial map-id windows, retried later); orphan failed rows are
- * attributed through their payload parent GUID.
+ * Converge-simple: the wait has ONE wall-clock cap (6 h after the first wait,
+ * never reset by state flips; finalizer deferral counts play no part); after
+ * it the normal full start runs and the reason is recorded. A decision scan
+ * started before normalization is dropped by timestamp. The residue finalizer
+ * skips unattributable rows, looks up failed rows only for its own candidates
+ * and attributes orphan failed rows through their payload parent GUID.
  *
  * The real Mobo_Core_Migration methods are extracted and run against stubs.
  * Run: php tests-dev/converge-stale-test.php
@@ -67,24 +65,6 @@ final class Mobo_Core_Connection_Context {
 	public static function run( $cid, $fn ) { return $fn(); }
 	public static function get_effective_connection_id() { return 1; }
 }
-/* Map rows for targets_in_map_window(): id = wp id, sync_incomplete from T_Store. */
-final class T_MapDB {
-	public $prefix = 'wp_'; public $last_error = ''; public $args = array();
-	public function esc_like( $s ) { return $s; }
-	public function prepare( $q, ...$a ) { if ( isset( $a[0] ) && is_array( $a[0] ) ) { $a = $a[0]; } $this->args = $a; return $q; }
-	public function get_results( $q, $o = null ) {
-		$out = array();
-		if ( false !== strpos( $q, 'SELECT id,wp_post_id,sync_incomplete FROM wp_mobo_product_map' ) ) {
-			foreach ( array_slice( $this->args, 1 ) as $id ) { if ( isset( T_Store::$products[ $id ] ) ) { $out[] = array( 'id' => $id, 'wp_post_id' => $id, 'sync_incomplete' => T_Store::$products[ $id ]['mapIncomplete'] ? '1' : '0' ); } }
-		}
-		return $out;
-	}
-}
-$GLOBALS['wpdb'] = new T_MapDB();
-$ps_src = (string) file_get_contents( dirname( __DIR__ ) . '/wp-content/plugins/mobo-core/includes/class-mobo-core-product-sync.php' );
-$wa = strpos( $ps_src, 'public static function targets_in_map_window(' );
-$window_fn = substr( $ps_src, $wa, strpos( $ps_src, "\n\t}\n", $wa ) - $wa + 3 );
-eval( 'final class T_PS_Window { ' . $window_fn . ' }' );
 final class Mobo_Core_Product_Sync {
 	const CONVERGENCE_SCAN_START = 'conv';
 	public static $starts = array(); public static $resets = 0; public static $running = false;
@@ -97,14 +77,10 @@ final class Mobo_Core_Product_Sync {
 		$targets = array();
 		foreach ( T_Store::$products as $id => $p ) {
 			if ( $p['mapIncomplete'] ) {
-				$targets[] = array( 'productGuid' => 'g' . $id, 'wpProductId' => $id );
+				$targets[] = $id;
 			}
 		}
-		$window = get_option( 'mobo_core_103473_convergence_map_window', null );
-		if ( is_array( $window ) ) {
-			$targets = T_PS_Window::targets_in_map_window( $targets, $window );   /* the real filter */
-		}
-		self::$starts[] = array_map( static function ( $t ) { return $t['wpProductId']; }, $targets );
+		self::$starts[] = $targets;
 		return array( 'success' => true, 'data' => array( 'targetCount' => count( $targets ) ) );
 	}
 }
@@ -120,12 +96,10 @@ $deferred = $grab( 'private static function deferred_release_repairs_pending(' )
 $bypassfn = $grab( 'public static function convergence_wait_bypass(' );
 $stalefn  = $grab( 'public static function convergence_scan_is_stale(' );
 $busyfn   = $grab( 'private static function residue_selfheal_busy_guids(' );
-$notefn   = $grab( 'public static function note_selfheal_deferral(' );
-$contfn   = $grab( 'public static function selfheal_continuous_deferral(' );
 $orphfn   = $grab( 'private static function advance_selfheal_orphan_attribution(' );
 $extract  = $grab( 'private static function extract_product_guid_for_residue_repair(' );
 preg_match_all( '/^\t(const (?:CONVERGENCE_|SELFHEAL_)[A-Z_]+\s*=\s*[^;]+;)/m', $src, $cm );
-ok( '' !== $advance && '' !== $deferred && '' !== $bypassfn && '' !== $stalefn && '' !== $busyfn && '' !== $notefn && '' !== $contfn && '' !== $orphfn && '' !== $window_fn && count( $cm[1] ) >= 7, 'extracted the gate, its pure helpers, the finalizer ownership scan and their constants' );
+ok( '' !== $advance && '' !== $deferred && '' !== $bypassfn && '' !== $stalefn && '' !== $busyfn && '' !== $orphfn && count( $cm[1] ) >= 5, 'extracted the gate, its pure helpers, the finalizer ownership scan and their constants' );
 eval( 'final class T_Migration {
 	' . implode( "\n\t", $cm[1] ) . '
 	public static $retired = true;
@@ -140,8 +114,6 @@ eval( 'final class T_Migration {
 	' . $stalefn . '
 	' . $busyfn . '
 	' . $extract . '
-	' . $notefn . '
-	' . $contfn . '
 	' . $orphfn . '
 }' );
 
@@ -183,37 +155,39 @@ T_Migration::$retired = false;
 ok( 'waiting-for-runtime' === T_Migration::advance_post_upgrade_convergence( microtime( true ) + 5 )['status'] && array() === Mobo_Core_Product_Sync::$starts, 'stamped but terminal retirement not physically complete (legacy postmeta still readable): waiting-for-runtime' );
 T_Migration::$retired = true;
 
-echo "\n[4] review: the wait is bounded, the reason recorded\n";
+echo "\n[4] one wall-clock cap; no early start from deferral counts\n";
 Mobo_Core_Product_Sync::$starts = array();
 T_Store::seed();
+$T = time();
+/* A > 2000-event backlog: the finalizer defers on every call; leftovers of the old counters are present. */
 $GLOBALS['o'] = array( 'mobo_core_103473_post_upgrade_convergence_pending' => '1', 'mobo_core_db_version' => '10.34.78', 'mobo_core_103353_convergence_residue_selfheal_pending' => '1',
-	T_Migration::CONVERGENCE_WAIT_STARTED_OPTION => time() - 21601, 'mobo_core_103353_convergence_residue_selfheal_deferred_reason' => 'event-ownership-unresolved-or-backlog' );
+	'mobo_core_103353_convergence_residue_selfheal_deferred_reason' => 'event-ownership-unresolved-or-backlog',
+	'mobo_core_103353_convergence_residue_selfheal_deferrals' => 500,
+	'mobo_core_103353_convergence_residue_selfheal_deferral' => array( 'since' => $T - 10800, 'lastAt' => $T - 30, 'slices' => 400 ) );
+$r = T_Migration::advance_post_upgrade_convergence( microtime( true ) + 5 );
+$ws = get_option( T_Migration::CONVERGENCE_WAIT_STARTED_OPTION );
+ok( 'awaiting-normalization' === $r['status'] && array() === Mobo_Core_Product_Sync::$starts, 'finalizer deferring on every call (500 counted, 3 h of deferral state): no early start' );
+$GLOBALS['o'][ T_Migration::CONVERGENCE_WAIT_STARTED_OPTION ] = $T - 3600;
+ok( 'awaiting-normalization' === T_Migration::advance_post_upgrade_convergence( microtime( true ) + 5 )['status'], '  1 h into the wait: still waiting' );
+/* State flips: the finalizer finishes, another repair re-arms, the finalizer is re-armed - the wait start stays. */
+delete_option( 'mobo_core_103353_convergence_residue_selfheal_pending' );
+$GLOBALS['o']['mobo_core_103454_singleton_meta_dedupe_pending'] = '1';
+T_Migration::advance_post_upgrade_convergence( microtime( true ) + 5 );
+delete_option( 'mobo_core_103454_singleton_meta_dedupe_pending' );
+$GLOBALS['o']['mobo_core_103353_convergence_residue_selfheal_pending'] = '1';
+T_Migration::advance_post_upgrade_convergence( microtime( true ) + 5 );
+ok( $T - 3600 === get_option( T_Migration::CONVERGENCE_WAIT_STARTED_OPTION ) && array() === Mobo_Core_Product_Sync::$starts, '  the wait start survives repair state flips (never reset), still no start' );
+$GLOBALS['o'][ T_Migration::CONVERGENCE_WAIT_STARTED_OPTION ] = $T - 21599;
+ok( 'awaiting-normalization' === T_Migration::advance_post_upgrade_convergence( microtime( true ) + 5 )['status'], '  5 h 59 min 59 s: still waiting' );
+$GLOBALS['o'][ T_Migration::CONVERGENCE_WAIT_STARTED_OPTION ] = $T - 21601;
 $r = T_Migration::advance_post_upgrade_convergence( microtime( true ) + 5 );
 $bp = get_option( T_Migration::CONVERGENCE_WAIT_BYPASS_OPTION );
-ok( in_array( $r['status'], array( 'started', 'started-partial' ), true ) && is_array( $bp ) && 'wait-timeout' === $bp['reason'] && $bp['waitedSeconds'] >= 21600 && 'event-ownership-unresolved-or-backlog' === $bp['selfhealDeferredReason'], 'finalizer still pending after 6 h: the convergence starts anyway, reason wait-timeout recorded (with the finalizer reason)' );
-Mobo_Core_Product_Sync::$starts = array();
-/* Review 3: > 2000 active events -> the finalizer defers on EVERY call; a 12 s slice calls it many times. */
-Mobo_Core_Product_Sync::$starts = array();
-$T = time();
-$GLOBALS['o'] = array( 'mobo_core_103473_post_upgrade_convergence_pending' => '1', 'mobo_core_db_version' => '10.34.78', 'mobo_core_103353_convergence_residue_selfheal_pending' => '1' );
-T_Migration::advance_post_upgrade_convergence( microtime( true ) + 5 );                   /* the wait starts */
-for ( $i = 0; $i < 500; $i++ ) { T_Migration::note_selfheal_deferral( $T ); }          /* 500 deferrals in one slice */
-$r = T_Migration::advance_post_upgrade_convergence( microtime( true ) + 5 );
-$st = get_option( T_Migration::SELFHEAL_DEFERRAL_STATE_OPTION );
-ok( 'awaiting-normalization' === $r['status'] && 1 === ( $st['slices'] ?? 0 ) && array() === Mobo_Core_Product_Sync::$starts, '500 finalizer deferrals within one slice count once: no early bypass, still waiting' );
-for ( $m = 1; $m <= 90; $m++ ) { T_Migration::note_selfheal_deferral( $T + 60 * $m ); }   /* 90 min of continuous deferral */
-ok( 5400 === T_Migration::selfheal_continuous_deferral( get_option( T_Migration::SELFHEAL_DEFERRAL_STATE_OPTION ), $T + 5400 ) && '' === T_Migration::convergence_wait_bypass( 5400, 5400 ), '  90 min of continuous deferral: still no bypass' );
-$GLOBALS['o'][ T_Migration::SELFHEAL_DEFERRAL_STATE_OPTION ] = array( 'since' => $T - 7300, 'lastAt' => $T - 60, 'slices' => 120 );
-$r = T_Migration::advance_post_upgrade_convergence( microtime( true ) + 5 );
-ok( in_array( $r['status'], array( 'started', 'started-partial' ), true ) && 'selfheal-deferred' === ( get_option( T_Migration::CONVERGENCE_WAIT_BYPASS_OPTION )['reason'] ?? '' ), '2 h of continuous deferral: proceeds, reason selfheal-deferred' );
-ok( 0 === T_Migration::selfheal_continuous_deferral( array( 'since' => $T - 9000, 'lastAt' => $T - 1000, 'slices' => 50 ), $T ) && 0 === T_Migration::selfheal_continuous_deferral( array( 'since' => $T - 9000, 'lastAt' => $T, 'slices' => 1 ), $T ), '  not continuous (no deferral for 15+ min) or a single slice: 0' );
-$GLOBALS['o'] = array( 'mobo_core_103473_post_upgrade_convergence_pending' => '1', 'mobo_core_db_version' => '10.34.78', 'mobo_core_103353_convergence_residue_selfheal_pending' => '1',
-	T_Migration::SELFHEAL_DEFERRAL_STATE_OPTION => array( 'since' => $T - 20000, 'lastAt' => $T - 30, 'slices' => 300 ) );
-$r = T_Migration::advance_post_upgrade_convergence( microtime( true ) + 5 );
-ok( 'awaiting-normalization' === $r['status'] && false === get_option( T_Migration::SELFHEAL_DEFERRAL_STATE_OPTION, false ), 'deferrals recorded before the wait started are reset when it starts' );
-ok( '' === T_Migration::convergence_wait_bypass( 3600, 7199 ) && 'wait-timeout' === T_Migration::convergence_wait_bypass( 21600, 0 ) && 'selfheal-deferred' === T_Migration::convergence_wait_bypass( 60, 7200 ), '  bypass rule: 6 h wait or 2 h of continuous deferral' );
+ok( 'started' === $r['status'] && is_array( $bp ) && 'wait-timeout' === $bp['reason'] && $bp['waitedSeconds'] >= 21600 && true === $bp['selfhealPending'] && 'event-ownership-unresolved-or-backlog' === $bp['selfhealDeferredReason'], '6 h after the first wait: the normal start runs, reason wait-timeout recorded (finalizer still pending, its reason kept)' );
+$left = array_filter( array( 'mobo_core_103353_convergence_residue_selfheal_deferrals', 'mobo_core_103353_convergence_residue_selfheal_deferral', 'mobo_core_103473_convergence_map_window', 'mobo_core_103473_convergence_partial_after' ), static function ( $k ) { return false !== get_option( $k, false ); } );
+ok( array() === $left && false === get_option( T_Migration::CONVERGENCE_WAIT_STARTED_OPTION, false ), '  leftovers of the removed window/deferral machinery cleared; the wait start cleared for the next upgrade' );
+ok( '' === T_Migration::convergence_wait_bypass( 21599 ) && 'wait-timeout' === T_Migration::convergence_wait_bypass( 21600 ), '  the cap rule: wall clock only' );
 $fin = (string) file_get_contents( dirname( __DIR__ ) . '/wp-content/plugins/mobo-core/includes/class-mobo-core-migration.php' );
-ok( false !== strpos( $fin, "self::note_selfheal_deferral( time() );" ) && false !== strpos( $fin, "delete_option( self::SELFHEAL_DEFERRAL_STATE_OPTION );" ), '  the finalizer records time-based deferrals and clears them on progress' );
+ok( false === strpos( $fin, 'note_selfheal_deferral' ) && false === strpos( $fin, 'selfheal_continuous_deferral' ) && false === strpos( $fin, "'selfheal-deferred'" ) && false === strpos( $fin, 'partial-waiting' ) && false === strpos( $fin, 'CONVERGENCE_WINDOW_OPTION' ), '  the deferral-bypass and partial-window machinery is gone' );
 
 echo "\n[5] review: a store updated mid-scan (repairs already done at the first call)\n";
 Mobo_Core_Product_Sync::$starts = array();
@@ -280,33 +254,18 @@ ok( is_array( $busy ) && isset( $busy['terminal'][ $c1 ] ) && isset( $busy['acti
 $wpdb->last_error = '';
 for ( $i = 0; $i < 2100; $i++ ) { $wpdb->events[] = array( 'id' => ++$id, 'event_type' => 'ProductUpdated', 'entity_type' => 'product', 'entity_guid' => sprintf( '%08d-0000-0000-0000-000000000000', $i ), 'status' => 'pending' ); }
 ok( null === T_Migration::busy( 1, array( $c1, $c2, $c3, $c4 ) ), '  a real ACTIVE backlog beyond the cap still defers (bounded by the convergence wait)' );
-$GLOBALS['wpdb'] = new T_MapDB();
 
-echo "\n[7] review 3: a bypassed start leaves out what the finalizer has not examined (partial windows)\n";
+echo "\n[7] repairs never finish: the normal full start at the cap\n";
 Mobo_Core_Product_Sync::$starts = array(); Mobo_Core_Product_Sync::$running = false;
 T_Store::seed();
 $GLOBALS['o'] = array( 'mobo_core_103473_post_upgrade_convergence_pending' => '1', 'mobo_core_db_version' => '10.34.78', 'mobo_core_103353_convergence_residue_selfheal_pending' => '1',
 	T_Migration::CONVERGENCE_WAIT_STARTED_OPTION => time() - 21700 );
-T_Store::normalize( 1200 );                                                    /* the finalizer reached map id 1200 */
+T_Store::normalize( 1200 );                                                    /* the finalizer got only to map id 1200 */
 $r = T_Migration::advance_post_upgrade_convergence( microtime( true ) + 5 );
 $t1 = Mobo_Core_Product_Sync::$starts[0] ?? array();
-ok( 'started-partial' === $r['status'] && 21 === count( $t1 ) && max( $t1 ) <= 1200 && 1200 === get_option( T_Migration::CONVERGENCE_PARTIAL_AFTER_OPTION ) && '1' === get_option( 'mobo_core_103473_post_upgrade_convergence_pending' ), 'wait-timeout with the finalizer at map id 1200: round 1 targets only examined products (21 real ones), the 321 not yet examined are left out; still pending' );
-Mobo_Core_Product_Sync::$running = true;
-T_Store::normalize( 1300 );
-ok( 'partial-running' === T_Migration::advance_post_upgrade_convergence( microtime( true ) + 5 )['status'] && 1200 === get_option( T_Migration::CONVERGENCE_PARTIAL_AFTER_OPTION ), '  finalizer moved on while round 1 still runs: partial-running, the window does not move' );
-Mobo_Core_Product_Sync::$running = false;
-$r = T_Migration::advance_post_upgrade_convergence( microtime( true ) + 5 );
-ok( 'started-partial' === $r['status'] && array() === ( Mobo_Core_Product_Sync::$starts[1] ?? null ) && 1300 === get_option( T_Migration::CONVERGENCE_PARTIAL_AFTER_OPTION ), '  round 2 (1200, 1300]: the stale ones there were cleared by the finalizer -> 0 targets' );
-ok( 'partial-waiting' === T_Migration::advance_post_upgrade_convergence( microtime( true ) + 5 )['status'], '  finalizer not further yet: partial-waiting' );
-T_Store::normalize( 1400 );
-ok( 'started-partial' === T_Migration::advance_post_upgrade_convergence( microtime( true ) + 5 )['status'] && 1400 === get_option( T_Migration::CONVERGENCE_PARTIAL_AFTER_OPTION ), '  round 3 (1300, 1400]' );
-T_Store::normalize();
-$r = T_Migration::advance_post_upgrade_convergence( microtime( true ) + 5 );
-$all = array_merge( ...array_values( Mobo_Core_Product_Sync::$starts ) );
-ok( 'started' === $r['status'] && false === get_option( 'mobo_core_103473_post_upgrade_convergence_pending', false ) && false === get_option( T_Migration::CONVERGENCE_PARTIAL_AFTER_OPTION, false ), 'finalizer done: the final round (after 1400) runs, convergence complete' );
-ok( 21 === count( $all ) && array() === array_values( array_filter( $all, static function ( $id ) { return ! T_Store::$products[ $id ]['customIncomplete']; } ) ), '  over all rounds: 21 targets, none of the 500 stale ones (no 521 pattern)' );
+ok( 'started' === $r['status'] && 21 + 321 === count( $t1 ) && false === get_option( 'mobo_core_103473_post_upgrade_convergence_pending', false ), 'finalizer stuck at map id 1200 past the cap: one normal full start (21 real + 321 not yet normalized: bounded extra load), convergence no longer pending' );
 $psrc = (string) file_get_contents( dirname( __DIR__ ) . '/wp-content/plugins/mobo-core/includes/class-mobo-core-product-sync.php' );
-ok( false !== strpos( $psrc, "'targetedConvergenceOwnsUnowned'=> ! \$windowed," ), '  a windowed run does not own every unowned gap' );
+ok( false === strpos( $psrc, 'targets_in_map_window' ) && false !== strpos( $psrc, "'targetedConvergenceOwnsUnowned'=> true," ), '  Product Sync builds its target windows as before (no map-id window)' );
 
 echo "\n" . $GLOBALS['t_pass'] . ' passed, ' . $GLOBALS['t_fail'] . " failed (PHP " . PHP_VERSION . ")\n";
 exit( $GLOBALS['t_fail'] > 0 ? 1 : 0 );
