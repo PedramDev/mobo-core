@@ -162,26 +162,80 @@ $db->pdo->exec( 'CREATE TABLE wp_term_relationships (object_id INTEGER, term_tax
 $db->pdo->exec( 'CREATE TABLE wp_mobo_product_map (id INTEGER PRIMARY KEY, connection_id INTEGER NOT NULL DEFAULT 0, remote_guid TEXT, wp_post_id INTEGER, object_type TEXT, parent_remote_guid TEXT, sync_incomplete INTEGER)' );
 $db->pdo->exec( "INSERT INTO wp_terms VALUES (1,'simple'),(2,'variable')" );
 $db->pdo->exec( "INSERT INTO wp_term_taxonomy VALUES (1,1,'product_type'),(2,2,'product_type')" );
-$add = static function ( $id, $type, $incomplete, $attr_var, $vars, $var_map ) use ( $db ) {
+$db->pdo->exec( 'CREATE TABLE wp_mobo_products (id INTEGER PRIMARY KEY, connection_id INTEGER NOT NULL DEFAULT 0, product_guid TEXT, woo_product_id INTEGER, simple_variant_guid TEXT NULL)' );
+$db->pdo->exec( 'CREATE TABLE wp_mobo_variants (id INTEGER PRIMARY KEY, connection_id INTEGER NOT NULL DEFAULT 0, variant_guid TEXT, product_guid TEXT)' );
+/* Review 4 (griffinstore: 494 false reports): seed products with explicit
+ * evidence. o: type, incomplete (map), incompleteMeta, attr (Mobo-written
+ * is_variation=1 attributes), vars (live variations), vmap (variation map rows,
+ * connection), variants (Source variant rows: count, connection), simpleMeta
+ * (_mobo_simple_variant_mapped=1), simpleGuid (mobo_products.simple_variant_guid),
+ * cids (product map rows per connection). */
+$add = static function ( $id, $o ) use ( $db ) {
+	$o = array_merge( array( 'type' => 'simple', 'incomplete' => 1, 'incompleteMeta' => 0, 'attr' => true, 'vars' => 0, 'vmap' => array(), 'variants' => array(), 'simpleMeta' => false, 'simpleGuid' => false, 'cids' => array( 1 ) ), $o );
 	$db->pdo->exec( "INSERT INTO wp_posts (ID, post_type, post_status) VALUES ($id, 'product', 'publish')" );
-	$db->pdo->exec( "INSERT INTO wp_term_relationships VALUES ($id, " . ( 'simple' === $type ? 1 : 2 ) . ')' );
-	$db->pdo->exec( "INSERT INTO wp_mobo_product_map (remote_guid, wp_post_id, object_type, parent_remote_guid, sync_incomplete) VALUES ('g$id', $id, 'product', '', $incomplete)" );
-	if ( $attr_var ) { $db->pdo->exec( "INSERT INTO wp_postmeta (post_id, meta_key, meta_value) VALUES ($id, '_product_attributes', 'a:1:{s:3:\"pa_\";a:1:{s:12:\"is_variation\";i:1;}}')" ); }
-	for ( $i = 1; $i <= $vars; $i++ ) { $db->pdo->exec( "INSERT INTO wp_posts (ID, post_type, post_status) VALUES (" . ( $id * 10 + $i ) . ", 'product_variation', 'publish')" ); $db->pdo->exec( 'UPDATE wp_posts SET post_status = \'publish\' WHERE ID = ' . ( $id * 10 + $i ) ); }
-	if ( $var_map ) { $db->pdo->exec( "INSERT INTO wp_mobo_product_map (remote_guid, wp_post_id, object_type, parent_remote_guid, sync_incomplete) VALUES ('v$id', 0, 'variation', 'g$id', 0)" ); }
+	$db->pdo->exec( "INSERT INTO wp_term_relationships VALUES ($id, " . ( 'simple' === $o['type'] ? 1 : 2 ) . ')' );
+	foreach ( $o['cids'] as $cid ) { $db->pdo->exec( "INSERT INTO wp_mobo_product_map (connection_id, remote_guid, wp_post_id, object_type, parent_remote_guid, sync_incomplete) VALUES ($cid, 'g$id', $id, 'product', '', {$o['incomplete']})" ); }
+	if ( $o['incompleteMeta'] ) { $db->pdo->exec( "INSERT INTO wp_postmeta (post_id, meta_key, meta_value) VALUES ($id, 'mobo_sync_incomplete', '1')" ); }
+	if ( $o['attr'] ) { $db->pdo->exec( "INSERT INTO wp_postmeta (post_id, meta_key, meta_value) VALUES ($id, '_product_attributes', 'a:1:{s:8:\"pa_color\";a:2:{s:12:\"is_variation\";i:1;s:10:\"is_visible\";i:1;}}')" ); }
+	for ( $i = 1; $i <= $o['vars']; $i++ ) { $db->pdo->exec( 'INSERT INTO wp_posts (ID, post_type, post_status, post_parent) VALUES (' . ( $id * 10 + $i ) . ", 'product_variation', 'publish', $id)" ); }
+	foreach ( $o['vmap'] as $n => $cid ) { $db->pdo->exec( "INSERT INTO wp_mobo_product_map (connection_id, remote_guid, wp_post_id, object_type, parent_remote_guid, sync_incomplete) VALUES ($cid, 'v$id-$n', 0, 'variation', 'g$id', 0)" ); }
+	foreach ( $o['variants'] as $n => $cid ) { $db->pdo->exec( "INSERT INTO wp_mobo_variants (connection_id, variant_guid, product_guid) VALUES ($cid, 'sv$id-$n', 'g$id')" ); }
+	if ( $o['simpleMeta'] ) { $db->pdo->exec( "INSERT INTO wp_postmeta (post_id, meta_key, meta_value) VALUES ($id, '_mobo_simple_variant_mapped', '1')" ); }
+	if ( false !== $o['simpleGuid'] || ! empty( $o['variants'] ) ) { $db->pdo->exec( "INSERT INTO wp_mobo_products (connection_id, product_guid, woo_product_id, simple_variant_guid) VALUES (1, 'g$id', $id, " . ( $o['simpleGuid'] ? "'sv$id-0'" : 'NULL' ) . ')' ); }
 };
 $db->pdo->exec( 'ALTER TABLE wp_posts ADD COLUMN post_parent INTEGER DEFAULT 0' );
-$add( 131922, 'simple', 1, true, 0, false );   // bazhirca case: variation attributes, no children
-$add( 200, 'simple', 1, false, 0, true );      // Source variation rows, no children
-$add( 132353, 'simple', 1, false, 0, false );  // incomplete simple without variant evidence (not this bug)
-$add( 300, 'simple', 0, true, 0, false );      // complete
-$add( 400, 'variable', 1, true, 0, false );    // already Variable
-$add( 500, 'simple', 1, true, 2, false );      // has children
-$db->pdo->exec( 'UPDATE wp_posts SET post_parent = 500 WHERE ID IN (5001, 5002)' );
+/* Really stuck (positive evidence). */
+$add( 131922, array( 'variants' => array( 1, 1, 1 ) ) );                        // bazhirca case: 3 Source variants, no children
+$add( 200, array( 'attr' => false, 'vmap' => array( 1, 1 ) ) );                 // Mobo variation map rows, no children
+$add( 700, array( 'cids' => array( 0 ), 'vmap' => array( 0 ) ) );               // legacy Connection 0 rows, variation map rows under 0
+/* Not this bug / not candidates. */
+$add( 132353, array( 'attr' => false ) );                                         // incomplete simple, no evidence
+$add( 300, array( 'incomplete' => 0, 'variants' => array( 1, 1 ) ) );            // complete
+$add( 400, array( 'type' => 'variable', 'variants' => array( 1, 1 ) ) );         // already Variable
+$add( 500, array( 'vars' => 2, 'variants' => array( 1, 1 ) ) );                  // has children
+/* Plain simple Mobo products (griffinstore): Mobo-written is_variation=1 attributes, incomplete. */
+$add( 600, array( 'simpleMeta' => true, 'simpleGuid' => true, 'variants' => array( 1 ) ) );                 // fully mapped simple
+$add( 601, array( 'incomplete' => 0, 'incompleteMeta' => 1 ) );                                              // attributes only, meta-incomplete
+$add( 602, array( 'variants' => array( 1 ) ) );                                                              // not yet simple-mapped, ONE Source variant
+$add( 603, array( 'cids' => array( 0, 1 ), 'variants' => array( 1 ) ) );                                     // legacy Connection 0 + 1 rows (migration)
+$add( 604, array( 'cids' => array( 0 ) ) );                                                                  // legacy Connection 0 only, attributes only
+$add( 605, array( 'simpleMeta' => true, 'vmap' => array( 1, 1 ) ) );                                         // Source made it simple: stale variation map rows
+$add( 606, array( 'simpleGuid' => true, 'variants' => array( 1, 1, 1 ) ) );                                  // simple_variant_guid set, stale variant rows
+$add( 607, array( 'variants' => array( 2, 2 ) ) );                                                           // two variants of ANOTHER Connection
+$add( 608, array( 'cids' => array( 0 ), 'vmap' => array( 1 ), 'variants' => array( 1, 1 ) ) );               // legacy 0 map row, evidence only under 1
 require $inc . 'class-mobo-core-stuck-variable-detector.php';
-$st = $db->pdo->query( Mobo_Core_Stuck_Variable_Detector::sql( 'wp_', 100 ) );
-$found = array_map( 'intval', $st ? $st->fetchAll( PDO::FETCH_COLUMN ) : array() );
-check( array( 200, 131922 ) === $found, 'finds exactly the Simple+incomplete products with variant evidence and no children (' . implode( ',', $found ) . ')' );
+$sql_runs = static function ( $tables ) use ( $db ) {
+	foreach ( array( 0, 1, 2 ) as $cid ) {
+		$st = $db->pdo->query( Mobo_Core_Stuck_Variable_Detector::sql( 'wp_', 100, $cid, $tables ) );
+		check( false !== $st, '  pre-selection SQL runs for Connection ' . $cid . ( '' === $tables['variants'] ? ' (custom tables missing)' : '' ) . ( false === $st ? ': ' . implode( ' ', $db->pdo->errorInfo() ) : '' ) );
+	}
+};
+$saved_wpdb = $GLOBALS['wpdb'] ?? null;
+$GLOBALS['wpdb'] = $db;
+$keys = static function () { $out = array(); foreach ( Mobo_Core_Stuck_Variable_Detector::find_rows( 1000 ) as $r ) { $out[] = $r['cid'] . ':' . $r['id']; } sort( $out ); return $out; };
+$sql_runs( array( 'products' => 'wp_mobo_products', 'variants' => 'wp_mobo_variants' ) );
+$after = $keys();
+check( array( '0:700', '1:131922', '1:200' ) === $after, 'after the migration: exactly the products with positive evidence (' . implode( ',', $after ) . ')' );
+$db->pdo->exec( 'ALTER TABLE wp_mobo_products RENAME TO off_mobo_products' );
+$db->pdo->exec( 'ALTER TABLE wp_mobo_variants RENAME TO off_mobo_variants' );
+check( array( 'products' => '', 'variants' => '' ) === Mobo_Core_Stuck_Variable_Detector::state_tables(), '  custom tables detected as missing (migration not done yet)' );
+$sql_runs( array( 'products' => '', 'variants' => '' ) );
+$during = $keys();
+$db->pdo->exec( 'ALTER TABLE off_mobo_products RENAME TO wp_mobo_products' );
+$db->pdo->exec( 'ALTER TABLE off_mobo_variants RENAME TO wp_mobo_variants' );
+check( array( '0:700', '1:200' ) === $during, 'during the migration (no custom tables): only Mobo variation map evidence (' . implode( ',', $during ) . ')' );
+$plain = array_values( array_filter( array_merge( $after, $during ), static function ( $k ) { $id = (int) substr( $k, strpos( $k, ':' ) + 1 ); return $id >= 600 && $id < 700; } ) );
+check( array() === $plain, 'plain simple Mobo products (is_variation attributes, incomplete, legacy Connection 0 rows, one Source variant, stale evidence after Source made them simple, other Connection) -> 0 candidates' );
+/* Paging: 1100 plain incomplete simple products ahead of one real candidate. */
+$db->pdo->beginTransaction();
+for ( $i = 10001; $i <= 11100; $i++ ) { $add( $i, array() ); }
+$add( 11101, array( 'attr' => false, 'vmap' => array( 1 ) ) );
+$db->pdo->commit();
+$paged = $keys();
+check( in_array( '1:11101', $paged, true ) && ! array_filter( $paged, static function ( $k ) { $id = (int) substr( $k, 2 ); return $id >= 10001 && $id <= 11100; } ), 'pre-selection pages past 1100 plain products to the real candidate (bounded pages), none of the plain ones listed' );
+$GLOBALS['wpdb'] = $saved_wpdb;
+$src_sql = Mobo_Core_Stuck_Variable_Detector::sql( 'wp_', 100, 1 );
+check( false === strpos( $src_sql, 'is_variation' ) && false !== strpos( $src_sql, "s.meta_key = '_mobo_simple_variant_mapped'" ) && false !== strpos( $src_sql, 'sp.woo_product_id = p.ID' ), 'is_variation attributes are no evidence; products the Source made simple are excluded' );
 check( false !== strpos( file_get_contents( $inc . 'class-mobo-core-stuck-variable-detector.php' ), "update_post_meta( \$id, '_mobo_desired_state_rebuild_pending', '1' );" ), 're-queue requests a full snapshot (never deletes)' );
 
 /* ------------------------------------------------------------------ */
