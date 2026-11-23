@@ -716,7 +716,12 @@ class Mobo_Core_Product_Sync {
 	public static function convergence_scan_deadline( $deadline = 0.0 ) {
 		$now = microtime( true );
 		$out = (float) $deadline > 0 ? (float) $deadline : 0.0;
-		if ( class_exists( 'Mobo_Core_Request_Deadline' ) && method_exists( 'Mobo_Core_Request_Deadline', 'remaining' ) ) {
+		/* Only a process with a PHP time limit has a request deadline. Without one
+		 * (WP-CLI, max_execution_time = 0) the per-process assumed budget expires
+		 * after ~25 s and would cap every later slice to nothing. */
+		$raw_limit = class_exists( 'Mobo_Core_Environment' ) ? Mobo_Core_Environment::ini( 'max_execution_time', '0' ) : ini_get( 'max_execution_time' );
+		$limited   = is_numeric( $raw_limit ) && (int) $raw_limit > 0;
+		if ( $limited && class_exists( 'Mobo_Core_Request_Deadline' ) && method_exists( 'Mobo_Core_Request_Deadline', 'remaining' ) ) {
 			$cap = $now + max( 1.0, (float) Mobo_Core_Request_Deadline::remaining() - 3.0 );
 			$out = $out > 0 ? min( $out, $cap ) : $cap;
 		}

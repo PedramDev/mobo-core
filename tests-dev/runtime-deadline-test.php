@@ -615,6 +615,7 @@ check( 'the runner stage waits for the migration stamp', false !== strpos( $adv,
 $cr = (string) file_get_contents( $inc_dir . 'class-mobo-core-cron-runner.php' );
 check( 'cron runner runs it as a deadline-bounded stage', false !== strpos( $cr, 'Mobo_Core_Migration::advance_post_upgrade_convergence( $stage_deadline )' ) && false !== strpos( $cr, "skip_stage_when_degraded( 'post-upgrade-convergence', \$config )" ) );
 $ps = (string) file_get_contents( $inc_dir . 'class-mobo-core-product-sync.php' );
+check( 'convergence slice deadline: the request cap applies only when PHP has a time limit (WP-CLI never collapses to empty slices)', false !== strpos( $ps, '$limited   = is_numeric( $raw_limit ) && (int) $raw_limit > 0;' ) && false !== strpos( $ps, "if ( \$limited && class_exists( 'Mobo_Core_Request_Deadline' )" ) );
 check( 'no full synchronous Sync Health refresh left in Product Sync', false === strpos( $ps, 'refresh_sync_health_snapshot(' ) && 3 === substr_count( $ps, 'self::advance_convergence_scan( self::CONVERGENCE_SCAN_' ) );
 $hr = (string) file_get_contents( $inc_dir . 'class-mobo-core-health-reporter.php' );
 $rc = (string) file_get_contents( $inc_dir . 'class-mobo-core-remote-control.php' );
