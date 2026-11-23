@@ -39,6 +39,37 @@ class Mobo_Core_Image_Sync {
 	/** Seconds between storage-recovery revival probes (M5). */
 	const STORAGE_REVIVAL_INTERVAL = 600;
 
+	/* Round deadline (fix-round-deadline): image units start only when they fit
+	 * the runner slice. One unit = lookup + download + attach; its cost is
+	 * learned (EWMA) because it differs by host (casemobilee: ~3.1 s, dominated
+	 * by the img_guid attachment lookup on a 2M-row postmeta). */
+	const ITEM_ESTIMATE_OPTION   = 'mobo_core_image_item_seconds';
+	const ITEM_ESTIMATE_DEFAULT  = 3.0;
+	const ITEM_ESTIMATE_MIN      = 0.5;
+	const ITEM_ESTIMATE_MAX      = 25.0;
+	const UNIT_MARGIN_SECONDS    = 1.0;
+	const HTTP_MARGIN_SECONDS    = 2.0;
+	const MIN_DOWNLOAD_SECONDS   = 3.0;
+
+	/** @var float Absolute microtime deadline of the current pass (0 = none). */
+	private $deadline = 0.0;
+
+	/** @var float Deadline of the current runner slice for every image unit (0 = none). */
+	private static $pass_deadline = 0.0;
+
+	/** Set (or clear with 0) the runner-slice deadline for image work. @return void */
+	public static function set_pass_deadline( $deadline ) {
+		self::$pass_deadline = max( 0.0, (float) $deadline );
+	}
+
+	/** Whether one more image unit fits the runner slice (true without a slice deadline). @return bool */
+	public static function pass_unit_fits() {
+		if ( self::$pass_deadline <= 0 ) {
+			return true;
+		}
+		return self::units_that_fit( self::$pass_deadline - microtime( true ), self::item_estimate(), 1 ) > 0;
+	}
+
 	/** Per-host image breaker state (global option, bounded). */
 	const HOST_BREAKER_OPTION = 'mobo_core_image_host_breaker';
 	/** Window in which distinct failing images of one host are counted. */
@@ -510,7 +541,65 @@ class Mobo_Core_Image_Sync {
 	 * @param int $limit Limit.
 	 * @return array
 	 */
-	public function process_queue( $limit = 0 ) {
+	/**
+	 * Pure (round deadline): how many image units fit in the remaining time.
+	 *
+	 * @param float $remaining Seconds left.
+	 * @param float $estimate  Seconds per unit.
+	 * @param int   $limit     Requested units.
+	 * @return int
+	 */
+	public static function units_that_fit( $remaining, $estimate, $limit ) {
+		$per  = max( self::ITEM_ESTIMATE_MIN, (float) $estimate, self::MIN_DOWNLOAD_SECONDS + self::HTTP_MARGIN_SECONDS - self::UNIT_MARGIN_SECONDS );
+		$room = (float) $remaining - self::UNIT_MARGIN_SECONDS;
+		if ( $room < $per ) {
+			return 0;
+		}
+		return (int) max( 0, min( absint( $limit ), (int) floor( $room / $per ) ) );
+	}
+
+	/**
+	 * Pure (round deadline): HTTP timeout for a download inside the slice: never
+	 * past the remaining time minus HTTP_MARGIN_SECONDS (at least 1 s).
+	 *
+	 * @param float      $timeout   Wanted timeout.
+	 * @param float|null $remaining Seconds left (null = no deadline).
+	 * @return int
+	 */
+	public static function capped_timeout( $timeout, $remaining ) {
+		$timeout = max( 1, (int) $timeout );
+		if ( null === $remaining ) {
+			return $timeout;
+		}
+		return (int) max( 1, min( $timeout, (int) floor( (float) $remaining - self::HTTP_MARGIN_SECONDS ) ) );
+	}
+
+	/** @return float Learned seconds per image unit. */
+	public static function item_estimate() {
+		$v = (float) get_option( self::ITEM_ESTIMATE_OPTION, self::ITEM_ESTIMATE_DEFAULT );
+		return max( self::ITEM_ESTIMATE_MIN, min( self::ITEM_ESTIMATE_MAX, $v > 0 ? $v : self::ITEM_ESTIMATE_DEFAULT ) );
+	}
+
+	/** Pure: EWMA update of the unit estimate. @return float */
+	public static function next_item_estimate( $previous, $observed ) {
+		$previous = max( self::ITEM_ESTIMATE_MIN, min( self::ITEM_ESTIMATE_MAX, (float) $previous ) );
+		$observed = max( 0.0, min( self::ITEM_ESTIMATE_MAX, (float) $observed ) );
+		return round( max( self::ITEM_ESTIMATE_MIN, 0.5 * $previous + 0.5 * $observed ), 3 );
+	}
+
+	/** @return float|null Seconds left in this pass, or null without a deadline. */
+	private function remaining_seconds() {
+		$deadline = $this->deadline > 0 ? $this->deadline : self::$pass_deadline;
+		return $deadline > 0 ? $deadline - microtime( true ) : null;
+	}
+
+	/**
+	 * @param int   $limit    Units.
+	 * @param float $deadline Absolute microtime deadline of the runner slice (0 = none).
+	 * @return array
+	 */
+	public function process_queue( $limit = 0, $deadline = 0.0 ) {
+		$this->deadline = (float) $deadline > 0 ? (float) $deadline : self::$pass_deadline;
 		if ( class_exists( 'Mobo_Core_Cache_Mutation_Guard' ) ) {
 			return Mobo_Core_Cache_Mutation_Guard::run(
 				function () use ( $limit ) {
@@ -574,6 +663,21 @@ class Mobo_Core_Image_Sync {
 			}
 
 			$queue = new Mobo_Core_Image_Queue();
+
+			/* Round deadline: claim only the units that fit the slice. */
+			if ( $this->deadline > 0 ) {
+				$fit = self::units_that_fit( (float) $this->remaining_seconds(), self::item_estimate(), $limit );
+				if ( $fit <= 0 ) {
+					return array(
+						'success'   => true,
+						'status'    => 'deferred-budget',
+						'processed' => 0,
+						'failed'    => 0,
+						'remaining' => true,
+					);
+				}
+				$limit = min( $limit, $fit );
+			}
 
 			/*
 			 * Drain historical orphan rows outside the normal image batch. They are
@@ -1492,12 +1596,23 @@ class Mobo_Core_Image_Sync {
 		$batch_claim_token = ! empty( $rows[0]['_mobo_claim_token'] ) ? sanitize_text_field( (string) $rows[0]['_mobo_claim_token'] ) : '';
 		$bulk_claim        = ! empty( $claimed_ids ) && '' !== $batch_claim_token && ! empty( $rows[0]['_mobo_bulk_claimed'] ) && method_exists( $queue, 'release_claimed_images' );
 
+		$budget_stopped = false;
+		$units_started  = 0;
+		$loop_started   = microtime( true );
 		try {
 			foreach ( $rows as $row ) {
 				if ( class_exists( 'Mobo_Core_Upgrade_Coordinator' ) && Mobo_Core_Upgrade_Coordinator::is_active() ) {
 					$paused_for_upgrade = true;
 					break;
 				}
+
+				/* Round deadline: never start a unit that does not fit; the claimed
+				 * rest is released in finally and stays due. */
+				if ( $this->deadline > 0 && 0 === self::units_that_fit( (float) $this->remaining_seconds(), self::item_estimate(), 1 ) ) {
+					$budget_stopped = true;
+					break;
+				}
+				$units_started++;
 
 				if ( $processed >= $limit ) {
 					break;
@@ -1875,6 +1990,9 @@ class Mobo_Core_Image_Sync {
 			if ( $bulk_claim ) {
 				$queue->release_claimed_images( $claimed_ids, $batch_claim_token );
 			}
+			if ( $units_started > 0 ) {
+				update_option( self::ITEM_ESTIMATE_OPTION, self::next_item_estimate( self::item_estimate(), ( microtime( true ) - $loop_started ) / $units_started ), false );
+			}
 			if ( $host_state_dirty && is_array( $host_state ) ) {
 				$this->save_host_breaker( $host_state );
 			}
@@ -1889,7 +2007,8 @@ class Mobo_Core_Image_Sync {
 
 		return array(
 			'success'   => true,
-			'status'    => $paused_for_upgrade ? 'paused-for-upgrade' : 'processed',
+			'status'    => $paused_for_upgrade ? 'paused-for-upgrade' : ( $budget_stopped ? 'deferred-budget' : 'processed' ),
+			'budgetStopped' => $budget_stopped,
 			'processed' => $processed,
 			'failed'    => $failed,
 			/* Only systemic failures feed the image-stage circuit breaker. */
@@ -1902,7 +2021,7 @@ class Mobo_Core_Image_Sync {
 			'openHosts'     => array_slice( $open_hosts, 0, 10 ),
 			'deferred'  => $deferred,
 			'excluded'  => $excluded,
-			'remaining' => $paused_for_upgrade || ( method_exists( $queue, 'has_due' ) ? $queue->has_due() : $queue->count_due() > 0 ),
+			'remaining' => $paused_for_upgrade || $budget_stopped || ( method_exists( $queue, 'has_due' ) ? $queue->has_due() : $queue->count_due() > 0 ),
 		);
 	}
 
@@ -2207,9 +2326,12 @@ class Mobo_Core_Image_Sync {
 
 			$attachment_id = $this->download_image_with_unsafe_local_fallback( $url, $product_id, $image_guid, $request_url, $force_fresh );
 		} else {
-			$secure_image_request_args = static function ( $args, $http_url ) use ( $force_fresh ) {
+			$remaining = $this->remaining_seconds();
+			$secure_image_request_args = static function ( $args, $http_url ) use ( $force_fresh, $remaining ) {
 				$args['sslverify'] = (bool) apply_filters( 'mobo_core_http_sslverify', true, 'image_sideload' );
 				$args['timeout']   = min( 20, max( 8, isset( $args['timeout'] ) ? absint( $args['timeout'] ) : 15 ) );
+				/* Round deadline: never wait past the runner slice. */
+				$args['timeout']   = self::capped_timeout( $args['timeout'], $remaining );
 				$args['redirection'] = min( 3, isset( $args['redirection'] ) ? absint( $args['redirection'] ) : 3 );
 				if ( $force_fresh ) {
 					$args['headers'] = isset( $args['headers'] ) && is_array( $args['headers'] ) ? $args['headers'] : array();
@@ -2543,7 +2665,7 @@ class Mobo_Core_Image_Sync {
 		$response = wp_remote_get(
 			$request_url,
 			array(
-				'timeout'            => 15,
+				'timeout'            => self::capped_timeout( 15, $this->remaining_seconds() ),
 				/* Never follow redirects while safe-URL rejection is disabled. */
 				'redirection'        => 0,
 				'sslverify'          => (bool) apply_filters( 'mobo_core_http_sslverify', true, 'image_sync' ),

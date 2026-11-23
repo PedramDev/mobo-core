@@ -950,8 +950,31 @@ class Mobo_Core_Cron_Runner {
 	 * @return array
 	 */
 	private function run_locked( $source, $lock_token, $config ) {
+		try {
+			return $this->run_locked_slice( $source, $lock_token, $config );
+		} finally {
+			if ( class_exists( 'Mobo_Core_Image_Sync' ) && method_exists( 'Mobo_Core_Image_Sync', 'set_pass_deadline' ) ) {
+				Mobo_Core_Image_Sync::set_pass_deadline( 0.0 );
+			}
+		}
+	}
+
+	/**
+	 * One locked runner slice (see run_locked()).
+	 *
+	 * @param string $source Source.
+	 * @param string $lock_token Lock owner token.
+	 * @param array  $config Runtime configuration.
+	 * @return array
+	 */
+	private function run_locked_slice( $source, $lock_token, $config ) {
 		$started_at      = microtime( true );
 		$deadline        = self::clamp_to_request_deadline( $started_at + max( 1, (int) $config['effectiveTimeBudgetSeconds'] ) );
+		/* Round deadline: every image unit in this slice (import, late import,
+		 * refresh) starts only when it fits, and its download never waits past it. */
+		if ( class_exists( 'Mobo_Core_Image_Sync' ) && method_exists( 'Mobo_Core_Image_Sync', 'set_pass_deadline' ) ) {
+			Mobo_Core_Image_Sync::set_pass_deadline( $deadline );
+		}
 		$rounds          = 0;
 		$lock_renewals   = 0;
 		$lock_lost       = false;
@@ -1569,10 +1592,11 @@ class Mobo_Core_Cron_Runner {
 
 			$round['imageQueue'] = $this->execute_stage(
 				'imageQueue',
-				function () use ( $image_sync, $image_import_enabled, $image_circuit_open, $image_limit, $image_budget ) {
+				function () use ( $image_sync, $image_import_enabled, $image_circuit_open, $image_limit, $image_budget, $deadline ) {
 					$result = array( 'processed' => 0, 'failed' => 0, 'status' => 'empty', 'remaining' => false );
 					if ( $image_import_enabled && ! $image_circuit_open && $image_sync instanceof Mobo_Core_Image_Sync ) {
-						$result = $image_sync->process_queue( $image_limit );
+						/* Round deadline: units start only when they fit the slice. */
+						$result = $image_sync->process_queue( $image_limit, $deadline );
 						$result = is_array( $result ) ? $result : array( 'processed' => 0, 'failed' => 1, 'status' => 'invalid-result', 'remaining' => true );
 					}
 					if ( class_exists( 'Mobo_Core_Image_Prune_Queue' ) && Mobo_Core_Image_Prune_Queue::table_exists() ) {
@@ -1830,8 +1854,8 @@ class Mobo_Core_Cron_Runner {
 			$late_image_limit = $this->stage_capacity_limit( $config, 'imageQueue', $late_image_limit );
 			$late_image = $this->execute_stage(
 				'imageQueue',
-				function () use ( $image_sync, $late_image_limit ) {
-					return $image_sync->process_queue( $late_image_limit );
+				function () use ( $image_sync, $late_image_limit, $deadline ) {
+					return $image_sync->process_queue( $late_image_limit, $deadline );
 				},
 				array( 'processed' => 0, 'failed' => 1, 'status' => 'exception', 'remaining' => true ),
 				$disabled_stages,
