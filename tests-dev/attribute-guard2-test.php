@@ -9,11 +9,14 @@
  *  - "Color"/"color" and "Size:"/"Size" across variants are one attribute (not held);
  *  - parent/identity conflicts and durable-write failures are rethrown, never consumed as a hold;
  *  - held products are not re-targeted by the stuck-variable detector.
+ * Updated for the attribute-hold redesign (fix-attr-hold-redesign-1122): generation taints,
+ * page ledger, release-pending + release after the completion marker, recheck by cron.
  *
  * Run: php tests-dev/attribute-guard2-test.php   (PHP 7.4 and 8.x)
  */
 
 define( 'ABSPATH', __DIR__ . '/' );
+define( 'DAY_IN_SECONDS', 86400 );
 $GLOBALS['t_meta']      = array();
 $GLOBALS['t_snapshots'] = array();
 $GLOBALS['t_resolved']  = array();
@@ -41,6 +44,8 @@ class Mobo_Core_Revision_Recovery {
 $inc = __DIR__ . '/../wp-content/plugins/mobo-core/includes/';
 require $inc . 'class-mobo-core-variation-identity-policy.php';
 require $inc . 'class-mobo-core-product-sync.php';
+require $inc . 'class-mobo-core-attribute-hold.php';
+$H  = 'Mobo_Core_Attribute_Hold';
 $P  = 'Mobo_Core_Variation_Identity_Policy';
 $ps = ( new ReflectionClass( 'Mobo_Core_Product_Sync' ) )->newInstanceWithoutConstructor();
 function call( $name, ...$args ) {
@@ -61,39 +66,49 @@ function check( $cond, $label ) {
 $collision = array( array( 'reason' => 'name_collision', 'attribute' => 'a', 'values' => array( 'a', 'b' ) ) );
 
 echo "Multi-page snapshot, page 1 held, page 2 clean\n";
-call( 'hold_attribute_problems', 10, 'g10', $collision, 'variants', 'gen-A', 1 ); // page 1 of gen-A held
-check( true === call( 'generation_was_held', 10, 'gen-A' ), 'generation gen-A is marked held' );
-/* page 2 of gen-A is clean: the page code path has no release; finalize sees the held generation */
+call( 'hold_attribute_problems', 10, 'g10', $collision, 'variants', 'gen-A', 100 ); // page 1 of gen-A held
+check( false === $H::generation_finalizable( 10, 'gen-A' ), 'generation gen-A is tainted' );
+$H::note_clean_page( 10, 'gen-A', 2, true, false );                                // page 2 of gen-A is clean (last)
 check( null !== hold( 10 ), 'a clean page 2 does not release the hold (no page-level release exists)' );
-check( true === call( 'generation_was_held', 10, 'gen-A' ), 'gen-A stays held -> finalize skipped (no retirement), also with totalCount=0' );
-check( array( 'attribute_hold_pending' ) === $GLOBALS['t_snapshots'], 'the held page asks once (throttled) for the snapshot that can release it' );
+check( false === $H::generation_finalizable( 10, 'gen-A' ), 'gen-A stays tainted -> never finalized (no retirement), also with totalCount=0' );
+check( array() === $GLOBALS['t_snapshots'] && hold( 10 )['recheckDueAt'] > time(), 'a held page never asks itself: the recheck is scheduled (cron, backoff)' );
 
 echo "Single-variant webhook during a hold\n";
-/* a non-authoritative page never reaches finalize and never calls release */
-check( null !== hold( 10 ), 'still held after a clean single-variant webhook' );
+$H::clean_event( 10 );                                                               // clean delta
+check( null !== hold( 10 ) && hold( 10 )['recheckDueAt'] <= time() + $H::CLEAN_DELAY, 'still held after a clean single-variant webhook; the recheck is due within minutes' );
 
 echo "Complete clean generation releases the variants hold\n";
-call( 'clear_held_page', 10, 'gen-B', 1 );            // page 1 of a NEW generation (gen-B) is clean
+$H::note_clean_page( 10, 'gen-B', 1, true, true );                                 // NEW generation gen-B, one page, clean
 $GLOBALS['t_snapshots'] = array();
-check( false === call( 'generation_was_held', 10, 'gen-B' ), 'gen-B was never held' );
-check( true === call( 'release_attribute_hold', 10, 'variants', 'g10', false ), 'finalize of complete gen-B releases the variants hold' );
-check( null === hold( 10 ) && array() === $GLOBALS['t_snapshots'], 'hold gone, no snapshot request (this generation is the reconciliation)' );
+check( true === $H::generation_finalizable( 10, 'gen-B' ), 'gen-B was never tainted' );
+check( 'release' === $H::generation_completed( 10, array( 'syncId' => 'gen-B', 'revision' => 200 ) ) && null !== hold( 10 ), 'finalize of complete gen-B records a pending release (the hold stays until the completion marker is clear)' );
+update_post_meta( 10, 'mobo_sync_incomplete', '1' );
+check( false === $H::maybe_release( 10, 'g10' ) && null !== hold( 10 ), 'not while the completion marker is set' );
+update_post_meta( 10, 'mobo_sync_incomplete', '0' );
+check( true === $H::maybe_release( 10, 'g10' ) && null === hold( 10 ) && array() === $GLOBALS['t_snapshots'], 'released once the marker is clear; no snapshot request (this generation is the reconciliation)' );
+check( false === $H::generation_finalizable( 10, 'gen-A' ), 'the release does not wipe the taint of gen-A (a late page of it still never finalizes)' );
 
-echo "Fallback / repeated syncId: page 1 starts the generation afresh\n";
-call( 'hold_attribute_problems', 11, 'g11', $collision, 'variants', 'no-sync-id-g11', 1 );
-call( 'clear_held_page', 11, 'no-sync-id-g11', 1 );
-check( false === call( 'generation_was_held', 11, 'no-sync-id-g11' ) && null !== hold( 11 ), 'the clean redelivery of the held page un-marks it but keeps the hold until finalize' );
+echo "Fallback syncId: the taint lifts only after a clean pass over all pages\n";
+call( 'hold_attribute_problems', 11, 'g11', $collision, 'variants', 'no-sync-id-g11', 100 );
+$H::note_clean_page( 11, 'no-sync-id-g11', 1, false, false );
+check( false === $H::generation_finalizable( 11, 'no-sync-id-g11' ), 'one clean page after the problem: still tainted' );
+$H::note_clean_page( 11, 'no-sync-id-g11', 2, true, false );
+check( true === $H::generation_finalizable( 11, 'no-sync-id-g11' ) && null !== hold( 11 ), 'pages 1..2 clean since the problem: the generation may finalize again (the hold stays until released)' );
 
 echo "Product and variants origins coexist\n";
 call( 'hold_attribute_problems', 12, 'g12', $collision, 'product' );
 call( 'hold_attribute_problems', 12, 'g12', $collision, 'variants', 'gen-C' );
 $h = hold( 12 );
 check( isset( $h['origins']['product'], $h['origins']['variants'] ), 'a variants hold does not overwrite the product hold' );
-check( false === call( 'release_attribute_hold', 12, 'variants', 'g12', false ) && isset( hold( 12 )['origins']['product'] ), 'releasing variants leaves the product hold (still not sold)' );
+$H::note_clean_page( 12, 'gen-D', 1, true, true );
+update_post_meta( 12, 'mobo_sync_incomplete', '0' );
+check( 'release' === $H::generation_completed( 12, array( 'syncId' => 'gen-D' ) ) && false === $H::maybe_release( 12, 'g12' ) && isset( hold( 12 )['origins']['product'] ), 'a clean generation leaves the product hold (still not sold)' );
+check( true === $H::product_clean( 12, 'g12' ) && null === hold( 12 ), 'the clean ProductUpdated then releases the product origin and completes the pending variants release' );
 $GLOBALS['t_snapshots'] = array();
-check( true === call( 'release_attribute_hold', 12, 'product', 'g12', true ) && null === hold( 12 ) && array( 'attribute_hold_released' ) === $GLOBALS['t_snapshots'], 'a clean ProductUpdated releases the last origin and asks for a full snapshot once' );
+call( 'hold_attribute_problems', 14, 'g14', $collision, 'product' );
+check( true === $H::product_clean( 14, 'g14' ) && null === hold( 14 ) && array( 'attribute_hold_released' ) === $GLOBALS['t_snapshots'], 'a clean ProductUpdated releases a product-only hold and asks for a full snapshot once' );
 $GLOBALS['t_meta'][13]['_mbcore_attribute_hold'] = wp_json_encode( array( 'reasons' => array( 'collision' ), 'at' => 1 ) ); // pre-origins hold
-check( true === call( 'release_attribute_hold', 13, 'variants', 'g13', false ) && null === hold( 13 ), 'a hold from before origins existed is released by either kind' );
+check( false === $H::product_clean( 13, 'g13' ) && isset( hold( 13 )['origins']['variants'] ), 'a hold from an older build is a variants hold: a clean ProductUpdated never releases it' );
 
 echo "Case / punctuation variants are one attribute\n";
 check( array() === $P::name_problems( array( 'Color', 'color' ) ), '"Color" / "color" across variants: not held' );
@@ -111,10 +126,10 @@ check( false !== strpos( $src, 'if ( $variation_error instanceof Mobo_Core_Varia
 check( false !== strpos( $src, '$parent = $authoritative && function_exists( \'wc_get_product\' )' ), 'parent-completeness diagnosis only on authoritative pages' );
 
 echo "Ordering and data safety\n";
-$pre    = strpos( $src, '$page_problems = $this->variant_page_attribute_problems( $desired_attributes, $variants );' );
+$pre    = strpos( $src, '$page_problems     = $this->variant_page_attribute_problems( $desired_attributes, $variants );' );
 $marker = strpos( $src, "'Authoritative Variant topology crash marker could not be persisted before mutation.'" );
 check( false !== $pre && false !== $marker && $pre < $marker, 'held pages return before the topology crash marker (no lingering mobo_sync_incomplete=1)' );
-$skip     = strpos( $src, 'if ( $snapshot_complete && $generation_held ) {' );
+$skip     = strpos( $src, '$attribute_hold_generation = ! Mobo_Core_Attribute_Hold::generation_finalizable( $product_id, $sync_id );' );
 $finalize = strpos( $src, '$finalize_result = $this->finalize_missing_variants( $product, $product_guid, $sync_id );' );
 check( false !== $skip && false !== $finalize && $skip < $finalize, 'a held generation is never finalized (no retirement)' );
 $det = (string) file_get_contents( $inc . 'class-mobo-core-stuck-variable-detector.php' );

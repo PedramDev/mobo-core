@@ -176,7 +176,7 @@ $ws  = file_get_contents( $inc . 'class-mobo-core-storage-postmeta-write-suppres
 $hr  = file_get_contents( $inc . 'class-mobo-core-health-reporter.php' );
 check( 3 === substr_count( $ws, 'revision_regression_allowed()' ), 'fence: product and variant CAS honour the regression allowance' );
 check( false === strpos( $ws, "if ( \$revision < \$current ) { return array( 'status'=>'conflict'" ), 'fence: no unconditional product regression refusal left' );
-check( 6 === substr_count( $ps, "'stale' === \$this->revision_recovery_gate(" ), 'product sync: every revision/version fence goes through the recovery gate' );
+check( 8 === substr_count( $ps, "'stale' === \$this->revision_recovery_gate(" ), 'product sync: every revision/version fence goes through the recovery gate (incl. the delta check before the attribute check)' );
 check( false !== strpos( $ps, "Mobo_Core_Revision_Recovery::request_full_snapshot( \$product_guid, \$existing_product_id, 'equal_version_conflict' )" ), '1c: equal-version conflict requests a full snapshot' );
 check( false !== strpos( $ps, '! $this->revision_recovery_authoritative() ) {' ), '1c: authoritative delivery bypasses the equal-version conflict' );
 check( false !== strpos( $ps, 'Mobo_Core_Revision_Recovery::begin_admin_scope();' ) && false !== strpos( $ps, 'Mobo_Core_Revision_Recovery::end_admin_scope();' ), 'manual sync / repair run in the authoritative scope' );

@@ -231,7 +231,7 @@ final class Mobo_Core_Revision_Recovery {
 	 * @param int    $revision Revision the answer must reach (0 = any full snapshot).
 	 * @return bool
 	 */
-	public static function request_full_snapshot( $guid, $product_id = 0, $reason = '', $revision = 0, $renew = false ) {
+	public static function request_full_snapshot( $guid, $product_id = 0, $reason = '', $revision = 0, $renew = false, $renew_after = self::RENEW_AFTER ) {
 		$guid = sanitize_text_field( (string) $guid );
 		if ( '' === $guid ) {
 			return false;
@@ -240,8 +240,8 @@ final class Mobo_Core_Revision_Recovery {
 		$revision = absint( $revision );
 		$stored   = self::mutate_option(
 			self::REQUESTS_OPTION,
-			function ( $requests ) use ( $guid, $reason, $revision, $renew ) {
-				$requests[ $guid ] = self::merge_request( isset( $requests[ $guid ] ) ? $requests[ $guid ] : null, $reason, $revision, time(), $renew );
+			function ( $requests ) use ( $guid, $reason, $revision, $renew, $renew_after ) {
+				$requests[ $guid ] = self::merge_request( isset( $requests[ $guid ] ) ? $requests[ $guid ] : null, $reason, $revision, time(), $renew, $renew_after );
 				if ( count( $requests ) > self::MAX_REQUESTS ) {
 					$requests = self::prune_requests( $requests, time(), self::MAX_REQUESTS );
 				}
@@ -296,13 +296,15 @@ final class Mobo_Core_Revision_Recovery {
 	 * @param int        $now Now.
 	 * @return array
 	 */
-	public static function merge_request( $row, $reason, $revision, $now, $renew = false ) {
+	public static function merge_request( $row, $reason, $revision, $now, $renew = false, $renew_after = self::RENEW_AFTER ) {
 		if ( is_array( $row ) && self::request_is_reportable( $row, $now ) ) {
 			$row['reason']   = $reason;
 			$row['revision'] = max( absint( isset( $row['revision'] ) ? $row['revision'] : 0 ), absint( $revision ) );
 			/* #20: the Backend dedupes on (product, at). A re-ask (R1 timeout, failed
 			 * authoritative answer) needs a NEW `at`; at most every RENEW_AFTER. */
-			if ( $renew && absint( $now ) - absint( $row['at'] ) >= self::RENEW_AFTER ) {
+			/* The attribute-hold recheck paces itself (backoff, daily cap) and passes a
+			 * shorter $renew_after so a merchant's fix is re-asked within minutes. */
+			if ( $renew && absint( $now ) - absint( $row['at'] ) >= max( 60, absint( $renew_after ) ) ) {
 				$history        = isset( $row['history'] ) && is_array( $row['history'] ) ? $row['history'] : array();
 				$history[]      = absint( $row['at'] );
 				$row['history'] = array_slice( $history, -5 );
@@ -432,6 +434,25 @@ final class Mobo_Core_Revision_Recovery {
 		$at       = absint( is_array( $row ) && isset( $row['at'] ) ? $row['at'] : 0 );
 		$answered = absint( is_array( $row ) && isset( $row['answeredAt'] ) ? $row['answeredAt'] : 0 );
 		return $at > 0 && $at >= $now - self::REQUEST_TTL && $answered < $at;
+	}
+
+	/**
+	 * Attribute hold: mark an open request answered when it is still the given
+	 * reason (the hold it was asked for was released).
+	 *
+	 * @param string $guid   Product GUID.
+	 * @param string $reason Reason the request must still carry.
+	 * @return bool Answered now.
+	 */
+	public static function answer_open_request( $guid, $reason ) {
+		$guid     = sanitize_text_field( (string) $guid );
+		$requests = self::requests();
+		if ( '' === $guid || ! isset( $requests[ $guid ] ) || ! is_array( $requests[ $guid ] ) || ! self::request_is_reportable( $requests[ $guid ], time() )
+			|| sanitize_key( (string) $reason ) !== (string) ( isset( $requests[ $guid ]['reason'] ) ? $requests[ $guid ]['reason'] : '' ) ) {
+			return false;
+		}
+		self::mark_answered( $guid );
+		return true;
 	}
 
 	/** Lower: mark one request answered under the option lock. @return void */
