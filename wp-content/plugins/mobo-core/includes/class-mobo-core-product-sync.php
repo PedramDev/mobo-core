@@ -3651,7 +3651,10 @@ class Mobo_Core_Product_Sync {
 		 * but did not complete the snapshot: re-ask with a NEW `at` so the Backend's
 		 * (product, at) dedupe does not swallow it (renewed at most every 30 min). */
 		$finished = ! ( array_key_exists( 'deleteFile', $data ) && false === (bool) $data['deleteFile'] );
-		if ( $intended && ! $answer && $finished && '' !== $guid ) {
+		/* An attribute-held product (e.g. a held earlier page left the gap) is re-asked only by
+		 * the hold's own recheck (backoff, daily cap, minimum revision), never from here. */
+		$attribute_held = $product_id > 0 && class_exists( 'Mobo_Core_Attribute_Hold' ) && Mobo_Core_Attribute_Hold::exists( $product_id );
+		if ( $intended && ! $answer && $finished && '' !== $guid && ! $attribute_held ) {
 			Mobo_Core_Revision_Recovery::request_full_snapshot( $guid, $product_id, 'authoritative_answer_incomplete', 0, true );
 		}
 	}
@@ -11772,7 +11775,11 @@ class Mobo_Core_Product_Sync {
 		$values     = array();
 		$selections = array();
 		foreach ( is_array( $variants ) ? $variants : array() as $index => $variant ) {
-			if ( ! is_array( $variant ) ) {
+			/* Per-variant checks only for variants upsert_variation would write: a variant
+			 * without GUID (skipped) or trashed by the merchant (kept in Trash) never builds
+			 * a variation, so it never holds the product (10.33.67 sold it). The desired
+			 * attribute rows above stay unfiltered. */
+			if ( ! is_array( $variant ) || ! $this->variant_reaches_upsert( $variant ) ) {
 				continue;
 			}
 			$variant_names = array();

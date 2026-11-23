@@ -486,6 +486,54 @@ final class Mobo_Core_Attribute_Hold {
 		return (string) get_post_meta( absint( $product_id ), self::META, true );
 	}
 
+	/**
+	 * Compare-and-swap of one meta row: UPDATE ... WHERE post_id, meta_key AND meta_value = the
+	 * value read. Lands only when that exact row still exists (0 rows = changed or deleted
+	 * meanwhile: the caller re-reads). Unlike update_post_meta with a previous value, a row
+	 * deleted meanwhile is never re-added from a stale copy.
+	 *
+	 * @return bool The row was swapped.
+	 */
+	private static function cas_update( $product_id, $key, $old, $new ) {
+		global $wpdb;
+		$product_id = absint( $product_id );
+		if ( isset( $wpdb ) && is_object( $wpdb ) && method_exists( $wpdb, 'update' ) && ! empty( $wpdb->postmeta ) ) {
+			$rows = $wpdb->update(
+				$wpdb->postmeta,
+				array( 'meta_value' => (string) $new ),
+				array( 'post_id' => $product_id, 'meta_key' => (string) $key, 'meta_value' => (string) $old ),
+				array( '%s' ),
+				array( '%d', '%s', '%s' )
+			);
+			wp_cache_delete( $product_id, 'post_meta' );
+			return is_int( $rows ) && $rows > 0;
+		}
+		return (bool) update_post_meta( $product_id, $key, $new, $old );
+	}
+
+	/** Compare-and-delete of one meta row (same WHERE as cas_update). @return bool */
+	private static function cas_delete( $product_id, $key, $old ) {
+		global $wpdb;
+		$product_id = absint( $product_id );
+		if ( isset( $wpdb ) && is_object( $wpdb ) && method_exists( $wpdb, 'delete' ) && ! empty( $wpdb->postmeta ) ) {
+			$rows = $wpdb->delete(
+				$wpdb->postmeta,
+				array( 'post_id' => $product_id, 'meta_key' => (string) $key, 'meta_value' => (string) $old ),
+				array( '%d', '%s', '%s' )
+			);
+			wp_cache_delete( $product_id, 'post_meta' );
+			return is_int( $rows ) && $rows > 0;
+		}
+		return (bool) delete_post_meta( $product_id, $key, $old );
+	}
+
+	/** Insert a meta row only when the key has none (add_post_meta unique; the value is slashed for it). @return bool */
+	private static function cas_add( $product_id, $key, $value ) {
+		$stored = add_post_meta( absint( $product_id ), $key, function_exists( 'wp_slash' ) ? wp_slash( (string) $value ) : (string) $value, true );
+		wp_cache_delete( absint( $product_id ), 'post_meta' );
+		return false !== $stored;
+	}
+
 	/** @return array|null */
 	private static function decode( $raw, $now ) {
 		if ( '' === (string) $raw ) {
@@ -497,10 +545,11 @@ final class Mobo_Core_Attribute_Hold {
 
 	/**
 	 * Read-modify-write of the hold with compare-and-swap: the mutator always sees the
-	 * value currently stored, and the write (update_post_meta with the previous value,
-	 * add_post_meta unique, delete_post_meta with the previous value) only lands if
-	 * nobody changed it meanwhile; otherwise it is re-read and re-applied. No writer
-	 * can overwrite a concurrent hold / origin / cancelled release with a stale copy.
+	 * value currently stored, and the write (UPDATE / DELETE WHERE meta_value = the value
+	 * read, checked by rows affected; add_post_meta unique) only lands if nobody changed
+	 * or removed it meanwhile; otherwise it is re-read and re-applied. No writer can
+	 * overwrite a concurrent hold / origin / cancelled release with a stale copy, nor
+	 * resurrect a hold released meanwhile.
 	 *
 	 * @param int      $product_id Product id.
 	 * @param callable $mutator    function( array|null $hold ): array (write) | null (delete the hold) | false (no change).
@@ -526,7 +575,7 @@ final class Mobo_Core_Attribute_Hold {
 				if ( '' === $raw ) {
 					return array( 'ok' => true, 'changed' => false, 'hold' => null );
 				}
-				delete_post_meta( $product_id, self::META, $raw );
+				self::cas_delete( $product_id, self::META, $raw );
 				if ( '' === self::raw( $product_id ) ) {
 					delete_post_meta( $product_id, self::DUE_META );
 					delete_post_meta( $product_id, self::LEDGER_META );
@@ -539,12 +588,8 @@ final class Mobo_Core_Attribute_Hold {
 			$next['reasons'] = self::union_reasons( $next['origins'] );
 			$json            = (string) wp_json_encode( $next );
 			if ( $json !== $raw ) {
-				if ( '' === $raw ) {
-					add_post_meta( $product_id, self::META, $json, true );
-				} else {
-					update_post_meta( $product_id, self::META, $json, $raw );
-				}
-				if ( self::raw( $product_id ) !== $json ) {
+				$swapped = '' === $raw ? self::cas_add( $product_id, self::META, $json ) : self::cas_update( $product_id, self::META, $raw, $json );
+				if ( ! $swapped || self::raw( $product_id ) !== $json ) {
 					continue; /* changed concurrently (or not stored): re-read, re-apply */
 				}
 			}
@@ -626,9 +671,9 @@ final class Mobo_Core_Attribute_Hold {
 			$decoded = json_decode( $raw, true );
 			$next    = (string) wp_json_encode( self::taint_add( is_array( $decoded ) ? $decoded : array(), $sync_id, time() ) );
 			if ( '' === $raw ) {
-				add_post_meta( $product_id, self::TAINT_META, $next, true );
+				self::cas_add( $product_id, self::TAINT_META, $next );
 			} else {
-				update_post_meta( $product_id, self::TAINT_META, $next, $raw );
+				self::cas_update( $product_id, self::TAINT_META, $raw, $next );
 			}
 		}
 		/* The generation's page ledgers restart: only pages seen clean AFTER the problem
@@ -659,7 +704,7 @@ final class Mobo_Core_Attribute_Hold {
 			$taints = json_decode( $raw, true );
 			$taints = is_array( $taints ) ? $taints : array();
 			unset( $taints[ (string) $sync_id ] );
-			update_post_meta( absint( $product_id ), self::TAINT_META, wp_json_encode( $taints ), $raw );
+			self::cas_update( $product_id, self::TAINT_META, $raw, (string) wp_json_encode( $taints ) );
 		}
 	}
 
@@ -671,21 +716,18 @@ final class Mobo_Core_Attribute_Hold {
 
 	/**
 	 * Record a clean authoritative page (only while it matters: the product is held
-	 * or the generation is tainted). A clean page is also a clean answer: clean events
-	 * may reset the recheck backoff again.
+	 * or the generation is tainted). One clean page is not a clean answer (an earlier
+	 * page of the same answer may have been held): only a complete, untainted
+	 * generation re-enables clean-event resets (generation_completed).
 	 *
 	 * @return void
 	 */
 	public static function note_clean_page( $product_id, $sync_id, $page, $is_last, $single, $revision = 0 ) {
 		$product_id = absint( $product_id );
-		$held       = self::exists( $product_id );
-		if ( $product_id <= 0 || '' === (string) $sync_id || ( ! $held && ! self::is_tainted( $product_id, $sync_id ) ) ) {
+		if ( $product_id <= 0 || '' === (string) $sync_id || ( ! self::exists( $product_id ) && ! self::is_tainted( $product_id, $sync_id ) ) ) {
 			return;
 		}
 		update_post_meta( $product_id, self::LEDGER_META, wp_json_encode( self::ledger_note( self::ledger( $product_id ), self::ledger_key( $sync_id, $revision ), $page, $is_last, $single, time() ) ) );
-		if ( $held ) {
-			self::mutate( $product_id, static function ( $hold ) { return is_array( $hold ) && ! empty( $hold['answerHeld'] ) ? self::on_clean_answer( $hold ) : false; } );
-		}
 	}
 
 	/**
@@ -841,15 +883,28 @@ final class Mobo_Core_Attribute_Hold {
 		$decision = 'none';
 		self::mutate(
 			$product_id,
-			static function ( $hold ) use ( $g, &$decision ) {
+			static function ( $hold ) use ( $g, &$decision, $product_id ) {
 				$decision = null === $hold ? 'none' : self::release_decision( $hold, $g );
+				if ( null === $hold ) {
+					return false;
+				}
+				/* A clean answer: complete page evidence, an untainted generation, nothing
+				 * retirement-held, not older than the held event. Clean events may reset again. */
+				$clean_answer = 'ok' === ( isset( $g['evidence'] ) ? $g['evidence'] : '' ) && empty( $g['tainted'] ) && empty( $g['retirementHeld'] )
+					&& 'request_again' !== $decision && ! self::is_tainted( $product_id, isset( $g['syncId'] ) ? $g['syncId'] : '' );
+				if ( $clean_answer ) {
+					$hold = self::on_clean_answer( $hold );
+				}
 				if ( 'release' === $decision ) {
 					$hold['releasePending']         = time();
 					$hold['releasePendingSyncId']   = sanitize_text_field( (string) ( isset( $g['syncId'] ) ? $g['syncId'] : '' ) );
 					$hold['releasePendingRevision'] = absint( isset( $g['revision'] ) ? $g['revision'] : 0 );
 					return $hold;
 				}
-				return 'request_again' === $decision ? self::on_clean_event( $hold, time() ) : false;
+				if ( 'request_again' === $decision ) {
+					return self::on_clean_event( $hold, time() );
+				}
+				return $clean_answer ? $hold : false;
 			}
 		);
 		return $decision;
@@ -994,18 +1049,35 @@ final class Mobo_Core_Attribute_Hold {
 			);
 			$ids = array_merge( $ids, is_array( $legacy ) ? $legacy : array() );
 		}
+		if ( count( $ids ) < $limit ) {
+			/* Held products whose post is in the Trash or missing (deleted without the hook,
+			 * e.g. by SQL): dropped now, not only when their recheck falls due. */
+			$gone = $wpdb->get_col(
+				$wpdb->prepare(
+					"SELECT h.post_id FROM {$wpdb->postmeta} h LEFT JOIN {$wpdb->posts} p ON p.ID = h.post_id LEFT JOIN {$wpdb->postmeta} c ON c.post_id = h.post_id AND c.meta_key = %s WHERE h.meta_key = %s AND h.meta_value <> '' AND ( p.ID IS NULL OR p.post_status = 'trash' ) AND ( %d = 0 OR c.meta_id IS NULL OR c.meta_value = %s ) LIMIT %d",
+					self::CONN_META,
+					self::META,
+					$connection,
+					(string) $connection,
+					$limit - count( $ids )
+				)
+			);
+			$ids = array_merge( $ids, is_array( $gone ) ? $gone : array() );
+		}
 		foreach ( array_values( array_unique( array_map( 'absint', $ids ) ) ) as $product_id ) {
 			if ( $product_id <= 0 ) {
 				continue;
 			}
 			$out['checked']++;
-			$hold = self::read( $product_id );
-			if ( null === $hold ) {
+			/* Peek without writing: the legacy conversion (read) and the drop of a gone
+			 * product happen under the product lock below. */
+			$peek = self::decode( self::raw( $product_id ), $now );
+			if ( null === $peek ) {
 				delete_post_meta( $product_id, self::DUE_META );
 				delete_post_meta( $product_id, self::CONN_META );
 				continue;
 			}
-			$owner = absint( $hold['connectionId'] ) > 0 ? absint( $hold['connectionId'] ) : self::owner_connection_id( $product_id );
+			$owner = absint( $peek['connectionId'] ) > 0 ? absint( $peek['connectionId'] ) : self::owner_connection_id( $product_id );
 			if ( $owner > 0 && '' === (string) get_post_meta( $product_id, self::CONN_META, true ) ) {
 				update_post_meta( $product_id, self::CONN_META, (string) $owner );
 			}
@@ -1013,12 +1085,7 @@ final class Mobo_Core_Attribute_Hold {
 				$out['foreign']++; /* asked by its own Connection's sweep, never by this one */
 				continue;
 			}
-			$guid = '' !== (string) $hold['guid'] ? (string) $hold['guid'] : self::guid_of( $product_id );
-			if ( self::product_gone( $product_id ) ) {
-				self::release( $product_id, $guid, 'product_gone' );
-				$out['dropped']++;
-				continue;
-			}
+			$guid = '' !== (string) $peek['guid'] ? (string) $peek['guid'] : self::guid_of( $product_id );
 			$lock = true;
 			if ( '' !== $guid && class_exists( 'Mobo_Core_Product_Concurrency' ) && method_exists( 'Mobo_Core_Product_Concurrency', 'acquire_product_lock' ) ) {
 				$lock = Mobo_Core_Product_Concurrency::acquire_product_lock( $guid, 0, 60 );
@@ -1028,6 +1095,15 @@ final class Mobo_Core_Attribute_Hold {
 				}
 			}
 			try {
+				$hold = self::read( $product_id ); /* an older-format hold is stored canonically here */
+				if ( null === $hold ) {
+					continue;
+				}
+				if ( self::product_gone( $product_id ) ) {
+					self::release( $product_id, $guid, 'product_gone' );
+					$out['dropped']++;
+					continue;
+				}
 				if ( self::maybe_release( $product_id, $guid ) ) {
 					$out['released']++;
 					continue;
@@ -1046,6 +1122,63 @@ final class Mobo_Core_Attribute_Hold {
 			}
 		}
 		return $out;
+	}
+
+	/* ============================================================== hooks */
+
+	/* Hooked in mobo-core.php: wp_trash_post, before_delete_post -> handle_post_removed;
+	 * mobo_core_product_exclusions_changed (fired by Mobo_Core_Settings) -> handle_exclusions_changed. */
+
+	/**
+	 * A product goes to the Trash or is deleted: its hold (and recheck) is dropped and the
+	 * report closed now. A product restored from the Trash comes back as a draft and is
+	 * held again by its next delivery if the problem persists.
+	 *
+	 * @return void
+	 */
+	public static function handle_post_removed( $post_id ) {
+		$post_id = absint( $post_id );
+		$post    = $post_id > 0 && function_exists( 'get_post' ) ? get_post( $post_id ) : null;
+		if ( ! $post || 'product' !== $post->post_type || ! self::exists( $post_id ) ) {
+			return;
+		}
+		$peek = self::decode( self::raw( $post_id ), time() );
+		$guid = is_array( $peek ) && '' !== (string) $peek['guid'] ? (string) $peek['guid'] : self::guid_of( $post_id );
+		self::release( $post_id, $guid, 'product_removed' );
+	}
+
+	/**
+	 * The excluded-products list changed: held products of the current Connection that
+	 * are excluded now are dropped immediately (bounded; the sweep drops the rest).
+	 *
+	 * @param int $limit Held products examined.
+	 * @return int Dropped.
+	 */
+	public static function handle_exclusions_changed( $limit = 200 ) {
+		global $wpdb;
+		if ( ! isset( $wpdb ) || ! is_object( $wpdb ) || ! class_exists( 'Mobo_Core_Product_Exclusions' ) || ! method_exists( 'Mobo_Core_Product_Exclusions', 'is_local_product_excluded' ) ) {
+			return 0;
+		}
+		$connection = self::current_connection_id();
+		$ids        = $wpdb->get_col(
+			$wpdb->prepare(
+				"SELECT h.post_id FROM {$wpdb->postmeta} h LEFT JOIN {$wpdb->postmeta} c ON c.post_id = h.post_id AND c.meta_key = %s WHERE h.meta_key = %s AND h.meta_value <> '' AND ( %d = 0 OR c.meta_id IS NULL OR c.meta_value = %s ) LIMIT %d",
+				self::CONN_META,
+				self::META,
+				$connection,
+				(string) $connection,
+				max( 1, min( 1000, absint( $limit ) ) )
+			)
+		);
+		$dropped = 0;
+		foreach ( is_array( $ids ) ? array_values( array_unique( array_map( 'absint', $ids ) ) ) : array() as $product_id ) {
+			if ( $product_id > 0 && Mobo_Core_Product_Exclusions::is_local_product_excluded( $product_id ) ) {
+				$peek = self::decode( self::raw( $product_id ), time() );
+				self::release( $product_id, is_array( $peek ) && '' !== (string) $peek['guid'] ? (string) $peek['guid'] : self::guid_of( $product_id ), 'product_excluded' );
+				$dropped++;
+			}
+		}
+		return $dropped;
 	}
 
 	/** Send one recheck request (full snapshot, renewed, minimum revision). @return bool */
