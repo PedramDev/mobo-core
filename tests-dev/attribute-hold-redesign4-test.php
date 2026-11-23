@@ -20,8 +20,8 @@ $GLOBALS['t_conn']      = 1;
 $GLOBALS['t_posts']     = array();
 $GLOBALS['t_busy']      = array();
 $GLOBALS['t_excluded']  = array();
-$GLOBALS['t_cas_sql']   = 0;
-$GLOBALS['t_after']     = null;  // callable run once right after the next successful CAS UPDATE     // CAS writes that went through $wpdb
+$GLOBALS['t_cas_sql']   = 0;     // CAS writes that went through $wpdb
+$GLOBALS['t_after']     = null;  // callable run once right after the next successful CAS UPDATE
 function absint( $v ) { return abs( (int) $v ); }
 function sanitize_text_field( $v ) { return trim( strip_tags( (string) $v ) ); }
 function sanitize_key( $v ) { return preg_replace( '/[^a-z0-9_\-]/', '', strtolower( (string) $v ) ); }
@@ -92,7 +92,10 @@ class T_Wpdb {
 			if ( false !== strpos( $q, 'CAST(d.meta_value' ) ) {
 				$due = isset( $meta['_mbcore_attr_recheck_due'] ) ? (int) $meta['_mbcore_attr_recheck_due'] : null;
 				if ( null !== $due && $due <= time() && $this->conn_ok( $meta, (int) $a[3] ) ) { $out[] = $id; }
-			} elseif ( false !== strpos( $q, "p.post_status = 'trash'" ) ) {
+			} elseif ( false !== strpos( $q, "p.post_status <> 'trash'" ) ) { /* parked holds restored by any path */
+				$post = $GLOBALS['t_posts'][ $id ] ?? null;
+				if ( (string) $a[2] === ( $meta['_mbcore_attr_recheck_due'] ?? '' ) && null !== $post && 'trash' !== $post->post_status && $this->conn_ok( $meta, (int) $a[3] ) ) { $out[] = $id; }
+			} elseif ( false !== strpos( $q, 'p.ID IS NULL AND' ) ) { /* gone: post missing */
 				$post = $GLOBALS['t_posts'][ $id ] ?? null;
 				if ( $held && null === $post && $this->conn_ok( $meta, (int) $a[2] ) ) { $out[] = $id; }
 			} elseif ( false !== strpos( $q, 'd.meta_id IS NULL' ) ) {
@@ -195,8 +198,8 @@ $r = $H::sweep( 20 );
 check( 1 === $r['parked'] && array() === $GLOBALS['t_snapshots'] && null !== hold( 62 ) && (string) $H::PARKED_DUE === get_post_meta( 62, '_mbcore_attr_recheck_due' ), 'a due trashed product found by the sweep is parked, not asked for, not dropped' );
 $H::handle_post_removed( 62 );                                 // before_delete_post (emptied from the Trash)
 check( null === hold( 62 ) && in_array( 'g62', $GLOBALS['t_resolved'], true ) && '' === get_post_meta( 62, '_mbcore_attr_recheck_due' ), 'deleting it permanently releases the hold and closes the report' );
-check( false !== strpos( $src_mc, "add_action( 'wp_trash_post', array( 'Mobo_Core_Attribute_Hold', 'handle_post_trashed' ), 10, 1 );" )
-	&& false !== strpos( $src_mc, "add_action( 'untrashed_post', array( 'Mobo_Core_Attribute_Hold', 'handle_post_untrashed' ), 10, 1 );" )
+check( false !== strpos( $src_mc, "add_action( 'trashed_post', array( 'Mobo_Core_Attribute_Hold', 'handle_post_trashed' ), 10, 1 );" )
+	&& false !== strpos( $src_mc, 'Mobo_Core_Attribute_Hold::handle_status_transition( $new_status, $old_status, $post );' )
 	&& false !== strpos( $src_mc, "add_action( 'before_delete_post', array( 'Mobo_Core_Attribute_Hold', 'handle_post_removed' ), 10, 1 );" )
 	&& false === strpos( $src_mc, "add_action( 'wp_trash_post', array( 'Mobo_Core_Attribute_Hold', 'handle_post_removed' )" ), 'hooks: trash parks, restore reschedules, only a permanent delete releases' );
 
