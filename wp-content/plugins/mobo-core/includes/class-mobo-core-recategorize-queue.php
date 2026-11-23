@@ -98,7 +98,27 @@ class Mobo_Core_Recategorize_Queue {
 	 * @param string $source Source label.
 	 * @return array
 	 */
+	/** Re-apply requested during the upgrade window (started later by the runner). */
+	const DEFERRED_REAPPLY_OPTION = 'mobo_core_recategorize_reapply_deferred';
+
+	/** Cron runner: start a re-apply deferred during the upgrade window. @return array|null */
+	public static function maybe_start_deferred_reapply() {
+		$source = get_option( self::DEFERRED_REAPPLY_OPTION, '' );
+		if ( '' === (string) $source ) {
+			return null;
+		}
+		return self::maybe_start_pending_reapply( (string) $source );
+	}
+
 	public static function maybe_start_pending_reapply( $source = 'category-sync' ) {
+		/* Upgrade window (Connection ownership pending): no Recategorize run now.
+		 * A category-mapping save keeps working; the re-apply is deferred and the
+		 * cron runner starts it once Connection-scoped writes are allowed. */
+		if ( class_exists( 'Mobo_Core_Migration' ) && method_exists( 'Mobo_Core_Migration', 'connection_scoped_writes_allowed' ) && ! Mobo_Core_Migration::connection_scoped_writes_allowed() ) {
+			update_option( self::DEFERRED_REAPPLY_OPTION, sanitize_key( (string) $source ), false );
+			return array( 'success' => false, 'status' => 'upgrade-in-progress' );
+		}
+		delete_option( self::DEFERRED_REAPPLY_OPTION );
 		$queue = new self();
 		$state = $queue->get_state();
 		if ( in_array( $state['status'], array( 'running', 'waiting' ), true ) ) {
