@@ -1091,10 +1091,18 @@ add_action(
 			);
 		}
 		if ( MOBO_CORE_VERSION !== $current_db_version && ! $is_budgeted_cron_bootstrap ) {
-			if ( '' !== $current_db_version && false === get_option( 'mobo_core_upgrade_gap_started_at', false ) ) {
+			if ( '' !== $current_db_version && ( false === get_option( 'mobo_core_upgrade_gap_started_at', false ) || MOBO_CORE_VERSION !== (string) get_option( 'mobo_core_upgrade_gap_version', '' ) ) ) {
 				/* Batch G2: when the post-swap gap began. The post-upgrade catch-up
-				 * re-checks order-item identities captured after this moment. */
-				add_option( 'mobo_core_upgrade_gap_started_at', time(), '', 'no' );
+				 * re-checks order-item identities captured after this moment. Reset
+				 * per target version (problem origin compares against it), except
+				 * while the one-time order catch-up of an earlier, still open gap is
+				 * pending: moving the start later would skip orders of that gap. */
+				$mobo_core_gap_keep = false !== get_option( 'mobo_core_upgrade_gap_started_at', false )
+					&& false === get_option( 'mobo_core_post_upgrade_order_catchup_done', false );
+				if ( ! $mobo_core_gap_keep ) {
+					update_option( 'mobo_core_upgrade_gap_started_at', time(), false );
+				}
+				update_option( 'mobo_core_upgrade_gap_version', MOBO_CORE_VERSION, false );
 			}
 			/* mobo-cron.php defines its context before wp-load.php. Let the dedicated
 			 * runner own the first migration pass so one Cron request cannot replay the

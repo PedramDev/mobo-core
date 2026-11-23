@@ -46,7 +46,7 @@ final class Mobo_Core_Problem_Report {
 	 */
 	const ORIGINS    = array( 'migration', 'preexisting', 'runtime' );
 	/** Codes derived from legacy data by the migration (scope 'migration' is migration too). */
-	const MIGRATION_CODES = array( 'storage_backfill_blocked', 'connection_ownership_conflict', 'pricing_rule_semantics_changed', 'pricing_rule_benefit_as_written', 'inherited_run_frozen' );
+	const MIGRATION_CODES = array( 'storage_backfill_blocked', 'storage_backfill_excluded', 'connection_ownership_conflict', 'pricing_rule_semantics_changed', 'pricing_rule_benefit_as_written', 'inherited_run_frozen', 'intake_placeholder_cleanup_failed', 'backfill_degraded' );
 
 	/** @var bool|null */
 	private static $table_ready = null;
@@ -77,6 +77,8 @@ final class Mobo_Core_Problem_Report {
 			}
 			global $wpdb;
 			$table = self::table_name();
+			/* Origin is frozen at first sight (see keep_first_origin). */
+			$row['data_json'] = self::keep_first_origin( $row['id'], $row['data_json'] );
 			$now   = gmdate( 'Y-m-d H:i:s' );
 			$sql   = $wpdb->prepare(
 				"INSERT INTO {$table} (id, code, severity, scope, connection_id, object_type, object_id, object_key, remote_guid, title, detail, data_json, attempts, first_seen_at, last_seen_at, status, resolved_at)
@@ -269,6 +271,78 @@ final class Mobo_Core_Problem_Report {
 			/* origin first: it survives data truncation (the tail is dropped). */
 			'data_json'     => self::encode_data( array( '_origin' => self::origin_for( $code, $scope, $args['origin'] ?? '' ) ) + ( isset( $args['data'] ) && is_array( $args['data'] ) ? $args['data'] : array() ) ),
 		);
+	}
+
+	/**
+	 * Origin is frozen at first sight: while the stored item is open, an update
+	 * keeps its _origin (a marker ageing past the upgrade gap must not flip a
+	 * pre-existing problem to "runtime"). A resolved item that comes back is a
+	 * new sighting and gets a fresh origin.
+	 *
+	 * @return string data_json with the _origin of the open stored row (if any).
+	 */
+	private static function keep_first_origin( $id, $data_json ) {
+		global $wpdb;
+		$prev   = $wpdb->suppress_errors( true );
+		$stored = $wpdb->get_var( $wpdb->prepare( 'SELECT data_json FROM ' . self::table_name() . " WHERE id = %s AND status = 'open' LIMIT 1", (string) $id ) );
+		$wpdb->suppress_errors( $prev );
+		$old = is_string( $stored ) ? json_decode( $stored, true ) : null;
+		$new = json_decode( (string) $data_json, true );
+		if ( ! is_array( $old ) || ! is_array( $new ) || ! in_array( (string) ( $old['_origin'] ?? '' ), self::ORIGINS, true ) ) {
+			return (string) $data_json;
+		}
+		$new['_origin'] = (string) $old['_origin'];
+		return self::encode_data( array( '_origin' => $new['_origin'] ) + $new );
+	}
+
+	/**
+	 * Resolve every open item of one code (one-time cleanups). Never throws.
+	 *
+	 * @param string $code Problem code.
+	 * @return int Rows resolved.
+	 */
+	public static function resolve_code( $code ) {
+		try {
+			if ( ! self::table_exists_cached() ) {
+				return 0;
+			}
+			global $wpdb;
+			$prev = $wpdb->suppress_errors( true );
+			$n    = $wpdb->query( $wpdb->prepare( 'UPDATE ' . self::table_name() . " SET status = 'resolved', resolved_at = %s WHERE code = %s AND status = 'open'", gmdate( 'Y-m-d H:i:s' ), substr( sanitize_key( (string) $code ), 0, 64 ) ) );
+			$wpdb->suppress_errors( $prev );
+			return false === $n ? 0 : absint( $n );
+		} catch ( Throwable $e ) {
+			return 0;
+		}
+	}
+
+	/**
+	 * Origin of a product marker (incomplete / stuck simple): 'preexisting' when
+	 * the marker predates the current upgrade gap, or the release residue repairs
+	 * have not completed yet; otherwise 'runtime'.
+	 *
+	 * @param string $marker_gmt Marker time (GMT 'Y-m-d H:i:s'; '' unknown).
+	 * @return string
+	 */
+	public static function marker_origin( $marker_gmt ) {
+		static $pending = null; // once per request (called per reported product)
+		$gap = absint( get_option( 'mobo_core_upgrade_gap_started_at', 0 ) );
+		if ( null === $pending ) {
+			$pending = class_exists( 'Mobo_Core_Migration' ) && method_exists( 'Mobo_Core_Migration', 'release_repairs_pending' ) && Mobo_Core_Migration::release_repairs_pending();
+		}
+		return self::marker_origin_with( $gap, $marker_gmt, $pending );
+	}
+
+	/** Pure: see marker_origin(). @return string */
+	public static function marker_origin_with( $gap_started_at, $marker_gmt, $repairs_pending ) {
+		if ( absint( $gap_started_at ) <= 0 ) {
+			return 'runtime';
+		}
+		if ( $repairs_pending ) {
+			return 'preexisting';
+		}
+		$marker = '' !== trim( (string) $marker_gmt ) ? strtotime( (string) $marker_gmt . ' UTC' ) : 0;
+		return ( false !== $marker && $marker > 0 && $marker < absint( $gap_started_at ) ) ? 'preexisting' : 'runtime';
 	}
 
 	/**

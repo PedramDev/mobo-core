@@ -105,7 +105,6 @@ class Mobo_Core_Cron_Runner {
 					'needsContinuation' => ! empty( $migration['needsContinuation'] ) && $progressed,
 					'runtimeBlockedReason' => $runtime_blocked_reason,
 					'backfillBlocked' => absint( $migration['backfillBlocked'] ?? 0 ),
-					'backfillQuarantined' => absint( $migration['backfillQuarantined'] ?? 0 ),
 					'databaseMigration' => $migration,
 				);
 				if ( ! empty( $migration['success'] ) && self::is_real_scheduler_source( $source ) ) {

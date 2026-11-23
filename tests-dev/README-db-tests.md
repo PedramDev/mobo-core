@@ -4,10 +4,10 @@ Two suites run against a real MySQL/MariaDB server and **skip (exit 0)** when
 no test database is configured:
 
 - `ownership-conflict-db-test.php`: Connection ownership migration (1062 probe, keep/drop rule, 100k-row table, 140/180-char prefix keys).
-- `storage-backfill-quarantine-db-test.php`: custom-storage backfill quarantine, systemic circuit breaker, bounded repair path.
+- `storage-backfill-blocked-db-test.php`: custom-storage backfill, simple model: bounded retry, blocked object for an administrator decision (retry now / exclude), an excluded product off sale until its retry succeeds, and the one-time cleanup of the earlier quarantine builds.
 
 Each suite creates its own scratch database (`mobo_ownership_conflict_test_<pid>` /
-`mobo_backfill_quarantine_test_<pid>`) and drops it on exit. It never touches
+`mobo_backfill_blocked_test_<pid>`) and drops it on exit. It never touches
 other databases. The user needs CREATE DATABASE and DROP rights.
 
 ## Environment
@@ -45,7 +45,7 @@ variable inside it, so the password itself is never copied. A literal
 ```bash
 export MOBO_TEST_MYSQL_HOST=127.0.0.1 MOBO_TEST_MYSQL_PORT=3310 MOBO_TEST_MYSQL_USER=root MOBO_TEST_MYSQL_PASS='<password>'
 php tests-dev/ownership-conflict-db-test.php
-php tests-dev/storage-backfill-quarantine-db-test.php
+php tests-dev/storage-backfill-blocked-db-test.php
 ```
 
 Both run on PHP 7.4 and 8.x.

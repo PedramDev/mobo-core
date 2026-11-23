@@ -122,6 +122,10 @@ class Mobo_Core_Migration {
 		if ( class_exists( 'Mobo_Core_Pricing_Legacy_Semantics' ) ) {
 			Mobo_Core_Pricing_Legacy_Semantics::adopt_on_upgrade( $previous_version );
 		}
+		/* One-time cleanup of the 10.34.7x quarantine builds (no-op once done). */
+		if ( class_exists( 'Mobo_Core_Storage_Backfill' ) && method_exists( 'Mobo_Core_Storage_Backfill', 'cleanup_intermediate_builds' ) ) {
+			Mobo_Core_Storage_Backfill::cleanup_intermediate_builds();
+		}
 		self::apply_10331613_runtime_option_autoload_cleanup( '' );
 		self::apply_10307_default_adjustments( '' );
 		self::ensure_cron_token();
@@ -261,6 +265,10 @@ class Mobo_Core_Migration {
 		/* Coverage audit 1/2: 10.33.67 pricing semantics until an explicit opt-in. */
 		if ( class_exists( 'Mobo_Core_Pricing_Legacy_Semantics' ) ) {
 			Mobo_Core_Pricing_Legacy_Semantics::adopt_on_upgrade( $current );
+		}
+		/* One-time cleanup of the 10.34.7x quarantine builds (no-op once done). */
+		if ( class_exists( 'Mobo_Core_Storage_Backfill' ) && method_exists( 'Mobo_Core_Storage_Backfill', 'cleanup_intermediate_builds' ) ) {
+			Mobo_Core_Storage_Backfill::cleanup_intermediate_builds();
 		}
 		self::apply_10331613_runtime_option_autoload_cleanup( $current );
 		self::apply_10307_default_adjustments( $current );
@@ -597,7 +605,6 @@ class Mobo_Core_Migration {
 					$backfill = Mobo_Core_Storage_Backfill::health();
 					$result['backfill']            = $backfill;
 					$result['backfillBlocked']     = absint( $backfill['blocked'] );
-					$result['backfillQuarantined'] = absint( $backfill['quarantined'] );
 				} catch ( Throwable $e ) {
 					$result['backfill'] = array( 'status' => 'unavailable' );
 				}
@@ -797,6 +804,11 @@ class Mobo_Core_Migration {
 	}
 
 
+
+	/** Public view of deferred_release_repairs_pending() (problem origin). @return bool */
+	public static function release_repairs_pending() {
+		return self::deferred_release_repairs_pending();
+	}
 
 	/** @return bool */
 	private static function deferred_release_repairs_pending() {

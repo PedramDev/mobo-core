@@ -9,7 +9,12 @@
  *  - every reported item carries a top-level 'origin';
  *  - Mobo_Core_Attribute_Hold::problem_origin_with(): a hold on a product that
  *    existed before the upgrade, found within 14 days after it (the
- *    post-upgrade resend) -> 'preexisting'; otherwise 'runtime'.
+ *    post-upgrade resend) -> 'preexisting'; otherwise 'runtime';
+ *  - product_sync_incomplete / product_variable_stuck_simple: 'preexisting' when
+ *    the marker predates the upgrade gap or the release residue repairs are
+ *    still pending (marker_origin_with);
+ *  - the origin is frozen at first sight while the item is open;
+ *  - the upgrade-gap start is reset per target version.
  *
  * Run: php tests-dev/problem-origin-test.php   (PHP 7.4 and 8.x)
  */
@@ -36,6 +41,9 @@ t_same( 'migration', $P::origin_for( 'connection_ownership_conflict', 'storage' 
 t_same( 'migration', $P::origin_for( 'pricing_rule_benefit_as_written', 'config' ), 'pricing_rule_benefit_as_written -> migration' );
 t_same( 'migration', $P::origin_for( 'pricing_rule_semantics_changed', 'config' ), 'pricing_rule_semantics_changed -> migration' );
 t_same( 'migration', $P::origin_for( 'inherited_run_frozen', 'product' ), 'inherited_run_frozen (products of an expired pre-upgrade Sync) -> migration' );
+t_same( 'migration', $P::origin_for( 'storage_backfill_excluded', 'storage' ), 'storage_backfill_excluded (off sale after an exclusion) -> migration' );
+t_same( 'migration', $P::origin_for( 'intake_placeholder_cleanup_failed', 'queue' ), 'intake_placeholder_cleanup_failed -> migration' );
+t_same( 'migration', $P::origin_for( 'backfill_degraded', 'storage' ), 'backfill_degraded -> migration' );
 t_same( 'runtime', $P::origin_for( 'webhook_event_failed', 'queue' ), 'webhook_event_failed -> runtime' );
 t_same( 'runtime', $P::origin_for( 'product_attribute_hold', 'product' ), 'product_attribute_hold without an explicit origin -> runtime' );
 t_same( 'preexisting', $P::origin_for( 'product_attribute_hold', 'product', 'preexisting' ), 'an explicit origin wins (preexisting)' );
@@ -73,6 +81,49 @@ t_same( 'runtime', $H::problem_origin_with( $gap, $gap + 60, $gap + 3600 ), 'a p
 t_same( 'runtime', $H::problem_origin_with( 0, $gap - 86400, $gap ), 'no upgrade recorded -> runtime' );
 $hs = file_get_contents( $inc . 'class-mobo-core-attribute-hold.php' );
 t_check( false !== strpos( $hs, "'origin'      => self::problem_origin( \$product_id )," ), 'the attribute-hold problem passes that origin' );
+
+echo "\n[4] incomplete / stuck-simple markers\n";
+$g = 1795000000;
+$at = static function ( $t ) { return gmdate( 'Y-m-d H:i:s', $t ); };
+t_same( 'preexisting', $P::marker_origin_with( $g, $at( $g - 86400 ), false ), 'marker older than the upgrade gap -> preexisting' );
+t_same( 'runtime', $P::marker_origin_with( $g, $at( $g + 600 ), false ), 'marker set after the gap, repairs done -> runtime' );
+t_same( 'preexisting', $P::marker_origin_with( $g, $at( $g + 600 ), true ), 'marker after the gap but the release residue repairs are still pending -> preexisting' );
+t_same( 'runtime', $P::marker_origin_with( 0, $at( $g - 86400 ), true ), 'no upgrade recorded -> runtime' );
+t_same( 'runtime', $P::marker_origin_with( $g, '', false ), 'unknown marker time, repairs done -> runtime' );
+$pw = file_get_contents( $inc . 'class-mobo-core-problem-wiring.php' );
+t_check( false !== strpos( $pw, 'SELECT woo_product_id id, product_guid g, updated_at u FROM {$table} WHERE sync_incomplete = 1' ) && false !== strpos( $pw, "'origin' => method_exists( 'Mobo_Core_Problem_Report', 'marker_origin' ) ? Mobo_Core_Problem_Report::marker_origin( (string) ( \$row['u'] ?? '' ) )" ), 'product_sync_incomplete passes the marker origin' );
+$sd = file_get_contents( $inc . 'class-mobo-core-stuck-variable-detector.php' );
+t_check( false !== strpos( $sd, "Mobo_Core_Problem_Report::marker_origin( (string) ( \$markers[ absint( \$id ) ] ?? '' ) )" ) && false !== strpos( $sd, '$markers = self::marker_times( $reported );' ), 'product_variable_stuck_simple passes the marker origin' );
+$mg = file_get_contents( $inc . 'class-mobo-core-migration.php' );
+t_check( false !== strpos( $mg, 'public static function release_repairs_pending() {' ), 'Migration::release_repairs_pending() (the residue finalizer state) is public' );
+
+echo "\n[5] origin frozen at first sight\n";
+final class Origin_WPDB {
+	public $stored = null; public $last = '';
+	public function suppress_errors( $s = true ) { return false; }
+	public function prepare( $q, ...$a ) { $this->last = $q; return $q; }
+	public function get_var( $q ) { return $this->stored; }
+}
+$GLOBALS['wpdb'] = new Origin_WPDB();
+if ( ! function_exists( 'wp_json_encode' ) ) { function wp_json_encode( $v ) { return json_encode( $v ); } }
+$keep = new ReflectionMethod( $P, 'keep_first_origin' ); $keep->setAccessible( true );
+$new  = $P::encode_data( array( '_origin' => 'runtime', 'n' => 2 ) );
+$GLOBALS['wpdb']->stored = $P::encode_data( array( '_origin' => 'preexisting', 'n' => 1 ) );
+$out = json_decode( $keep->invoke( null, 'id1', $new ), true );
+t_check( 'preexisting' === $out['_origin'] && 2 === $out['n'], 'an update of an OPEN item keeps the stored origin (preexisting stays preexisting), the data is refreshed' );
+t_check( false !== strpos( $GLOBALS['wpdb']->last, "status = 'open'" ), '...only an open item freezes it (a resolved item that comes back is a new sighting)' );
+$GLOBALS['wpdb']->stored = null;
+t_same( 'runtime', json_decode( $keep->invoke( null, 'id1', $new ), true )['_origin'], 'first sight: the computed origin is stored' );
+$GLOBALS['wpdb']->stored = '{"n":1}';
+t_same( 'runtime', json_decode( $keep->invoke( null, 'id1', $new ), true )['_origin'], 'a stored item without an origin (older release): the computed origin' );
+$src = file_get_contents( $inc . 'class-mobo-core-problem-report.php' );
+t_check( false !== strpos( $src, "\$row['data_json'] = self::keep_first_origin( \$row['id'], \$row['data_json'] );" ), 'record() applies it before the upsert' );
+t_check( false !== strpos( $src, 'public static function resolve_code( $code ) {' ) && false !== strpos( $src, "SET status = 'resolved', resolved_at = %s WHERE code = %s AND status = 'open'" ), 'resolve_code() resolves every open item of a code (one-time cleanup)' );
+
+echo "\n[6] upgrade gap per target version\n";
+$core = file_get_contents( dirname( __DIR__ ) . '/wp-content/plugins/mobo-core/mobo-core.php' );
+t_check( false !== strpos( $core, "MOBO_CORE_VERSION !== (string) get_option( 'mobo_core_upgrade_gap_version', '' )" ) && false !== strpos( $core, "update_option( 'mobo_core_upgrade_gap_started_at', time(), false );" ) && false !== strpos( $core, "update_option( 'mobo_core_upgrade_gap_version', MOBO_CORE_VERSION, false );" ), 'mobo_core_upgrade_gap_started_at is reset when the target version changes (not only the first time)' );
+t_check( false !== strpos( $core, "false === get_option( 'mobo_core_post_upgrade_order_catchup_done', false )" ) && false !== strpos( $core, 'if ( ! $mobo_core_gap_keep ) {' ), '...but kept while the one-time order catch-up of an open earlier gap is pending (never shrinks its window)' );
 
 echo "\n" . $GLOBALS['checks'] . ' checks, ' . $GLOBALS['fails'] . ' failure(s) on PHP ' . PHP_VERSION . "\n";
 exit( $GLOBALS['fails'] > 0 ? 1 : 0 );

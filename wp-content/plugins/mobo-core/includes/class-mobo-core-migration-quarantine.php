@@ -699,6 +699,7 @@ final class Mobo_Core_Migration_Quarantine {
 			'nextRetryAt' => absint( $health['nextRetryAt'] ?? 0 ),
 			'blockedObject' => isset( $health['blockedObject'] ) && is_array( $health['blockedObject'] ) ? $health['blockedObject'] : null,
 			'excluded'    => absint( $health['excluded'] ?? 0 ),
+			'excludedObjects' => isset( $health['excludedObjects'] ) && is_array( $health['excludedObjects'] ) ? $health['excludedObjects'] : array(),
 		);
 	}
 

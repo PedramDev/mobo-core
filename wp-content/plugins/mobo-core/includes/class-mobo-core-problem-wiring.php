@@ -405,12 +405,12 @@ final class Mobo_Core_Problem_Wiring {
 		$prev  = $wpdb->suppress_errors( true );
 		/* An attribute-held product is reported as product_attribute_hold (not sold); the
 		 * incomplete marker its held generation leaves behind is not a second problem. */
-		$rows  = $wpdb->get_results( $wpdb->prepare( "SELECT woo_product_id id, product_guid g FROM {$table} WHERE sync_incomplete = 1 AND updated_at < %s AND NOT EXISTS ( SELECT 1 FROM {$wpdb->postmeta} h WHERE h.post_id = woo_product_id AND h.meta_key = '_mbcore_attribute_hold' AND h.meta_value <> '' ) ORDER BY updated_at ASC LIMIT %d", gmdate( 'Y-m-d H:i:s', time() - self::INCOMPLETE_AFTER ), self::SWEEP_LIMIT ), ARRAY_A );
+		$rows  = $wpdb->get_results( $wpdb->prepare( "SELECT woo_product_id id, product_guid g, updated_at u FROM {$table} WHERE sync_incomplete = 1 AND updated_at < %s AND NOT EXISTS ( SELECT 1 FROM {$wpdb->postmeta} h WHERE h.post_id = woo_product_id AND h.meta_key = '_mbcore_attribute_hold' AND h.meta_value <> '' ) ORDER BY updated_at ASC LIMIT %d", gmdate( 'Y-m-d H:i:s', time() - self::INCOMPLETE_AFTER ), self::SWEEP_LIMIT ), ARRAY_A );
 		$wpdb->suppress_errors( $prev );
 		$open = array();
 		foreach ( (array) $rows as $row ) {
 			$open[ (string) absint( $row['id'] ) ] = true;
-			self::record( 'product_sync_incomplete', array( 'severity' => 'warn', 'scope' => 'product', 'object_type' => 'product', 'object_id' => (string) absint( $row['id'] ), 'remote_guid' => (string) $row['g'], 'title' => 'محصول بیش از یک ساعت ناقص مانده است (همگام‌سازی کامل نشد)', 'detail' => 'Product Map sync_incomplete=1' ) );
+			self::record( 'product_sync_incomplete', array( 'severity' => 'warn', 'scope' => 'product', 'object_type' => 'product', 'object_id' => (string) absint( $row['id'] ), 'remote_guid' => (string) $row['g'], 'origin' => method_exists( 'Mobo_Core_Problem_Report', 'marker_origin' ) ? Mobo_Core_Problem_Report::marker_origin( (string) ( $row['u'] ?? '' ) ) : '', 'title' => 'محصول بیش از یک ساعت ناقص مانده است (همگام‌سازی کامل نشد)', 'detail' => 'Product Map sync_incomplete=1' ) );
 		}
 		foreach ( self::open_items_of( 'product_sync_incomplete' ) as $item ) {
 			$id = (string) ( $item['objectId'] ?? '' );
