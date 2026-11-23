@@ -9,7 +9,11 @@
  * 2. the destination resolves through the central resolver (one network call with a
  *    short timeout).
  *
- * FAIL OPEN: only an explicit, deterministic answer blocks checkout
+ * Coverage audit 5: nothing blocks checkout any more (shipping mapping and
+ * address are both "sell and hold" at submission). The pure decision helpers
+ * below are kept for diagnostics.
+ *
+ * FAIL OPEN (historical): only an explicit, deterministic answer blocked checkout
  * (mapping_missing, or the Backend answering status "pending" for this address).
  * Transport errors, HTTP errors, an open circuit, unexpected payloads, exceptions
  * and a numeric city of unprovable origin (a merchant configuration issue the
@@ -85,11 +89,14 @@ final class Mobo_Core_Checkout_Preflight {
 		 * then re-queued automatically once the mapping exists. Only the explicit
 		 * address "pending" answer still blocks. */
 		unset( $shipping_mapping );
-		$result  = self::call_resolver_fail_open( $resolver );
-		$message = self::address_error_message( $result );
-		if ( '' !== $message ) {
-			return new WP_Error( 'mobo_core_checkout_address_unresolvable', $message );
-		}
+		/* Coverage audit 5 (owner rule: never block sales): an undecided address no
+		 * longer blocks checkout either - the shopper could not fix it (10.33.67
+		 * replaced the city list with the Source list, so unknown cities are
+		 * common). The paid order is held as held_address_pending and the
+		 * administrator gets a one-click Send once the address is decided. No
+		 * deterministic answer the shopper can fix remains, so no resolver call is
+		 * made at checkout any more. */
+		unset( $resolver );
 		return true;
 	}
 

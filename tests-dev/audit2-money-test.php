@@ -404,7 +404,7 @@ $cv = new $V();
 $sc = array( 'status' => 'all_mobo', 'connectionId' => 1, 'connectionIds' => array( 1 ) );
 $GLOBALS['money_status'] = array( 'compatible' => false, 'code' => 'money_unit_mismatch' );
 $g = call( $cv, 'auto_order_money_pre_payment_error', $sc );
-check( is_wp_error( $g ) && 'mobo_core_checkout_money_unit_mismatch' === $g->get_error_code() && false !== strpos( $g->get_error_message(), 'واحد پول' ), 're-provisioned unit mismatch -> refused before payment, Persian message' );
+check( is_wp_error( $g ) && 'mobo_core_checkout_money_unit_mismatch' === $g->get_error_code() && Mobo_Core_Checkout_Validator::SHOPPER_NEUTRAL_MESSAGE === $g->get_error_message(), 're-provisioned unit mismatch -> refused before payment, Persian message' );
 $GLOBALS['money_status'] = array( 'compatible' => false, 'code' => 'store_money_unit_unknown' );
 check( is_wp_error( call( $cv, 'auto_order_money_pre_payment_error', $sc ) ), 'store currency not a known unit -> refused before payment' );
 $GLOBALS['money_status'] = array( 'compatible' => false, 'code' => 'money_contract_missing', 'requiresReprovision' => true );

@@ -1,0 +1,190 @@
+<?php
+/**
+ * fix-coverage-money-1122: areas never reviewed before. On a forced update a
+ * merchant's prices and store behaviour must not change silently.
+ *
+ *  [1] markup precedence: upgraded stores keep the 10.33.67 order (parent
+ *      override above a variation's fixed add-on) until opt-in.
+ *  [2] dynamic benefits with decimals: upgraded stores keep the digits-only
+ *      reading until opt-in; detection of differing rows.
+ *  [3] rounding never goes below the Source cost (rounds up instead), reported once.
+ *  [4] wallet alert: unit label, automatic re-arm, retry with backoff.
+ *  [5] an undecided address no longer blocks checkout (sell and hold).
+ *  [6] shopper messages never name the supplier or show technical text.
+ *
+ * Run: php tests-dev/coverage-money-test.php   (PHP 7.4 and 8.x)
+ */
+
+require __DIR__ . '/pricing-test-stubs.php';
+if ( ! defined( 'HOUR_IN_SECONDS' ) ) { define( 'HOUR_IN_SECONDS', 3600 ); }
+require_once $t_inc . 'class-mobo-core-product-pricing-policy.php';
+require_once $t_inc . 'class-mobo-core-pricing-legacy-semantics.php';
+
+function calc() {
+	return new Mobo_Core_Price_Calculator( new Mobo_Core_Legacy_Rules() );
+}
+function t_semantics( $state ) {
+	if ( null === $state ) {
+		delete_option( Mobo_Core_Pricing_Legacy_Semantics::OPTION );
+	} else {
+		update_option( Mobo_Core_Pricing_Legacy_Semantics::OPTION, $state );
+	}
+	Mobo_Core_Pricing_Legacy_Semantics::reset_cache();
+}
+/** Variation 601 of parent 600: parent override +10 %, variation fixed add-on 200,000. */
+function t_variation_fixture() {
+	$GLOBALS['t_posts'][600] = new WP_Post( array( 'ID' => 600, 'post_type' => 'product', 'post_parent' => 0 ) );
+	$GLOBALS['t_posts'][601] = new WP_Post( array( 'ID' => 601, 'post_type' => 'product_variation', 'post_parent' => 600 ) );
+	$GLOBALS['t_meta'][600][ Mobo_Core_Product_Pricing_Policy::META_ENABLED ] = '1';
+	$GLOBALS['t_meta'][600][ Mobo_Core_Product_Pricing_Policy::META_TYPE ]    = 'percentage';
+	$GLOBALS['t_meta'][600][ Mobo_Core_Product_Pricing_Policy::META_VALUE ]   = '10';
+	$GLOBALS['t_meta'][601]['mobo_additional_price'] = '200000';
+	t_setting( 'mobo_price_type', 'static-price' );
+	t_setting( 'global_additional_price', '0' );
+}
+/** $wpdb stand-in for the upgrade scan (affected variations). */
+final class Scan_WPDB {
+	public $postmeta = 'wp_postmeta'; public $posts = 'wp_posts'; public $options = 'wp_options'; public $prefix = 'wp_';
+	public function prepare( $q, ...$a ) { return $q; }
+	public function esc_like( $t ) { return $t; }
+	public function get_var( $q ) { return false !== strpos( $q, 'SHOW TABLES' ) ? null : '3'; }
+	public function get_col( $q ) { return false !== strpos( $q, 'DISTINCT v.ID' ) ? array( '601', '702', '803' ) : array(); }
+}
+
+echo "[1] markup precedence\n";
+t_reset();
+t_semantics( null );
+t_variation_fixture();
+$p = calc()->calculate_price_pair( 601, '1000000', null, 'variation', 600 );
+t_same( 'object-additional-price', $p['policy_type'], 'fresh install: the variation fixed add-on wins (10.34 order)' );
+t_same( '1200000', $p['regular_price'], '...1,000,000 + 200,000' );
+t_semantics( array( 'markupPrecedence' => true ) );
+$p = calc()->calculate_price_pair( 601, '1000000', null, 'variation', 600 );
+t_same( 'product-percentage-override', $p['policy_type'], 'upgraded store: the parent percentage override wins (10.33.67 order)' );
+t_same( '1100000', $p['regular_price'], '...1,000,000 x 1.10 - the price the merchant already had' );
+t_same( array( 'legacyMarkupPrecedence' => 1 ), Mobo_Core_Pricing_Legacy_Semantics::fingerprint_fragment(), 'legacy semantics are part of the pricing hash (opt-in triggers a re-price)' );
+Mobo_Core_Pricing_Legacy_Semantics::opt_in( 'markupPrecedence' );
+$p = calc()->calculate_price_pair( 601, '1000000', null, 'variation', 600 );
+t_same( 'object-additional-price', $p['policy_type'], 'after the administrator opts in: the new order' );
+t_same( array(), Mobo_Core_Pricing_Legacy_Semantics::fingerprint_fragment(), 'fresh/confirmed stores keep their historical hash (empty fragment)' );
+$saved_wpdb = $GLOBALS['wpdb'];
+$GLOBALS['wpdb'] = new Scan_WPDB();
+t_semantics( null );
+Mobo_Core_Pricing_Legacy_Semantics::adopt_on_upgrade( '10.33.67' );
+$st = Mobo_Core_Pricing_Legacy_Semantics::state();
+t_check( ! empty( $st['markupPrecedence'] ) && 3 === $st['precedenceAffected']['count'] && array( 601, 702, 803 ) === $st['precedenceAffected']['ids'], 'upgrade from 10.33.67: legacy precedence kept, affected variations counted and listed' );
+t_check( empty( $st['decimalBenefits'] ), '...no decimal rules stored -> no decimal flag' );
+t_semantics( null );
+Mobo_Core_Pricing_Legacy_Semantics::adopt_on_upgrade( '10.34.12' );
+t_check( false === get_option( Mobo_Core_Pricing_Legacy_Semantics::OPTION, false ), 'upgrade between 10.34.x versions: nothing adopted' );
+Mobo_Core_Pricing_Legacy_Semantics::adopt_on_upgrade( '' );
+t_check( false === get_option( Mobo_Core_Pricing_Legacy_Semantics::OPTION, false ), 'fresh install: nothing adopted' );
+update_option( Mobo_Core_Pricing_Legacy_Semantics::OPTION, array( 'markupPrecedence' => false ) );
+Mobo_Core_Pricing_Legacy_Semantics::reset_cache();
+Mobo_Core_Pricing_Legacy_Semantics::adopt_on_upgrade( '10.33.67' );
+t_check( false === Mobo_Core_Pricing_Legacy_Semantics::legacy_markup_precedence(), 'adoption runs once (an opt-in is never undone by a later pass)' );
+$GLOBALS['wpdb'] = $saved_wpdb;
+
+echo "\n[2] decimal dynamic benefits\n";
+t_same( 125.0, Mobo_Core_Pricing_Legacy_Semantics::legacy_benefit_value( '12.5' ), '10.33.67 read "12.5" as 125' );
+t_same( 12.5, Mobo_Core_Pricing_Legacy_Semantics::new_benefit_value( '12.5' ), '10.34 reads "12.5" as 12.5' );
+$rules = json_encode( array(
+	array( 'is_active' => 'true', 'low' => 0, 'high' => 0, 'benefit_type' => 'percentage', 'benefit' => '12.5' ),
+	array( 'is_active' => 'true', 'low' => 0, 'high' => 0, 'benefit_type' => 'static', 'benefit' => '50000' ),
+) );
+$diff = Mobo_Core_Pricing_Legacy_Semantics::differing_benefit_rows( $rules );
+t_check( 1 === count( $diff ) && 0 === $diff[0]['row'] && 125.0 === $diff[0]['legacy'] && 12.5 === $diff[0]['new'], 'only the decimal row reads differently' );
+$GLOBALS['wpdb'] = new Scan_WPDB();
+t_reset();
+$GLOBALS['wpdb'] = new Scan_WPDB();
+t_semantics( null );
+update_option( 'mobo_dynamic_price', $rules );
+Mobo_Core_Pricing_Legacy_Semantics::adopt_on_upgrade( '10.33.67' );
+t_check( Mobo_Core_Pricing_Legacy_Semantics::legacy_decimal_benefits() && 1 === count( Mobo_Core_Pricing_Legacy_Semantics::state()['decimalRows'] ), 'upgraded store with a decimal rule: legacy reading kept, the row reported' );
+$GLOBALS['wpdb'] = $saved_wpdb;
+t_reset();
+t_semantics( array( 'decimalBenefits' => true ) );
+t_setting( 'mobo_price_type', 'dynamic-price' );
+t_setting( 'mobo_dynamic_price', json_encode( array( array( 'is_active' => 'true', 'low' => 0, 'high' => 0, 'benefit_type' => 'percentage', 'benefit' => '12.5' ) ) ) );
+$p = calc()->calculate_price_pair( 0, '1000000', null, 'product' );
+t_same( '2250000', $p['regular_price'], 'legacy flagged: 1,000,000 x 2.25 (the price the store already showed - no silent drop)' );
+Mobo_Core_Pricing_Legacy_Semantics::opt_in( 'decimalBenefits' );
+$p = calc()->calculate_price_pair( 0, '1000000', null, 'product' );
+t_same( '1125000', $p['regular_price'], 'after confirming: 1,000,000 x 1.125 (correct semantics)' );
+t_semantics( null );
+$p = calc()->calculate_price_pair( 0, '1000000', null, 'product' );
+t_same( '1125000', $p['regular_price'], 'fresh install: correct semantics' );
+
+echo "\n[3] rounding never below the Source cost\n";
+t_reset();
+t_semantics( null );
+t_setting( 'mobo_price_type', 'static-price' );
+t_setting( 'global_additional_price', '0' );
+t_setting( 'mobo_core_price_rounding_step', 1000 );
+t_setting( 'mobo_core_price_rounding_mode', 'down' );
+$p = calc()->calculate_price_pair( 701, '1000500', null, 'product' );
+t_same( '1001000', $p['regular_price'], 'down: 1,000,500 would become 1,000,000 (< cost 1,000,500) -> rounded up to 1,001,000' );
+t_check( isset( $GLOBALS['t_options']['mobo_core_rounding_floor_reported'][701] ), '...reported once for the product' );
+$GLOBALS['t_options']['mobo_core_rounding_floor_reported'][701] = 1;
+calc()->calculate_price_pair( 701, '1000500', null, 'product' );
+t_same( 1, $GLOBALS['t_options']['mobo_core_rounding_floor_reported'][701], '...not again on the next sync' );
+t_setting( 'mobo_core_price_rounding_mode', 'nearest' );
+$p = calc()->calculate_price_pair( 702, '1000400', null, 'product' );
+t_same( '1001000', $p['regular_price'], 'nearest: 1,000,400 -> 1,000,000 would be below cost -> 1,001,000' );
+t_setting( 'mobo_core_price_rounding_mode', 'down' );
+t_setting( 'global_additional_price', '20000' );
+$p = calc()->calculate_price_pair( 703, '1000500', null, 'product' );
+t_same( '1020000', $p['regular_price'], 'down with margin: 1,020,500 -> 1,020,000 (still above cost) is kept' );
+t_same( array( 1001000.0, '' ), Mobo_Core_Price_Rounding::round_pair( 1000100.0, 1000050.0, array( 'step' => 1000, 'mode' => 'up' ) ), 'callers without a floor keep the historical 2-value result' );
+
+echo "\n[4] wallet alert\n";
+$wa_src = file_get_contents( $t_inc . 'class-mobo-core-wallet-alert.php' );
+require_once $t_inc . 'class-mobo-core-wallet-alert.php';
+t_reset();
+t_same( 'تومان', Mobo_Core_Wallet_Alert::threshold_unit_label(), 'threshold unit = the provisioned Source unit (IRT -> تومان)' );
+Mobo_Core_Connection_Repository::$rows = array( 1 => t_connection_row( 1, 'IRR' ) );
+t_same( 'ریال', Mobo_Core_Wallet_Alert::threshold_unit_label(), '...IRR -> ریال' );
+$sched = new ReflectionMethod( 'Mobo_Core_Wallet_Alert', 'schedule_sms_retry' ); $sched->setAccessible( true );
+$due   = new ReflectionMethod( 'Mobo_Core_Wallet_Alert', 'sms_retry_due' ); $due->setAccessible( true );
+t_check( true === $sched->invoke( null ) && false === $due->invoke( null ), 'gateway error -> retry scheduled (15 min), not due yet' );
+Mobo_Core_Settings::update( Mobo_Core_Wallet_Alert::OPTION_SMS_RETRY_AT, time() - 1 );
+t_check( true === $due->invoke( null ), '...due after the backoff (the replay fence is cleared and the alert retried)' );
+for ( $i = 0; $i < 3; $i++ ) { $sched->invoke( null ); }
+t_check( false === $sched->invoke( null ) && false === $due->invoke( null ), 'after 4 retries: exhausted, waits for the administrator' );
+t_check( false !== strpos( $wa_src, 'if ( (float) $balance > (float) $threshold ) {' ) && false !== strpos( $wa_src, "\$result['rearmed']   = true;" ), 'balance back above the threshold -> re-armed automatically' );
+t_check( false === strpos( $wa_src, 'return new WP_Error( \'mobo_core_checkout' ) && false !== strpos( $wa_src, "add_action( 'mobo_core_mobo_order_submission_success'" ), 'runs only after a successful purchase - never blocks one' );
+
+echo "\n[5] undecided address: sell and hold\n";
+require_once $t_inc . 'class-mobo-core-checkout-preflight.php';
+$pending = new WP_Error( 'mobo_core_location_resolution_pending', 'x', array( 'action' => 'defer', 'backendStatus' => 'pending' ) );
+$called = false;
+t_check( true === Mobo_Core_Checkout_Preflight::evaluate( true, function () use ( $pending, &$called ) { $called = true; return $pending; } ) && ! $called, 'checkout is never blocked by a "pending" address and makes no resolver call' );
+$cv_src = file_get_contents( $t_inc . 'class-mobo-core-checkout-validator.php' );
+t_check( false !== strpos( $cv_src, 'return $this->hold_address_pending( $order, $contact_preflight );' ) && false !== strpos( $cv_src, "const ADDRESS_HOLD_STATUS         = 'held_address_pending';" ), 'submission holds the paid order as held_address_pending (before any Source call)' );
+$hold = substr( $cv_src, strpos( $cv_src, 'private function hold_address_pending(' ), 3200 );
+t_check( false !== strpos( $hold, "'_mobo_order_requires_review', 'yes'" ) && false !== strpos( $hold, 'Mobo_Core_Address_Attention::notify(' ) && false !== strpos( $hold, 'add_order_note(' ), '...review flag, Persian note, administrator notified (notice + e-mail)' );
+$re = substr( $cv_src, strpos( $cv_src, 'private function recheck_address_holds()' ), 4200 );
+t_check( false !== strpos( $re, "'_mobo_order_stale_reason', 'address_resolved'" ) && false !== strpos( $re, '! $this->is_order_submission_enabled()' ) && false === strpos( $re, 'queue_mobo_order_submission' ), 'resolved later -> "ready to send" (one-click Send), never an automatic purchase' );
+t_check( false !== strpos( $cv_src, "'held_refunded', self::COMPLETED_REVIEW_STATUS, self::ADDRESS_HOLD_STATUS )" ) && false !== strpos( $cv_src, "array( 'held_stale', self::COMPLETED_REVIEW_STATUS, self::ADDRESS_HOLD_STATUS ), true ) ) {\n\t\t\twp_die(" ), 'queue rows never revive it; Send/Dismiss accept it' );
+t_check( false !== strpos( $re, "Mobo_Core_Problem_Report::resolve( 'location_resolution_pending'" ), 'the per-order problem resolves once the address is decided' );
+
+echo "\n[6] shopper wording\n";
+require_once $t_inc . 'class-mobo-core-checkout-validator.php';
+$N = Mobo_Core_Checkout_Validator::SHOPPER_NEUTRAL_MESSAGE;
+foreach ( array(
+	'سبد موبو حاوی آیتمی است که در سبد WooCommerce این سفارش وجود ندارد (Variant #55).',
+	'خرید کالاهای این سبد امکان‌پذیر نیست، چون واحد پول تأمین‌کننده هماهنگ نیست.',
+	'Portal request could not be signed because method or URL is missing.',
+	'مسیر اتصال سرویس اعتبارسنجی تغییر کرده است؛ Token نامعتبر.',
+	'',
+) as $raw ) {
+	t_same( $N, Mobo_Core_Checkout_Validator::shopper_safe_message( $raw ), 'neutralised: ' . ( '' === $raw ? '(empty)' : mb_substr( $raw, 0, 40 ) ) );
+}
+t_same( 'محصول «iPhone 15» در حال حاضر موجود نیست.', Mobo_Core_Checkout_Validator::shopper_safe_message( 'محصول «iPhone 15» در حال حاضر موجود نیست.' ), 'a plain Persian message (with a Latin product name) is kept' );
+t_check( false === strpos( $N, 'موبو' ) && false === strpos( $N, 'تأمین' ), 'the neutral message names no supplier' );
+t_check( false !== strpos( $cv_src, "implode( ' ', \$messages ) );" ) && false === strpos( $cv_src, "implode( ' | ', \$messages ) );" ), 'no technical " | " join for the shopper' );
+t_check( 2 <= substr_count( $cv_src, 'self::shopper_safe_message(' ) && false !== strpos( $cv_src, "\$message = self::shopper_safe_message( \$message );\n\t\t\tif ( function_exists( 'wc_has_notice' )" ), 'classic notices, checkout errors and Store API errors all pass the filter' );
+$sw = file_get_contents( $t_inc . 'class-mobo-core-shipping-wizard.php' );
+t_check( false === strpos( substr( $sw, strpos( $sw, 'private function default_block_message()' ), 300 ), 'موبو' ), 'default mixed-cart message names no supplier' );
+
+t_done();

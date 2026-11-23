@@ -482,7 +482,7 @@ foreach ( array( 'failed', 'price_review' ) as $k => $st ) {
 /* only an explicit Send buys it */
 $b1->meta['_mobo_order_paid_trigger'] = 'admin_send';
 check( true === call( $cv, 'order_status_allows_submission', $b1 ) && false !== strpos( $src, "\$order->update_meta_data( '_mobo_order_paid_trigger', 'admin_send' );" ), "administrator Send of a completed review order sets an explicit trigger the purchase accepts" );
-check( false !== strpos( $src, "array( 'held_stale', self::COMPLETED_REVIEW_STATUS ), true ) ) {\n\t\t\twp_die(" ), 'Send/Dismiss accept the review state' );
+check( false !== strpos( $src, "array( 'held_stale', self::COMPLETED_REVIEW_STATUS, self::ADDRESS_HOLD_STATUS ), true ) ) {\n\t\t\twp_die(" ), 'Send/Dismiss accept the review state' );
 /* auto-order off: nothing at all */
 $GLOBALS['auto_off'] = true;
 Mobo_Core_Problem_Report::$log = array();

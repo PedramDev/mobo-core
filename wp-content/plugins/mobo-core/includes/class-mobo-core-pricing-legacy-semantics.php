@@ -1,0 +1,291 @@
+<?php
+/**
+ * Coverage audit 1 + 2: a forced update must not change a merchant's prices
+ * silently. Two pricing semantics changed between 10.33.67 and 10.34.x:
+ *
+ *  - markup precedence: 10.33.67 let the parent's percentage override win over a
+ *    variation's fixed add-on (mobo_additional_price); 10.34 reversed it;
+ *  - dynamic-price benefits: 10.33.67 stripped every non-digit ("12.5" -> 125 %,
+ *    "50,000" -> 50000); 10.34 reads a decimal ("12.5" -> 12.5 %).
+ *
+ * A store upgraded from 10.33.x keeps the 10.33.67 behaviour (flagged at the
+ * upgrade) until an administrator explicitly opts in to the new semantics; the
+ * affected products/rules are reported (admin notice + problem
+ * pricing_rule_semantics_changed). Fresh installs use the new semantics.
+ *
+ * PHP 7.4 compatible.
+ */
+
+if ( ! defined( 'ABSPATH' ) ) {
+	exit;
+}
+
+final class Mobo_Core_Pricing_Legacy_Semantics {
+
+	const OPTION        = 'mobo_core_pricing_legacy_semantics_v1';
+	const ACTION_OPT_IN = 'mobo_core_pricing_semantics_opt_in';
+	const PROBLEM_CODE  = 'pricing_rule_semantics_changed';
+	const KIND_PRECEDENCE = 'markupPrecedence';
+	const KIND_DECIMAL    = 'decimalBenefits';
+
+	/** @var array|null */
+	private static $state = null;
+
+	/** @return array Stored state (empty for fresh installs). */
+	public static function state() {
+		if ( null === self::$state ) {
+			$value       = get_option( self::OPTION, array() );
+			self::$state = is_array( $value ) ? $value : array();
+		}
+		return self::$state;
+	}
+
+	/** Test hook. */
+	public static function reset_cache() {
+		self::$state = null;
+	}
+
+	/** @return bool 10.33.67 markup precedence (parent override above a variation add-on). */
+	public static function legacy_markup_precedence() {
+		$state = self::state();
+		return ! empty( $state[ self::KIND_PRECEDENCE ] );
+	}
+
+	/** @return bool 10.33.67 benefit parsing (digits only). */
+	public static function legacy_decimal_benefits() {
+		$state = self::state();
+		return ! empty( $state[ self::KIND_DECIMAL ] );
+	}
+
+	/**
+	 * Pure: the 10.33.67 interpretation of a dynamic-price benefit.
+	 *
+	 * @param mixed $raw Stored benefit.
+	 * @return float
+	 */
+	public static function legacy_benefit_value( $raw ) {
+		$digits = preg_replace( '/[^0-9]/', '', (string) $raw );
+		return '' === $digits ? 0.0 : (float) $digits;
+	}
+
+	/**
+	 * Pure: the 10.34 interpretation (decimal).
+	 *
+	 * @param mixed $raw Stored benefit.
+	 * @return float
+	 */
+	public static function new_benefit_value( $raw ) {
+		$value = function_exists( 'wc_format_decimal' ) ? wc_format_decimal( (string) $raw, false ) : trim( (string) $raw );
+		return is_numeric( $value ) ? max( 0.0, (float) $value ) : 0.0;
+	}
+
+	/**
+	 * Pure: dynamic-price rows whose benefit reads differently under the two
+	 * semantics.
+	 *
+	 * @param string $json mobo_dynamic_price JSON.
+	 * @return array<int,array{row:int,benefit:string,legacy:float,new:float,type:string}>
+	 */
+	public static function differing_benefit_rows( $json ) {
+		$rows = json_decode( (string) $json, true );
+		$out  = array();
+		foreach ( is_array( $rows ) ? $rows : array() as $index => $row ) {
+			if ( ! is_array( $row ) || ! isset( $row['benefit'] ) ) {
+				continue;
+			}
+			$legacy = self::legacy_benefit_value( $row['benefit'] );
+			$new    = self::new_benefit_value( $row['benefit'] );
+			if ( abs( $legacy - $new ) > 0.000001 ) {
+				$out[] = array(
+					'row'     => (int) $index,
+					'benefit' => substr( sanitize_text_field( (string) $row['benefit'] ), 0, 32 ),
+					'legacy'  => $legacy,
+					'new'     => $new,
+					'type'    => sanitize_key( (string) ( $row['benefit_type'] ?? 'static' ) ),
+				);
+			}
+		}
+		return $out;
+	}
+
+	/**
+	 * Variations whose price depends on the precedence: a fixed add-on on the
+	 * variation AND an enabled percentage override on its parent.
+	 *
+	 * @param int $limit Ids returned.
+	 * @return array{count:int,ids:int[]}
+	 */
+	public static function precedence_affected_products( $limit = 50 ) {
+		global $wpdb;
+		$out = array( 'count' => 0, 'ids' => array() );
+		if ( ! is_object( $wpdb ) || ! class_exists( 'Mobo_Core_Product_Pricing_Policy' ) ) {
+			return $out;
+		}
+		$sql_from = "FROM {$wpdb->postmeta} add_on
+			INNER JOIN {$wpdb->posts} v ON v.ID = add_on.post_id AND v.post_type = 'product_variation'
+			INNER JOIN {$wpdb->postmeta} ov ON ov.post_id = v.post_parent AND ov.meta_key = %s AND ov.meta_value IN ('1','yes')
+			WHERE add_on.meta_key = 'mobo_additional_price' AND add_on.meta_value <> '' AND add_on.meta_value <> '0'";
+		$count = $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(DISTINCT v.ID) ' . $sql_from, Mobo_Core_Product_Pricing_Policy::META_ENABLED ) );
+		$ids   = $wpdb->get_col( $wpdb->prepare( 'SELECT DISTINCT v.ID ' . $sql_from . ' ORDER BY v.ID ASC LIMIT %d', Mobo_Core_Product_Pricing_Policy::META_ENABLED, max( 1, absint( $limit ) ) ) );
+		$out['count'] = absint( $count );
+		$out['ids']   = array_map( 'absint', is_array( $ids ) ? $ids : array() );
+		return $out;
+	}
+
+	/**
+	 * Every stored mobo_dynamic_price value (installation option + each
+	 * Connection's settings row).
+	 *
+	 * @return string[]
+	 */
+	private static function stored_dynamic_rules() {
+		global $wpdb;
+		$values = array( (string) get_option( 'mobo_dynamic_price', '[]' ) );
+		if ( is_object( $wpdb ) && class_exists( 'Mobo_Core_Connection_Settings' ) && Mobo_Core_Connection_Settings::table_exists() ) {
+			$rows = $wpdb->get_col( $wpdb->prepare( 'SELECT setting_value FROM ' . Mobo_Core_Connection_Settings::table_name() . ' WHERE setting_key = %s LIMIT 50', 'mobo_dynamic_price' ) );
+			foreach ( is_array( $rows ) ? $rows : array() as $value ) {
+				$values[] = (string) maybe_unserialize( $value );
+			}
+		}
+		return array_values( array_unique( $values ) );
+	}
+
+	/**
+	 * Once, when a store is upgraded from 10.33.x: keep the 10.33.67 pricing
+	 * semantics (flagged) and report what depends on them.
+	 *
+	 * @param string $previous_version mobo_core_db_version before this upgrade.
+	 * @return void
+	 */
+	public static function adopt_on_upgrade( $previous_version ) {
+		$previous_version = trim( (string) $previous_version );
+		if ( '' === $previous_version || version_compare( $previous_version, '10.34', '>=' ) || false !== get_option( self::OPTION, false ) ) {
+			return;
+		}
+		$differing = array();
+		foreach ( self::stored_dynamic_rules() as $json ) {
+			$differing = array_merge( $differing, self::differing_benefit_rows( $json ) );
+		}
+		$affected = self::precedence_affected_products( 50 );
+		$state    = array(
+			self::KIND_PRECEDENCE => true,
+			self::KIND_DECIMAL    => ! empty( $differing ),
+			'from'                => sanitize_text_field( $previous_version ),
+			'adoptedAt'           => time(),
+			'precedenceAffected'  => $affected,
+			'decimalRows'         => array_slice( $differing, 0, 20 ),
+		);
+		update_option( self::OPTION, $state, false );
+		self::$state = $state;
+		self::report();
+	}
+
+	/** Problem report while a legacy semantics with affected data is active. */
+	public static function report() {
+		if ( ! class_exists( 'Mobo_Core_Problem_Report' ) ) {
+			return;
+		}
+		$state = self::state();
+		$precedence = ! empty( $state[ self::KIND_PRECEDENCE ] ) && absint( $state['precedenceAffected']['count'] ?? 0 ) > 0;
+		$decimal    = ! empty( $state[ self::KIND_DECIMAL ] );
+		if ( ! $precedence && ! $decimal ) {
+			Mobo_Core_Problem_Report::resolve( self::PROBLEM_CODE, 'pricing_semantics' );
+			return;
+		}
+		Mobo_Core_Problem_Report::record(
+			self::PROBLEM_CODE,
+			array(
+				'severity'    => 'warn',
+				'scope'       => 'config',
+				'object_type' => 'site',
+				'object_id'   => 'pricing_semantics',
+				'title'       => 'قواعد قیمت‌گذاری نسخه قبل برای قیمت‌های فعلی حفظ شد؛ برای استفاده از رفتار جدید، تأیید مدیر لازم است',
+				'detail'      => 'Pricing semantics changed in 10.34; the store keeps the 10.33.67 behaviour until an administrator opts in.',
+				'data'        => array(
+					'markupPrecedence'   => $precedence,
+					'affectedProducts'   => absint( $state['precedenceAffected']['count'] ?? 0 ),
+					'affectedProductIds' => array_slice( array_map( 'absint', (array) ( $state['precedenceAffected']['ids'] ?? array() ) ), 0, 20 ),
+					'decimalBenefits'    => $decimal,
+					'decimalRows'        => count( (array) ( $state['decimalRows'] ?? array() ) ),
+				),
+			)
+		);
+	}
+
+	/**
+	 * Administrator opt-in to one new semantics. Prices follow on the next
+	 * Source update or Reprice (the semantics are part of the pricing hash).
+	 *
+	 * @param string $kind markupPrecedence|decimalBenefits.
+	 * @return bool
+	 */
+	public static function opt_in( $kind ) {
+		if ( ! in_array( $kind, array( self::KIND_PRECEDENCE, self::KIND_DECIMAL ), true ) ) {
+			return false;
+		}
+		$state          = self::state();
+		$state[ $kind ] = false;
+		$state[ $kind . 'OptedInAt' ] = time();
+		update_option( self::OPTION, $state, false );
+		self::$state = $state;
+		self::report();
+		return true;
+	}
+
+	/** Fingerprint fragment (empty for fresh installs, so their hashes are unchanged). */
+	public static function fingerprint_fragment() {
+		$out = array();
+		if ( self::legacy_markup_precedence() ) {
+			$out['legacyMarkupPrecedence'] = 1;
+		}
+		if ( self::legacy_decimal_benefits() ) {
+			$out['legacyDecimalBenefits'] = 1;
+		}
+		return $out;
+	}
+
+	public static function register_hooks() {
+		add_action( 'admin_notices', array( __CLASS__, 'render_admin_notice' ) );
+		add_action( 'admin_post_' . self::ACTION_OPT_IN, array( __CLASS__, 'handle_opt_in' ) );
+	}
+
+	/** Persian admin notice with an explicit opt-in per semantics. */
+	public static function render_admin_notice() {
+		if ( ! function_exists( 'current_user_can' ) || ! current_user_can( 'manage_woocommerce' ) ) {
+			return;
+		}
+		$state = self::state();
+		$items = array();
+		$count = absint( $state['precedenceAffected']['count'] ?? 0 );
+		if ( ! empty( $state[ self::KIND_PRECEDENCE ] ) && $count > 0 ) {
+			$ids = array_slice( array_map( 'absint', (array) ( $state['precedenceAffected']['ids'] ?? array() ) ), 0, 10 );
+			$items[ self::KIND_PRECEDENCE ] = sprintf( 'برای %d تنوع، هم «سود ثابت تنوع» و هم «درصد سفارشی محصول مادر» تعریف شده است. مثل نسخه قبل، درصد محصول مادر اعمال می‌شود (شناسه‌ها: %s). در نسخه جدید سود ثابت تنوع اولویت دارد.', $count, implode( '، ', $ids ) );
+		}
+		if ( ! empty( $state[ self::KIND_DECIMAL ] ) ) {
+			$items[ self::KIND_DECIMAL ] = sprintf( '%d ردیف قیمت‌گذاری پویا مقدار سود اعشاری یا جداکننده‌دار دارد (مثلاً «12.5»). مثل نسخه قبل، فقط ارقام خوانده می‌شود («12.5» یعنی 125). در نسخه جدید همان «12.5» خوانده می‌شود.', count( (array) ( $state['decimalRows'] ?? array() ) ) );
+		}
+		if ( empty( $items ) ) {
+			return;
+		}
+		echo '<div class="notice notice-warning"><p><strong>موبو: قیمت‌های فعلی شما بدون تغییر ماند.</strong> رفتار قیمت‌گذاری در این نسخه تغییر کرده است. تا وقتی شما تأیید نکنید، رفتار نسخه قبل حفظ می‌شود:</p><ul>';
+		foreach ( $items as $kind => $text ) {
+			echo '<li>' . esc_html( $text ) . ' <form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '" style="display:inline" onsubmit="return confirm(' . esc_attr( wp_json_encode( 'با این کار قیمت این محصولات در به‌روزرسانی بعدی تغییر می‌کند. ادامه می‌دهید؟' ) ) . ');">'
+				. '<input type="hidden" name="action" value="' . esc_attr( self::ACTION_OPT_IN ) . '"><input type="hidden" name="kind" value="' . esc_attr( $kind ) . '">'
+				. wp_nonce_field( self::ACTION_OPT_IN . '_' . $kind, '_wpnonce', true, false )
+				. '<button type="submit" class="button">استفاده از رفتار جدید</button></form></li>';
+		}
+		echo '</ul></div>';
+	}
+
+	/** admin-post: explicit opt-in (manage_woocommerce + nonce). */
+	public static function handle_opt_in() {
+		if ( ! current_user_can( 'manage_woocommerce' ) ) {
+			wp_die( 'دسترسی کافی ندارید.', '', array( 'response' => 403 ) );
+		}
+		$kind = isset( $_POST['kind'] ) ? sanitize_text_field( wp_unslash( $_POST['kind'] ) ) : '';
+		check_admin_referer( self::ACTION_OPT_IN . '_' . $kind );
+		self::opt_in( $kind );
+		wp_safe_redirect( wp_get_referer() ? wp_get_referer() : admin_url() );
+		exit;
+	}
+}

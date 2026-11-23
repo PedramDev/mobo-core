@@ -75,6 +75,9 @@ class Mobo_Core_Checkout_Validator {
 	const GATEWAY_COMPLETION_WINDOW   = 1800;
 	/** Round 5: terminal review state of an order completed while its Mobo purchase was not finished. */
 	const COMPLETED_REVIEW_STATUS     = 'held_completed_review';
+	/** Coverage audit 5: paid order whose address the central resolver has not decided yet (sell and hold). */
+	const ADDRESS_HOLD_STATUS         = 'held_address_pending';
+	const ADDRESS_HOLD_INDEX_OPTION   = 'mobo_core_address_pending_held_orders';
 	/** Round 3 item 1: backoff once the shared-cart race budget is spent (no failure, no e-mail). */
 	const CART_RACE_LONG_DELAY_SECONDS = 1800;
 	/** Round 3 item 5: report after this many consecutive purchase-time-budget deferrals. */
@@ -414,6 +417,7 @@ class Mobo_Core_Checkout_Validator {
 				Mobo_Core_Order_Price_Review::register_admin_hooks();
 			}
 			add_action( 'admin_notices', array( $this, 'render_stale_held_orders_notice' ) );
+			add_action( 'admin_notices', array( $this, 'render_address_hold_notice' ) );
 			add_action( 'admin_post_mobo_core_stale_order_send', array( $this, 'handle_admin_stale_order_send' ) );
 			add_action( 'admin_post_mobo_core_stale_order_dismiss', array( $this, 'handle_admin_stale_order_dismiss' ) );
 			add_action( 'admin_notices', array( $this, 'render_restore_hold_notice' ) );
@@ -820,6 +824,7 @@ class Mobo_Core_Checkout_Validator {
 				continue;
 			}
 
+			$message = self::shopper_safe_message( $message );
 			if ( function_exists( 'wc_has_notice' ) && wc_has_notice( $message, 'error' ) ) {
 				continue;
 			}
@@ -847,7 +852,7 @@ class Mobo_Core_Checkout_Validator {
 		 * independent and are not forced on by this scope preflight. */
 		$scope_error = $this->validate_auto_order_cart_scope_pre_payment();
 		if ( is_wp_error( $scope_error ) ) {
-			$errors->add( 'mobo_core_checkout_order_scope', sanitize_text_field( (string) $scope_error->get_error_message() ) );
+			$errors->add( 'mobo_core_checkout_order_scope', self::shopper_safe_message( $scope_error->get_error_message() ) );
 			return;
 		}
 
@@ -878,7 +883,10 @@ class Mobo_Core_Checkout_Validator {
 				continue;
 			}
 
-			$errors->add( 'mobo_core_checkout_validation', $message );
+			$message = self::shopper_safe_message( $message );
+			if ( ! in_array( $message, $errors->get_error_messages( 'mobo_core_checkout_validation' ), true ) ) {
+				$errors->add( 'mobo_core_checkout_validation', $message );
+			}
 		}
 	}
 
@@ -968,8 +976,9 @@ class Mobo_Core_Checkout_Validator {
 		}
 
 		$messages = isset( $result['errors'] ) && is_array( $result['errors'] ) ? $result['errors'] : array();
-		$messages = array_values( array_unique( array_filter( array_map( 'sanitize_text_field', $messages ) ) ) );
-		$this->throw_store_api_checkout_error( 'mobo_core_checkout_validation', implode( ' | ', $messages ) );
+		$messages = array_values( array_unique( array_filter( array_map( array( __CLASS__, 'shopper_safe_message' ), $messages ) ) ) );
+		/* Coverage audit 6: no technical " | " join for the shopper. */
+		$this->throw_store_api_checkout_error( 'mobo_core_checkout_validation', implode( ' ', $messages ) );
 	}
 
 	/**
@@ -1018,11 +1027,36 @@ class Mobo_Core_Checkout_Validator {
 	 * @return void
 	 * @throws Exception Always.
 	 */
-	private function throw_store_api_checkout_error( $code, $message ) {
-		$message = sanitize_text_field( (string) $message );
+	/** Coverage audit 6: neutral Persian text shown to a shopper instead of technical/Source wording. */
+	const SHOPPER_NEUTRAL_MESSAGE = 'این کالا در حال حاضر قابل سفارش نیست. لطفاً کمی بعد دوباره تلاش کنید یا با فروشگاه تماس بگیرید.';
+
+	/**
+	 * Coverage audit 6: a message that reaches the shopper never names the
+	 * supplier (موبو / Mobo / تأمین‌کننده / supplier / Source / Portal), never
+	 * shows raw English or technical text (variant ids, HTTP, API). Such text is
+	 * replaced by the neutral message; the original stays in the debug log.
+	 *
+	 * @param mixed $message Message.
+	 * @return string
+	 */
+	public static function shopper_safe_message( $message ) {
+		$message = trim( sanitize_text_field( (string) $message ) );
 		if ( '' === $message ) {
-			$message = 'اعتبارسنجی خرید موبو ناموفق بود. لطفاً سبد خرید را بررسی و دوباره تلاش کنید.';
+			return self::SHOPPER_NEUTRAL_MESSAGE;
 		}
+		$technical = '/(موبو|mobo|تأمین[\x{200C}\s]?کننده|تامین[\x{200C}\s]?کننده|supplier|source|portal|variant\s*#|http|api\b|endpoint|webhook|token|wallet|x-sec)/iu';
+		$has_persian = 1 === preg_match( '/[\x{0600}-\x{06FF}]/u', $message );
+		if ( ! $has_persian || 1 === preg_match( $technical, $message ) ) {
+			if ( class_exists( 'Mobo_Core_Error_Log' ) && method_exists( 'Mobo_Core_Error_Log', 'capture' ) ) {
+				Mobo_Core_Error_Log::capture( 'notice', 'checkout.shopper_message_neutralized', 'A technical checkout message was replaced by the neutral shopper text.', array( 'original' => function_exists( 'mb_substr' ) ? mb_substr( $message, 0, 300 ) : substr( $message, 0, 300 ) ) );
+			}
+			return self::SHOPPER_NEUTRAL_MESSAGE;
+		}
+		return $message;
+	}
+
+	private function throw_store_api_checkout_error( $code, $message ) {
+		$message = self::shopper_safe_message( $message );
 		$route_exception = 'Automattic\\WooCommerce\\StoreApi\\Exceptions\\RouteException';
 		if ( class_exists( $route_exception ) ) {
 			throw new $route_exception( sanitize_key( (string) $code ), $message, 400 );
@@ -1477,7 +1511,7 @@ class Mobo_Core_Checkout_Validator {
 			if ( class_exists( 'Mobo_Core_Error_Log' ) && method_exists( 'Mobo_Core_Error_Log', 'capture' ) ) {
 				Mobo_Core_Error_Log::capture( 'warning', 'checkout.money_unit_mismatch_blocked', 'Mobo items refused before payment: Source money unit differs from the store.', array( 'connectionId' => $connection_id, 'code' => (string) $status['code'] ) );
 			}
-			return new WP_Error( 'mobo_core_checkout_money_unit_mismatch', 'خرید کالاهای این سبد در حال حاضر امکان‌پذیر نیست، چون واحد پول تأمین‌کننده با واحد پول فروشگاه هماهنگ نیست. لطفاً کمی بعد دوباره تلاش کنید یا با فروشگاه تماس بگیرید.' );
+			return new WP_Error( 'mobo_core_checkout_money_unit_mismatch', self::SHOPPER_NEUTRAL_MESSAGE );
 		} catch ( Throwable $e ) {
 			return true;
 		}
@@ -5728,7 +5762,7 @@ class Mobo_Core_Checkout_Validator {
 		$order_id = isset( $_POST['order_id'] ) ? absint( $_POST['order_id'] ) : 0;
 		check_admin_referer( $action . '_' . $order_id );
 		$order = $order_id > 0 ? wc_get_order( $order_id ) : null;
-		if ( ! $order instanceof WC_Order || ! in_array( sanitize_key( (string) $order->get_meta( '_mobo_order_submit_status', true ) ), array( 'held_stale', self::COMPLETED_REVIEW_STATUS ), true ) ) {
+		if ( ! $order instanceof WC_Order || ! in_array( sanitize_key( (string) $order->get_meta( '_mobo_order_submit_status', true ) ), array( 'held_stale', self::COMPLETED_REVIEW_STATUS, self::ADDRESS_HOLD_STATUS ), true ) ) {
 			wp_die( 'این سفارش در وضعیت «نگه‌داشته‌شده به‌دلیل قدیمی بودن» نیست.', '', array( 'response' => 409, 'back_link' => true ) );
 		}
 		return $order;
@@ -5984,6 +6018,7 @@ class Mobo_Core_Checkout_Validator {
 	 */
 	public function process_queued_mobo_order_submissions( $limit = 1, $source = 'real-cron' ) {
 		$this->recheck_shipping_mapping_holds();
+		$this->recheck_address_holds();
 		$limit = max( 1, min( 5, absint( $limit ) ) );
 
 		$result = array(
@@ -6288,7 +6323,7 @@ class Mobo_Core_Checkout_Validator {
 				$this->cleanup_order_queue_item( $queue_item );
 				continue;
 			}
-			if ( in_array( $durable_submit_status, array( 'failed', 'aborted', 'price_review', 'blocked_clone', 'held_stale', 'dismissed_stale', 'held_refunded', self::COMPLETED_REVIEW_STATUS ), true ) ) {
+			if ( in_array( $durable_submit_status, array( 'failed', 'aborted', 'price_review', 'blocked_clone', 'held_stale', 'dismissed_stale', 'held_refunded', self::COMPLETED_REVIEW_STATUS, self::ADDRESS_HOLD_STATUS ), true ) ) {
 				$result['skipped']++;
 				$this->cleanup_order_queue_item( $queue_item );
 				continue;
@@ -6427,7 +6462,7 @@ class Mobo_Core_Checkout_Validator {
 			$this->cleanup_order_queue_item( $queue_item );
 
 			/* Price review: queue row retired above, so later paid orders proceed. */
-			if ( is_wp_error( $submit ) && 'mobo_core_order_submission_shipping_hold' === $submit->get_error_code() ) {
+			if ( is_wp_error( $submit ) && in_array( $submit->get_error_code(), array( 'mobo_core_order_submission_shipping_hold', 'mobo_core_order_submission_address_hold' ), true ) ) {
 				$result['skipped']++;
 				continue;
 			}
@@ -8564,6 +8599,14 @@ class Mobo_Core_Checkout_Validator {
 					sanitize_text_field( $contact_preflight->get_error_message() ),
 					array( 'reason' => sanitize_key( (string) ( $error_data['reason'] ?? '' ) ), 'backendStatus' => sanitize_key( (string) ( $error_data['backendStatus'] ?? '' ) ) )
 				);
+				/* Coverage audit 5 (owner rule: never block sales; hold and report): an
+				 * explicit "pending" answer or an unprovable numeric city holds the paid
+				 * order for the administrator; once the Backend resolves / approves the
+				 * address it becomes "ready to send" (one-click Send). Other deferrals
+				 * (incomplete Backend identity, integration missing) keep the backoff. */
+				if ( $numeric || 'pending' === sanitize_key( (string) ( $error_data['backendStatus'] ?? '' ) ) || 'mobo_core_location_resolution_pending' === $contact_preflight->get_error_code() ) {
+					return $this->hold_address_pending( $order, $contact_preflight );
+				}
 				return $this->defer_mobo_order_submission( $order, 'location_resolution_pending', $contact_preflight->get_error_message(), array( 'remoteSideEffectsStarted' => false ) );
 			}
 			/* B2-1 (found live): the location resolver / Backend being unreachable
@@ -10749,6 +10792,144 @@ class Mobo_Core_Checkout_Validator {
 		return true;
 	}
 
+	/**
+	 * Coverage audit 5: hold a paid order whose address is not decided yet,
+	 * before any Source call. Persian note, review flag, admin notice + e-mail
+	 * (address attention), order problem; re-checked automatically.
+	 *
+	 * @param WC_Order $order Order.
+	 * @param WP_Error $error Resolver answer.
+	 * @return WP_Error
+	 */
+	private function hold_address_pending( $order, $error ) {
+		$order->delete_meta_data( '_mobo_order_submit_queued' );
+		$order->delete_meta_data( '_mobo_order_submit_context' );
+		$order->delete_meta_data( '_mobo_order_submit_attempted' );
+		$order->delete_meta_data( '_mobo_order_submit_attempted_at' );
+		$this->clear_order_defer_backoff_meta( $order );
+		$order->update_meta_data( '_mobo_order_submit_status', self::ADDRESS_HOLD_STATUS );
+		$order->update_meta_data( '_mobo_order_requires_review', 'yes' );
+		$order->update_meta_data( '_mobo_order_last_error_code', 'location_resolution_pending' );
+		$order->update_meta_data( '_mobo_order_last_error', sanitize_text_field( $error->get_error_message() ) );
+		$order->save();
+		$data    = $error->get_error_data();
+		$numeric = is_array( $data ) && 'numeric_city_unknown' === sanitize_key( (string) ( $data['reason'] ?? '' ) );
+		if ( '' === (string) $order->get_meta( '_mobo_order_address_hold_noted', true ) ) {
+			$order->add_order_note( ( $numeric
+				? 'شهر این سفارش به‌صورت کد عددی ذخیره شده و قابل تشخیص نیست.'
+				: 'آدرس این سفارش هنوز در سامانه مرکزی تطبیق آدرس تعیین تکلیف نشده است.' )
+				. ' سفارش ثبت و پرداخت شده، اما خرید از موبو تا روشن شدن آدرس نگه داشته شد. پس از اصلاح آدرس سفارش یا تأیید آن در پنل مرکزی، سفارش «آماده ارسال» می‌شود و با یک کلیک «ارسال به موبو» خریده می‌شود.' );
+			$order->update_meta_data( '_mobo_order_address_hold_noted', time() );
+			$order->save_meta_data();
+			if ( class_exists( 'Mobo_Core_Address_Attention' ) ) {
+				Mobo_Core_Address_Attention::notify( $order, sanitize_text_field( $error->get_error_message() ) );
+			}
+		}
+		$this->append_order_log( $order, 'order_held_address_pending', array( 'reason' => $numeric ? 'numeric_city_unknown' : 'pending' ) );
+		$index = get_option( self::ADDRESS_HOLD_INDEX_OPTION, array() );
+		$index = is_array( $index ) ? $index : array();
+		$index[ absint( $order->get_id() ) ] = time();
+		if ( count( $index ) > 500 ) {
+			$index = array_slice( $index, -500, null, true );
+		}
+		update_option( self::ADDRESS_HOLD_INDEX_OPTION, $index, false );
+		return new WP_Error( 'mobo_core_order_submission_address_hold', sanitize_text_field( $error->get_error_message() ) );
+	}
+
+	/**
+	 * Coverage audit 5: re-check held addresses (throttled, rotating, auto-order
+	 * respected). A resolved address makes the order "ready to send" - never an
+	 * automatic purchase, the administrator clicks Send once.
+	 *
+	 * @return int Orders made ready.
+	 */
+	private function recheck_address_holds() {
+		$index = get_option( self::ADDRESS_HOLD_INDEX_OPTION, array() );
+		if ( ! is_array( $index ) || empty( $index ) || ! function_exists( 'wc_get_order' ) || ! $this->is_order_submission_enabled() || ! class_exists( 'Mobo_Core_Address_Mapping' ) ) {
+			return 0;
+		}
+		$last = absint( get_option( 'mobo_core_address_hold_recheck_at', 0 ) );
+		if ( $last > 0 && time() - $last < 300 ) {
+			return 0;
+		}
+		update_option( 'mobo_core_address_hold_recheck_at', time(), false );
+		$keys   = array_keys( $index );
+		$cursor = absint( get_option( 'mobo_core_address_hold_recheck_cursor', 0 ) );
+		if ( $cursor >= count( $keys ) ) {
+			$cursor = 0;
+		}
+		$slice = array_slice( $keys, $cursor, 20 );
+		update_option( 'mobo_core_address_hold_recheck_cursor', $cursor + 20 >= count( $keys ) ? 0 : $cursor + 20, false );
+		$ready = 0;
+		foreach ( $slice as $order_id ) {
+			$order = wc_get_order( absint( $order_id ) );
+			if ( ! $order instanceof WC_Order || self::ADDRESS_HOLD_STATUS !== sanitize_key( (string) $order->get_meta( '_mobo_order_submit_status', true ) ) || ! $this->order_status_allows_submission( $order ) ) {
+				unset( $index[ $order_id ] );
+				continue;
+			}
+			$scope         = $this->get_order_mobo_item_scope( $order );
+			$connection_id = absint( $scope['connectionId'] ?? 0 );
+			$run           = function () use ( $order ) {
+				$mapping = new Mobo_Core_Address_Mapping();
+				return $mapping->resolve_order_group_via_backend( $order, $this->get_order_address_group_for_mobo( $order ) );
+			};
+			try {
+				$resolved = $connection_id > 0 && class_exists( 'Mobo_Core_Connection_Context' ) ? Mobo_Core_Connection_Context::run( $connection_id, $run ) : $run();
+			} catch ( Throwable $e ) {
+				continue;
+			}
+			if ( ! is_array( $resolved ) ) {
+				continue; // Still pending / unreachable: stays held.
+			}
+			$order->update_meta_data( '_mobo_order_submit_status', 'held_stale' );
+			$order->update_meta_data( '_mobo_order_stale_reason', 'address_resolved' );
+			$order->update_meta_data( '_mobo_order_last_error_code', 'address_resolved_ready' );
+			$order->update_meta_data( '_mobo_order_last_error', 'آدرس سفارش تعیین تکلیف شد؛ سفارش منتظر «ارسال به موبو» توسط مدیر است.' );
+			$order->update_meta_data( '_mobo_order_stale_held_at', time() );
+			$order->save();
+			$fresh = wc_get_order( absint( $order_id ) );
+			if ( ! $fresh instanceof WC_Order || 'held_stale' !== sanitize_key( (string) $fresh->get_meta( '_mobo_order_submit_status', true ) ) ) {
+				continue;
+			}
+			$fresh->add_order_note( 'آدرس این سفارش اکنون تعیین تکلیف شده است. از اعلان بالای پیشخوان یا جعبه موبوی همین سفارش «ارسال به موبو» را بزنید؛ اگر در این فاصله دستی ثبت کرده‌اید «رد».' );
+			$stale = get_option( self::STALE_INDEX_OPTION, array() );
+			$stale = is_array( $stale ) ? $stale : array();
+			$stale[ absint( $order_id ) ] = time();
+			if ( count( $stale ) > 100 ) {
+				asort( $stale );
+				$stale = array_slice( $stale, -100, null, true );
+			}
+			update_option( self::STALE_INDEX_OPTION, $stale, false );
+			if ( class_exists( 'Mobo_Core_Problem_Report' ) ) {
+				Mobo_Core_Problem_Report::resolve( 'location_resolution_pending', absint( $order_id ), $connection_id );
+				Mobo_Core_Problem_Report::resolve( 'location_numeric_city_unknown', absint( $order_id ), $connection_id );
+			}
+			unset( $index[ $order_id ] );
+			$ready++;
+		}
+		update_option( self::ADDRESS_HOLD_INDEX_OPTION, $index, false );
+		return $ready;
+	}
+
+	/** wp-admin notice: paid orders held while their address is undecided (manage_woocommerce). */
+	public function render_address_hold_notice() {
+		if ( ! current_user_can( 'manage_woocommerce' ) ) {
+			return;
+		}
+		$index = get_option( self::ADDRESS_HOLD_INDEX_OPTION, array() );
+		if ( ! is_array( $index ) || empty( $index ) ) {
+			return;
+		}
+		$links = array();
+		foreach ( array_slice( array_keys( $index ), 0, 10 ) as $order_id ) {
+			$order = wc_get_order( absint( $order_id ) );
+			if ( $order instanceof WC_Order ) {
+				$links[] = '<a href="' . esc_url( $order->get_edit_order_url() ) . '">#' . absint( $order_id ) . '</a>';
+			}
+		}
+		echo '<div class="notice notice-warning"><p><strong>موبو: ' . count( $index ) . ' سفارش پرداخت‌شده تا روشن شدن آدرس نگه داشته شد.</strong> آدرس این سفارش‌ها در سامانه مرکزی تطبیق آدرس هنوز تعیین تکلیف نشده است. آدرس سفارش را اصلاح کنید یا آن را در پنل مرکزی تأیید کنید؛ سپس سفارش «آماده ارسال» می‌شود و با یک کلیک خریده می‌شود. فروش متوقف نشده است. ' . implode( '، ', $links ) . '</p></div>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped above.
+	}
+
 	/** wp-admin notice: paid orders held because a shipping method has no Source mapping (manage_woocommerce). */
 	public function render_shipping_hold_notice() {
 		if ( ! current_user_can( 'manage_woocommerce' ) ) {
@@ -11330,7 +11511,7 @@ class Mobo_Core_Checkout_Validator {
 
 		/* Round 6 item 4: for a held order Retry is the administrator's Send (same
 		 * capability + nonce checks above), so a held order never loses its Send. */
-		if ( in_array( sanitize_key( (string) $order->get_meta( '_mobo_order_submit_status', true ) ), array( 'held_stale', self::COMPLETED_REVIEW_STATUS ), true ) ) {
+		if ( in_array( sanitize_key( (string) $order->get_meta( '_mobo_order_submit_status', true ) ), array( 'held_stale', self::COMPLETED_REVIEW_STATUS, self::ADDRESS_HOLD_STATUS ), true ) ) {
 			$this->release_held_order_by_admin( $order, 'admin_retry_as_send' );
 			wp_safe_redirect( wp_get_referer() ? wp_get_referer() : $order->get_edit_order_url() );
 			exit;
@@ -11798,7 +11979,7 @@ class Mobo_Core_Checkout_Validator {
 			return;
 		}
 		$status = sanitize_key( (string) $order->get_meta( '_mobo_order_submit_status', true ) );
-		if ( ! in_array( $status, array( 'held_stale', self::COMPLETED_REVIEW_STATUS ), true ) ) {
+		if ( ! in_array( $status, array( 'held_stale', self::COMPLETED_REVIEW_STATUS, self::ADDRESS_HOLD_STATUS ), true ) ) {
 			return;
 		}
 		$order_id = absint( $order->get_id() );

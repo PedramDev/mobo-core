@@ -30,6 +30,11 @@ class Mobo_Core_Wallet_Alert {
 	const OPTION_TEST_SMS_LAST_SUCCESS_AT = 'mobo_core_wallet_test_sms_last_success_at';
 	const OPTION_TEST_SMS_LAST_ERROR      = 'mobo_core_wallet_test_sms_last_error';
 	const OPTION_TEST_SMS_LAST_RESULT     = 'mobo_core_wallet_test_sms_last_result';
+	/** Coverage audit 4: bounded automatic retry after an ambiguous gateway error. */
+	const OPTION_SMS_RETRY_COUNT = 'mobo_core_wallet_sms_retry_count';
+	const OPTION_SMS_RETRY_AT    = 'mobo_core_wallet_sms_retry_at';
+	const SMS_MAX_RETRIES        = 4;
+	const SMS_RETRY_BASE_SECONDS = 900;
 
 	/**
 	 * Register runtime hooks.
@@ -133,11 +138,28 @@ class Mobo_Core_Wallet_Alert {
 		}
 
 		if ( (float) $balance > (float) $threshold ) {
+			/* Coverage audit 4: the balance is back above the threshold - the next
+			 * drop is a new episode, so the one-shot alert re-arms automatically. */
+			if ( $notified || $fence_at > 0 ) {
+				if ( self::rearm() ) {
+					Mobo_Core_Settings::delete( self::OPTION_SMS_RETRY_COUNT );
+					Mobo_Core_Settings::delete( self::OPTION_SMS_RETRY_AT );
+					$result['notified']  = false;
+					$result['uncertain'] = false;
+					$result['rearmed']   = true;
+				}
+			}
 			return $result;
 		}
 
 		if ( $notified ) {
 			return $result;
+		}
+
+		if ( $fence_at > 0 && self::sms_retry_due() ) {
+			/* Coverage audit 4: an ambiguous gateway error is retried with backoff. */
+			self::clear_delivery_fence();
+			$fence_at = 0;
 		}
 
 		if ( $fence_at > 0 ) {
@@ -166,6 +188,10 @@ class Mobo_Core_Wallet_Alert {
 			}
 
 			$fence_at = self::get_delivery_fence_at();
+			if ( $fence_at > 0 && self::sms_retry_due() ) {
+				self::clear_delivery_fence();
+				$fence_at = 0;
+			}
 			if ( $fence_at > 0 ) {
 				$result['uncertain'] = true;
 				$result['smsError']  = 'A previous wallet-alert SMS crossed the remote-send boundary but its durable one-shot state is uncertain. Automatic resend is blocked until an administrator explicitly re-arms the alert.';
@@ -205,8 +231,13 @@ class Mobo_Core_Wallet_Alert {
 				 * Gateway/transport failures can be ambiguous, so retain the replay fence. */
 				if ( self::is_pre_dispatch_sms_error( $send ) ) {
 					self::clear_delivery_fence();
+				} elseif ( self::schedule_sms_retry() ) {
+					/* Coverage audit 4: retried automatically with backoff (a possible
+					 * duplicate low-balance SMS is better than a silent alert). */
+					self::mark_sms_uncertain( 'SMS gateway error; the wallet alert is retried automatically with backoff.' );
+					$result['uncertain'] = true;
 				} else {
-					self::mark_sms_uncertain( 'SMS gateway outcome is not safe to replay automatically. Explicitly re-arm after checking the gateway/recipient.' );
+					self::mark_sms_uncertain( 'SMS gateway kept failing; automatic retries are exhausted. Re-arm after checking the gateway/recipient.' );
 					$result['uncertain'] = true;
 				}
 				$result['smsError'] = self::public_error_message( $send, 'Wallet SMS request failed.' );
@@ -229,6 +260,8 @@ class Mobo_Core_Wallet_Alert {
 				}
 
 				self::clear_delivery_fence();
+				Mobo_Core_Settings::delete( self::OPTION_SMS_RETRY_COUNT );
+				Mobo_Core_Settings::delete( self::OPTION_SMS_RETRY_AT );
 				$result['smsSent']  = true;
 				$result['notified'] = true;
 			}
@@ -336,6 +369,41 @@ class Mobo_Core_Wallet_Alert {
 	}
 
 	/** Read the durable post-send replay fence timestamp. */
+	/** Coverage audit 4: schedule the next automatic retry; false when exhausted. @return bool */
+	private static function schedule_sms_retry() {
+		$count = absint( Mobo_Core_Settings::get( self::OPTION_SMS_RETRY_COUNT, 0 ) ) + 1;
+		Mobo_Core_Settings::update( self::OPTION_SMS_RETRY_COUNT, $count, false );
+		if ( $count > self::SMS_MAX_RETRIES ) {
+			Mobo_Core_Settings::delete( self::OPTION_SMS_RETRY_AT );
+			return false;
+		}
+		Mobo_Core_Settings::update( self::OPTION_SMS_RETRY_AT, time() + min( 6 * HOUR_IN_SECONDS, self::SMS_RETRY_BASE_SECONDS * (int) pow( 2, $count - 1 ) ), false );
+		return true;
+	}
+
+	/** @return bool Whether a scheduled automatic retry is due now. */
+	private static function sms_retry_due() {
+		$at = absint( Mobo_Core_Settings::get( self::OPTION_SMS_RETRY_AT, 0 ) );
+		return $at > 0 && time() >= $at && absint( Mobo_Core_Settings::get( self::OPTION_SMS_RETRY_COUNT, 0 ) ) <= self::SMS_MAX_RETRIES;
+	}
+
+	/**
+	 * Coverage audit 4: the provisioned Source money unit the balance and the
+	 * threshold are compared in (Persian label, or the unit code).
+	 *
+	 * @return string
+	 */
+	public static function threshold_unit_label() {
+		$unit = '';
+		if ( class_exists( 'Mobo_Core_Money_Policy' ) ) {
+			$id       = class_exists( 'Mobo_Core_Connection_Context' ) ? absint( Mobo_Core_Connection_Context::get_effective_connection_id() ) : 0;
+			$contract = Mobo_Core_Money_Policy::get_source_contract( $id );
+			$unit     = strtoupper( (string) ( $contract['unit'] ?? '' ) );
+		}
+		$labels = array( 'IRT' => 'تومان', 'IRR' => 'ریال', 'IRHT' => 'هزار تومان', 'IRHR' => 'هزار ریال' );
+		return isset( $labels[ $unit ] ) ? $labels[ $unit ] : $unit;
+	}
+
 	private static function get_delivery_fence_at() {
 		return absint( Mobo_Core_Settings::get( self::OPTION_DELIVERY_FENCE_AT, 0 ) );
 	}

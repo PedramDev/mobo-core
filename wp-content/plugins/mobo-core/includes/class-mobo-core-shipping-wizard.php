@@ -645,7 +645,7 @@ class Mobo_Core_Shipping_Wizard {
 	}
 
 	private function default_block_message() {
-		return 'محصولات موبو و سایر محصولات فروشگاه باید در دو سفارش جداگانه ثبت شوند.';
+		return 'برخی کالاهای سبد خرید باید در سفارش جداگانه ثبت شوند. لطفاً سبد را در دو سفارش جدا ثبت کنید.';
 	}
 
 	private function get_success_message( $config, $installer ) {

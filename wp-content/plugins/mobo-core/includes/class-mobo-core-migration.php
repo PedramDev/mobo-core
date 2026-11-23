@@ -248,6 +248,10 @@ class Mobo_Core_Migration {
 		if ( class_exists( 'Mobo_Core_Money_Legacy_Mode' ) ) {
 			Mobo_Core_Money_Legacy_Mode::adopt_on_upgrade( $current );
 		}
+		/* Coverage audit 1/2: 10.33.67 pricing semantics until an explicit opt-in. */
+		if ( class_exists( 'Mobo_Core_Pricing_Legacy_Semantics' ) ) {
+			Mobo_Core_Pricing_Legacy_Semantics::adopt_on_upgrade( $current );
+		}
 		self::apply_10331613_runtime_option_autoload_cleanup( $current );
 		self::apply_10307_default_adjustments( $current );
 		self::ensure_cron_token();
