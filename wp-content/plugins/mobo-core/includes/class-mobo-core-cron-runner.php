@@ -1118,6 +1118,28 @@ class Mobo_Core_Cron_Runner {
 			}
 		}
 
+		/*
+		 * Review 3: the stuck-variable detector normally runs after the rounds,
+		 * but a backlog keeps the rounds going until only the safety margin is
+		 * left, which starved it. When it is overdue (never refreshed, or more
+		 * than 2x its interval ago) it runs here, BEFORE the rounds, bounded.
+		 */
+		$stuck_detector_ran = false;
+		if ( class_exists( 'Mobo_Core_Stuck_Variable_Detector' ) && method_exists( 'Mobo_Core_Stuck_Variable_Detector', 'is_overdue' )
+			&& ! ( class_exists( 'Mobo_Core_Upgrade_Coordinator' ) && Mobo_Core_Upgrade_Coordinator::is_active() )
+			&& Mobo_Core_Stuck_Variable_Detector::is_overdue()
+			&& $this->has_time_remaining( $deadline, (float) $config['safetyMarginSeconds'] + 2.0 )
+			&& $this->has_memory_headroom( $config ) ) {
+			$stuck_detector_ran = true;
+			self::set_stage( 'stuck-variable-detector' );
+			try {
+				$aggregate['stuckVariableDetector'] = Mobo_Core_Stuck_Variable_Detector::maybe_refresh_from_runner() ? 'refreshed-overdue' : 'not-due';
+			} catch ( Throwable $e ) {
+				$aggregate['stuckVariableDetector'] = $this->exception_result( 'stuck-variable-detector-exception', $e );
+			}
+			self::set_stage( 'runner-start' );
+		}
+
 		while ( $rounds < absint( $config['maxRounds'] ) ) {
 			if ( class_exists( 'Mobo_Core_Upgrade_Coordinator' ) && Mobo_Core_Upgrade_Coordinator::is_active() ) {
 				$upgrade_paused = true;
@@ -1200,8 +1222,9 @@ class Mobo_Core_Cron_Runner {
 		 * Stuck-variable detector on the cron path (every 5 min; 30 min after a
 		 * slow or killed refresh). Review 2: AFTER the webhook/queue rounds, only
 		 * with the safety margin + 2 s left, before the tail Health refresh.
+		 * Review 3: skipped when the overdue refresh already ran before the rounds.
 		 */
-		if ( ! $lock_lost && ! $upgrade_paused && class_exists( 'Mobo_Core_Stuck_Variable_Detector' ) && method_exists( 'Mobo_Core_Stuck_Variable_Detector', 'maybe_refresh_from_runner' )
+		if ( ! $stuck_detector_ran && ! $lock_lost && ! $upgrade_paused && class_exists( 'Mobo_Core_Stuck_Variable_Detector' ) && method_exists( 'Mobo_Core_Stuck_Variable_Detector', 'maybe_refresh_from_runner' )
 			&& $this->has_time_remaining( $deadline, (float) $config['safetyMarginSeconds'] + 2.0 )
 			&& $this->has_memory_headroom( $config ) ) {
 			self::set_stage( 'stuck-variable-detector' );
