@@ -1567,6 +1567,11 @@ class Mobo_Core_Cron_Runner {
 				if ( class_exists( 'Mobo_Core_Product_Pricing_Policy' ) && method_exists( 'Mobo_Core_Product_Pricing_Policy', 'sweep_stuck_requests' ) ) {
 					$round['pricingOverrideSweep'] = Mobo_Core_Product_Pricing_Policy::sweep_stuck_requests( 20 );
 				}
+				/* Attribute hold: complete pending releases and send due rechecks (bounded:
+				 * 20 products, backoff 30 min → 24 h, daily cap per product). */
+				if ( class_exists( 'Mobo_Core_Attribute_Hold' ) ) {
+					$round['attributeHoldSweep'] = Mobo_Core_Attribute_Hold::sweep( Mobo_Core_Attribute_Hold::SWEEP_LIMIT );
+				}
 			} catch ( Throwable $e ) {
 				$round['pricingSelfHealError'] = sanitize_key( get_class( $e ) );
 			}

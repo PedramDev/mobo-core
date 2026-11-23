@@ -91,7 +91,7 @@ check( false !== strpos( $ps, "Mobo_Core_Revision_Recovery::partial_removal_need
 check( false !== strpos( $ps, "absence_confirmed( \$product_guid, 'variants_partial', \$sync_id," ), 'partial removal confirmed per delivery (syncId) and missing-set signature' );
 check( false !== strpos( $ps, 'Mobo_Core_Revision_Recovery::retire_budget( $parent_id )' ) && false !== strpos( $ps, 'Mobo_Core_Revision_Recovery::record_retired( $parent_id, $quarantined )' ), 'cumulative daily cap enforced and recorded' );
 check( false !== strpos( $ps, "'retirementCapped' => true" ) && false !== strpos( $ps, "'deferSeconds' => 300" ), 'per-run cap defers instead of an immediate retry' );
-check( false !== strpos( $ps, "'needFullSnapshot'     => '' !== \$retirement_held || ! empty( \$retirement_held_attr )," ), 'held/capped retirement never answers the request' );
+check( false !== strpos( $ps, "'needFullSnapshot'     => '' !== \$retirement_held || ! empty( \$retirement_held_attr ) || ! empty( \$attribute_hold_generation )," ), 'held/capped retirement (or a tainted generation) never answers the request' );
 check( 2 === substr_count( $ps, "absence_confirmed( \$product_guid, 'variants', \$sync_id )" ), 'empty-list confirmations carry the delivery id' );
 check( false !== strpos( $ps, "absence_confirmed( \$product_guid, 'attributes', \$sync_id )" ), 'empty-attributes hold now also in UpdateVariant' );
 check( false !== strpos( $ps, 'Mobo_Core_Variation_Lifecycle_Policy::find_retired( $parent_id, $variant_guid )' ), 'returning variant restored before a new variation is created' );

@@ -7,6 +7,8 @@
  *  - duplicate selections are held (they used to fail identity verification x5);
  *  - identity failures caused by attribute problems go straight to the hold;
  *  - a clean event releases the hold (by origin) and requests a full snapshot.
+ *  (Release mechanics: redesigned in fix-attr-hold-redesign-1122, see attribute-hold-model-test.php
+ *   and the integration suite tests-dev/integration/attribute-hold-flow.php.)
  *
  * All Persian inputs are in this UTF-8 source file (never shell arguments).
  * Run: php tests-dev/attribute-guard-test.php   (PHP 7.4 and 8.x)
@@ -73,13 +75,14 @@ check( array() === $P::duplicate_selection_problems( array( 'v1' => array( 'c' =
 
 echo "Product Sync wiring\n";
 $ps = (string) file_get_contents( $inc . 'class-mobo-core-product-sync.php' );
-$pre  = strpos( $ps, '$page_problems = $this->variant_page_attribute_problems( $desired_attributes, $variants );' );
+$ah   = (string) file_get_contents( $inc . 'class-mobo-core-attribute-hold.php' );
+$pre  = strpos( $ps, '$page_problems     = $this->variant_page_attribute_problems( $desired_attributes, $variants );' );
 $topo = strpos( $ps, '$structure_changed = $this->product_attribute_structure_changed( $product, $desired_attributes );' );
 check( false !== $pre && false !== $topo && $pre < $topo, 'page pre-check runs before any parent attribute/topology mutation (no nameless merge)' );
-check( false !== strpos( $ps, "\$this->release_attribute_hold( \$product_id, 'variants', \$product_guid, false );" ) && 3 === substr_count( $ps, '$this->release_attribute_hold(' ), 'a variants hold is released only by a complete authoritative generation (variable finalize or simple snapshot), plus the ProductUpdated product origin' );
-check( false !== strpos( $ps, "\$this->release_attribute_hold( \$existing_product_id, 'product', \$product_guid );" ), 'a clean ProductUpdated releases a product hold' );
-check( false !== strpos( $ps, "Mobo_Core_Revision_Recovery::request_full_snapshot( (string) \$product_guid, \$product_id, 'attribute_hold_released' );" ), 'release requests a full snapshot so the variants reconcile' );
-check( false !== strpos( $ps, "\$hold['origins'][ \$origin ] = array( 'reasons' => \$reasons, 'at' => time() );" ), 'origins are kept side by side; a release removes only its own origin' );
+check( 2 === substr_count( $ps, 'Mobo_Core_Attribute_Hold::generation_completed( $product_id, array(' ) && 2 === substr_count( $ps, 'Mobo_Core_Attribute_Hold::maybe_release( $product_id, $product_guid );' ), 'a variants hold is released only by a complete authoritative generation (variable finalize or simple snapshot): pending at finalize, released after the completion writes' );
+check( false !== strpos( $ps, 'Mobo_Core_Attribute_Hold::product_clean( $product_id, $product_guid );' ) && false !== strpos( $ps, 'Mobo_Core_Attribute_Hold::product_clean( $product_id, $product_guid, false );' ), 'a clean ProductUpdated (and Manual Sync/Repair parent) releases a product hold' );
+check( false !== strpos( $ah, "Mobo_Core_Revision_Recovery::request_full_snapshot( (string) \$product_guid, absint( \$product_id ), 'attribute_hold_released' );" ), 'a product-origin release requests a full snapshot so the variants reconcile' );
+check( false !== strpos( $ah, "\$hold['origins'][ \$origin ] = array( 'reasons' =>" ) && false !== strpos( $ah, "unset( \$hold['origins']['product'] );" ), 'origins are kept side by side; a release removes only its own origin' );
 check( false !== strpos( $ps, '} catch ( RuntimeException $variation_error ) {' ) && false !== strpos( $ps, '$identity_problems = $this->identity_failure_attribute_problems( $product_id, $variant_data, $desired_attributes, $variants, $topology_authoritative );' ) && false !== strpos( $ps, 'throw $variation_error;' ), 'identity failures from attribute problems go to the hold; others rethrow (normal retry)' );
 check( 2 === substr_count( $ps, "if ( '' === \$name || '' === sanitize_title( \$name ) ) {" ), 'both attribute builders refuse a nameless attribute' );
 check( false !== strpos( $ps, "Mobo_Core_Variation_Identity_Policy::name_problems( \$names, true )" ) && false !== strpos( $ps, "Mobo_Core_Variation_Identity_Policy::duplicate_selection_problems( \$selections )" ), 'product rows and variant pages check names and duplicate selections' );
