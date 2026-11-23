@@ -54,7 +54,8 @@ function mobo_core_uninstall_runtime_state() {
 	 * Remove runtime sync state.
 	 */
 	delete_option( 'mobo_core_sync_state' );
-	delete_option( 'mobo_core_db_version' );
+	/* Coverage audit: mobo_core_db_version is kept; deleting it makes a reinstall
+	 * re-run old migration steps on existing tables. */
 	delete_option( 'mobo_core_schema_version' );
 
 	/*
@@ -69,7 +70,8 @@ function mobo_core_uninstall_runtime_state() {
 	delete_option( 'mobo_core_variants_per_page' );
 	delete_option( 'mobo_core_images_per_run' );
 	delete_option( 'mobo_core_missing_variants_behavior' );
-	delete_option( 'mobo_core_cron_token' );
+	/* Coverage audit: mobo_core_cron_token is kept; deleting it breaks the HTTP
+	 * cron URL the host's cron job already calls. */
 	delete_option( 'mobo_core_real_cron_last_hit_at' );
 	delete_option( 'mobo_core_real_cron_previous_hit_at' );
 	delete_option( 'mobo_core_real_cron_last_success_at' );

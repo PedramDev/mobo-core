@@ -165,6 +165,23 @@ require_once MOBO_CORE_PLUGIN_DIR . 'includes/class-mobo-core-shutdown-guard.php
 Mobo_Core_Shutdown_Guard::register();
 Mobo_Core_Environment::on_shutdown( 'mobo_core_diagnostics_shutdown' );
 add_filter( 'rest_request_after_callbacks', 'mobo_core_diagnostics_rest_observer', 999, 3 );
+add_filter( 'rest_dispatch_request', 'mobo_core_diagnostics_rest_authorized', 0, 4 );
+
+/**
+ * rest_dispatch_request runs only after the route's permission callback passed:
+ * remember that for the error observer (unauthenticated 400/503 refusals are
+ * not logged). Cheap; never changes the dispatch result.
+ *
+ * @param mixed $result  Dispatch result.
+ * @param mixed $request Request.
+ * @return mixed
+ */
+function mobo_core_diagnostics_rest_authorized( $result, $request = null ) {
+	if ( is_object( $request ) && method_exists( $request, 'get_route' ) && 0 === strpos( (string) $request->get_route(), '/mobo-core/' ) ) {
+		$GLOBALS['mobo_core_rest_authorized'][ spl_object_id( $request ) ] = true;
+	}
+	return $result;
+}
 
 /**
  * Shutdown: persist captured problems and record a fatal raised in plugin code.
@@ -870,7 +887,16 @@ add_filter(
  * Creates defaults, protects webhook directories,
  * creates/updates local tables, and migrates legacy webhook JSON files safely.
  */
-function mobo_core_activate() {
+function mobo_core_activate( $network_wide = false ) {
+	/* Coverage audit: per-site plugin (options, tables, cron token, Connection
+	 * binding are per site); network activation is refused with a clear message. */
+	if ( $network_wide && function_exists( 'is_multisite' ) && is_multisite() ) {
+		wp_die(
+			esc_html__( 'افزونه موبو برای شبکه (Network Activate) طراحی نشده است. لطفاً آن را جداگانه در هر سایت فعال کنید.', 'mobo-core' ),
+			esc_html__( 'فعال‌سازی شبکه‌ای پشتیبانی نمی‌شود', 'mobo-core' ),
+			array( 'back_link' => true )
+		);
+	}
 	Mobo_Core_Dependencies::enforce_activation_requirements();
 	Mobo_Core_Migration::activate();
 }
@@ -890,6 +916,105 @@ function mobo_core_deactivate_support_access() {
 	}
 }
 register_deactivation_hook( __FILE__, 'mobo_core_deactivate_support_access' );
+
+/**
+ * Coverage audit: deactivation stops every scheduled Mobo job (WP-Cron hooks
+ * named mobo_core_* and Action Scheduler group mobo-core), so a deactivated
+ * plugin leaves nothing firing. Reactivation re-arms what is needed: the
+ * data-health tick on admin_init, price-override retries via their sweep and
+ * order submission via its durable recovery markers (real cron / self-runner).
+ *
+ * @return void
+ */
+function mobo_core_deactivate_schedules() {
+	if ( function_exists( '_get_cron_array' ) && function_exists( 'wp_unschedule_hook' ) ) {
+		$hooks = array();
+		foreach ( (array) _get_cron_array() as $events ) {
+			foreach ( is_array( $events ) ? array_keys( $events ) : array() as $hook ) {
+				if ( 0 === strpos( (string) $hook, 'mobo_core' ) ) {
+					$hooks[ (string) $hook ] = true;
+				}
+			}
+		}
+		foreach ( array_keys( $hooks ) as $hook ) {
+			wp_unschedule_hook( $hook );
+		}
+	}
+	if ( function_exists( 'as_unschedule_all_actions' ) ) {
+		try {
+			as_unschedule_all_actions( '', array(), 'mobo-core' );
+		} catch ( Throwable $e ) {
+			unset( $e );
+		}
+	}
+}
+register_deactivation_hook( __FILE__, 'mobo_core_deactivate_schedules' );
+
+/**
+ * Coverage audit: the support-user guards (capability stripping, expiry and
+ * session check, no Application Passwords) are registered at top level, before
+ * the dependency and platform checks, so the support user is powerless without
+ * a live grant also while WooCommerce is inactive or PHP is 32-bit.
+ *
+ * @return void
+ */
+function mobo_core_register_support_guards() {
+	/* Support access expiry guard: only logged-in requests read the small
+	 * autoloaded state option; the support class is parsed only when an
+	 * access has actually expired. Cron and wp-admin enforce expiry too. */
+	add_action(
+		'init',
+		function () {
+			if ( ! function_exists( 'is_user_logged_in' ) || ! is_user_logged_in() ) {
+				return;
+			}
+			$state   = get_option( 'mobo_core_support_access_state', array() );
+			$state   = is_array( $state ) ? $state : array();
+			$expired = 'granted' === (string) ( $state['status'] ?? '' ) && absint( $state['expiresAt'] ?? 0 ) <= time();
+			$user    = wp_get_current_user();
+			$login   = is_object( $user ) && isset( $user->user_login ) ? (string) $user->user_login : '';
+			$is_candidate = get_current_user_id() === absint( $state['userId'] ?? 0 ) || in_array( $login, array( 'MoboCore', 'mobocore-support' ), true );
+			if ( ( ! $expired && ! $is_candidate ) || ! class_exists( 'Mobo_Core_Support_Access' ) ) {
+				return;
+			}
+			/* Per-request session validation: expire a passed grant and log
+			 * the support user out whenever its access is not live (revoked,
+			 * expired, never granted, or state pointing at another user). */
+			Mobo_Core_Support_Access::enforce_current_session();
+		},
+		1
+	);
+
+	/* Support user is powerless without a live grant on every path
+	 * (capabilities) and never gets Application Passwords. Ordinary users
+	 * exit before the support class is parsed. */
+	$mobo_support_candidate = static function ( $user ) {
+		if ( ! is_object( $user ) || empty( $user->ID ) ) {
+			return false;
+		}
+		$state = get_option( 'mobo_core_support_access_state', array() );
+		$sid   = is_array( $state ) ? absint( $state['userId'] ?? 0 ) : 0;
+		$login = isset( $user->user_login ) ? (string) $user->user_login : '';
+		return ( absint( $user->ID ) === $sid || in_array( $login, array( 'MoboCore', 'mobocore-support' ), true ) ) && class_exists( 'Mobo_Core_Support_Access' );
+	};
+	add_filter(
+		'user_has_cap',
+		static function ( $allcaps, $caps, $args, $user ) use ( $mobo_support_candidate ) {
+			return $mobo_support_candidate( $user ) ? Mobo_Core_Support_Access::filter_user_has_cap( $allcaps, $caps, $args, $user ) : $allcaps;
+		},
+		PHP_INT_MAX,
+		4
+	);
+	add_filter(
+		'wp_is_application_passwords_available_for_user',
+		static function ( $available, $user ) use ( $mobo_support_candidate ) {
+			return $mobo_support_candidate( $user ) ? Mobo_Core_Support_Access::filter_application_passwords_available( $available, $user ) : $available;
+		},
+		10,
+		2
+	);
+}
+mobo_core_register_support_guards();
 
 /**
  * Bootstrap plugin.
@@ -1200,61 +1325,6 @@ add_action(
 				$ledger->handle_order_completed( $order_id, $order );
 			},
 			20,
-			2
-		);
-
-		/* Support access expiry guard: only logged-in requests read the small
-		 * autoloaded state option; the support class is parsed only when an
-		 * access has actually expired. Cron and wp-admin enforce expiry too. */
-		add_action(
-			'init',
-			function () {
-				if ( ! function_exists( 'is_user_logged_in' ) || ! is_user_logged_in() ) {
-					return;
-				}
-				$state   = get_option( 'mobo_core_support_access_state', array() );
-				$state   = is_array( $state ) ? $state : array();
-				$expired = 'granted' === (string) ( $state['status'] ?? '' ) && absint( $state['expiresAt'] ?? 0 ) <= time();
-				$user    = wp_get_current_user();
-				$login   = is_object( $user ) && isset( $user->user_login ) ? (string) $user->user_login : '';
-				$is_candidate = get_current_user_id() === absint( $state['userId'] ?? 0 ) || in_array( $login, array( 'MoboCore', 'mobocore-support' ), true );
-				if ( ( ! $expired && ! $is_candidate ) || ! class_exists( 'Mobo_Core_Support_Access' ) ) {
-					return;
-				}
-				/* Per-request session validation: expire a passed grant and log
-				 * the support user out whenever its access is not live (revoked,
-				 * expired, never granted, or state pointing at another user). */
-				Mobo_Core_Support_Access::enforce_current_session();
-			},
-			1
-		);
-
-		/* Support user is powerless without a live grant on every path
-		 * (capabilities) and never gets Application Passwords. Ordinary users
-		 * exit before the support class is parsed. */
-		$mobo_support_candidate = static function ( $user ) {
-			if ( ! is_object( $user ) || empty( $user->ID ) ) {
-				return false;
-			}
-			$state = get_option( 'mobo_core_support_access_state', array() );
-			$sid   = is_array( $state ) ? absint( $state['userId'] ?? 0 ) : 0;
-			$login = isset( $user->user_login ) ? (string) $user->user_login : '';
-			return ( absint( $user->ID ) === $sid || in_array( $login, array( 'MoboCore', 'mobocore-support' ), true ) ) && class_exists( 'Mobo_Core_Support_Access' );
-		};
-		add_filter(
-			'user_has_cap',
-			static function ( $allcaps, $caps, $args, $user ) use ( $mobo_support_candidate ) {
-				return $mobo_support_candidate( $user ) ? Mobo_Core_Support_Access::filter_user_has_cap( $allcaps, $caps, $args, $user ) : $allcaps;
-			},
-			PHP_INT_MAX,
-			4
-		);
-		add_filter(
-			'wp_is_application_passwords_available_for_user',
-			static function ( $available, $user ) use ( $mobo_support_candidate ) {
-				return $mobo_support_candidate( $user ) ? Mobo_Core_Support_Access::filter_application_passwords_available( $available, $user ) : $available;
-			},
-			10,
 			2
 		);
 

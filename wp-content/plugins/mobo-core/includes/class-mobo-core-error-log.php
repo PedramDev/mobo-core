@@ -243,6 +243,18 @@ final class Mobo_Core_Error_Log {
 	}
 
 	/**
+	 * Whether this REST request passed its route's permission callback. WordPress
+	 * applies rest_dispatch_request only after the permission check succeeded;
+	 * mobo_core_diagnostics_rest_authorized() records the request there.
+	 *
+	 * @param mixed $request Request.
+	 * @return bool
+	 */
+	public static function request_authorized( $request ) {
+		return is_object( $request ) && ! empty( $GLOBALS['mobo_core_rest_authorized'][ spl_object_id( $request ) ] );
+	}
+
+	/**
 	 * REST observer (rest_request_after_callbacks): server-side failures of
 	 * Mobo routes. Authentication refusals are not errors of the plugin.
 	 *
@@ -268,6 +280,14 @@ final class Mobo_Core_Error_Log {
 			} elseif ( is_object( $response ) && method_exists( $response, 'get_status' ) ) {
 				$status = absint( $response->get_status() );
 				$code   = 'http_' . $status;
+			}
+			/* Coverage audit: a 400/503 refusal of a request that never passed the
+			 * route's permission callback (bad/missing credentials, invalid args) is
+			 * caller noise, not a plugin problem; an unauthenticated client must not
+			 * be able to fill the ring buffer or the Health error counts. */
+			if ( in_array( $status, array( 400, 503 ), true ) && function_exists( 'is_wp_error' ) && is_wp_error( $response )
+				&& ! self::request_authorized( $request ) ) {
+				return $response;
 			}
 			if ( $status >= 500 || ( $status >= 400 && ! in_array( $status, array( 401, 403, 404, 409, 423, 429 ), true ) ) ) {
 				self::capture(

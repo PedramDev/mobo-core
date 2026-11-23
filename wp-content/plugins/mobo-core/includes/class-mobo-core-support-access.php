@@ -93,6 +93,10 @@ final class Mobo_Core_Support_Access {
 	const MAX_REQUESTS       = 20;
 	const RATE_LIMIT_MAX     = 10;
 	const RATE_LIMIT_WINDOW  = 60;
+	const LOG_COALESCE_SECONDS = 300;
+	const LOG_MIN_WRITE_GAP    = 60;
+	const REQUEST_LIMIT_PER_HOUR = 3;
+	const REQUEST_MESSAGE_MAX    = 500;
 
 	const SOURCE_CHECK_INTERVAL = 21600; // 6 hours.
 	const SOURCE_LOCK_RETRY     = 1800;  // Lock contention: try again after 30 minutes.
@@ -587,7 +591,8 @@ final class Mobo_Core_Support_Access {
 		$ip  = self::clean_ip( $ip );
 
 		if ( self::is_rate_limited( $ip, $now ) ) {
-			self::log_event( 'login_failure', array( 'ip' => $ip, 'detail' => 'rate_limited' ) );
+			/* Coverage audit: no option write for a rate-limited attempt (a public
+			 * route must not turn a flood into database churn). */
 			return array( 'ok' => false, 'reason' => 'rate_limited' );
 		}
 
@@ -787,17 +792,55 @@ final class Mobo_Core_Support_Access {
 	public static function log_event( $event, $data = array() ) {
 		$log = get_option( self::OPTION_LOG, array() );
 		$log = is_array( $log ) ? $log : array();
-		$log[] = array(
+		$entry = array(
 			'at'          => time(),
 			'event'       => sanitize_key( (string) $event ),
 			'requestedBy' => self::clean_requested_by( isset( $data['requestedBy'] ) ? $data['requestedBy'] : '' ),
 			'ip'          => self::clean_ip( isset( $data['ip'] ) ? $data['ip'] : '' ),
 			'detail'      => substr( sanitize_text_field( (string) ( isset( $data['detail'] ) ? $data['detail'] : '' ) ), 0, 120 ),
 		);
+		/* Coverage audit: repeated identical failures coalesce into the last
+		 * entry ('n' = attempts seen at write time) and are written at most once
+		 * per LOG_MIN_WRITE_GAP, so a public-route flood cannot churn the option. */
+		$coalesce = self::coalesce_log( $log, $entry, $entry['at'] );
+		if ( 'skip' === $coalesce['action'] ) {
+			return;
+		}
+		$log = $coalesce['log'];
 		if ( count( $log ) > self::LOG_LIMIT ) {
 			$log = array_slice( $log, -self::LOG_LIMIT );
 		}
 		update_option( self::OPTION_LOG, $log, false );
+	}
+
+	/**
+	 * Pure (coverage audit): coalesce a failure event into the log.
+	 *
+	 * @param array $log   Current log (oldest first).
+	 * @param array $entry New entry.
+	 * @param int   $now   Unix time.
+	 * @return array{action:string,log:array} action append|update|skip
+	 */
+	public static function coalesce_log( $log, $entry, $now ) {
+		$log  = is_array( $log ) ? array_values( $log ) : array();
+		$last = empty( $log ) ? null : $log[ count( $log ) - 1 ];
+		$same = is_array( $last ) && 'login_failure' === (string) ( $entry['event'] ?? '' )
+			&& (string) ( $last['event'] ?? '' ) === (string) $entry['event']
+			&& (string) ( $last['ip'] ?? '' ) === (string) ( $entry['ip'] ?? '' )
+			&& (string) ( $last['detail'] ?? '' ) === (string) ( $entry['detail'] ?? '' )
+			&& (int) $now - absint( $last['first'] ?? ( $last['at'] ?? 0 ) ) < self::LOG_COALESCE_SECONDS;
+		if ( ! $same ) {
+			$log[] = $entry;
+			return array( 'action' => 'append', 'log' => $log );
+		}
+		if ( (int) $now - absint( $last['at'] ?? 0 ) < self::LOG_MIN_WRITE_GAP ) {
+			return array( 'action' => 'skip', 'log' => $log );
+		}
+		$last['first'] = absint( $last['first'] ?? ( $last['at'] ?? 0 ) );
+		$last['n']     = absint( $last['n'] ?? 1 ) + 1;
+		$last['at']    = (int) $now;
+		$log[ count( $log ) - 1 ] = $last;
+		return array( 'action' => 'update', 'log' => $log );
 	}
 
 	/**
@@ -829,6 +872,110 @@ final class Mobo_Core_Support_Access {
 	}
 
 	/**
+	 * Coverage audit: published edge ranges whose forwarding headers are trusted.
+	 * Cloudflare (complete list at the time of writing) and the main ArvanCloud
+	 * CDN block. Extend with MOBO_CORE_TRUSTED_PROXIES (comma-separated CIDRs)
+	 * or the mobo_core_trusted_proxy_ranges filter.
+	 *
+	 * @return string[]
+	 */
+	public static function trusted_proxy_ranges() {
+		$ranges = array(
+			/* Cloudflare IPv4 */
+			'173.245.48.0/20', '103.21.244.0/22', '103.22.200.0/22', '103.31.4.0/22', '141.101.64.0/18',
+			'108.162.192.0/18', '190.93.240.0/20', '188.114.96.0/20', '197.234.240.0/22', '198.41.128.0/17',
+			'162.158.0.0/15', '104.16.0.0/13', '104.24.0.0/14', '172.64.0.0/13', '131.0.72.0/22',
+			/* Cloudflare IPv6 */
+			'2400:cb00::/32', '2606:4700::/32', '2803:f800::/32', '2405:b500::/32', '2405:8100::/32', '2a06:98c0::/29', '2c0f:f248::/32',
+			/* ArvanCloud CDN */
+			'185.143.232.0/22',
+		);
+		if ( defined( 'MOBO_CORE_TRUSTED_PROXIES' ) && is_string( MOBO_CORE_TRUSTED_PROXIES ) ) {
+			$ranges = array_merge( $ranges, array_filter( array_map( 'trim', explode( ',', MOBO_CORE_TRUSTED_PROXIES ) ) ) );
+		}
+		if ( function_exists( 'apply_filters' ) ) {
+			$filtered = apply_filters( 'mobo_core_trusted_proxy_ranges', $ranges );
+			$ranges   = is_array( $filtered ) ? $filtered : $ranges;
+		}
+		return array_values( array_filter( array_map( 'strval', $ranges ) ) );
+	}
+
+	/**
+	 * Pure: whether an IP is inside a CIDR range (IPv4 or IPv6).
+	 *
+	 * @param string $ip   IP.
+	 * @param string $cidr CIDR (or a single IP).
+	 * @return bool
+	 */
+	public static function ip_in_range( $ip, $cidr ) {
+		$cidr = trim( (string) $cidr );
+		$bits = null;
+		if ( false !== strpos( $cidr, '/' ) ) {
+			list( $cidr, $bits ) = explode( '/', $cidr, 2 );
+			$bits = (int) $bits;
+		}
+		$a = @inet_pton( (string) $ip ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+		$b = @inet_pton( $cidr ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+		if ( false === $a || false === $b || strlen( $a ) !== strlen( $b ) ) {
+			return false;
+		}
+		$max  = strlen( $a ) * 8;
+		$bits = null === $bits ? $max : max( 0, min( $max, $bits ) );
+		$full = intdiv( $bits, 8 );
+		if ( substr( $a, 0, $full ) !== substr( $b, 0, $full ) ) {
+			return false;
+		}
+		$rest = $bits % 8;
+		if ( 0 === $rest ) {
+			return true;
+		}
+		$mask = chr( ( 0xFF << ( 8 - $rest ) ) & 0xFF );
+		return ( $a[ $full ] & $mask ) === ( $b[ $full ] & $mask );
+	}
+
+	/**
+	 * Coverage audit: the client IP for rate limiting. Forwarding headers
+	 * (CF-Connecting-IP, then X-Forwarded-For walked from the right past trusted
+	 * hops) are used only when REMOTE_ADDR is a trusted edge; otherwise
+	 * REMOTE_ADDR. Spoofed headers from a direct client are ignored.
+	 *
+	 * @param array|null    $server $_SERVER (tests).
+	 * @param string[]|null $ranges Trusted ranges (tests).
+	 * @return string
+	 */
+	public static function client_ip( $server = null, $ranges = null ) {
+		$server  = is_array( $server ) ? $server : $_SERVER; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
+		$ranges  = is_array( $ranges ) ? $ranges : self::trusted_proxy_ranges();
+		$trusted = static function ( $ip ) use ( $ranges ) {
+			foreach ( $ranges as $range ) {
+				if ( self::ip_in_range( $ip, $range ) ) {
+					return true;
+				}
+			}
+			return false;
+		};
+		$remote = self::clean_ip( isset( $server['REMOTE_ADDR'] ) ? (string) $server['REMOTE_ADDR'] : '' );
+		if ( '' === $remote || ! $trusted( $remote ) ) {
+			return $remote;
+		}
+		$cf = self::clean_ip( isset( $server['HTTP_CF_CONNECTING_IP'] ) ? (string) $server['HTTP_CF_CONNECTING_IP'] : '' );
+		if ( '' !== $cf ) {
+			return $cf;
+		}
+		$xff = isset( $server['HTTP_X_FORWARDED_FOR'] ) ? explode( ',', (string) $server['HTTP_X_FORWARDED_FOR'] ) : array();
+		for ( $i = count( $xff ) - 1; $i >= 0; $i-- ) {
+			$hop = self::clean_ip( trim( $xff[ $i ] ) );
+			if ( '' === $hop ) {
+				break;
+			}
+			if ( ! $trusted( $hop ) ) {
+				return $hop;
+			}
+		}
+		return $remote;
+	}
+
+	/**
 	 * @param mixed $ip IP.
 	 * @return string
 	 */
@@ -849,9 +996,16 @@ final class Mobo_Core_Support_Access {
 	 * @return array
 	 */
 	public static function record_access_request( $message, $requested_by ) {
-		$message      = substr( sanitize_textarea_field( is_scalar( $message ) ? (string) $message : '' ), 0, 1000 );
+		$message      = function_exists( 'mb_substr' )
+			? mb_substr( sanitize_textarea_field( is_scalar( $message ) ? (string) $message : '' ), 0, self::REQUEST_MESSAGE_MAX )
+			: substr( sanitize_textarea_field( is_scalar( $message ) ? (string) $message : '' ), 0, self::REQUEST_MESSAGE_MAX );
 		$requested_by = self::clean_requested_by( $requested_by );
 		$requests     = self::get_requests();
+		/* Coverage audit: at most REQUEST_LIMIT_PER_HOUR requests (and admin
+		 * emails) per hour; extra requests are refused without any write. */
+		if ( self::request_throttled( $requests, time() ) ) {
+			return new WP_Error( 'mobo_core_support_request_throttled', 'Too many support access requests; try again later.', array( 'status' => 429, 'retryAfter' => 3600 ) );
+		}
 		$request      = array(
 			'id'          => Mobo_Core_Environment::random_hex( 8 ),
 			'at'          => time(),
@@ -885,6 +1039,23 @@ final class Mobo_Core_Support_Access {
 		}
 
 		return $request;
+	}
+
+	/**
+	 * Pure (coverage audit): whether another request in the last hour is over the limit.
+	 *
+	 * @param array $requests Stored requests.
+	 * @param int   $now      Unix time.
+	 * @return bool
+	 */
+	public static function request_throttled( $requests, $now ) {
+		$recent = 0;
+		foreach ( is_array( $requests ) ? $requests : array() as $request ) {
+			if ( is_array( $request ) && absint( $request['at'] ?? 0 ) > (int) $now - 3600 ) {
+				$recent++;
+			}
+		}
+		return $recent >= self::REQUEST_LIMIT_PER_HOUR;
 	}
 
 	/**

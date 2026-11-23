@@ -408,4 +408,53 @@ mobo_assert_same( null, $S::verify_manifest( $dir, '1.2.3' ), 'missing manifest 
 rmdir( $dir . '/includes' );
 rmdir( $dir );
 
+echo "Coverage audit: support access hardening\n";
+/* 1. A rate-limited attempt writes nothing. */
+$GLOBALS['mobo_test_transients'] = array();
+for ( $i = 0; $i < 10; $i++ ) {
+	$S::consume_login_token( str_repeat( 'c', 64 ), '192.0.2.20', $now + 1000 );
+}
+$opts_before  = $GLOBALS['mobo_test_options'];
+$trans_before = $GLOBALS['mobo_test_transients'];
+$r = $S::consume_login_token( str_repeat( 'c', 64 ), '192.0.2.20', $now + 1001 );
+mobo_assert( 'rate_limited' === $r['reason'] && $opts_before === $GLOBALS['mobo_test_options'] && $trans_before === $GLOBALS['mobo_test_transients'], 'rate-limited attempt: no option and no transient write' );
+/* 2. Log coalescing. */
+$e   = array( 'at' => 1000, 'event' => 'login_failure', 'requestedBy' => '', 'ip' => '192.0.2.30', 'detail' => 'unknown_token' );
+$c1  = $S::coalesce_log( array(), $e, 1000 );
+mobo_assert( 'append' === $c1['action'] && 1 === count( $c1['log'] ), 'first failure is appended' );
+$c2  = $S::coalesce_log( $c1['log'], array( 'at' => 1010 ) + $e, 1010 );
+mobo_assert( 'skip' === $c2['action'], 'same failure within a minute: no write' );
+$c3  = $S::coalesce_log( $c1['log'], array( 'at' => 1070 ) + $e, 1070 );
+mobo_assert( 'update' === $c3['action'] && 1 === count( $c3['log'] ) && 2 === $c3['log'][0]['n'] && 1000 === $c3['log'][0]['first'], 'same failure after a minute: one coalesced entry (n=2, first kept)' );
+$c4  = $S::coalesce_log( $c3['log'], array( 'at' => 1400 ) + $e, 1400 );
+mobo_assert( 'append' === $c4['action'] && 2 === count( $c4['log'] ), 'after the 5-minute coalescing window a new entry starts' );
+$c5  = $S::coalesce_log( $c1['log'], array( 'at' => 1010, 'ip' => '192.0.2.31' ) + $e, 1010 );
+mobo_assert( 'append' === $c5['action'], 'another IP is a separate entry' );
+$c6  = $S::coalesce_log( $c1['log'], array( 'at' => 1010, 'event' => 'login_success' ) + $e, 1010 );
+mobo_assert( 'append' === $c6['action'], 'successes are never coalesced' );
+/* 3. request-access throttle (3 per hour). */
+$recent = array( array( 'at' => $now - 100 ), array( 'at' => $now - 200 ), array( 'at' => $now - 4000 ) );
+mobo_assert( false === $S::request_throttled( $recent, $now ), 'two requests in the last hour: a third is allowed' );
+$recent[] = array( 'at' => $now - 50 );
+mobo_assert( true === $S::request_throttled( $recent, $now ), 'three in the last hour: the fourth is refused' );
+$GLOBALS['mobo_test_options'][ $S::OPTION_REQUESTS ] = array( array( 'id' => 'a', 'at' => time() - 10, 'message' => 'x', 'requestedBy' => 'a', 'status' => 'pending' ), array( 'id' => 'b', 'at' => time() - 20, 'message' => 'x', 'requestedBy' => 'a', 'status' => 'pending' ), array( 'id' => 'c', 'at' => time() - 30, 'message' => 'x', 'requestedBy' => 'a', 'status' => 'pending' ) );
+$before = $GLOBALS['mobo_test_options'][ $S::OPTION_REQUESTS ];
+$rq = $S::record_access_request( 'again', 'agent@mobo' );
+mobo_assert( is_wp_error( $rq ) && 'mobo_core_support_request_throttled' === $rq->get_error_code() && $before === $GLOBALS['mobo_test_options'][ $S::OPTION_REQUESTS ], 'fourth request within an hour -> WP_Error (429), nothing stored or mailed' );
+$GLOBALS['mobo_test_options'][ $S::OPTION_REQUESTS ] = array();
+$rq = $S::record_access_request( str_repeat( 'پ', 900 ) . '<script>x</script>', 'agent@mobo' );
+mobo_assert( is_array( $rq ) && mb_strlen( $rq['message'] ) <= 500 && false === strpos( $rq['message'], '<script>' ), 'request message is capped at 500 characters and stripped of tags' );
+/* 4. Trusted client IP. */
+mobo_assert( $S::ip_in_range( '162.158.1.2', '162.158.0.0/15' ) && ! $S::ip_in_range( '162.160.0.1', '162.158.0.0/15' ), 'ip_in_range IPv4' );
+mobo_assert( $S::ip_in_range( '2606:4700::1', '2606:4700::/32' ) && ! $S::ip_in_range( '2606:4701::1', '2606:4700::/32' ) && ! $S::ip_in_range( '1.2.3.4', '2606:4700::/32' ), 'ip_in_range IPv6 and family mismatch' );
+$ranges = array( '162.158.0.0/15', '10.0.0.0/8' );
+mobo_assert_same( '203.0.113.9', $S::client_ip( array( 'REMOTE_ADDR' => '203.0.113.9', 'HTTP_CF_CONNECTING_IP' => '1.1.1.1', 'HTTP_X_FORWARDED_FOR' => '1.1.1.1' ), $ranges ), 'direct client: spoofed CF-Connecting-IP / X-Forwarded-For ignored' );
+mobo_assert_same( '198.51.100.7', $S::client_ip( array( 'REMOTE_ADDR' => '162.158.4.4', 'HTTP_CF_CONNECTING_IP' => '198.51.100.7' ), $ranges ), 'from a Cloudflare edge: CF-Connecting-IP is the client' );
+mobo_assert_same( '198.51.100.8', $S::client_ip( array( 'REMOTE_ADDR' => '10.1.1.1', 'HTTP_X_FORWARDED_FOR' => '6.6.6.6, 198.51.100.8, 10.2.2.2' ), $ranges ), 'from a trusted proxy: X-Forwarded-For walked from the right past trusted hops (the spoofable left part is ignored)' );
+mobo_assert_same( '10.1.1.1', $S::client_ip( array( 'REMOTE_ADDR' => '10.1.1.1', 'HTTP_X_FORWARDED_FOR' => 'garbage' ), $ranges ), 'invalid forwarding header -> REMOTE_ADDR' );
+mobo_assert( in_array( '185.143.232.0/22', $S::trusted_proxy_ranges(), true ) && in_array( '173.245.48.0/20', $S::trusted_proxy_ranges(), true ), 'default ranges include Cloudflare and ArvanCloud' );
+$rc = (string) file_get_contents( dirname( __DIR__ ) . '/wp-content/plugins/mobo-core/includes/class-mobo-core-rest-controller.php' );
+mobo_assert( false !== strpos( $rc, '$ip      = Mobo_Core_Support_Access::client_ip();' ) && false === strpos( $rc, "\$_SERVER['REMOTE_ADDR'] ) ? sanitize_text_field( wp_unslash( \$_SERVER['REMOTE_ADDR'] ) ) : ''; // Proxy headers" ), 'support/login keys the limiter on the trusted client IP' );
+mobo_assert( false !== strpos( $rc, "if ( is_wp_error( \$recorded ) ) {" ), 'request-access answers the throttle error (429)' );
+
 mobo_finish();

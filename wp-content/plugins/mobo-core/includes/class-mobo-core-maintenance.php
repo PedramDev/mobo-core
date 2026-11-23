@@ -140,6 +140,10 @@ class Mobo_Core_Maintenance {
 		$wp_cron = self::has_time( $deadline, 0.03 )
 			? self::cleanup_wp_cron_option()
 			: array( 'status' => 'skipped-budget', 'removed' => 0 );
+		/* Coverage audit: checkout diagnostics (customer city) expire after 7 days. */
+		if ( class_exists( 'Mobo_Core_Shipping_Diagnostics' ) && method_exists( 'Mobo_Core_Shipping_Diagnostics', 'purge_expired' ) ) {
+			Mobo_Core_Shipping_Diagnostics::purge_expired();
+		}
 
 		$continuation = false;
 		/* Catch-up cadence is driven only by Mobo-owned tables. A third-party
@@ -652,13 +656,20 @@ class Mobo_Core_Maintenance {
 
 		$actions_table = $wpdb->prefix . 'actionscheduler_actions';
 		$logs_table    = $wpdb->prefix . 'actionscheduler_logs';
-		if ( ! self::table_exists( $actions_table ) || ! self::table_exists( $logs_table ) ) {
+		$groups_table  = $wpdb->prefix . 'actionscheduler_groups';
+		if ( ! self::table_exists( $actions_table ) || ! self::table_exists( $logs_table ) || ! self::table_exists( $groups_table ) ) {
 			return array( 'status' => 'missing-table', 'deleted' => 0, 'likelyRemaining' => false );
+		}
+		/* Coverage audit: only Mobo's own Action Scheduler group. Other plugins'
+		 * logs (WooCommerce, payment gateways) are theirs to keep or purge; orphan
+		 * logs have no group and are therefore left alone. */
+		$group_id = absint( $wpdb->get_var( $wpdb->prepare( "SELECT group_id FROM {$groups_table} WHERE slug = %s LIMIT 1", 'mobo-core' ) ) ); // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter -- trusted prefix.
+		if ( $group_id <= 0 ) {
+			return array( 'status' => 'no-mobo-group', 'deleted' => 0, 'likelyRemaining' => false );
 		}
 
 		$completed_cutoff = gmdate( 'Y-m-d H:i:s', time() - ( self::ACTION_COMPLETED_LOG_RETENTION_DAYS * DAY_IN_SECONDS ) );
 		$failed_cutoff    = gmdate( 'Y-m-d H:i:s', time() - ( self::ACTION_FAILED_LOG_RETENTION_DAYS * DAY_IN_SECONDS ) );
-		$orphan_cutoff    = gmdate( 'Y-m-d H:i:s', time() - ( self::ACTION_ORPHAN_LOG_RETENTION_DAYS * DAY_IN_SECONDS ) );
 		$deleted_completed = 0;
 		$deleted_failed    = 0;
 		$deleted_orphan    = 0;
@@ -669,8 +680,9 @@ class Mobo_Core_Maintenance {
 				$wpdb->prepare(
 					"SELECT l.log_id FROM {$logs_table} l
 					INNER JOIN {$actions_table} a ON a.action_id = l.action_id
-					WHERE a.status IN ('complete','canceled') AND l.log_date_gmt < %s
+					WHERE a.group_id = %d AND a.status IN ('complete','canceled') AND l.log_date_gmt < %s
 					ORDER BY l.log_id ASC LIMIT 500",
+					$group_id,
 					$completed_cutoff
 				)
 			);
@@ -684,29 +696,15 @@ class Mobo_Core_Maintenance {
 				$wpdb->prepare(
 					"SELECT l.log_id FROM {$logs_table} l
 					INNER JOIN {$actions_table} a ON a.action_id = l.action_id
-					WHERE a.status = 'failed' AND l.log_date_gmt < %s
+					WHERE a.group_id = %d AND a.status = 'failed' AND l.log_date_gmt < %s
 					ORDER BY l.log_id ASC LIMIT 500",
+					$group_id,
 					$failed_cutoff
 				)
 			);
 			$ids = self::normalize_ids( $ids );
 			$likely = $likely || count( $ids ) >= 500;
 			$deleted_failed = self::delete_ids( $logs_table, $ids, 'log_id' );
-		}
-
-		if ( self::has_time( $deadline, 0.03 ) ) {
-			$ids = $wpdb->get_col( // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter -- Action Scheduler table names are derived only from the trusted WordPress table prefix.
-				$wpdb->prepare(
-					"SELECT l.log_id FROM {$logs_table} l
-					LEFT JOIN {$actions_table} a ON a.action_id = l.action_id
-					WHERE a.action_id IS NULL AND l.log_date_gmt < %s
-					ORDER BY l.log_id ASC LIMIT 500",
-					$orphan_cutoff
-				)
-			);
-			$ids = self::normalize_ids( $ids );
-			$likely = $likely || count( $ids ) >= 500;
-			$deleted_orphan = self::delete_ids( $logs_table, $ids, 'log_id' );
 		}
 
 		return array(
@@ -732,29 +730,45 @@ class Mobo_Core_Maintenance {
 	 */
 	private static function cleanup_wp_cron_option() {
 		$hooks = self::mobo_cron_hooks();
-		$cron  = get_option( 'cron', array() );
+		$cron  = function_exists( '_get_cron_array' ) ? _get_cron_array() : get_option( 'cron', array() );
 		if ( ! is_array( $cron ) ) {
 			return array( 'status' => 'invalid-cron-option', 'removed' => 0 );
 		}
 
+		/* Read-only pass first: usually nothing is left and nothing is written. */
+		$present = array();
 		$removed = 0;
 		foreach ( $cron as $timestamp => $events ) {
 			if ( 'version' === $timestamp || ! is_array( $events ) ) {
 				continue;
 			}
 			foreach ( $hooks as $hook ) {
-				if ( isset( $cron[ $timestamp ][ $hook ] ) ) {
-					$removed += is_array( $cron[ $timestamp ][ $hook ] ) ? count( $cron[ $timestamp ][ $hook ] ) : 1;
-					unset( $cron[ $timestamp ][ $hook ] );
+				if ( isset( $events[ $hook ] ) ) {
+					$present[ $hook ] = true;
+					$removed += is_array( $events[ $hook ] ) ? count( $events[ $hook ] ) : 1;
 				}
 			}
-			if ( isset( $cron[ $timestamp ] ) && is_array( $cron[ $timestamp ] ) && empty( $cron[ $timestamp ] ) ) {
-				unset( $cron[ $timestamp ] );
-			}
+		}
+		if ( empty( $present ) ) {
+			return array( 'status' => 'ok', 'removed' => 0, 'hooks' => $hooks );
 		}
 
-		if ( $removed > 0 ) {
-			update_option( 'cron', $cron );
+		/* Coverage audit: never rewrite the whole cron option by hand (a lost
+		 * update would drop other plugins' events scheduled meanwhile). Use the
+		 * WordPress API, one Mobo pass at a time. */
+		if ( ! function_exists( 'wp_unschedule_hook' ) || ! class_exists( 'Mobo_Core_Lock' ) ) {
+			return array( 'status' => 'skipped-no-api', 'removed' => 0, 'hooks' => $hooks );
+		}
+		$token = Mobo_Core_Lock::acquire( 'cron_option_cleanup', 60 );
+		if ( false === $token ) {
+			return array( 'status' => 'skipped-locked', 'removed' => 0, 'hooks' => $hooks );
+		}
+		try {
+			foreach ( array_keys( $present ) as $hook ) {
+				wp_unschedule_hook( $hook );
+			}
+		} finally {
+			Mobo_Core_Lock::release( 'cron_option_cleanup', $token );
 		}
 
 		return array( 'status' => 'ok', 'removed' => absint( $removed ), 'hooks' => $hooks );

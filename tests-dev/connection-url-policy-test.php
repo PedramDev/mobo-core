@@ -195,6 +195,33 @@ $wpdb->fresh_row = array_merge( $provisioned, array( 'api_base_url' => 'http://1
 $result = $repo::provision_by_token( $token, array_merge( $payload, array( 'api_base_url' => 'http://1.1.1.1' ) ) );
 mobo_assert( is_array( $result ), 'legacy-seeded (unprovisioned) Default can be provisioned to any public host' );
 
+echo "coverage audit: legacy-adopted rows change routing/money only with X-SEC\n";
+$adopted = $provisioned; /* identity adopted from 10.33.x (Backend host 8.8.8.8 via MOBO_API_BASE_URL) */
+$GLOBALS['mobo_test_options'][ $repo::BINDING_SOURCE_OPTION_PREFIX . '7' ] = $repo::BINDING_LEGACY_ADOPTED;
+$wpdb->token_rows = array( $adopted );
+$wpdb->fresh_row  = array_merge( $adopted, array( 'api_base_url' => 'https://8.8.8.8/', 'source_site_url' => 'https://www.mobomobo.ir/' ) );
+$GLOBALS['mobo_test_options'][ $repo::BINDING_SOURCE_OPTION_PREFIX . '7' ] = $repo::BINDING_LEGACY_ADOPTED; $result = $repo::provision_by_token( $token, array_merge( $payload, array( 'api_base_url' => 'https://8.8.8.8', 'source_site_url' => 'https://www.mobomobo.ir' ) ) );
+mobo_assert( is_array( $result ), 'adopted: the Backend first provisioning with the adopted values (same host, same Source site, IRT) needs no X-SEC' );
+$GLOBALS['mobo_test_options'][ $repo::BINDING_SOURCE_OPTION_PREFIX . '7' ] = $repo::BINDING_LEGACY_ADOPTED; $result = $repo::provision_by_token( $token, array_merge( $payload, array( 'api_base_url' => 'http://1.1.1.1' ) ) );
+mobo_assert( is_wp_error( $result ) && 'mobo_core_provision_adopted_change_forbidden' === $result->get_error_code() && 'api-host' === ( $result->get_error_data()['change'] ?? '' ) && 409 === ( $result->get_error_data()['status'] ?? 0 ), 'adopted: another Backend host with the License Token alone -> 409 (api-host)' );
+$wpdb->fresh_row = array_merge( $adopted, array( 'api_base_url' => 'http://1.1.1.1/' ) );
+$GLOBALS['mobo_test_options'][ $repo::BINDING_SOURCE_OPTION_PREFIX . '7' ] = $repo::BINDING_LEGACY_ADOPTED; $result = $repo::provision_by_token( $token, array_merge( $payload, array( 'api_base_url' => 'http://1.1.1.1' ) ), array( 'security_code' => 'SECRET-XSEC' ) );
+mobo_assert( is_array( $result ), 'adopted: another Backend host with the matching X-SEC proof is accepted' );
+$GLOBALS['mobo_test_options'][ $repo::BINDING_SOURCE_OPTION_PREFIX . '7' ] = $repo::BINDING_LEGACY_ADOPTED; $result = $repo::provision_by_token( $token, array_merge( $payload, array( 'api_base_url' => 'http://1.1.1.1' ) ), array( 'security_code' => 'wrong' ) );
+mobo_assert_error( 'mobo_core_provision_adopted_change_forbidden', $result, 'adopted: a wrong X-SEC proof is rejected' );
+$GLOBALS['mobo_test_options'][ $repo::BINDING_SOURCE_OPTION_PREFIX . '7' ] = $repo::BINDING_LEGACY_ADOPTED; $result = $repo::provision_by_token( $token, array_merge( $payload, array( 'source_site_url' => 'https://evil-source.example' ) ) );
+mobo_assert( is_wp_error( $result ) && 'source-site' === ( $result->get_error_data()['change'] ?? '' ), 'adopted: another Source site without X-SEC -> 409 (source-site)' );
+$GLOBALS['mobo_test_options'][ $repo::BINDING_SOURCE_OPTION_PREFIX . '7' ] = $repo::BINDING_LEGACY_ADOPTED; $result = $repo::provision_by_token( $token, array_merge( $payload, array( 'money_unit' => 'IRR' ) ) );
+mobo_assert( is_wp_error( $result ) && 'money-unit' === ( $result->get_error_data()['change'] ?? '' ), 'adopted: another money unit (IRR) without X-SEC -> 409 (money-unit)' );
+$GLOBALS['mobo_test_options'][ $repo::BINDING_SOURCE_OPTION_PREFIX . '7' ] = $repo::BINDING_LEGACY_ADOPTED; $result = $repo::provision_by_token( $token, array_merge( $payload, array( 'money_fraction_digits' => 2 ) ) );
+mobo_assert( is_wp_error( $result ) && 'money-format' === ( $result->get_error_data()['change'] ?? '' ), 'adopted: other fraction digits without X-SEC -> 409 (money-format)' );
+$wpdb->fresh_row = array_merge( $adopted, array( 'money_unit' => 'IRR' ) );
+$GLOBALS['mobo_test_options'][ $repo::BINDING_SOURCE_OPTION_PREFIX . '7' ] = $repo::BINDING_LEGACY_ADOPTED; $result = $repo::provision_by_token( $token, array_merge( $payload, array( 'money_unit' => 'IRR' ) ), array( 'security_code' => 'SECRET-XSEC' ) );
+mobo_assert( is_array( $result ), 'adopted: a money unit change with the X-SEC proof is accepted' );
+mobo_assert_same( '', $repo::adopted_change_needing_proof( array_merge( $adopted, array( 'api_base_url' => '', 'source_site_url' => '' ) ), 'https://mobo.codeya.ir/', 'https://mobomobo.ir/', 'IRT', 0, 'major' ), 'adopted row without stored URLs: compared with the 10.33.67 defaults (mobo.codeya.ir, mobomobo.ir)' );
+mobo_assert_same( 'api-host', $repo::adopted_change_needing_proof( array_merge( $adopted, array( 'api_base_url' => '' ) ), 'https://mobo.codeya.ir.evil.example/', 'https://mobomobo.ir/', 'IRT', 0, 'major' ), '  a look-alike host is a different host' );
+unset( $GLOBALS['mobo_test_options'][ $repo::BINDING_SOURCE_OPTION_PREFIX . '7' ] );
+
 echo "resolve_api_base_url precedence\n";
 mobo_assert_same( 'http://mobo.codeya.ir/', $repo::resolve_api_base_url( 'http://mobo.codeya.ir' ), 'without constant the Connection URL is used' );
 mobo_assert_same( '', $repo::resolve_api_base_url( '' ), 'no URL stays empty (no hidden default at runtime)' );
