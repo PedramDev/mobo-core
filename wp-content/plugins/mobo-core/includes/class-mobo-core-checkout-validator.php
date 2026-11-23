@@ -4460,6 +4460,8 @@ class Mobo_Core_Checkout_Validator {
 	public function handle_order_status_changed( $order_id, $old_status, $new_status, $order = null ) {
 		if ( in_array( (string) $new_status, array( 'cancelled', 'refunded' ), true ) ) {
 			$this->flag_sent_order_changed_after_submission( $order_id, (string) $new_status );
+			/* Review2 3: nothing is to be bought: out of the held lists and notices. */
+			$this->forget_held_order_indexes( absint( $order_id ) );
 			/* Nothing is to be bought any more: its open dead ends are moot. */
 			$this->resolve_order_problems( absint( $order_id ) );
 			return;
@@ -6505,7 +6507,12 @@ class Mobo_Core_Checkout_Validator {
 				/* Never overwrite a cancellation/on-hold/completion that raced with the remote
 				 * Wallet call. Mobo success is durable, but local status must be preserved and
 				 * reviewed instead of being silently forced back to processing/completed. */
-				if ( $completed_order instanceof WC_Order && ( $post_payment_diverged || 'processing' !== $current_status ) ) {
+				/* Review2 5: an order that was already "completed" when its purchase
+				 * started - released by the administrator (admin_send) or completed by
+				 * the gateway (payment_complete) - is simply bought, not a race. */
+				$expected_completed = 'completed' === $current_status && $completed_order instanceof WC_Order
+					&& in_array( (string) $completed_order->get_meta( '_mobo_order_paid_trigger', true ), array( 'payment_complete', 'admin_send' ), true );
+				if ( $completed_order instanceof WC_Order && ( $post_payment_diverged || ( 'processing' !== $current_status && ! $expected_completed ) ) ) {
 					$completed_order->update_meta_data( '_mobo_order_requires_review', 'yes' );
 					$completed_order->save();
 					$this->append_order_log(
@@ -10705,7 +10712,7 @@ class Mobo_Core_Checkout_Validator {
 		foreach ( $slice as $order_id ) {
 			$method = (string) $index[ $order_id ];
 			$order  = wc_get_order( absint( $order_id ) );
-			if ( ! $order instanceof WC_Order || self::SHIPPING_HOLD_STATUS !== sanitize_key( (string) $order->get_meta( '_mobo_order_submit_status', true ) ) ) {
+			if ( ! $order instanceof WC_Order || self::SHIPPING_HOLD_STATUS !== sanitize_key( (string) $order->get_meta( '_mobo_order_submit_status', true ) ) || self::order_is_gone( $order ) ) {
 				unset( $index[ $order_id ] );
 				$touched[ $method ] = true;
 				continue;
@@ -10879,9 +10886,14 @@ class Mobo_Core_Checkout_Validator {
 			$cursor = 0;
 		}
 		/* Review 4: at most 5 resolver calls per pass, 5 s each, never past the
-		 * runner budget (the queue pass already ran). */
-		$slice = array_slice( $keys, $cursor, 5 );
-		update_option( 'mobo_core_address_hold_recheck_cursor', $cursor + 5 >= count( $keys ) ? 0 : $cursor + 5, false );
+		 * runner budget (the queue pass already ran). Review2 3/4: entries that are
+		 * skipped (not purchasable now) or dropped do not use the 5 call slots; at
+		 * most 50 entries are visited and the whole recheck takes at most 10 s. */
+		$slice   = array_slice( $keys, $cursor, 50 );
+		$visited = 0;
+		$calls   = 0;
+		$started = microtime( true );
+		$has_php_limit = class_exists( 'Mobo_Core_Environment' ) && absint( Mobo_Core_Environment::ini( 'max_execution_time', '0' ) ) > 0;
 		$ready   = 0;
 		$cap     = static function ( $args ) {
 			$args['timeout'] = min( 5, isset( $args['timeout'] ) ? (float) $args['timeout'] : 5 );
@@ -10890,17 +10902,23 @@ class Mobo_Core_Checkout_Validator {
 		add_filter( 'http_request_args', $cap, 999 );
 		try {
 		foreach ( $slice as $order_id ) {
-			if ( class_exists( 'Mobo_Core_Request_Deadline' ) && ! Mobo_Core_Request_Deadline::has_time( 7.0 ) ) {
+			if ( $calls >= 5 || microtime( true ) - $started > 10.0 ) {
 				break;
 			}
+			/* No PHP time limit (CLI): only the 10 s cap applies. */
+			if ( $has_php_limit && class_exists( 'Mobo_Core_Request_Deadline' ) && ! Mobo_Core_Request_Deadline::has_time( 7.0 ) ) {
+				break;
+			}
+			$visited++;
 			$order = wc_get_order( absint( $order_id ) );
-			if ( ! $order instanceof WC_Order || self::ADDRESS_HOLD_STATUS !== sanitize_key( (string) $order->get_meta( '_mobo_order_submit_status', true ) ) ) {
+			if ( ! $order instanceof WC_Order || self::ADDRESS_HOLD_STATUS !== sanitize_key( (string) $order->get_meta( '_mobo_order_submit_status', true ) ) || self::order_is_gone( $order ) ) {
 				unset( $index[ $order_id ] );
 				continue;
 			}
 			if ( ! $this->order_status_allows_submission( $order ) ) {
 				continue; // Review 5: still held, just not processing now - keep the entry.
 			}
+			$calls++;
 			$scope         = $this->get_order_mobo_item_scope( $order );
 			$connection_id = absint( $scope['connectionId'] ?? 0 );
 			$run           = function () use ( $order ) {
@@ -10944,8 +10962,32 @@ class Mobo_Core_Checkout_Validator {
 		} finally {
 			remove_filter( 'http_request_args', $cap, 999 );
 		}
+		$next = $cursor + max( 1, $visited );
+		update_option( 'mobo_core_address_hold_recheck_cursor', $next >= count( $keys ) ? 0 : $next, false );
 		update_option( self::ADDRESS_HOLD_INDEX_OPTION, $index, false );
 		return $ready;
+	}
+
+	/** Review2 3: a cancelled / refunded / failed / trashed order leaves every held list. */
+	private static function order_is_gone( $order ) {
+		return ! $order instanceof WC_Order || in_array( sanitize_key( (string) $order->get_status() ), array( 'cancelled', 'refunded', 'failed', 'trash' ), true );
+	}
+
+	/** Review2 3: drop one order from the shipping/address hold indexes (cancelled/refunded). */
+	private function forget_held_order_indexes( $order_id ) {
+		$order_id = absint( $order_id );
+		foreach ( array( self::SHIPPING_HOLD_INDEX_OPTION, self::ADDRESS_HOLD_INDEX_OPTION ) as $option ) {
+			$index = get_option( $option, array() );
+			if ( is_array( $index ) && isset( $index[ $order_id ] ) ) {
+				$method = $index[ $order_id ];
+				unset( $index[ $order_id ] );
+				update_option( $option, $index, false );
+				if ( self::SHIPPING_HOLD_INDEX_OPTION === $option && is_string( $method ) ) {
+					$this->resolve_shipping_mapping_problems( array( $method ) );
+				}
+			}
+		}
+		$this->forget_stale_index( $order_id );
 	}
 
 	/** wp-admin notice: paid orders held while their address is undecided (manage_woocommerce). */

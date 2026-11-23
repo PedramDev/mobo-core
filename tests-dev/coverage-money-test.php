@@ -166,7 +166,7 @@ $cv_src = file_get_contents( $t_inc . 'class-mobo-core-checkout-validator.php' )
 t_check( false !== strpos( $cv_src, 'return $this->hold_address_pending( $order, $contact_preflight );' ) && false !== strpos( $cv_src, "const ADDRESS_HOLD_STATUS         = 'held_address_pending';" ), 'submission holds the paid order as held_address_pending (before any Source call)' );
 $hold = substr( $cv_src, strpos( $cv_src, 'private function hold_address_pending(' ), 3200 );
 t_check( false !== strpos( $hold, "'_mobo_order_requires_review', 'yes'" ) && false !== strpos( $hold, 'Mobo_Core_Address_Attention::notify(' ) && false !== strpos( $hold, 'add_order_note(' ), '...review flag, Persian note, administrator notified (notice + e-mail)' );
-$re = substr( $cv_src, strpos( $cv_src, 'private function recheck_address_holds()' ), 4200 );
+$re = substr( $cv_src, strpos( $cv_src, 'private function recheck_address_holds()' ), 9000 );
 t_check( false !== strpos( $re, "'_mobo_order_stale_reason', 'address_resolved'" ) && false !== strpos( $re, '! $this->is_order_submission_enabled()' ) && false === strpos( $re, 'queue_mobo_order_submission' ), 'resolved later -> "ready to send" (one-click Send), never an automatic purchase' );
 t_check( false !== strpos( $cv_src, "'held_refunded', self::COMPLETED_REVIEW_STATUS, self::ADDRESS_HOLD_STATUS )" ) && false !== strpos( $cv_src, "array( 'held_stale', self::COMPLETED_REVIEW_STATUS, self::ADDRESS_HOLD_STATUS ), true ) ) {\n\t\t\twp_die(" ), 'queue rows never revive it; Send/Dismiss accept it' );
 t_check( false !== strpos( $re, "Mobo_Core_Problem_Report::resolve( 'location_resolution_pending'" ), 'the per-order problem resolves once the address is decided' );
@@ -216,7 +216,7 @@ t_check( false === Mobo_Core_Pricing_Legacy_Semantics::legacy_markup_precedence(
 $zw->count = 1;
 Mobo_Core_Pricing_Legacy_Semantics::mark_dirty( 1, 910, 'mobo_additional_price' );
 Mobo_Core_Pricing_Legacy_Semantics::maybe_reevaluate( true );
-t_check( true === Mobo_Core_Pricing_Legacy_Semantics::legacy_markup_precedence() && 1 === Mobo_Core_Pricing_Legacy_Semantics::state()['precedenceAffected']['count'], '...a product saved with both an add-on and an override -> re-evaluated, legacy precedence + opt-in shown' );
+t_check( false === Mobo_Core_Pricing_Legacy_Semantics::legacy_markup_precedence(), 'review2 2: adopted with nothing affected -> new semantics for good; a later add-on under an override never switches it back' );
 Mobo_Core_Pricing_Legacy_Semantics::opt_in( 'markupPrecedence' );
 $zw->count = 5;
 Mobo_Core_Pricing_Legacy_Semantics::maybe_reevaluate( true );
@@ -228,7 +228,8 @@ $cv2 = file_get_contents( $t_inc . 'class-mobo-core-checkout-validator.php' );
 $wrap = substr( $cv2, strpos( $cv2, 'public function process_queued_mobo_order_submissions(' ), 700 );
 t_check( strpos( $wrap, 'process_queued_mobo_order_submissions_inner( $limit, $source )' ) < strpos( $wrap, '$this->recheck_address_holds();' ), 'review 4: the address recheck runs after the submission queue' );
 $rah = substr( $cv2, strpos( $cv2, 'private function recheck_address_holds()' ), 5000 );
-t_check( false !== strpos( $rah, 'array_slice( $keys, $cursor, 5 )' ) && false !== strpos( $rah, "Mobo_Core_Request_Deadline::has_time( 7.0 )" ) && false !== strpos( $rah, "\$args['timeout'] = min( 5," ) && false !== strpos( $rah, "remove_filter( 'http_request_args', \$cap, 999 );" ), '...at most 5 per pass, 5 s timeout, stops at the runner budget' );
+$rah = substr( $cv2, strpos( $cv2, 'private function recheck_address_holds()' ), 9000 );
+t_check( false !== strpos( $rah, 'if ( $calls >= 5 || microtime( true ) - $started > 10.0 ) {' ) && false !== strpos( $rah, "\$args['timeout'] = min( 5," ) && false !== strpos( $rah, "remove_filter( 'http_request_args', \$cap, 999 );" ) && false !== strpos( $rah, 'if ( $has_php_limit && class_exists( \'Mobo_Core_Request_Deadline\' ) && ! Mobo_Core_Request_Deadline::has_time( 7.0 ) ) {' ), '...at most 5 resolver calls, 5 s timeout, 10 s total, request deadline only when PHP has a limit (CLI: 10 s cap only)' );
 t_check( false !== strpos( $rah, 'continue; // Review 5: still held, just not processing now - keep the entry.' ), 'review 5: an address-held order out of processing keeps its index entry' );
 $wa2 = file_get_contents( $t_inc . 'class-mobo-core-wallet-alert.php' );
 $pre = substr( $wa2, strpos( $wa2, 'if ( $notified ) {' ), 900 );
@@ -241,5 +242,59 @@ t_same( Mobo_Core_Checkout_Validator::SHOPPER_NEUTRAL_MESSAGE, Mobo_Core_Checkou
 t_same( Mobo_Core_Checkout_Validator::SHOPPER_NEUTRAL_MESSAGE, Mobo_Core_Checkout_Validator::shopper_safe_message( 'محصول «X» در موبو موجود نیست.' ), '...supplier name outside «» is still neutralised' );
 $sw2 = file_get_contents( $t_inc . 'class-mobo-core-shipping-wizard.php' );
 t_check( false !== strpos( $sw2, "if ( 'محصولات موبو و سایر محصولات فروشگاه باید در دو سفارش جداگانه ثبت شوند.' === \$message ) {" ), 'review 8: a stored old default mixed-cart message is migrated; a custom one is kept' );
+
+echo "\n[8] second independent review\n";
+final class Err_WPDB {
+	public $postmeta = 'wp_postmeta'; public $posts = 'wp_posts'; public $options = 'wp_options'; public $prefix = 'wp_';
+	public $last_error = ''; public $fail = true; public $count = 0;
+	public function prepare( $q, ...$a ) { return $q; }
+	public function esc_like( $t ) { return $t; }
+	public function get_var( $q ) { if ( false !== strpos( $q, 'SHOW TABLES' ) ) { return null; } if ( $this->fail ) { $this->last_error = 'Table locked'; return null; } return (string) $this->count; }
+	public function get_col( $q ) { return array(); }
+}
+$saved_wpdb = $GLOBALS['wpdb'];
+$ew = new Err_WPDB();
+$GLOBALS['wpdb'] = $ew;
+t_reset();
+$GLOBALS['wpdb'] = $ew;
+t_semantics( null );
+Mobo_Core_Pricing_Legacy_Semantics::adopt_on_upgrade( '10.33.67' );
+$st = Mobo_Core_Pricing_Legacy_Semantics::state();
+t_check( true === $st['markupPrecedence'] && 1 === $st['dirty'], 'review2 1: COUNT query error at the upgrade -> legacy kept (fail safe) and re-evaluation scheduled' );
+Mobo_Core_Pricing_Legacy_Semantics::maybe_reevaluate( true );
+t_check( true === Mobo_Core_Pricing_Legacy_Semantics::legacy_markup_precedence() && 1 === Mobo_Core_Pricing_Legacy_Semantics::state()['dirty'], '...still failing -> unchanged, retried later' );
+$ew->fail = false; $ew->count = 0;
+Mobo_Core_Pricing_Legacy_Semantics::maybe_reevaluate( true );
+t_check( false === Mobo_Core_Pricing_Legacy_Semantics::legacy_markup_precedence(), '...query works and nothing is affected -> cleared' );
+t_semantics( array( 'from' => '10.33.67', 'markupPrecedence' => true, 'precedenceAffected' => array( 'count' => 2 ) ) );
+$ew->count = 2;
+Mobo_Core_Pricing_Legacy_Semantics::maybe_reevaluate( true );
+t_check( true === Mobo_Core_Pricing_Legacy_Semantics::legacy_markup_precedence(), '...still affected -> legacy kept' );
+$GLOBALS['wpdb'] = $saved_wpdb;
+t_semantics( null );
+$miss = Mobo_Core_Pricing_Legacy_Semantics::precedence_affected_products( 5 );
+t_check( true === $miss['error'] || class_exists( 'Mobo_Core_Product_Pricing_Policy' ), 'a missing pricing-policy class / wpdb is an error, never "0 affected"' );
+$cv3 = file_get_contents( $t_inc . 'class-mobo-core-checkout-validator.php' );
+t_check( false !== strpos( $cv3, "\$this->forget_held_order_indexes( absint( \$order_id ) );" ) && false !== strpos( $cv3, "array( 'cancelled', 'refunded', 'failed', 'trash' )" ), 'review2 3: cancelled/refunded orders leave the held lists at once; cancelled/refunded/failed/trashed entries are dropped by both rechecks' );
+$ra3 = substr( $cv3, strpos( $cv3, 'private function recheck_address_holds()' ), 9000 );
+t_check( strpos( $ra3, 'continue; // Review 5: still held, just not processing now - keep the entry.' ) < strpos( $ra3, '$calls++;' ), '...skipped entries do not use the 5 resolver-call slots' );
+$ok = new ReflectionMethod( 'Mobo_Core_Checkout_Validator', 'order_is_gone' ); $ok->setAccessible( true );
+t_check( true === $ok->invoke( null, null ), '...a missing order counts as gone' );
+t_check( false !== strpos( $cv3, "in_array( (string) \$completed_order->get_meta( '_mobo_order_paid_trigger', true ), array( 'payment_complete', 'admin_send' ), true );" ) && false !== strpos( $cv3, "( 'processing' !== \$current_status && ! \$expected_completed )" ), 'review2 5: an order completed by the gateway or released with Send is "bought", not "needs review"' );
+require_once $t_inc . 'class-mobo-core-revenue-ledger.php';
+$rl = ( new ReflectionClass( 'Mobo_Core_Revenue_Ledger' ) )->newInstanceWithoutConstructor();
+$lc = new ReflectionMethod( 'Mobo_Core_Revenue_Ledger', 'legacy_cost_unit_differs' ); $lc->setAccessible( true );
+Mobo_Core_Connection_Repository::$rows = array();
+t_check( false === $lc->invoke( $rl, array( 'connectionId' => 9, 'currency' => 'IRT' ) ), 'review2 6: unknown Connection unit, no stored unit (10.33.x record) -> kept as it is' );
+t_check( true === $lc->invoke( $rl, array( 'connectionId' => 9, 'currency' => 'IRT', 'costSourceUnit' => 'IRR' ) ), '...stored unit differs from the order currency -> legacy' );
+t_check( false === $lc->invoke( $rl, array( 'connectionId' => 9, 'currency' => 'IRT', 'costSourceUnit' => 'IRT' ) ), '...same stored unit -> counted normally' );
+t_check( true === $lc->invoke( $rl, array( 'connectionId' => 9, 'currency' => 'IRT', 'costSourceUnit' => 'MIXED' ) ), '...mixed units -> legacy' );
+t_reset();
+$hits = new ReflectionProperty( 'Mobo_Core_Price_Calculator', 'rounding_floor_hits' ); $hits->setAccessible( true );
+$hits->setValue( null, array( 11, 12 ) );
+Mobo_Core_Price_Calculator::flush_rounding_floor_report();
+$hits->setValue( null, array( 13 ) );
+Mobo_Core_Price_Calculator::flush_rounding_floor_report();
+t_same( 3, $GLOBALS['t_options']['mobo_core_rounding_floor_total']['count'], 'review2 6: rounding-floor report keeps a running total across runs' );
 
 t_done();

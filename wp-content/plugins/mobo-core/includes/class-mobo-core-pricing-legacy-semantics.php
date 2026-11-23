@@ -117,7 +117,8 @@ final class Mobo_Core_Pricing_Legacy_Semantics {
 	 */
 	public static function precedence_affected_products( $limit = 50 ) {
 		global $wpdb;
-		$out = array( 'count' => 0, 'ids' => array() );
+		/* Review2 1: an unknown result is an ERROR, never "nothing affected". */
+		$out = array( 'count' => 0, 'ids' => array(), 'error' => true );
 		if ( ! is_object( $wpdb ) || ! class_exists( 'Mobo_Core_Product_Pricing_Policy' ) ) {
 			return $out;
 		}
@@ -127,10 +128,15 @@ final class Mobo_Core_Pricing_Legacy_Semantics {
 			INNER JOIN {$wpdb->posts} v ON v.ID = add_on.post_id AND v.post_type IN ('product_variation','product')
 			INNER JOIN {$wpdb->postmeta} ov ON ov.post_id = IF( v.post_type = 'product_variation', v.post_parent, v.ID ) AND ov.meta_key = %s AND ov.meta_value IN ('1','yes')
 			WHERE add_on.meta_key = 'mobo_additional_price' AND add_on.meta_value <> '' AND add_on.meta_value <> '0'";
+		$wpdb->last_error = '';
 		$count = $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(DISTINCT v.ID) ' . $sql_from, Mobo_Core_Product_Pricing_Policy::META_ENABLED ) );
+		if ( null === $count || ! is_numeric( $count ) || '' !== trim( (string) ( $wpdb->last_error ?? '' ) ) ) {
+			return $out;
+		}
 		$ids   = $wpdb->get_col( $wpdb->prepare( 'SELECT DISTINCT v.ID ' . $sql_from . ' ORDER BY v.ID ASC LIMIT %d', Mobo_Core_Product_Pricing_Policy::META_ENABLED, max( 1, absint( $limit ) ) ) );
 		$out['count'] = absint( $count );
 		$out['ids']   = array_map( 'absint', is_array( $ids ) ? $ids : array() );
+		$out['error'] = false;
 		return $out;
 	}
 
@@ -169,9 +175,13 @@ final class Mobo_Core_Pricing_Legacy_Semantics {
 			$differing = array_merge( $differing, self::differing_benefit_rows( $json ) );
 		}
 		$affected = self::precedence_affected_products( 50 );
+		$unknown  = ! empty( $affected['error'] );
 		$state    = array(
-			/* Review 3: only when something actually depends on the precedence. */
-			self::KIND_PRECEDENCE => absint( $affected['count'] ) > 0,
+			/* Review 3: only when something actually depends on the precedence.
+			 * Review2 1: an unknown count keeps the 10.33.67 order (fail safe) and is
+			 * re-evaluated later; it never silently re-prices. */
+			self::KIND_PRECEDENCE => $unknown || absint( $affected['count'] ) > 0,
+			'dirty'               => $unknown ? 1 : 0,
 			self::KIND_DECIMAL    => ! empty( $differing ),
 			'from'                => sanitize_text_field( $previous_version ),
 			'adoptedAt'           => time(),
@@ -260,7 +270,7 @@ final class Mobo_Core_Pricing_Legacy_Semantics {
 	public static function mark_dirty( $meta_id, $object_id, $meta_key ) {
 		if ( in_array( (string) $meta_key, array( 'mobo_additional_price', 'mobo_core_pricing_override_enabled', '_mobo_pricing_override_enabled' ), true ) ) {
 			$state = self::state();
-			if ( ! empty( $state['from'] ) && empty( $state[ self::KIND_PRECEDENCE . 'OptedInAt' ] ) && empty( $state['dirty'] ) ) {
+			if ( ! empty( $state['from'] ) && ! empty( $state[ self::KIND_PRECEDENCE ] ) && empty( $state[ self::KIND_PRECEDENCE . 'OptedInAt' ] ) && empty( $state['dirty'] ) ) {
 				$state['dirty'] = 1;
 				update_option( self::OPTION, $state, false );
 				self::$state = $state;
@@ -277,17 +287,30 @@ final class Mobo_Core_Pricing_Legacy_Semantics {
 	 */
 	public static function maybe_reevaluate( $force = false ) {
 		$state = self::state();
-		if ( empty( $state['from'] ) || ! empty( $state[ self::KIND_PRECEDENCE . 'OptedInAt' ] ) ) {
-			return;
+		if ( empty( $state['from'] ) || ! empty( $state[ self::KIND_PRECEDENCE . 'OptedInAt' ] ) || empty( $state[ self::KIND_PRECEDENCE ] ) ) {
+			return; // Review2 2: nothing to clear (it is never set again).
 		}
 		if ( ! $force && ( empty( $state['dirty'] ) || time() - absint( $state['reevaluatedAt'] ?? 0 ) < 600 ) ) {
 			return;
 		}
-		$affected                       = self::precedence_affected_products( 50 );
-		$state[ self::KIND_PRECEDENCE ] = absint( $affected['count'] ) > 0;
-		$state['precedenceAffected']    = $affected;
-		$state['dirty']                 = 0;
-		$state['reevaluatedAt']         = time();
+		$affected                = self::precedence_affected_products( 50 );
+		$state['reevaluatedAt']  = time();
+		if ( ! empty( $affected['error'] ) ) {
+			/* Review2 1: unknown -> keep the flag, try again later. */
+			$state['dirty'] = 1;
+			update_option( self::OPTION, $state, false );
+			self::$state = $state;
+			return;
+		}
+		/* Review2 2: re-evaluation only CLEARS the flag (nothing affected any more).
+		 * It never sets it: a store adopted with nothing affected runs the new
+		 * semantics for good, so a later add-on under an override can never switch
+		 * an existing price back at the next Source change. */
+		if ( 0 === absint( $affected['count'] ) ) {
+			$state[ self::KIND_PRECEDENCE ] = false;
+		}
+		$state['precedenceAffected'] = $affected;
+		$state['dirty']              = 0;
 		update_option( self::OPTION, $state, false );
 		self::$state = $state;
 		self::report();
