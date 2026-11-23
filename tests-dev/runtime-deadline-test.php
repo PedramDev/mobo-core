@@ -610,7 +610,10 @@ $mig = (string) file_get_contents( $inc_dir . 'class-mobo-core-migration.php' );
 $def = substr( $mig, strpos( $mig, 'public static function run_deferred_repairs' ) );
 $def = substr( $def, 0, strpos( $def, "\n\t}\n" ) );
 check( 'run_deferred_repairs (Backend REST requests) no longer starts the convergence', false === strpos( $def, 'start_targeted_convergence_recovery' ) );
-$adv = substr( $mig, strpos( $mig, 'public static function advance_post_upgrade_convergence(' ), 6000 );
+$adv_at = strpos( $mig, 'public static function advance_post_upgrade_convergence(' );
+$adv = substr( $mig, $adv_at, strpos( $mig, "
+	}
+", $adv_at ) - $adv_at ); /* the whole method */
 check( 'the runner stage waits for the migration stamp', false !== strpos( $adv, "MOBO_CORE_VERSION !== (string) get_option( 'mobo_core_db_version', '' )" ) && false !== strpos( $adv, "'waiting-for-stamp'" ) && false !== strpos( $adv, "'scan-in-progress'" ) );
 $cr = (string) file_get_contents( $inc_dir . 'class-mobo-core-cron-runner.php' );
 check( 'cron runner runs it as a deadline-bounded stage', false !== strpos( $cr, 'Mobo_Core_Migration::advance_post_upgrade_convergence( $stage_deadline )' ) && false !== strpos( $cr, "skip_stage_when_degraded( 'post-upgrade-convergence', \$config )" ) );

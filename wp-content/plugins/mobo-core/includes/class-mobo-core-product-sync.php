@@ -761,6 +761,50 @@ class Mobo_Core_Product_Sync {
 		return ( 'refreshed' === (string) ( $step['status'] ?? '' ) && isset( $step['result'] ) && is_array( $step['result'] ) ) ? $step['result'] : false;
 	}
 
+	/**
+	 * Converge-stale 3: keep the targets inside a map-id window. Incomplete-marked
+	 * map rows count only with after < id (<= upto when bounded); the others only
+	 * when the window is not incompleteOnly.
+	 *
+	 * @param array $targets Targets {productGuid, wpProductId, ...}.
+	 * @param array $window  {after, upto, bounded, incompleteOnly}.
+	 * @return array
+	 */
+	public static function targets_in_map_window( $targets, $window ) {
+		global $wpdb;
+		$after   = absint( $window['after'] ?? 0 );
+		$upto    = absint( $window['upto'] ?? 0 );
+		$bounded = ! empty( $window['bounded'] );
+		$inc_only = ! empty( $window['incompleteOnly'] );
+		$cid     = class_exists( 'Mobo_Core_Connection_Context' ) ? absint( Mobo_Core_Connection_Context::get_effective_connection_id() ) : 0;
+		$table   = class_exists( 'Mobo_Core_Product_Map' ) ? Mobo_Core_Product_Map::table_name() : $wpdb->prefix . 'mobo_product_map';
+		$ids     = array_values( array_unique( array_filter( array_map( static function ( $t ) { return absint( $t['wpProductId'] ?? 0 ); }, (array) $targets ) ) ) );
+		$rows    = array();
+		foreach ( array_chunk( $ids, 500 ) as $chunk ) {
+			$ph = implode( ',', array_fill( 0, count( $chunk ), '%d' ) );
+			$found = $wpdb->get_results( $wpdb->prepare( "SELECT id,wp_post_id,sync_incomplete FROM {$table} WHERE connection_id=%d AND object_type='product' AND wp_post_id IN ({$ph})", array_merge( array( $cid ), $chunk ) ), ARRAY_A );
+			foreach ( is_array( $found ) ? $found : array() as $r ) {
+				$rows[ absint( $r['wp_post_id'] ) ] = $r;
+			}
+		}
+		$out = array();
+		foreach ( (array) $targets as $target ) {
+			$row = $rows[ absint( $target['wpProductId'] ?? 0 ) ] ?? null;
+			if ( ! is_array( $row ) ) {
+				continue;
+			}
+			if ( ! empty( $row['sync_incomplete'] ) ) {
+				$id = absint( $row['id'] );
+				if ( $id > $after && ( ! $bounded || $id <= $upto ) ) {
+					$out[] = $target;
+				}
+			} elseif ( ! $inc_only ) {
+				$out[] = $target;
+			}
+		}
+		return $out;
+	}
+
 	/** Converge-page: a mutation invalidates a running decision scan (next decision rescans). @return void */
 	public static function reset_convergence_scan( $scan_key ) {
 		if ( class_exists( 'Mobo_Core_Sync_Health' ) && method_exists( 'Mobo_Core_Sync_Health', 'scan_state_option' ) && class_exists( 'Mobo_Core_Connection_Context' ) ) {
@@ -863,6 +907,14 @@ class Mobo_Core_Product_Sync {
 			}
 
 			$total_unowned = absint( $dashboard['operational']['unownedConvergenceGap'] ?? count( $targets ) );
+			/* Converge-stale 3: a bypassed normalization wait passes a map-id window;
+			 * incomplete-marked products the residue finalizer has not examined yet
+			 * stay out of this round (and the run does not own every unowned gap). */
+			$map_window = get_option( 'mobo_core_103473_convergence_map_window', null );
+			$windowed   = is_array( $map_window );
+			if ( $windowed && ! empty( $targets ) ) {
+				$targets = self::targets_in_map_window( $targets, $map_window );
+			}
 
 			if ( empty( $targets ) ) {
 				return $this->result( true, 'No post-upgrade convergence gaps require exact recovery.', array_merge( $this->get_manual_sync_status(), array( 'noTargets' => true, 'targetCount' => 0 ) ) );
@@ -903,7 +955,7 @@ class Mobo_Core_Product_Sync {
 				'convergenceRecoveryCursor'     => 0,
 				'missingImageRecoveryComplete' => true,
 				'targetedConvergenceOnly'       => true,
-				'targetedConvergenceOwnsUnowned'=> true,
+				'targetedConvergenceOwnsUnowned'=> ! $windowed,
 				'targetedConvergenceTargets'    => array_slice( $targets, 0, self::TARGETED_CONVERGENCE_WINDOW ),
 			);
 			if ( ! $this->persist_manual_sync_state_verified( $state ) ) {
