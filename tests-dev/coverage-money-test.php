@@ -103,17 +103,18 @@ $GLOBALS['wpdb'] = new Scan_WPDB();
 t_semantics( null );
 update_option( 'mobo_dynamic_price', $rules );
 Mobo_Core_Pricing_Legacy_Semantics::adopt_on_upgrade( '10.33.67' );
-t_check( Mobo_Core_Pricing_Legacy_Semantics::legacy_decimal_benefits() && 1 === count( Mobo_Core_Pricing_Legacy_Semantics::state()['decimalRows'] ), 'upgraded store with a decimal rule: legacy reading kept, the row reported' );
+t_check( false === Mobo_Core_Pricing_Legacy_Semantics::legacy_decimal_benefits() && 1 === count( Mobo_Core_Pricing_Legacy_Semantics::state()['decimalRows'] ), 'Q23: upgraded store with a decimal rule: NO legacy reading (applied as written), the changed row recorded' );
+t_same( array( 'decimalBenefitsAsWritten' => 1 ), Mobo_Core_Pricing_Legacy_Semantics::fingerprint_fragment(), 'Q23: only this store gets a hash marker -> its affected products are re-priced at once' );
 $GLOBALS['wpdb'] = $saved_wpdb;
 t_reset();
 t_semantics( array( 'decimalBenefits' => true ) );
 t_setting( 'mobo_price_type', 'dynamic-price' );
 t_setting( 'mobo_dynamic_price', json_encode( array( array( 'is_active' => 'true', 'low' => 0, 'high' => 0, 'benefit_type' => 'percentage', 'benefit' => '12.5' ) ) ) );
 $p = calc()->calculate_price_pair( 0, '1000000', null, 'product' );
-t_same( '2250000', $p['regular_price'], 'legacy flagged: 1,000,000 x 2.25 (the price the store already showed - no silent drop)' );
-Mobo_Core_Pricing_Legacy_Semantics::opt_in( 'decimalBenefits' );
+t_same( '1125000', $p['regular_price'], 'Q23: even with an old decimal flag stored, 12.5 is 12.5 % (1,000,000 x 1.125)' );
+t_check( false === Mobo_Core_Pricing_Legacy_Semantics::opt_in( 'decimalBenefits' ), 'Q23: there is no decimal opt-in any more' );
 $p = calc()->calculate_price_pair( 0, '1000000', null, 'product' );
-t_same( '1125000', $p['regular_price'], 'after confirming: 1,000,000 x 1.125 (correct semantics)' );
+t_same( '1125000', $p['regular_price'], 'Q23: as written' );
 t_semantics( null );
 $p = calc()->calculate_price_pair( 0, '1000000', null, 'product' );
 t_same( '1125000', $p['regular_price'], 'fresh install: correct semantics' );
@@ -296,5 +297,60 @@ Mobo_Core_Price_Calculator::flush_rounding_floor_report();
 $hits->setValue( null, array( 13 ) );
 Mobo_Core_Price_Calculator::flush_rounding_floor_report();
 t_same( 3, $GLOBALS['t_options']['mobo_core_rounding_floor_total']['count'], 'review2 6: rounding-floor report keeps a running total across runs' );
+
+echo "\n[9] owner decision Q23: benefits apply as written\n";
+$P = array( 'Mobo_Core_Dynamic_Price_Rules', 'parse_benefit' );
+foreach ( array(
+	array( '50,000', 'static', 50000.0, false ),
+	array( '۵۰٬۰۰۰', 'static', 50000.0, false ),
+	array( '٥٠،٠٠٠', 'static', 50000.0, false ),
+	array( '1 250 000', 'static', 1250000.0, false ),
+	array( '12.5', 'percentage', 12.5, false ),
+	array( '۱۲٫۵', 'percentage', 12.5, false ),
+	array( '12,5', 'percentage', 125.0, false ),
+	array( '50.000', 'static', 50000.0, true ),
+	array( '50.000', 'percentage', 50.0, false ),
+	array( '1.250.000', 'static', 1250000.0, false ),
+	array( '12.50', 'static', 12.5, false ),
+	array( 'abc', 'static', 0.0, false ),
+	array( 50000, 'static', 50000.0, false ),
+) as $c ) {
+	$r = call_user_func( $P, $c[0], $c[1] );
+	t_check( abs( $r['value'] - $c[2] ) < 0.000001 && $c[3] === $r['ambiguous'], sprintf( '"%s" (%s) -> %s%s', $c[0], $c[1], $c[2], $c[3] ? ' (ambiguous, reported once)' : '' ) );
+}
+t_reset();
+t_semantics( null );
+t_setting( 'mobo_price_type', 'dynamic-price' );
+t_setting( 'mobo_dynamic_price', json_encode( array( array( 'is_active' => 'true', 'low' => 0, 'high' => 0, 'benefit_type' => 'static', 'benefit' => '50.000' ) ) ) );
+$p = calc()->calculate_price_pair( 0, '1000000', null, 'product' );
+t_same( '1050000', $p['regular_price'], 'static "50.000" -> +50,000' );
+t_check( isset( $GLOBALS['t_options']['mobo_core_ambiguous_benefits_reported']['50.000'] ), '...reported once as ambiguous' );
+t_setting( 'mobo_dynamic_price', json_encode( array( array( 'is_active' => 'true', 'low' => 0, 'high' => 0, 'benefit_type' => 'static', 'benefit' => '۵۰٬۰۰۰' ) ) ) );
+$p = calc()->calculate_price_pair( 0, '1000000', null, 'product' );
+t_same( '1050000', $p['regular_price'], 'static "۵۰٬۰۰۰" -> +50,000 (was +0 in 10.33.67: Persian digits were stripped)' );
+t_setting( 'mobo_dynamic_price', json_encode( array( array( 'is_active' => 'true', 'low' => 0, 'high' => 0, 'benefit_type' => 'percentage', 'benefit' => '۱۲٫۵' ) ) ) );
+$p = calc()->calculate_price_pair( 0, '1000000', null, 'product' );
+t_same( '1125000', $p['regular_price'], 'percentage "۱۲٫۵" -> 12.5 %' );
+t_same( 'درصد سود قاعده‌ی 12.5٪ قبلاً به‌اشتباه 125٪ اعمال می‌شد؛ از این نسخه همان 12.5٪ اعمال می‌شود', Mobo_Core_Pricing_Legacy_Semantics::benefit_change_text( array( 'type' => 'percentage', 'legacy' => 125.0, 'new' => 12.5 ) ), 'Persian notice/problem text for a changed percentage rule' );
+$rows = Mobo_Core_Pricing_Legacy_Semantics::differing_benefit_rows( json_encode( array(
+	array( 'benefit_type' => 'static', 'benefit' => '50,000' ),
+	array( 'benefit_type' => 'static', 'benefit' => '50.000' ),
+	array( 'benefit_type' => 'percentage', 'benefit' => '12.5' ),
+	array( 'benefit_type' => 'static', 'benefit' => '۵۰٬۰۰۰' ),
+) ) );
+t_check( 2 === count( $rows ) && 2 === $rows[0]['row'] && 3 === $rows[1]['row'], 'only rules whose amount really changes are announced ("12.5" and "۵۰٬۰۰۰"; "50,000" and "50.000" stay 50,000)' );
+$saved_wpdb = $GLOBALS['wpdb'];
+$GLOBALS['wpdb'] = new Zero_WPDB();
+t_reset();
+$GLOBALS['wpdb'] = new Zero_WPDB();
+t_semantics( null );
+update_option( 'mobo_dynamic_price', json_encode( array( array( 'benefit_type' => 'static', 'benefit' => '50000' ) ) ) );
+Mobo_Core_Pricing_Legacy_Semantics::adopt_on_upgrade( '10.33.67' );
+t_same( array(), Mobo_Core_Pricing_Legacy_Semantics::fingerprint_fragment(), 'upgraded store without such rules keeps the identical hash (no catalog rewrite)' );
+$GLOBALS['wpdb'] = $saved_wpdb;
+$ls3 = file_get_contents( $t_inc . 'class-mobo-core-pricing-legacy-semantics.php' );
+t_check( false === strpos( $ls3, 'مثل نسخه قبل، فقط ارقام خوانده می‌شود' ) && false !== strpos( $ls3, "add_action( 'admin_post_' . self::ACTION_DISMISS_BENEFIT" ), 'decimal opt-in text removed; one-time notice with a close button' );
+$ad3 = file_get_contents( $t_inc . 'class-mobo-core-admin.php' );
+t_check( 2 === substr_count( $ad3, 'Mobo_Core_Dynamic_Price_Rules::parse_benefit( $row[\'benefit\']' ), 'the rule editor saves/validates benefits with the same parser' );
 
 t_done();
