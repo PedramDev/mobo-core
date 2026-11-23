@@ -29,6 +29,24 @@ class Mobo_Core_Product_Map {
 		return class_exists( 'Mobo_Core_Connection_Context' ) ? absint( Mobo_Core_Connection_Context::get_effective_connection_id() ) : 0;
 	}
 
+	/**
+	 * Release blocker (live repro): while the Connection ownership migration is
+	 * pending, legacy rows still carry connection_id=0. A Connection-scoped row
+	 * written now (sync, webhook, Repair, seeding, a residue step) collides with
+	 * the legacy row when ownership reassigns it ("Duplicate entry ... for key
+	 * remote_object") and the upgrade blocks for good. Every map writer refuses
+	 * until the migration has completed or ownership is proven; callers already
+	 * treat a refused write as "retry later".
+	 *
+	 * @return bool
+	 */
+	public static function writes_allowed() {
+		if ( ! class_exists( 'Mobo_Core_Migration' ) || ! method_exists( 'Mobo_Core_Migration', 'connection_scoped_writes_allowed' ) ) {
+			return true;
+		}
+		return Mobo_Core_Migration::connection_scoped_writes_allowed();
+	}
+
 	/** @return bool */
 	private static function is_default_connection() {
 		if ( ! class_exists( 'Mobo_Core_Connection_Repository' ) ) { return false; }
@@ -277,6 +295,7 @@ class Mobo_Core_Product_Map {
 			return false;
 		}
 
+		if ( ! self::writes_allowed() ) { return false; }
 		if ( ! self::table_exists() ) { return false; }
 		$owner_guard = self::acquire_post_owner_guard( $post_id );
 		if ( false === $owner_guard ) { return false; }
@@ -1012,7 +1031,7 @@ class Mobo_Core_Product_Map {
 	public function restore_variation_rows_snapshot( $post_id, $rows ) {
 		global $wpdb;
 		$connection_id = self::connection_id();
-		if ( $connection_id <= 0 ) { return false; }
+		if ( $connection_id <= 0 || ! self::writes_allowed() ) { return false; }
 
 		$post_id = absint( $post_id );
 		if ( $post_id <= 0 || ! is_array( $rows ) || ! self::table_exists() ) {
@@ -1275,6 +1294,9 @@ class Mobo_Core_Product_Map {
 	 */
 	public function seed_from_legacy_meta( $limit = 500 ) {
 		if ( ! self::is_default_connection() ) { return array( 'products' => 0, 'variations' => 0, 'stalled' => false ); }
+		/* Ownership pending: seeding now would write Connection rows beside the
+		 * legacy connection_id=0 rows. Stalled (retried), never "completed". */
+		if ( ! self::writes_allowed() ) { return array( 'products' => 0, 'variations' => 0, 'stalled' => true ); }
 		global $wpdb;
 
 		$limit = max( 50, min( 2000, absint( $limit ) ) );
@@ -1331,7 +1353,7 @@ class Mobo_Core_Product_Map {
 		$last_hash   = sanitize_text_field( (string) $last_hash );
 		$incomplete  = $sync_incomplete ? 1 : 0;
 
-		if ( $connection_id <= 0 || ! self::is_default_connection() || '' === $guid || $post_id <= 0 || ! in_array( $object_type, array( self::TYPE_PRODUCT, self::TYPE_VARIATION ), true ) || ! self::table_exists() ) {
+		if ( $connection_id <= 0 || ! self::writes_allowed() || ! self::is_default_connection() || '' === $guid || $post_id <= 0 || ! in_array( $object_type, array( self::TYPE_PRODUCT, self::TYPE_VARIATION ), true ) || ! self::table_exists() ) {
 			return false;
 		}
 

@@ -16,6 +16,7 @@
  */
 
 require __DIR__ . '/pricing-test-stubs.php';
+if ( ! defined( 'MOBO_CORE_VERSION' ) ) { define( 'MOBO_CORE_VERSION', '10.34.99' ); }
 if ( ! defined( 'HOUR_IN_SECONDS' ) ) { define( 'HOUR_IN_SECONDS', 3600 ); }
 require_once $t_inc . 'class-mobo-core-product-pricing-policy.php';
 require_once $t_inc . 'class-mobo-core-pricing-legacy-semantics.php';
@@ -414,13 +415,13 @@ t_same( '1125000', $p['regular_price'], 'calculator: percentage "12/5" -> 12.5 %
 t_setting( 'mobo_dynamic_price', json_encode( array( array( 'is_active' => 'true', 'low' => 0, 'high' => 0, 'benefit_type' => 'static', 'benefit' => '50000ت' ) ) ) );
 $p = calc()->calculate_price_pair( 0, '1000000', null, 'product' );
 t_same( '1050000', $p['regular_price'], 'calculator: leftover character -> digits-only value (+50,000), never 0' );
-t_check( isset( $GLOBALS['t_options']['mobo_core_ambiguous_benefits_reported']['50000ت'] ), '...reported once (pricing_rule_benefit_unrecognized)' );
+t_check( isset( $GLOBALS['t_options']['mobo_core_ambiguous_benefits_reported']['50000ت|unrecognized'] ), '...reported once (pricing_rule_benefit_unrecognized)' );
 t_setting( 'mobo_dynamic_price', json_encode( array( array( 'is_active' => 'true', 'low' => 0, 'high' => 0, 'benefit_type' => 'static', 'benefit' => '-5000' ) ) ) );
 $p = calc()->calculate_price_pair( 0, '1000000', null, 'product' );
 t_same( '1000000', $p['regular_price'], 'calculator: negative -> 0 (never below the base price)' );
-t_check( isset( $GLOBALS['t_options']['mobo_core_ambiguous_benefits_reported']['-5000'] ), '...reported once (pricing_rule_benefit_negative)' );
+t_check( isset( $GLOBALS['t_options']['mobo_core_ambiguous_benefits_reported']['-5000|negative'] ), '...reported once (pricing_rule_benefit_negative)' );
 $cs = file_get_contents( $t_inc . 'class-mobo-core-price-calculator.php' );
-t_check( false !== strpos( $cs, "'pricing_rule_benefit_negative' : 'pricing_rule_benefit_unrecognized'" ), '...both problem codes exist' );
+t_check( false !== strpos( $cs, "'negative'          => array( 'pricing_rule_benefit_negative'" ) && false !== strpos( $cs, "'unrecognized'      => array( 'pricing_rule_benefit_unrecognized'" ), '...both problem codes exist' );
 
 /* differing rows: only active rows */
 $rows = Mobo_Core_Pricing_Legacy_Semantics::differing_benefit_rows( json_encode( array(
@@ -466,35 +467,135 @@ $st = $adopt( 'dynamic-price', array(
 ) );
 t_check( 2 === count( $st['decimalRows'] ), '...a Connection without its own price type follows the installation (dynamic here)' );
 
-/* one Reprice run at adoption, only for affected stores */
-if ( ! class_exists( 'Mobo_Core_Reprice_Queue', false ) ) {
-	class Mobo_Core_Reprice_Queue {
-		public static $starts = array(); public static $result = array( 'success' => true );
-		public function start( $source = 'admin' ) { self::$starts[] = $source; return self::$result; }
-	}
+/* one Reprice run, started by the cron runner (see [12]) - never at adoption */
+final class Mobo_Core_Reprice_Queue {
+	public static $starts = array(); public static $result = array( 'success' => true ); public static $running_current = false;
+	public function start( $source = 'admin' ) { self::$starts[] = array( $source, Mobo_Core_Connection_Context::$id ); return self::$result; }
+	public function running_generation_current() { return self::$running_current; }
 }
-if ( ! class_exists( 'Mobo_Core_Lock', false ) ) { class Mobo_Core_Lock {} }
+final class Mobo_Core_Lock {
+	public static $held = array();
+	public static function acquire( $name, $ttl = 30 ) { if ( isset( self::$held[ $name ] ) && self::$held[ $name ] > time() ) { return false; } self::$held[ $name ] = time() + $ttl; return 'tok'; }
+	public static function release( $name, $token ) { unset( self::$held[ $name ] ); return true; }
+}
+final class Mobo_Core_Migration { public static $ready = false; public static function normal_runtime_ready( &$reason = null ) { return self::$ready; } }
+final class Mobo_Core_Storage_Schema { public static $ready = false; public static function is_ready() { return self::$ready; } public static function table_name( $k ) { return ''; } }
 Mobo_Core_Reprice_Queue::$starts = array();
 $st = $adopt( 'static-price', array() );
 t_same( array(), Mobo_Core_Reprice_Queue::$starts, 'unaffected upgraded store: no Reprice run' );
-Mobo_Core_Reprice_Queue::$result = array( 'success' => false, 'status' => 'locked' );
 $st = $adopt( 'dynamic-price', array() );
-t_check( array( 'pricing_semantics' ) === Mobo_Core_Reprice_Queue::$starts && ! empty( $st['repricePending'] ) && empty( $st['repriceQueuedAt'] ), 'affected store: the Reprice queue is asked once at adoption; busy -> stays pending' );
-Mobo_Core_Pricing_Legacy_Semantics::maybe_queue_reprice();
-t_same( 1, count( Mobo_Core_Reprice_Queue::$starts ), '...retried at most every 10 minutes' );
-Mobo_Core_Reprice_Queue::$result = array( 'success' => true );
-$s2 = Mobo_Core_Pricing_Legacy_Semantics::state(); $s2['repriceTriedAt'] = time() - 700; update_option( Mobo_Core_Pricing_Legacy_Semantics::OPTION, $s2 ); Mobo_Core_Pricing_Legacy_Semantics::reset_cache();
-t_check( true === Mobo_Core_Pricing_Legacy_Semantics::maybe_queue_reprice() && 2 === count( Mobo_Core_Reprice_Queue::$starts ), '...started when the queue is free' );
-Mobo_Core_Pricing_Legacy_Semantics::reset_cache();
-$s3 = Mobo_Core_Pricing_Legacy_Semantics::state(); $s3['repriceTriedAt'] = 0; update_option( Mobo_Core_Pricing_Legacy_Semantics::OPTION, $s3 ); Mobo_Core_Pricing_Legacy_Semantics::reset_cache();
-t_check( false === Mobo_Core_Pricing_Legacy_Semantics::maybe_queue_reprice() && 2 === count( Mobo_Core_Reprice_Queue::$starts ) && ! empty( Mobo_Core_Pricing_Legacy_Semantics::state()['repriceQueuedAt'] ), '...and only once' );
-$ls4 = file_get_contents( $t_inc . 'class-mobo-core-pricing-legacy-semantics.php' );
-$rn  = substr( $ls4, strpos( $ls4, 'public static function render_admin_notice()' ), 400 );
-t_check( false !== strpos( $rn, 'self::maybe_queue_reprice();' ), '...a pending run is retried from the admin notice (web request, weak hosting)' );
+t_check( array() === Mobo_Core_Reprice_Queue::$starts && ! empty( $st['repricePending'] ), 'affected store: adoption only records "re-price pending" (tables/Connections do not exist yet at adoption)' );
 
 /* rule editor: raw POST text goes to the parser */
 $ad4 = file_get_contents( $t_inc . 'class-mobo-core-admin.php' );
 $cl  = substr( $ad4, strpos( $ad4, 'private function collect_dynamic_price_rows_from_post' ), 3600 );
 t_check( false === strpos( $cl, 'wc_format_decimal( $benefit_values[ $i ] )' ) && false !== strpos( $cl, "Mobo_Core_Dynamic_Price_Rules::parse_benefit( \$benefit_raw, \$benefit_type )['value']" ) && false !== strpos( $cl, "'benefit'      => \$benefit," ), 'rule editor: the raw text is parsed ("۵۰٬۰۰۰" saved as 50000, "50.000" as 50000), not wc_format_decimal + float' );
+
+echo "\n[12] review of asis2: cron-driven re-price, no restart of a current run, unclear benefits flagged\n";
+/* A 10.33.67-shaped upgrade, the administrator never opens wp-admin. */
+Mobo_Core_Connection_Repository::$rows = array( 1 => t_connection_row( 1, 'IRT' ), 7 => t_connection_row( 7, 'IRT' ) );
+Mobo_Core_Reprice_Queue::$starts = array(); Mobo_Core_Reprice_Queue::$result = array( 'success' => true ); Mobo_Core_Reprice_Queue::$running_current = false;
+Mobo_Core_Lock::$held = array(); Mobo_Core_Migration::$ready = false; Mobo_Core_Storage_Schema::$ready = false;
+$st = $adopt( 'dynamic-price', array() );
+t_check( array() === Mobo_Core_Reprice_Queue::$starts && ! empty( $st['repricePending'] ), 'upgrade: adoption starts nothing, "re-price pending" persisted' );
+$cron = static function () { return Mobo_Core_Pricing_Legacy_Semantics::maybe_queue_reprice(); }; // the runner's pricing self-healing call
+update_option( 'mobo_core_db_version', '10.33.67' );
+Mobo_Core_Migration::$ready = true; Mobo_Core_Storage_Schema::$ready = true;
+t_check( false === $cron() && array() === Mobo_Core_Reprice_Queue::$starts && ! empty( Mobo_Core_Pricing_Legacy_Semantics::state()['repricePending'] ), 'release blocker: migration not completed (db_version 10.33.67) -> nothing started even with runtime + storage ready, still pending' );
+update_option( 'mobo_core_db_version', MOBO_CORE_VERSION );
+Mobo_Core_Migration::$ready = false; Mobo_Core_Storage_Schema::$ready = false;
+t_check( false === $cron() && array() === Mobo_Core_Reprice_Queue::$starts && ! empty( Mobo_Core_Pricing_Legacy_Semantics::state()['repricePending'] ), 'cron while the runtime is not ready: nothing started, still pending' );
+Mobo_Core_Migration::$ready = true;
+t_check( false === $cron() && array() === Mobo_Core_Reprice_Queue::$starts, '...runtime ready but custom storage not ready: nothing started, no attempt used' );
+Mobo_Core_Storage_Schema::$ready = true;
+Mobo_Core_Reprice_Queue::$result = array( 'success' => false, 'status' => 'db-read-failed' );
+t_check( false === $cron() && 1 === count( Mobo_Core_Reprice_Queue::$starts ) && ! empty( Mobo_Core_Pricing_Legacy_Semantics::state()['repricePending'] ), 'cron: Reprice could not start -> "pending" kept (persisted until a real start)' );
+Mobo_Core_Reprice_Queue::$result = array( 'success' => true );
+t_check( false === $cron() && 1 === count( Mobo_Core_Reprice_Queue::$starts ), '...the next attempt waits 10 minutes (atomic lease, shared by every request)' );
+Mobo_Core_Lock::$held = array(); // 10 minutes later
+Mobo_Core_Connection_Context::$id = 7; // the runner may be in another Connection's context
+$ok = $cron();
+Mobo_Core_Connection_Context::$id = 1;
+$st = Mobo_Core_Pricing_Legacy_Semantics::state();
+t_check( true === $ok && 2 === count( Mobo_Core_Reprice_Queue::$starts ) && array( 'pricing_semantics', 1 ) === Mobo_Core_Reprice_Queue::$starts[1] && empty( $st['repricePending'] ) && ! empty( $st['repriceQueuedAt'] ), 'cron: the Reprice run starts in the Default Connection context, with no admin visit' );
+Mobo_Core_Lock::$held = array();
+t_check( false === $cron() && 2 === count( Mobo_Core_Reprice_Queue::$starts ), '...and only once' );
+/* An administrator's run for the current policy is never restarted. */
+Mobo_Core_Reprice_Queue::$starts = array(); Mobo_Core_Lock::$held = array();
+$st = $adopt( 'dynamic-price', array() );
+update_option( 'mobo_core_db_version', MOBO_CORE_VERSION );
+Mobo_Core_Reprice_Queue::$running_current = true;
+t_check( false === $cron() && array() === Mobo_Core_Reprice_Queue::$starts && 'already-running' === Mobo_Core_Pricing_Legacy_Semantics::state()['repriceOutcome'] && ! empty( Mobo_Core_Pricing_Legacy_Semantics::state()['repriceQueuedAt'] ), 'a running Reprice for the current policy is kept (not restarted) and counts as the re-price' );
+Mobo_Core_Reprice_Queue::$running_current = false;
+$rq = file_get_contents( $t_inc . 'class-mobo-core-reprice-queue.php' );
+t_check( false !== strpos( $rq, "return 'running' === (string) ( \$state['status'] ?? '' ) && \$this->generation_matches_current_policy( \$state );" ), '...running = status running with a matching policy fingerprint' );
+/* Concurrency: two requests in the same second -> one attempt. */
+Mobo_Core_Reprice_Queue::$starts = array(); Mobo_Core_Lock::$held = array();
+$st = $adopt( 'dynamic-price', array() );
+update_option( 'mobo_core_db_version', MOBO_CORE_VERSION );
+Mobo_Core_Reprice_Queue::$result = array( 'success' => false, 'status' => 'locked' );
+$cron(); Mobo_Core_Pricing_Legacy_Semantics::reset_cache(); $cron();
+t_same( 1, count( Mobo_Core_Reprice_Queue::$starts ), 'two concurrent attempts -> one Reprice start (the attempt marker is an atomic lease, not a read-then-write option)' );
+Mobo_Core_Reprice_Queue::$result = array( 'success' => true );
+Mobo_Core_Migration::$ready = false; Mobo_Core_Storage_Schema::$ready = false;
+/* Wiring. */
+$ls5 = file_get_contents( $t_inc . 'class-mobo-core-pricing-legacy-semantics.php' );
+$ad5 = substr( $ls5, strpos( $ls5, 'public static function adopt_on_upgrade(' ), 3000 );
+t_check( false === strpos( $ad5, 'self::maybe_queue_reprice();' ), 'adoption no longer calls the Reprice queue' );
+$cr5  = file_get_contents( $t_inc . 'class-mobo-core-cron-runner.php' );
+$heal = substr( $cr5, strpos( $cr5, '/* Pricing self-healing (cheap; once per invocation)' ), 4000 );
+t_check( false !== strpos( $heal, "\$round['pricingSemanticsReprice'] = Mobo_Core_Pricing_Legacy_Semantics::maybe_queue_reprice();" ) && strpos( $heal, 'maybe_queue_reprice' ) < strpos( $heal, '/* Reprice queue. */' ), 'the runner\'s pricing self-healing starts it, before the Reprice stage of the same invocation' );
+$mq = substr( $ls5, strpos( $ls5, 'public static function maybe_queue_reprice()' ), 2500 );
+t_check( false !== strpos( $mq, "MOBO_CORE_VERSION !== trim( (string) get_option( 'mobo_core_db_version', '' ) )" ) && false !== strpos( $mq, 'Mobo_Core_Migration::normal_runtime_ready()' ) && false !== strpos( $mq, 'Mobo_Core_Storage_Schema::is_ready()' ) && false !== strpos( $mq, 'Mobo_Core_Connection_Context::run(' ), '...gated on the normal runtime and storage, run in the Default Connection context' );
+
+/* Parser: unclear benefits are flagged, never applied silently. */
+$P = array( 'Mobo_Core_Dynamic_Price_Rules', 'parse_benefit' );
+foreach ( array(
+	array( '12,5', 'percentage', 125.0, 'percent_separator' ),
+	array( '۱۲٬۵', 'percentage', 125.0, 'percent_separator' ),
+	array( '7،25', 'percentage', 725.0, 'percent_separator' ),
+	array( '1,250', 'percentage', 1250.0, '' ),
+	array( '5%', 'static', 5.0, 'unit_mismatch' ),
+	array( '12 تومان', 'percentage', 12.0, 'unit_mismatch' ),
+	array( '12%', 'percentage', 12.0, '' ),
+	array( '50000 تومان', 'static', 50000.0, '' ),
+	array( "\u{2010}5", 'static', 0.0, 'negative' ),
+	array( "\u{2013}5", 'percentage', 0.0, 'negative' ),
+	array( "\u{2014}5", 'static', 0.0, 'negative' ),
+	array( "\u{2015}5", 'static', 0.0, 'negative' ),
+	array( "\u{FE63}5", 'static', 0.0, 'negative' ),
+	array( "\u{FF0D}5", 'static', 0.0, 'negative' ),
+) as $c ) {
+	$r = call_user_func( $P, $c[0], $c[1] );
+	t_check( abs( $r['value'] - $c[2] ) < 0.000001 && $c[3] === $r['problem'], sprintf( '"%s" (%s) -> %s%s', $c[0], $c[1], $c[2], '' !== $c[3] ? ' + problem ' . $c[3] : '' ) );
+}
+t_reset();
+t_semantics( null );
+t_setting( 'mobo_price_type', 'dynamic-price' );
+t_setting( 'mobo_dynamic_price', json_encode( array( array( 'is_active' => 'true', 'low' => 0, 'high' => 0, 'benefit_type' => 'percentage', 'benefit' => '12,5' ) ) ) );
+$p = calc()->calculate_price_pair( 0, '1000000', null, 'product' );
+t_check( '2250000' === $p['regular_price'] && isset( $GLOBALS['t_options']['mobo_core_ambiguous_benefits_reported']['12,5|percent_separator'] ), 'calculator: percentage "12,5" keeps the 10.33.67 reading (125 %, the price the store already had) and raises a problem' );
+t_setting( 'mobo_dynamic_price', json_encode( array( array( 'is_active' => 'true', 'low' => 0, 'high' => 0, 'benefit_type' => 'static', 'benefit' => '5%' ) ) ) );
+$p = calc()->calculate_price_pair( 0, '1000000', null, 'product' );
+t_check( '1000005' === $p['regular_price'] && isset( $GLOBALS['t_options']['mobo_core_ambiguous_benefits_reported']['5%|unit_mismatch'] ), 'calculator: "5%" in a fixed-amount row -> +5 applied as written, unit mismatch reported' );
+$cs5 = file_get_contents( $t_inc . 'class-mobo-core-price-calculator.php' );
+t_check( false !== strpos( $cs5, "'pricing_rule_benefit_unit_mismatch'" ) && false !== strpos( $cs5, "'percent_separator' => array( 'pricing_rule_benefit_ambiguous'" ), '...problem codes for both' );
+/* Rule editor: an unclear benefit refuses the save with the row and reason. */
+$adm5 = file_get_contents( $t_inc . 'class-mobo-core-admin.php' );
+$vp   = substr( $adm5, strpos( $adm5, 'private function validate_pricing_post()' ), 800 );
+t_check( false !== strpos( $vp, 'array_merge( $this->dynamic_benefit_input_problems(),' ), 'rule editor: unclear benefits join the blocking validation (the saved rules stay in force)' );
+if ( ! function_exists( 'wp_unslash' ) ) { function wp_unslash( $v ) { return $v; } }
+$m0 = strpos( $adm5, '	private function dynamic_benefit_input_problems() {' );
+$m1 = strpos( $adm5, "\n\t}\n", $m0 ) + 4;
+eval( 'final class T_Admin_Probe { ' . str_replace( 'private function dynamic_benefit_input_problems', 'public function dynamic_benefit_input_problems', substr( $adm5, $m0, $m1 - $m0 ) ) . ' }' );
+$_POST = array(
+	'mobo_dynamic_low'          => array( '0', '1000001', '', '2000001', '3000001', '4000001', '5000001' ),
+	'mobo_dynamic_high'         => array( '1000000', '2000000', '', '3000000', '4000000', '5000000', '' ),
+	'mobo_dynamic_benefit_type' => array( 'percentage', 'static', 'static', 'static', 'percentage', 'static', 'percentage' ),
+	'mobo_dynamic_benefit'      => array( '12,5', '50.000', '', '5%', '12.5', '-5', '۱۲٫۵' ),
+);
+$errs = ( new T_Admin_Probe() )->dynamic_benefit_input_problems();
+$_POST = array();
+t_check( 4 === count( $errs ) && 0 === strpos( $errs[0], 'ردیف 1: سود درصدی «12,5» مبهم است' ) && 0 === strpos( $errs[1], 'ردیف 2: سود «50.000» مبهم است' ) && 0 === strpos( $errs[2], 'ردیف 3: واحد سود «5%»' ) && 0 === strpos( $errs[3], 'ردیف 5: سود «-5» منفی است' ), 'rule editor: "12,5" %, "50.000", "5%" fixed and "-5" are refused with their row (empty rows skipped); "12.5" and "۱۲٫۵" pass' );
 
 t_done();

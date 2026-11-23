@@ -185,11 +185,21 @@ final class Mobo_Core_Pricing_Legacy_Semantics {
 		return array_values( array_unique( $values ) );
 	}
 
+	/** Atomic attempt marker for the decimal re-price (one try per 10 min, all requests). */
+	const REPRICE_ATTEMPT_LOCK = 'pricing_semantics_reprice';
+
 	/**
 	 * Q23 follow-up: an upgraded store whose active dynamic rules now read
 	 * differently re-prices its catalog once through the existing Reprice queue
-	 * (otherwise it shows mixed prices until the next full Source sync). Retried
-	 * (10 min apart) while the queue cannot start; never for unaffected stores.
+	 * (otherwise it shows mixed prices until the next full Source sync).
+	 *
+	 * Started by the cron runner's pricing self-healing (no admin visit needed),
+	 * never at adoption: adoption runs before tables, Connections and storage
+	 * exist. Runs only when the normal runtime and the custom storage are ready,
+	 * in the Default Connection context. "Pending" stays persisted until a run
+	 * really starts. A run already in progress for the current policy is not
+	 * restarted. One attempt per 10 minutes across concurrent requests (atomic
+	 * lease, deliberately not released). Never for unaffected stores.
 	 *
 	 * @return bool Whether a Reprice run was started now.
 	 */
@@ -198,26 +208,61 @@ final class Mobo_Core_Pricing_Legacy_Semantics {
 		if ( empty( $state['repricePending'] ) || ! empty( $state['repriceQueuedAt'] ) || empty( $state['decimalRows'] ) ) {
 			return false;
 		}
-		if ( time() - absint( $state['repriceTriedAt'] ?? 0 ) < 600 ) {
+		/* Release blocker (live repro): never before the migration has COMPLETED -
+		 * a Reprice during the upgrade window raced the Connection ownership step. */
+		if ( ! defined( 'MOBO_CORE_VERSION' ) || MOBO_CORE_VERSION !== trim( (string) get_option( 'mobo_core_db_version', '' ) ) ) {
 			return false;
 		}
-		$state['repriceTriedAt'] = time();
-		$started                 = false;
-		if ( class_exists( 'Mobo_Core_Reprice_Queue' ) && class_exists( 'Mobo_Core_Lock' ) && class_exists( 'Mobo_Core_Legacy_Rules' ) ) {
-			try {
-				$result  = ( new Mobo_Core_Reprice_Queue() )->start( 'pricing_semantics' );
-				$started = is_array( $result ) && ! empty( $result['success'] );
-			} catch ( Throwable $e ) {
-				$started = false;
-			}
+		if ( ! class_exists( 'Mobo_Core_Migration' ) || ! Mobo_Core_Migration::normal_runtime_ready()
+			|| ! class_exists( 'Mobo_Core_Storage_Schema' ) || ! Mobo_Core_Storage_Schema::is_ready()
+			|| ! class_exists( 'Mobo_Core_Reprice_Queue' ) || ! class_exists( 'Mobo_Core_Lock' ) || ! class_exists( 'Mobo_Core_Connection_Context' ) ) {
+			return false;
 		}
-		if ( $started ) {
+		$default_id = self::default_connection_id();
+		if ( $default_id <= 0 ) {
+			return false;
+		}
+		if ( false === Mobo_Core_Lock::acquire( self::REPRICE_ATTEMPT_LOCK, 600 ) ) {
+			return false;
+		}
+		$outcome = 'failed';
+		try {
+			$outcome = (string) Mobo_Core_Connection_Context::run(
+				$default_id,
+				static function () {
+					$queue = new Mobo_Core_Reprice_Queue();
+					if ( method_exists( $queue, 'running_generation_current' ) && $queue->running_generation_current() ) {
+						return 'already-running';
+					}
+					$result = $queue->start( 'pricing_semantics' );
+					return is_array( $result ) && ! empty( $result['success'] ) ? 'started' : 'failed';
+				}
+			);
+		} catch ( Throwable $e ) {
+			$outcome = 'failed';
+		}
+		$state                   = self::state();
+		$state['repriceTriedAt'] = time();
+		$state['repriceOutcome'] = $outcome;
+		if ( 'started' === $outcome || 'already-running' === $outcome ) {
 			$state['repriceQueuedAt'] = time();
 			$state['repricePending']  = 0;
 		}
 		update_option( self::OPTION, $state, false );
 		self::$state = $state;
-		return $started;
+		return 'started' === $outcome;
+	}
+
+	/** @return int Default Connection id (0 = unknown). */
+	private static function default_connection_id() {
+		if ( ! class_exists( 'Mobo_Core_Connection_Repository' ) ) {
+			return 0;
+		}
+		$default = Mobo_Core_Connection_Repository::get_default();
+		if ( ! is_array( $default ) && method_exists( 'Mobo_Core_Connection_Repository', 'get_default_any' ) ) {
+			$default = Mobo_Core_Connection_Repository::get_default_any();
+		}
+		return is_array( $default ) ? absint( $default['id'] ?? 0 ) : 0;
 	}
 
 	/**
@@ -257,7 +302,8 @@ final class Mobo_Core_Pricing_Legacy_Semantics {
 		update_option( self::OPTION, $state, false );
 		self::$state = $state;
 		self::report();
-		self::maybe_queue_reprice();
+		/* The re-price itself starts from the cron runner once the runtime is
+		 * ready (tables/Connections do not exist yet at this point). */
 	}
 
 	/** Problem report while a legacy semantics with affected data is active. */

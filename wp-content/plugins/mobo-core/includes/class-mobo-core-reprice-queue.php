@@ -118,6 +118,18 @@ class Mobo_Core_Reprice_Queue {
 	}
 
 	/**
+	 * Q23 follow-up: a run is in progress AND was started for the current pricing
+	 * policy (its generation already applies today's semantics), so an automatic
+	 * trigger must not restart it.
+	 *
+	 * @return bool
+	 */
+	public function running_generation_current() {
+		$state = $this->get_state();
+		return 'running' === (string) ( $state['status'] ?? '' ) && $this->generation_matches_current_policy( $state );
+	}
+
+	/**
 	 * Start a new repricing run.
 	 *
 	 * @param string $source Source label.

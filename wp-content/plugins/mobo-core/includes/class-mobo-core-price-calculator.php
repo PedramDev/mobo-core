@@ -484,8 +484,9 @@ class Mobo_Core_Price_Calculator {
 			$benefit_value = (float) $parsed['value'];
 			if ( ! empty( $parsed['ambiguous'] ) ) {
 				self::report_ambiguous_benefit( (string) $condition['benefit'] );
-			} elseif ( ! empty( $parsed['problem'] ) ) {
-				self::report_benefit_problem( (string) $condition['benefit'], (string) $parsed['problem'], $benefit_value );
+			}
+			if ( ! empty( $parsed['problem'] ) ) {
+				self::report_benefit_problem( (string) $condition['benefit'], (string) $parsed['problem'], $benefit_value, $benefit_type );
 			}
 
 			if ( 'static' === $benefit_type ) {
@@ -576,12 +577,13 @@ class Mobo_Core_Price_Calculator {
 	 * reading). Reported once per distinct value.
 	 *
 	 * @param string $raw     Stored benefit.
-	 * @param string $problem negative|unrecognized.
+	 * @param string $problem negative|unrecognized|percent_separator|unit_mismatch.
 	 * @param float  $applied Value applied.
+	 * @param string $type    static|percentage.
 	 * @return void
 	 */
-	private static function report_benefit_problem( $raw, $problem, $applied ) {
-		$key  = substr( sanitize_text_field( (string) $raw ), 0, 32 );
+	private static function report_benefit_problem( $raw, $problem, $applied, $type = 'static' ) {
+		$key  = substr( sanitize_text_field( (string) $raw ), 0, 32 ) . '|' . sanitize_key( (string) $problem );
 		$done = get_option( 'mobo_core_ambiguous_benefits_reported', array() );
 		$done = is_array( $done ) ? $done : array();
 		if ( isset( $done[ $key ] ) || count( $done ) >= 50 ) {
@@ -592,19 +594,25 @@ class Mobo_Core_Price_Calculator {
 		if ( ! class_exists( 'Mobo_Core_Problem_Report' ) ) {
 			return;
 		}
-		$negative = 'negative' === $problem;
+		$shown   = substr( sanitize_text_field( (string) $raw ), 0, 32 );
+		$applied_text = number_format( (float) $applied ) . ( 'percentage' === $type ? '٪' : '' );
+		$catalog = array(
+			'negative'          => array( 'pricing_rule_benefit_negative', sprintf( 'سود «%s» در قیمت‌گذاری پویا منفی است و ۰ در نظر گرفته شد (سود هرگز منفی اعمال نمی‌شود)؛ لطفاً آن را اصلاح کنید', $shown ), 'Negative dynamic-price benefit applied as 0.' ),
+			'unrecognized'      => array( 'pricing_rule_benefit_unrecognized', sprintf( 'سود «%s» در قیمت‌گذاری پویا کاراکتر ناشناخته دارد و مثل نسخه قبل %s در نظر گرفته شد؛ لطفاً آن را فقط با عدد بنویسید', $shown, $applied_text ), 'Dynamic-price benefit with leftover characters applied as its digits (10.33.67 reading).' ),
+			'percent_separator' => array( 'pricing_rule_benefit_ambiguous', sprintf( 'سود درصدی «%s» مبهم است و مثل نسخه قبل %s در نظر گرفته شد؛ اگر منظور عدد اعشاری است آن را با نقطه بنویسید (مثلاً 12.5)', $shown, $applied_text ), 'Percentage benefit with a separator followed by 1-2 digits kept the 10.33.67 reading.' ),
+			'unit_mismatch'     => array( 'pricing_rule_benefit_unit_mismatch', sprintf( 'واحد سود «%s» با نوع قاعده (%s) نمی‌خواند؛ %s در نظر گرفته شد. نوع قاعده یا مقدار را اصلاح کنید', $shown, 'percentage' === $type ? 'درصدی' : 'مبلغ ثابت', $applied_text ), 'Dynamic-price benefit unit does not match the rule type.' ),
+		);
+		$entry = isset( $catalog[ $problem ] ) ? $catalog[ $problem ] : $catalog['unrecognized'];
 		Mobo_Core_Problem_Report::record(
-			$negative ? 'pricing_rule_benefit_negative' : 'pricing_rule_benefit_unrecognized',
+			$entry[0],
 			array(
 				'severity'    => 'warn',
 				'scope'       => 'config',
 				'object_type' => 'site',
 				'object_id'   => 'benefit_' . md5( $key ),
-				'title'       => $negative
-					? sprintf( 'سود «%s» در قیمت‌گذاری پویا منفی است و ۰ در نظر گرفته شد (سود هرگز منفی اعمال نمی‌شود)؛ لطفاً آن را اصلاح کنید', $key )
-					: sprintf( 'سود «%s» در قیمت‌گذاری پویا کاراکتر ناشناخته دارد و مثل نسخه قبل %s در نظر گرفته شد؛ لطفاً آن را فقط با عدد بنویسید', $key, number_format( (float) $applied ) ),
-				'detail'      => $negative ? 'Negative dynamic-price benefit applied as 0.' : 'Dynamic-price benefit with leftover characters applied as its digits (10.33.67 reading).',
-				'data'        => array( 'benefit' => $key, 'applied' => (float) $applied ),
+				'title'       => $entry[1],
+				'detail'      => $entry[2],
+				'data'        => array( 'benefit' => $shown, 'problem' => sanitize_key( (string) $problem ), 'applied' => (float) $applied ),
 			)
 		);
 	}

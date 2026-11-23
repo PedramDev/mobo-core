@@ -155,14 +155,21 @@ final class Mobo_Core_Dynamic_Price_Rules {
 	 *    Persian decimal slash: "12/5" = 12.5);
 	 *  - a STATIC amount with exactly three digits after a single "." and no other
 	 *    separator ("50.000") is read as thousands (50000) and flagged ambiguous;
-	 *  - a negative value means 0 (never negative), flagged 'negative';
+	 *  - a negative value means 0 (never negative), flagged 'negative'; every
+	 *    dash form counts (U+2010-2015, U+2212, U+FE63, U+FF0D);
+	 *  - a PERCENTAGE with a separator followed by one or two digits ("12,5")
+	 *    keeps the 10.33.67 reading (125) and is flagged 'percent_separator' -
+	 *    the merchant probably meant 12.5;
+	 *  - a unit that does not match the row ("5%" in a static row, "12 تومان" in
+	 *    a percentage row) is flagged 'unit_mismatch' (the number is applied);
 	 *  - any other leftover character: the digits-only value (the 10.33.67
 	 *    reading, with Persian digits understood), flagged 'unrecognized' - never
 	 *    a silent 0.
 	 *
 	 * @param mixed  $raw  Stored benefit.
 	 * @param string $type static|percentage.
-	 * @return array{value:float,ambiguous:bool,problem:string}
+	 * @return array{value:float,ambiguous:bool,problem:string} problem: '' |
+	 *         negative | unrecognized | percent_separator | unit_mismatch.
 	 */
 	public static function parse_benefit( $raw, $type = 'static' ) {
 		$result = static function ( $value, $ambiguous = false, $problem = '' ) {
@@ -177,9 +184,13 @@ final class Mobo_Core_Dynamic_Price_Rules {
 			array(
 				'۰' => '0', '۱' => '1', '۲' => '2', '۳' => '3', '۴' => '4', '۵' => '5', '۶' => '6', '۷' => '7', '۸' => '8', '۹' => '9',
 				'٠' => '0', '١' => '1', '٢' => '2', '٣' => '3', '٤' => '4', '٥' => '5', '٦' => '6', '٧' => '7', '٨' => '8', '٩' => '9',
-				'٫' => '.', "\u{2212}" => '-',
+				'٫' => '.', "\u{2212}" => '-', "\u{2010}" => '-', "\u{2011}" => '-', "\u{2012}" => '-',
+				"\u{2013}" => '-', "\u{2014}" => '-', "\u{2015}" => '-', "\u{FE63}" => '-', "\u{FF0D}" => '-',
 			)
 		);
+		$has_percent  = 1 === preg_match( '/[%٪]/u', $text );
+		$has_currency = 1 === preg_match( '/تومان|تومن|ریال|tomans?|rials?|irt|irr/iu', $text );
+		$mismatch     = ( 'percentage' === $type && $has_currency ) || ( 'percentage' !== $type && $has_percent );
 		/* "12%", "50000 تومان", "IRT 50,000": unit marks at either end. */
 		$unit = '(?:[\s\x{00A0}\x{200C}%٪]|تومان|تومن|ریال|tomans?|rials?|irt|irr)+';
 		$text = (string) preg_replace( '/^' . $unit . '|' . $unit . '$/iu', '', $text );
@@ -191,6 +202,11 @@ final class Mobo_Core_Dynamic_Price_Rules {
 		}
 		if ( 'percentage' === $type ) {
 			$text = str_replace( '/', '.', $text );
+			if ( 1 === preg_match( '/[,٬،]\d{1,2}(?!\d)/u', $text ) ) {
+				/* "12,5": 12.5 or 125? Keep the 10.33.67 reading, never guess silently. */
+				$digits = (string) preg_replace( '/[^0-9]/', '', $text );
+				return $result( '' === $digits ? 0.0 : (float) $digits, false, 'percent_separator' );
+			}
 		}
 		$had_separator = 1 === preg_match( '/[,٬،\s\x{00A0}\x{200C}]/u', $text );
 		$text          = (string) preg_replace( '/[,٬،\s\x{00A0}\x{200C}]/u', '', $text );
@@ -203,7 +219,7 @@ final class Mobo_Core_Dynamic_Price_Rules {
 			$text = str_replace( '.', '', $text );
 		}
 		if ( '' !== $text && is_numeric( $text ) && 1 === preg_match( '/^\d*\.?\d*$/', $text ) ) {
-			return $result( (float) $text, $ambiguous );
+			return $result( (float) $text, $ambiguous, $mismatch ? 'unit_mismatch' : '' );
 		}
 		$digits = (string) preg_replace( '/[^0-9]/', '', $text );
 		return $result( '' === $digits ? 0.0 : (float) $digits, false, 'unrecognized' );
