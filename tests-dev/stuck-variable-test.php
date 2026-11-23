@@ -5,6 +5,10 @@
  * signals, grace anchored to first sight); Connection-scoped indexed queries;
  * bounded refresh (slot claim, backoff, after the queue rounds); owner
  * Connection on problems; rotating window (unknown, not stuck).
+ * Review 3: the cap counts active time only (paused while the queue drains
+ * with the product's events in it, while it progresses, while its Connection
+ * is disabled, over an outage gap); the detector runs before the rounds when
+ * overdue; partial reports merge clocks instead of trimming them.
  * Real Mobo_Core_Stuck_Variable_Detector, stubbed WordPress.
  * Run: php tests-dev/stuck-variable-test.php
  */
@@ -25,21 +29,38 @@ function sanitize_text_field( $v ) { return trim( (string) $v ); }
 /* Fake catalog per Connection: candidates, map, events (guid => updated unix), behind rows (guid => updated unix). */
 class T_WPDB {
 	public $prefix = 'wp_'; public $last_error = ''; public $args = array(); public $sqls = array(); public $throw = false;
-	public $cand = array(); public $map = array(); public $events = array(); public $behind = array();
+	public $cand = array(); public $map = array(); public $events = array(); public $behind = array(); public $applied = array(); public $done = array();
 	public function esc_like( $s ) { return $s; }
 	public function prepare( $q, ...$a ) { if ( isset( $a[0] ) && is_array( $a[0] ) ) { $a = $a[0]; } $this->args = $a; return $q; }
-	public function get_var( $q ) { return false !== strpos( $q, 'SHOW TABLES' ) ? 'wp_mobo_product_map' : null; }
-	private function fresh( $set, $cid ) {
-		$cutoff = strtotime( end( $this->args ) . ' UTC' ); $guids = array_slice( $this->args, 1, -1 ); $out = array();
-		foreach ( $guids as $g ) { if ( isset( $set[ $cid ][ $g ] ) && $set[ $cid ][ $g ] >= $cutoff ) { $out[] = $g; } }
+	public function get_var( $q ) {
+		$this->sqls[] = $q;
+		if ( false !== strpos( $q, 'SHOW TABLES' ) ) { return 'wp_mobo_product_map'; }
+		if ( false !== strpos( $q, "status = 'done' AND updated_at >= %s" ) ) { $cid = (int) $this->args[0]; return isset( $this->done[ $cid ] ) && $this->done[ $cid ] >= strtotime( $this->args[1] . ' UTC' ) ? '1' : null; }
+		return null;
+	}
+	/* events: cid => guid => updated unix (waiting) or array( updated, error ) */
+	private function ev_rows() {
+		$cutoff = strtotime( $this->args[0] . ' UTC' ); $cid = (int) $this->args[1]; $out = array();
+		foreach ( array_slice( $this->args, 2 ) as $g ) {
+			if ( ! isset( $this->events[ $cid ][ $g ] ) ) { continue; }
+			$e = $this->events[ $cid ][ $g ]; $u = is_array( $e ) ? $e[0] : $e; $err = is_array( $e ) && ! empty( $e[1] );
+			$out[] = array( 'entity_guid' => $g, 'fresh' => $u >= $cutoff ? '1' : '0', 'waiting' => $err ? '0' : '1' );
+		}
+		return $out;
+	}
+	private function state_rows( $products ) {
+		$cutoff = strtotime( $this->args[0] . ' UTC' ); $cid = (int) $this->args[1]; $out = array();
+		foreach ( array_slice( $this->args, 2 ) as $g ) {
+			$b = isset( $this->behind[ $cid ][ $g ] ) && $this->behind[ $cid ][ $g ] >= $cutoff;
+			$a = $products && isset( $this->applied[ $cid ][ $g ] ) ? $this->applied[ $cid ][ $g ] : null;
+			if ( $b || null !== $a ) { $out[] = array( 'product_guid' => $g, 'applied' => (string) (int) $a, 'behind' => $b ? '1' : '0' ); }
+		}
 		return $out;
 	}
 	public function get_col( $q ) {
 		$this->sqls[] = $q;
 		if ( $this->throw && false !== strpos( $q, 'SELECT DISTINCT connection_id' ) ) { throw new RuntimeException( 'killed' ); }
 		if ( false !== strpos( $q, 'SELECT DISTINCT connection_id' ) ) { return array_keys( $this->cand ); }
-		if ( false !== strpos( $q, 'FROM wp_mobo_sync_events' ) ) { return $this->fresh( $this->events, (int) $this->args[0] ); }
-		if ( false !== strpos( $q, 'FROM wp_mobo_products ' ) || false !== strpos( $q, 'FROM wp_mobo_variants ' ) ) { return $this->fresh( $this->behind, (int) $this->args[0] ); }
 		return array();
 	}
 	public function get_results( $q, $o = null ) {
@@ -47,6 +68,9 @@ class T_WPDB {
 		if ( preg_match( '/m\.connection_id = (\d+) AND m\.wp_post_id/', $q, $m ) ) {
 			$out = array(); foreach ( $this->cand[ (int) $m[1] ] ?? array() as $id ) { $out[] = array( 'ID' => $id, 'connection_id' => (int) $m[1] ); } return $out;
 		}
+		if ( false !== strpos( $q, 'FROM wp_mobo_sync_events' ) && false !== strpos( $q, 'GROUP BY entity_guid' ) ) { return $this->ev_rows(); }
+		if ( false !== strpos( $q, 'FROM wp_mobo_products ' ) ) { return $this->state_rows( true ); }
+		if ( false !== strpos( $q, 'FROM wp_mobo_variants ' ) ) { return $this->state_rows( false ); }
 		if ( false !== strpos( $q, 'SELECT wp_post_id, remote_guid FROM wp_mobo_product_map WHERE connection_id = %d' ) ) {
 			$cid = (int) $this->args[0]; $out = array();
 			foreach ( array_slice( $this->args, 1 ) as $id ) { if ( isset( $this->map[ $cid ][ $id ] ) ) { $out[] = array( 'wp_post_id' => $id, 'remote_guid' => $this->map[ $cid ][ $id ] ); } }
@@ -59,6 +83,7 @@ $wpdb = new T_WPDB(); $GLOBALS['wpdb'] = $wpdb;
 final class Mobo_Core_Sync_Event_Store { public static function table_name() { return 'wp_mobo_sync_events'; } }
 final class Mobo_Core_Product_State_Repository { public static function table_name() { return 'wp_mobo_products'; } }
 final class Mobo_Core_Variant_State_Repository { public static function table_name() { return 'wp_mobo_variants'; } }
+final class Mobo_Core_Connection_Repository { public static $disabled = array(); public static function get_by_id( $id ) { return array( 'id' => $id, 'is_enabled' => isset( self::$disabled[ $id ] ) ? 0 : 1 ); } }
 final class Mobo_Core_Revision_Recovery { public static $req = array(); public static function requests() { return self::$req; } }
 final class Mobo_Core_Problem_Report {
 	public static $open = array(); public static $recorded = array(); public static $resolved = array();
@@ -69,7 +94,8 @@ final class Mobo_Core_Problem_Report {
 require dirname( __DIR__ ) . '/wp-content/plugins/mobo-core/includes/class-mobo-core-stuck-variable-detector.php';
 $D = 'Mobo_Core_Stuck_Variable_Detector';
 $now = time();
-function reset_all() { global $wpdb; $GLOBALS['o'] = array(); $GLOBALS['tr'] = array(); $wpdb->cand = $wpdb->map = $wpdb->events = $wpdb->behind = array(); $wpdb->throw = false; Mobo_Core_Problem_Report::$open = Mobo_Core_Problem_Report::$recorded = Mobo_Core_Problem_Report::$resolved = array(); Mobo_Core_Revision_Recovery::$req = array(); }
+function fseen( $key ) { $v = $GLOBALS['o'][ Mobo_Core_Stuck_Variable_Detector::FIRST_SEEN_OPTION ][ $key ] ?? null; return is_array( $v ) ? $v['f'] : $v; }
+function reset_all() { global $wpdb; $GLOBALS['o'] = array(); $GLOBALS['tr'] = array(); $wpdb->cand = $wpdb->map = $wpdb->events = $wpdb->behind = $wpdb->applied = $wpdb->done = array(); $wpdb->throw = false; Mobo_Core_Connection_Repository::$disabled = array(); Mobo_Core_Problem_Report::$open = Mobo_Core_Problem_Report::$recorded = Mobo_Core_Problem_Report::$resolved = array(); Mobo_Core_Revision_Recovery::$req = array(); }
 
 echo "[1] classification (grace anchored to first sight, in-flight cap)\n";
 ok( 'in_flight' === $D::classify( array( 'firstSeen' => $now, 'pendingEvents' => true ), $now ), 'fresh pending variant event -> in flight' );
@@ -87,12 +113,12 @@ $wpdb->map    = array( 1 => array( 21 => 'g21', 22 => 'g22' ) );
 $wpdb->behind = array( 1 => array( 'g21' => $now ) );       /* apply keeps failing, deltas keep touching the row */
 $r = $D::classify_rows( $D::find_rows( 1000 ), $now );
 ok( 'in_flight' === $r['classes'][21] && 'grace' === $r['classes'][22], 'first refresh: in flight / grace' );
-ok( isset( $GLOBALS['o'][ $D::FIRST_SEEN_OPTION ]['1:21'] ) && $now === $GLOBALS['o'][ $D::FIRST_SEEN_OPTION ]['1:21'], 'firstSeen persisted per Connection:product' );
+ok( $now === fseen( '1:21' ), 'firstSeen (clock anchor) persisted per Connection:product' );
 $later = $now + 9100;                                         /* 2.5 h later, the stream still renews the row */
 $wpdb->behind = array( 1 => array( 'g21' => $later ) );
 $r = $D::classify_rows( $D::find_rows( 1000 ), $later );
 ok( 'stuck' === $r['classes'][21], 'after the in-flight cap the permanently failing product is stuck although its row is fresh' );
-ok( $now === $GLOBALS['o'][ $D::FIRST_SEEN_OPTION ]['1:21'], '  firstSeen is not renewed by deltas' );
+ok( $now === fseen( '1:21' ), '  firstSeen is not renewed by deltas (no progress, no draining queue)' );
 /* Stale signals do not count: a revision lag untouched for longer than the grace. */
 reset_all();
 $wpdb->cand = array( 1 => array( 31 ) ); $wpdb->map = array( 1 => array( 31 => 'g31' ) );
@@ -114,7 +140,8 @@ $sql = $D::sql( 'wp_', 100, 2 );
 ok( false !== strpos( $sql, 'm.connection_id = 2 AND m.wp_post_id = p.ID' ) && false !== strpos( $sql, 'vm.connection_id = m.connection_id AND vm.parent_remote_guid = m.remote_guid' ), 'candidate SQL: map join and variation evidence scoped by connection_id (index lookups)' );
 $all = implode( "\n", $wpdb->sqls );
 ok( false !== strpos( $all, "FROM wp_mobo_sync_events WHERE connection_id = %d AND event_type IN ('ProductUpdated','UpdateVariant')" ) && false !== strpos( $all, 'FROM wp_mobo_products WHERE connection_id = %d' ) && false !== strpos( $all, 'FROM wp_mobo_variants WHERE connection_id = %d' ) && false !== strpos( $all, 'FROM wp_mobo_product_map WHERE connection_id = %d' ), 'signal queries all lead with connection_id' );
-ok( false !== strpos( $all, "sync_status <> 'failed' AND updated_at >= %s" ) && false !== strpos( $all, "status IN ('pending','processing') AND updated_at >= %s" ), 'only fresh, non-failed signals count' );
+ok( false !== strpos( $all, "MAX(desired_revision > applied_revision AND sync_status <> 'failed' AND updated_at >= %s) AS behind" ) && false !== strpos( $all, "MAX(updated_at >= %s) AS fresh, MAX(last_error IS NULL OR last_error = '') AS waiting" ) && false !== strpos( $all, "status IN ('pending','processing') GROUP BY entity_guid" ), 'fresh-only lag/events; waiting events (no error) of any age reported separately' );
+ok( false !== strpos( $all, "WHERE connection_id = %d AND status = 'done' AND updated_at >= %s LIMIT 1" ), '  draining check leads with connection_id (index status_updated_id)' );
 ok( array( 'error', 1 ) === ( Mobo_Core_Problem_Report::$recorded[41] ?? null ) && array( 'error', 2 ) === ( Mobo_Core_Problem_Report::$recorded[42] ?? null ), 'problems recorded under the owning Connection (1 and 2)' );
 
 echo "\n[4] rotating window: candidates beyond 200 are unknown, not stuck\n";
@@ -139,9 +166,93 @@ ok( absint( $GLOBALS['o'][ $D::REFRESH_OPTION ] ?? 0 ) >= $t && (float) ( $GLOBA
 ok( false === $D::maybe_refresh_from_runner( $t + 600 ), '  so the next tick does not repeat it (back-off 30 min, no pile-up)' );
 $wpdb->throw = false;
 $cron = (string) file_get_contents( dirname( __DIR__ ) . '/wp-content/plugins/mobo-core/includes/class-mobo-core-cron-runner.php' );
-$a = strpos( $cron, 'Mobo_Core_Stuck_Variable_Detector::maybe_refresh_from_runner()' );
-ok( false !== $a && $a > strpos( $cron, "while ( \$rounds < absint( \$config['maxRounds'] ) )" ) && $a < strpos( $cron, '* Health/read-cache refresh is owned by the same deterministic real cron as' ), 'the runner refreshes it AFTER the webhook/queue rounds, before the tail Health refresh' );
-ok( false !== strpos( substr( $cron, $a - 600, 600 ), "has_time_remaining( \$deadline, (float) \$config['safetyMarginSeconds'] + 2.0 )" ), '  bounded by the slice deadline' );
+$loop = strpos( $cron, "while ( \$rounds < absint( \$config['maxRounds'] ) )" );
+$pre  = strpos( $cron, "Mobo_Core_Stuck_Variable_Detector::maybe_refresh_from_runner() ? 'refreshed-overdue'" );
+$a    = strpos( $cron, "Mobo_Core_Stuck_Variable_Detector::maybe_refresh_from_runner() ? 'refreshed' : 'not-due'" );
+ok( false !== $a && $a > $loop && $a < strpos( $cron, '* Health/read-cache refresh is owned by the same deterministic real cron as' ), 'normally the runner refreshes it AFTER the webhook/queue rounds, before the tail Health refresh' );
+ok( false !== strpos( substr( $cron, $a - 700, 700 ), "has_time_remaining( \$deadline, (float) \$config['safetyMarginSeconds'] + 2.0 )" ) && false !== strpos( substr( $cron, $a - 700, 700 ), '! $stuck_detector_ran &&' ), '  bounded by the slice deadline, skipped when it already ran before the rounds' );
+ok( false !== $pre && $pre < $loop && false !== strpos( substr( $cron, $pre - 700, 700 ), 'Mobo_Core_Stuck_Variable_Detector::is_overdue()' ) && false !== strpos( substr( $cron, $pre - 700, 700 ), "has_time_remaining( \$deadline, (float) \$config['safetyMarginSeconds'] + 2.0 )" ), 'review 3: when OVERDUE it runs BEFORE the rounds (a backlog cannot starve it), bounded' );
+$GLOBALS['o'] = array( $D::REFRESH_OPTION => $t - 700, $D::DURATION_OPTION => 0.4 );
+$o1 = $D::is_overdue( $t );
+$GLOBALS['o'][ $D::REFRESH_OPTION ] = $t - 500;
+ok( $o1 && ! $D::is_overdue( $t ) && $D::is_overdue( $t + 0 ) === false, '  overdue = more than 2x the interval (700 s yes, 500 s no)' );
+$GLOBALS['o'] = array();
+ok( $D::is_overdue( $t ), '  never refreshed = overdue' );
+
+echo "\n[8] review 3: the cap counts active time (backlog, progress, outage, disabled Connection)\n";
+/* Simulate refreshes every 5 min over $hours; $each($t) mutates the fake per tick. */
+function ticks( $start, $hours, $each ) { $D = 'Mobo_Core_Stuck_Variable_Detector'; $r = null; for ( $t = $start; $t <= $start + (int) ( $hours * 3600 ); $t += 300 ) { $each( $t ); $r = $D::classify_rows( $D::find_rows( 1000 ), $t ); } return $r; }
+/* (a) a deep backlog that drains: the variant event waits untouched for 4 h. */
+reset_all();
+$wpdb->cand = array( 1 => array( 51 ) ); $wpdb->map = array( 1 => array( 51 => 'g51' ) );
+$wpdb->events = array( 1 => array( 'g51' => $now ) );        /* queued once, never touched again */
+$classes = array();
+$r = ticks( $now, 4, function ( $t ) use ( $wpdb, &$classes ) { $wpdb->done[1] = $t - 60; if ( isset( $classes['x'] ) ) { return; } } );
+ok( 'in_flight' === $r['classes'][51], 'backlog draining: an untouched waiting event after 4 h is still in flight (no error)' );
+ok( fseen( '1:51' ) >= $now + 4 * 3600 - 300, '  its clock was paused the whole time (anchor shifted)' );
+$wpdb->events = array();                                     /* processed, but the product stays Simple */
+$r = $D::classify_rows( $D::find_rows( 1000 ), $now + 4 * 3600 + 300 );
+ok( 'grace' === $r['classes'][51], '  once its events are processed it gets a fresh grace (warn), not an instant error' );
+$r = ticks( $now + 4 * 3600 + 600, 0.6, function ( $t ) use ( $wpdb ) { $wpdb->done[1] = $t - 60; } );
+ok( 'stuck' === $r['classes'][51], '  ...and is stuck (error) 30 active min later: still surfaces' );
+/* (b) a queue that does NOT drain: the same waiting event, no event finishes. */
+reset_all();
+$wpdb->cand = array( 1 => array( 52 ) ); $wpdb->map = array( 1 => array( 52 => 'g52' ) );
+$seen_classes = array();
+$r = ticks( $now, 1, function ( $t ) use ( $wpdb ) { $wpdb->events = array( 1 => array( 'g52' => $t ) ); } );
+ok( 'in_flight' === $r['classes'][52], 'queue not draining: in flight while its event is fresh (1 h)' );
+$r = ticks( $now + 3900, 1.6, function ( $t ) use ( $wpdb ) { $wpdb->events = array( 1 => array( 'g52' => $t ) ); } );
+ok( 'stuck' === $r['classes'][52], '  ERROR after grace + cap (2.5 h of active time) although its event row stays fresh' );
+$wpdb->events = array( 1 => array( 'g52' => $now - 7200 ) );
+$r = $D::classify_rows( $D::find_rows( 1000 ), $now + 9600 );
+ok( 'stuck' === $r['classes'][52], '  a waiting event in a queue that is not draining does not count as in flight' );
+/* (c) permanent apply failure while the queue drains for everyone else. */
+reset_all();
+$wpdb->cand = array( 1 => array( 53 ) ); $wpdb->map = array( 1 => array( 53 => 'g53' ) ); $wpdb->applied = array( 1 => array( 'g53' => 7 ) );
+$r = ticks( $now, 2.6, function ( $t ) use ( $wpdb ) { $wpdb->done[1] = $t - 60; $wpdb->behind = array( 1 => array( 'g53' => $t ) ); } );
+ok( 'stuck' === $r['classes'][53], 'permanent apply failure (lag renewed by deltas, applied never moves, queue draining for others): ERROR after the cap' );
+/* (d) apply progress pauses the clock; the cap applies once progress stops. */
+reset_all();
+$wpdb->cand = array( 1 => array( 54 ) ); $wpdb->map = array( 1 => array( 54 => 'g54' ) );
+$n = 0;
+$r = ticks( $now, 3, function ( $t ) use ( $wpdb, &$n ) { $n++; $wpdb->applied = array( 1 => array( 'g54' => $n ) ); $wpdb->behind = array( 1 => array( 'g54' => $t ) ); } );
+ok( 'in_flight' === $r['classes'][54], 'a long import that keeps applying revisions (3 h): in flight, no error' );
+$r = ticks( $now + 3 * 3600 + 300, 2.6, function ( $t ) use ( $wpdb ) { $wpdb->behind = array( 1 => array( 'g54' => $t ) ); } );
+ok( 'stuck' === $r['classes'][54], '  progress stops: ERROR after 2.5 h without progress' );
+/* (e) outage gap: no refresh for 6 h (cron down / sync paused). */
+reset_all();
+$wpdb->cand = array( 1 => array( 55 ) ); $wpdb->map = array( 1 => array( 55 => 'g55' ) );
+$T = time();
+$GLOBALS['o'] = array( $D::REFRESH_OPTION => $T - 21600, $D::DURATION_OPTION => 0.4, $D::FIRST_SEEN_OPTION => array( '1:55' => array( 'f' => $T - 21900, 't' => $T - 21600, 'r' => -1 ) ) );
+$v = $D::refresh();
+ok( 0 === $v['count'] && $v['outageShift'] >= 21300 && fseen( '1:55' ) >= $T - 700, 'outage: a 6 h refresh gap counts as one interval, the candidate stays in its grace (no error)' );
+ok( 0 === $D::outage_shift( $T - 600, 0.4, $T ) && 0 === $D::outage_shift( $T - 3600, 4.0, $T ) && 21300 === $D::outage_shift( $T - 21600, 0.4, $T ), '  a normal gap (2x interval, or 1 h after a slow refresh) is not an outage' );
+/* (f) disabled Connection: its queue is held on purpose. */
+reset_all();
+$wpdb->cand = array( 3 => array( 56 ) ); $wpdb->map = array( 3 => array( 56 => 'g56' ) ); Mobo_Core_Connection_Repository::$disabled = array( 3 => true );
+$wpdb->events = array( 3 => array( 'g56' => $now - 9000 ) );
+$r = ticks( $now, 3, function ( $t ) {} );
+ok( 'in_flight' === $r['classes'][56] && fseen( '3:56' ) >= $now + 3 * 3600 - 300, 'disabled Connection: waiting events in flight, clock paused (no error)' );
+/* (g) a retrying (erroring) event does not pause the clock. */
+reset_all();
+$wpdb->cand = array( 1 => array( 57 ) ); $wpdb->map = array( 1 => array( 57 => 'g57' ) );
+$r = ticks( $now, 2.6, function ( $t ) use ( $wpdb ) { $wpdb->done[1] = $t - 60; $wpdb->events = array( 1 => array( 'g57' => array( $t, true ) ) ); } );
+ok( 'stuck' === $r['classes'][57], 'an event that keeps failing (retry with an error) cannot keep it silent past the cap, even in a draining queue' );
+/* (h) partial classification (auto re-queue) merges instead of trimming. */
+reset_all();
+$ids = range( 1001, 1250 );
+$wpdb->cand = array( 1 => $ids ); $wpdb->map = array( 1 => array_combine( $ids, array_map( static function ( $i ) { return 'g' . $i; }, $ids ) ) );
+$D::refresh();
+$GLOBALS['o'][ $D::FIRST_SEEN_OPTION ]['1:1240'] = array( 'f' => $now - 5000, 't' => $now - 300, 'r' => -1 );
+$cursor = $GLOBALS['o'][ $D::CURSOR_OPTION ];
+$D::report( range( 1001, 1010 ) );
+ok( 250 === count( $GLOBALS['o'][ $D::FIRST_SEEN_OPTION ] ) && $now - 5000 === fseen( '1:1240' ), 'report() on a subset keeps every other clock (merged, not trimmed to the subset)' );
+ok( $cursor === $GLOBALS['o'][ $D::CURSOR_OPTION ] && 1200 === $cursor, '  and does not reset the rotating cursor' );
+$src = (string) file_get_contents( dirname( __DIR__ ) . '/wp-content/plugins/mobo-core/includes/class-mobo-core-stuck-variable-detector.php' );
+ok( false !== strpos( $src, "self::report( \$ids ); /* classified:" ) && false !== strpos( $src, 'self::classify_rows( $rows, null, 0, true ); /* review 3: merge, keep the cursor */' ), '  auto_requeue_once -> report($ids) -> partial classification' );
+/* (i) legacy review-2 entries (plain int) keep their anchor. */
+$e = $D::clock_entry( $now - 4000, $now );
+ok( $now - 4000 === $e['f'] && $now === $e['t'] && -1 === $e['r'], 'legacy firstSeen int: anchor kept, ticks from now' );
 
 echo "\n[6] category shrink guard message\n";
 $ps = (string) file_get_contents( dirname( __DIR__ ) . '/wp-content/plugins/mobo-core/includes/class-mobo-core-product-sync.php' );
