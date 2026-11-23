@@ -142,6 +142,10 @@ class Mobo_Core_Migration {
 		if ( class_exists( 'Mobo_Core_Storage_Backfill' ) && method_exists( 'Mobo_Core_Storage_Backfill', 'cleanup_intermediate_builds' ) ) {
 			Mobo_Core_Storage_Backfill::cleanup_intermediate_builds();
 		}
+		/* One-time heal of families released by an earlier build's retry. */
+		if ( class_exists( 'Mobo_Core_Storage_Backfill' ) && method_exists( 'Mobo_Core_Storage_Backfill', 'heal_released_families' ) ) {
+			Mobo_Core_Storage_Backfill::heal_released_families();
+		}
 		self::apply_10331613_runtime_option_autoload_cleanup( '' );
 		self::apply_10307_default_adjustments( '' );
 		self::ensure_cron_token();
@@ -285,6 +289,10 @@ class Mobo_Core_Migration {
 		/* One-time cleanup of the 10.34.7x quarantine builds (no-op once done). */
 		if ( class_exists( 'Mobo_Core_Storage_Backfill' ) && method_exists( 'Mobo_Core_Storage_Backfill', 'cleanup_intermediate_builds' ) ) {
 			Mobo_Core_Storage_Backfill::cleanup_intermediate_builds();
+		}
+		/* One-time heal of families released by an earlier build's retry. */
+		if ( class_exists( 'Mobo_Core_Storage_Backfill' ) && method_exists( 'Mobo_Core_Storage_Backfill', 'heal_released_families' ) ) {
+			Mobo_Core_Storage_Backfill::heal_released_families();
 		}
 		self::apply_10331613_runtime_option_autoload_cleanup( $current );
 		self::apply_10307_default_adjustments( $current );

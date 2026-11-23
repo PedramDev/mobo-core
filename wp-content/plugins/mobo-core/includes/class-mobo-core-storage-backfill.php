@@ -39,6 +39,8 @@ final class Mobo_Core_Storage_Backfill {
 	/** One-time cleanup of the 10.34.7x quarantine builds' leftovers. */
 	const CLEANUP_OPTION     = 'mobo_core_backfill_simple_cleanup_v1';
 	const CANARY_GUID        = '__mobo_backfill_canary__';
+	/** One-time heal of families released by an earlier build's retry (variation marks / problems left open). */
+	const FAMILY_HEAL_OPTION = 'mobo_core_backfill_family_heal_v1';
 
 	/** @return string */
 	private static function migration_table() {
@@ -753,6 +755,131 @@ final class Mobo_Core_Storage_Backfill {
 		if ( class_exists( 'Mobo_Core_Problem_Report' ) ) {
 			Mobo_Core_Problem_Report::resolve( self::EXCLUDED_PROBLEM, (string) $post_id );
 		}
+		if ( Mobo_Core_Product_Map::TYPE_PRODUCT === (string) ( $row['object_type'] ?? '' ) ) {
+			self::release_family( $post_id, (string) $row['remote_guid'] );
+		}
+		return true;
+	}
+
+	/**
+	 * A product is back on sale (retry succeeded) or gone: its variations - the
+	 * same matching as the hold, parent_remote_guid OR the Woo parent - follow
+	 * it. Each variation's own exclusion (entry, hold, problem) is released and
+	 * its quarantine problem resolved once no mark remains (a mark of another
+	 * worker is a real quarantine and keeps its problem).
+	 *
+	 * @param int    $parent_post_id Woo product id.
+	 * @param string $parent_guid    Source product GUID ('' unknown).
+	 * @return int Variations released.
+	 */
+	private static function release_family( $parent_post_id, $parent_guid ) {
+		$posts = self::family_variation_posts( $parent_post_id, $parent_guid );
+		if ( empty( $posts ) ) {
+			return 0;
+		}
+		$by_post = array_flip( $posts );
+		$list    = self::excluded();
+		$held = array();
+		foreach ( $list as $map_id => $entry ) {
+			if ( isset( $by_post[ absint( $entry['postId'] ?? 0 ) ] ) ) {
+				$held[ absint( $entry['postId'] ) ] = true;
+				unset( $list[ $map_id ] );
+			}
+		}
+		if ( ! empty( $held ) ) {
+			update_option( self::scoped_option( self::EXCLUDED_OPTION ), $list, false );
+		}
+		foreach ( $posts as $variation_id ) {
+			$has_hold = isset( $held[ $variation_id ] ) || ( function_exists( 'get_post_meta' ) && class_exists( 'Mobo_Core_Quarantine_Sale_Guard' ) && '' !== (string) get_post_meta( $variation_id, Mobo_Core_Quarantine_Sale_Guard::META_EXCLUDED_HOLD, true ) );
+			if ( $has_hold && class_exists( 'Mobo_Core_Quarantine_Sale_Guard' ) && method_exists( 'Mobo_Core_Quarantine_Sale_Guard', 'release_excluded' ) ) {
+				Mobo_Core_Quarantine_Sale_Guard::release_excluded( $variation_id );
+			}
+			if ( self::has_bound_custom_row( $variation_id, 'variation' ) ) {
+				self::unmark_backfill( $variation_id ); // Mirrored (now or by an earlier sync).
+			}
+			self::resolve_object_problems( $variation_id );
+		}
+		return count( $posts );
+	}
+
+	/** Resolve the exclusion problem and, when no mark remains, the quarantine problem of one object. */
+	private static function resolve_object_problems( $post_id ) {
+		$post_id = absint( $post_id );
+		if ( $post_id <= 0 || ! class_exists( 'Mobo_Core_Problem_Report' ) ) {
+			return;
+		}
+		Mobo_Core_Problem_Report::resolve( self::EXCLUDED_PROBLEM, (string) $post_id );
+		if ( ! class_exists( 'Mobo_Core_Migration_Quarantine' ) || ! Mobo_Core_Migration_Quarantine::is_marked( $post_id ) ) {
+			Mobo_Core_Problem_Report::resolve( 'migration_object_quarantined', (string) $post_id );
+		}
+	}
+
+	/** @return int[] Variation post ids of a product: legacy rows by parent GUID, and Woo children. */
+	private static function family_variation_posts( $parent_post_id, $parent_guid ) {
+		global $wpdb;
+		$parent_post_id = absint( $parent_post_id );
+		$posts          = array();
+		if ( '' !== (string) $parent_guid && class_exists( 'Mobo_Core_Product_Map' ) ) {
+			$ids = $wpdb->get_col( $wpdb->prepare( 'SELECT wp_post_id FROM ' . Mobo_Core_Product_Map::table_name() . ' WHERE connection_id = %d AND parent_remote_guid = %s AND object_type = %s LIMIT 5000', self::connection_id(), (string) $parent_guid, Mobo_Core_Product_Map::TYPE_VARIATION ) );
+			$posts = array_merge( $posts, is_array( $ids ) ? $ids : array() );
+		}
+		if ( $parent_post_id > 0 && isset( $wpdb->posts ) ) {
+			$ids = $wpdb->get_col( $wpdb->prepare( "SELECT ID FROM {$wpdb->posts} WHERE post_parent = %d AND post_type = 'product_variation' LIMIT 5000", $parent_post_id ) );
+			$posts = array_merge( $posts, is_array( $ids ) ? $ids : array() );
+		}
+		return array_values( array_unique( array_filter( array_map( 'absint', $posts ) ) ) );
+	}
+
+	/**
+	 * One-time heal for stores where an earlier build's retry released only the
+	 * parent: a backfill mark whose object (and its parent) is no longer
+	 * excluded and which has a bound Custom row is removed; then every open
+	 * quarantine problem of an unmarked object, and every exclusion problem of
+	 * an object no longer excluded, is resolved. Runs once when the storage is
+	 * ready; bounded.
+	 *
+	 * @return bool Whether it ran now.
+	 */
+	public static function heal_released_families() {
+		if ( false !== get_option( self::FAMILY_HEAL_OPTION, false ) ) {
+			return false;
+		}
+		if ( ! class_exists( 'Mobo_Core_Storage_Schema' ) || ! Mobo_Core_Storage_Schema::is_ready() || ! class_exists( 'Mobo_Core_Product_Map' ) || ! Mobo_Core_Product_Map::table_exists() ) {
+			return false;
+		}
+		$covered = array();
+		foreach ( self::excluded() as $entry ) {
+			$covered[ absint( $entry['postId'] ?? 0 ) ] = true;
+		}
+		$is_covered = static function ( $post_id ) use ( $covered ) {
+			$parent = function_exists( 'wp_get_post_parent_id' ) ? absint( wp_get_post_parent_id( $post_id ) ) : 0;
+			return isset( $covered[ $post_id ] ) || ( $parent > 0 && isset( $covered[ $parent ] ) );
+		};
+		if ( class_exists( 'Mobo_Core_Migration_Quarantine' ) ) {
+			foreach ( array_slice( Mobo_Core_Migration_Quarantine::all(), 0, 2000, true ) as $post_id => $mark ) {
+				$post_id = absint( $post_id );
+				if ( 'backfill' !== (string) ( $mark['w'] ?? '' ) || $is_covered( $post_id ) ) {
+					continue;
+				}
+				$kind = function_exists( 'get_post_type' ) && 'product_variation' === get_post_type( $post_id ) ? 'variation' : 'product';
+				if ( self::has_bound_custom_row( $post_id, $kind ) ) {
+					Mobo_Core_Migration_Quarantine::unmark( $post_id );
+				}
+			}
+		}
+		if ( class_exists( 'Mobo_Core_Problem_Report' ) && method_exists( 'Mobo_Core_Problem_Report', 'open_items' ) ) {
+			foreach ( Mobo_Core_Problem_Report::open_items( 500 ) as $item ) {
+				$code = (string) ( $item['code'] ?? '' );
+				$oid  = absint( $item['objectId'] ?? 0 );
+				if ( $oid <= 0 || ! in_array( $code, array( 'migration_object_quarantined', self::EXCLUDED_PROBLEM ), true ) || $is_covered( $oid ) ) {
+					continue;
+				}
+				if ( self::EXCLUDED_PROBLEM === $code || ! class_exists( 'Mobo_Core_Migration_Quarantine' ) || ! Mobo_Core_Migration_Quarantine::is_marked( $oid ) ) {
+					Mobo_Core_Problem_Report::resolve( $code, (string) $oid, absint( $item['connectionId'] ?? 0 ) );
+				}
+			}
+		}
+		update_option( self::FAMILY_HEAL_OPTION, time(), false );
 		return true;
 	}
 
@@ -803,6 +930,9 @@ final class Mobo_Core_Storage_Backfill {
 		}
 		if ( class_exists( 'Mobo_Core_Problem_Report' ) ) {
 			Mobo_Core_Problem_Report::resolve( self::EXCLUDED_PROBLEM, (string) $post_id );
+		}
+		if ( 'variation' !== ( $entry['kind'] ?? '' ) ) {
+			self::release_family( $post_id, (string) ( $entry['guid'] ?? '' ) );
 		}
 	}
 
