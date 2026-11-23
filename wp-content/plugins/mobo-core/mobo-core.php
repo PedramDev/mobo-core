@@ -776,7 +776,8 @@ function mobo_core_has_deferred_repair() {
 		'mobo_core_image_queue_recovery_pending',
 		'mobo_core_103353_convergence_residue_selfheal_pending',
 		'mobo_core_103454_singleton_meta_dedupe_pending',
-		'mobo_core_103473_post_upgrade_convergence_pending',
+		/* Review #2: the post-upgrade convergence is a runner stage now; it is no
+		 * reason to hook run_deferred_repairs(). */
 		'mobo_core_103477_revenue_ledger_backfill_pending',
 	) as $option_name ) {
 		if ( '1' === (string) get_option( $option_name, '0' ) ) {

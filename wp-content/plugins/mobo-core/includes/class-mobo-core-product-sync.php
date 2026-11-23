@@ -716,6 +716,11 @@ class Mobo_Core_Product_Sync {
 	public static function convergence_scan_deadline( $deadline = 0.0 ) {
 		$now = microtime( true );
 		$out = (float) $deadline > 0 ? (float) $deadline : 0.0;
+		/* Review #4: inside a runner stage, never past the stage deadline. */
+		if ( class_exists( 'Mobo_Core_Request_Deadline' ) && method_exists( 'Mobo_Core_Request_Deadline', 'stage_deadline' ) && Mobo_Core_Request_Deadline::stage_deadline() > 0 ) {
+			$stage = Mobo_Core_Request_Deadline::stage_deadline();
+			$out   = $out > 0 ? min( $out, $stage ) : $stage;
+		}
 		/* Only a process with a PHP time limit has a request deadline. Without one
 		 * (WP-CLI, max_execution_time = 0) the per-process assumed budget expires
 		 * after ~25 s and would cap every later slice to nothing. */

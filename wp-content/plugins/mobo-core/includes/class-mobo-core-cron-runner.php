@@ -956,6 +956,9 @@ class Mobo_Core_Cron_Runner {
 			if ( class_exists( 'Mobo_Core_Image_Sync' ) && method_exists( 'Mobo_Core_Image_Sync', 'set_pass_deadline' ) ) {
 				Mobo_Core_Image_Sync::set_pass_deadline( 0.0 );
 			}
+			if ( class_exists( 'Mobo_Core_Request_Deadline' ) && method_exists( 'Mobo_Core_Request_Deadline', 'set_stage_deadline' ) ) {
+				Mobo_Core_Request_Deadline::set_stage_deadline( 0.0 );
+			}
 		}
 	}
 
@@ -974,6 +977,10 @@ class Mobo_Core_Cron_Runner {
 		 * refresh) starts only when it fits, and its download never waits past it. */
 		if ( class_exists( 'Mobo_Core_Image_Sync' ) && method_exists( 'Mobo_Core_Image_Sync', 'set_pass_deadline' ) ) {
 			Mobo_Core_Image_Sync::set_pass_deadline( $deadline );
+		}
+		/* Review #4: decision scans inside stages use the stage deadline. */
+		if ( method_exists( 'Mobo_Core_Request_Deadline', 'set_stage_deadline' ) ) {
+			Mobo_Core_Request_Deadline::set_stage_deadline( $deadline );
 		}
 		$rounds          = 0;
 		$lock_renewals   = 0;
@@ -1052,6 +1059,8 @@ class Mobo_Core_Cron_Runner {
 		 */
 		if ( '1' === (string) get_option( 'mobo_core_103473_post_upgrade_convergence_pending', '0' )
 			&& class_exists( 'Mobo_Core_Migration' ) && method_exists( 'Mobo_Core_Migration', 'advance_post_upgrade_convergence' )
+			/* Review #3: a paid order due now goes first; the convergence waits a slice. */
+			&& ! $this->paid_orders_due_now()
 			&& ! ( class_exists( 'Mobo_Core_Upgrade_Coordinator' ) && Mobo_Core_Upgrade_Coordinator::is_active() )
 			&& ! self::skip_stage_when_degraded( 'post-upgrade-convergence', $config )
 			&& $this->has_memory_headroom( $config )
@@ -1669,6 +1678,10 @@ class Mobo_Core_Cron_Runner {
 			$product_step_limit = $this->stage_capacity_limit( $config, 'productSync', absint( $config['productStepsPerRound'] ) );
 			$product_budget_seconds = $this->stage_budget_seconds( $config, 'productSync', max( 2, absint( $config['effectiveTimeBudgetSeconds'] ) ), 1, 20 );
 			$product_deadline = min( $deadline, microtime( true ) + $product_budget_seconds );
+			/* Review #4: the repair-mode decision scan inside a product step ends with the product stage. */
+			if ( method_exists( 'Mobo_Core_Request_Deadline', 'set_stage_deadline' ) ) {
+				Mobo_Core_Request_Deadline::set_stage_deadline( $product_deadline );
+			}
 			$urgent_webhook_yield = false;
 
 			/* The real runner may execute several idempotent sync steps in one request.

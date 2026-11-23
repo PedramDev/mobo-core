@@ -40,6 +40,19 @@ final class Mobo_Core_Request_Deadline {
 	/** @var array|null Memoized compute() result for this request. */
 	private static $memo = null;
 
+	/** @var float Review #4: deadline of the current runner stage (0 = none). */
+	private static $stage_deadline = 0.0;
+
+	/** Set (or clear with 0) the current runner stage deadline. @return void */
+	public static function set_stage_deadline( $deadline ) {
+		self::$stage_deadline = max( 0.0, (float) $deadline );
+	}
+
+	/** @return float Current runner stage deadline (0 = none). */
+	public static function stage_deadline() {
+		return self::$stage_deadline;
+	}
+
 	/** @var float|null Fallback start when REQUEST_TIME_FLOAT is unusable. */
 	private static $fallback_start = null;
 
