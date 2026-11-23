@@ -227,7 +227,11 @@ class Mobo_Core_Health_Reporter {
 					: 0,
 				'lastResult'          => Mobo_Core_Settings::get( 'mobo_core_portal_heartbeat_last_result', array() ),
 			),
-			'syncHealth'            => class_exists( 'Mobo_Core_Sync_Health' ) ? ( method_exists( 'Mobo_Core_Sync_Health', 'get_operational_dashboard_status' ) ? Mobo_Core_Sync_Health::get_operational_dashboard_status( 15, ! $non_blocking ) : Mobo_Core_Sync_Health::get_dashboard_status() ) : array(),
+			/* Converge-page: never classify inside a Health build (it runs in Backend
+			 * requests and in the runner's priority refresh): the last complete
+			 * snapshot plus the paged-refresh progress, or 'pending'. */
+			'syncHealth'            => class_exists( 'Mobo_Core_Sync_Health' ) ? ( method_exists( 'Mobo_Core_Sync_Health', 'get_operational_snapshot_or_pending' ) ? Mobo_Core_Sync_Health::get_operational_snapshot_or_pending( 15 ) : Mobo_Core_Sync_Health::get_dashboard_status() ) : array(),
+			'postUpgradeConvergence' => self::post_upgrade_convergence_status(),
 			'syncStatus'            => $sync_status,
 			'remoteControl'          => class_exists( 'Mobo_Core_Remote_Control' ) ? Mobo_Core_Remote_Control::get_status() : array(),
 			/* Compact self-diagnosis of admin jobs for the Backend support page. */
@@ -547,6 +551,23 @@ class Mobo_Core_Health_Reporter {
 	}
 
 	/**
+	 * Converge-page: post-upgrade convergence progress (options only), reported
+	 * separately from the migration state.
+	 *
+	 * @return array
+	 */
+	public static function post_upgrade_convergence_status() {
+		$progress = get_option( 'mobo_core_103473_post_upgrade_convergence_progress', array() );
+		return array(
+			'pending'        => '1' === (string) get_option( 'mobo_core_103473_post_upgrade_convergence_pending', '0' ),
+			'deferredReason' => sanitize_key( (string) get_option( 'mobo_core_103473_post_upgrade_convergence_deferred_reason', '' ) ),
+			'scan'           => class_exists( 'Mobo_Core_Sync_Health' ) && method_exists( 'Mobo_Core_Sync_Health', 'scan_progress' ) ? Mobo_Core_Sync_Health::scan_progress( 'conv' ) : array(),
+			'progressAt'     => is_array( $progress ) ? absint( $progress['at'] ?? 0 ) : 0,
+			'startedAt'      => absint( get_option( 'mobo_core_103473_post_upgrade_convergence_start_at', 0 ) ),
+		);
+	}
+
+	/**
 	 * Health freshness (10.34.78): the gate fields the Backend decides on, live,
 	 * for a cached Health body. A busy runner can defer the full snapshot refresh
 	 * for a long time; the rollout canary must still see the migration finish.
@@ -582,6 +603,7 @@ class Mobo_Core_Health_Reporter {
 		} catch ( Throwable $e ) {
 			unset( $e ); /* keep the cached object */
 		}
+		$fields['postUpgradeConvergence'] = self::post_upgrade_convergence_status();
 		try {
 			if ( class_exists( 'Mobo_Core_Money_Policy' ) ) {
 				$fields['moneyContract'] = Mobo_Core_Money_Policy::compatibility_status( 0, true );

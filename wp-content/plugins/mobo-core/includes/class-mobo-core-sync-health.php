@@ -918,6 +918,9 @@ global $wpdb;
 	/** A partial scan older than this restarts from the beginning. */
 	const SCAN_STATE_MAX_AGE = 3600;
 
+	/** Converge-page: hard cap of one paged scan, however steadily it progresses (seconds). */
+	const SCAN_STATE_MAX_TOTAL_AGE = 86400;
+
 	/** Persist the scan cursor at least this often while classifying (seconds). */
 	const SCAN_PERSIST_SECONDS = 2.0;
 
@@ -988,7 +991,62 @@ global $wpdb;
 			&& absint( $state['limit'] ?? -1 ) === absint( $limit )
 			&& isset( $state['operational'], $state['lists'] ) && is_array( $state['operational'] ) && is_array( $state['lists'] )
 			&& absint( $state['startedAt'] ?? 0 ) > 0
-			&& ( absint( $now ) - absint( $state['startedAt'] ) ) < self::SCAN_STATE_MAX_AGE;
+			/* Converge-page: stale = no progress for SCAN_STATE_MAX_AGE (not "started
+			 * an hour ago"): a large catalog under 3 s kick slices needs longer than an
+			 * hour, and restarting it from zero was a livelock of its own. */
+			&& ( absint( $now ) - max( absint( $state['startedAt'] ), absint( $state['updatedAt'] ?? 0 ) ) ) < self::SCAN_STATE_MAX_AGE
+			&& ( absint( $now ) - absint( $state['startedAt'] ) ) < self::SCAN_STATE_MAX_TOTAL_AGE;
+	}
+
+	/** Option of one independent paged scan (cursor + partial counters). @return string */
+	public static function scan_state_option( $connection_id, $scan_key = '' ) {
+		$scan_key = preg_replace( '/[^a-z0-9_]/', '', strtolower( (string) $scan_key ) );
+		return self::SCAN_STATE_OPTION_PREFIX . absint( $connection_id ) . ( '' !== $scan_key ? '_' . $scan_key : '' );
+	}
+
+	/**
+	 * Converge-page: progress of a paged scan for Health (no classification work).
+	 *
+	 * @param string $scan_key Scan key.
+	 * @return array{running:bool,processed:int,cursor:int,startedAt:int,slices:int}
+	 */
+	public static function scan_progress( $scan_key = '' ) {
+		$connection_id = self::connection_id();
+		$state = $connection_id > 0 ? get_option( self::scan_state_option( $connection_id, $scan_key ), null ) : null;
+		if ( ! is_array( $state ) ) {
+			return array( 'running' => false, 'processed' => 0, 'cursor' => 0, 'startedAt' => 0, 'slices' => 0 );
+		}
+		return array(
+			'running'   => true,
+			'processed' => absint( $state['operational']['currentProducts'] ?? 0 ),
+			'cursor'    => absint( $state['cursor'] ?? 0 ),
+			'startedAt' => absint( $state['startedAt'] ?? 0 ),
+			'slices'    => absint( $state['slices'] ?? 0 ),
+		);
+	}
+
+	/**
+	 * Converge-page: the operational result for a Backend/Health payload WITHOUT
+	 * classifying: the last complete snapshot (any age), or a 'pending' placeholder
+	 * plus the progress of the paged refresh. Never runs the full scan inside a
+	 * Backend request.
+	 *
+	 * @param int $limit Detail rows.
+	 * @return array
+	 */
+	public static function get_operational_snapshot_or_pending( $limit = 15 ) {
+		if ( class_exists( 'Mobo_Core_Health_Read_Cache' ) ) {
+			$cached = Mobo_Core_Health_Read_Cache::get_sync_health_operational_snapshot( max( 1, absint( $limit ) ), 0 );
+			if ( is_array( $cached ) ) {
+				$cached['scanProgress'] = self::scan_progress();
+				return $cached;
+			}
+		}
+		return array(
+			'operationalStatus' => 'pending',
+			'operationalReason' => 'snapshot-building',
+			'scanProgress'      => self::scan_progress(),
+		);
 	}
 
 	/** @return bool Whether a paged background scan is in progress for the current Connection. */
@@ -1008,9 +1066,14 @@ global $wpdb;
 	 * @param float $deadline     Absolute microtime; work stops ~1 s before it.
 	 * @param int   $page_size    Rows per page.
 	 * @param int   $max_pages    Optional hard cap of pages in this call (0 = deadline only).
+	 * @param string $scan_key    Converge-page: independent scan (own cursor), e.g.
+	 *                            'conv' for the post-upgrade convergence decision, so it
+	 *                            never resets (or is reset by) the snapshot refresh.
+	 * @param bool   $ignore_owner Classify ignoring the targeted-recovery owner (the
+	 *                            worker's final reclassification).
 	 * @return array{complete:bool,status:string,processed:int,cursor:int,result?:array}
 	 */
-	public static function run_operational_scan_page( $detail_limit = 20, $deadline = 0.0, $page_size = 200, $max_pages = 0 ) {
+	public static function run_operational_scan_page( $detail_limit = 20, $deadline = 0.0, $page_size = 200, $max_pages = 0, $scan_key = '', $ignore_owner = false ) {
 		$max_pages = absint( $max_pages );
 		$pages     = 0;
 		global $wpdb;
@@ -1022,7 +1085,7 @@ global $wpdb;
 		if ( $connection_id <= 0 || ! class_exists( 'Mobo_Core_Product_Map' ) || ! Mobo_Core_Product_Map::table_exists() ) {
 			return $out;
 		}
-		$option = self::SCAN_STATE_OPTION_PREFIX . $connection_id;
+		$option = self::scan_state_option( $connection_id, $scan_key );
 		$now    = time();
 		$state  = get_option( $option, null );
 		if ( ! self::scan_state_resumable( $state, $connection_id, $limit, $now ) ) {
@@ -1041,7 +1104,7 @@ global $wpdb;
 			);
 		}
 
-		$context = self::load_operational_context( false );
+		$context = self::load_operational_context( (bool) $ignore_owner );
 		if ( null === $context ) {
 			$out['status'] = 'event-ownership-query-failed';
 			return $out;
@@ -1060,6 +1123,7 @@ global $wpdb;
 		$lists       = $state['lists'];
 		$cursor      = absint( $state['cursor'] );
 		$finished    = 'finalize' === (string) ( $state['phase'] ?? '' );
+		$entered_finalize = $finished;
 
 		/* Runtime-30s: a request that died inside this scan left its in-flight
 		 * marker behind. Shrink the chunk after every such death; after
@@ -1073,6 +1137,7 @@ global $wpdb;
 		$state['deaths'] = absint( $state['deaths'] ?? 0 ) + ( $decision['died'] ? 1 : 0 );
 		$state['inflight'] = array( 'startCursor' => $cursor, 'at' => $now );
 		update_option( $option, $state, false );
+		$state_cursor_at_start = $cursor;
 		$last_persist = microtime( true );
 
 		$sql_page = static function ( $after, $size ) use ( $wpdb, $map_table, $health_select, $health_join, $connection_id ) {
@@ -1161,7 +1226,8 @@ global $wpdb;
 				/* Structure checks load WooCommerce product objects (+ children, terms,
 				 * posts) into the runtime cache: ~18 MB/s on griffinstore until the 256 MB
 				 * fatal. Release caches at 60 % and stop the slice at 75 %. */
-				if ( $done_in_chunk > 0 && class_exists( 'Mobo_Core_Request_Deadline' ) && Mobo_Core_Request_Deadline::memory_guard( 0.6, 0.75 ) ) {
+				/* Converge-page: stop the slice at ~70 % of memory_limit. */
+				if ( $done_in_chunk > 0 && class_exists( 'Mobo_Core_Request_Deadline' ) && Mobo_Core_Request_Deadline::memory_guard( 0.55, 0.7 ) ) {
 					$deadline_hit = true;
 					$out['memoryStopped'] = true;
 					break;
@@ -1173,7 +1239,7 @@ global $wpdb;
 				$done_in_chunk++;
 				if ( microtime( true ) - $last_persist >= self::SCAN_PERSIST_SECONDS ) {
 					/* Incremental durable cursor: a hard kill loses at most a few seconds. */
-					$state['cursor'] = $cursor; $state['operational'] = $operational; $state['lists'] = $lists;
+					$state['cursor'] = $cursor; $state['operational'] = $operational; $state['lists'] = $lists; $state['updatedAt'] = time();
 					$state['inflight'] = array( 'startCursor' => $cursor, 'at' => time() );
 					update_option( $option, $state, false );
 					$last_persist = microtime( true );
@@ -1199,7 +1265,9 @@ global $wpdb;
 		$out['cursor'] = $cursor;
 		$state['chunk'] = $chunk;
 		/* The closing history query needs a little time of its own; resume it next request. */
-		if ( $finished && microtime( true ) >= $deadline - 2.0 ) {
+		/* Converge-page: a call that STARTS in the finalize phase always finalizes;
+		 * otherwise a slice budget under 2 s deferred it forever. */
+		if ( $finished && ! $entered_finalize && microtime( true ) >= $deadline - 2.0 ) {
 			$state['phase'] = 'finalize';
 			$finished_now   = false;
 		} else {
@@ -1209,6 +1277,10 @@ global $wpdb;
 			$state['cursor']      = $cursor;
 			$state['operational'] = $operational;
 			$state['lists']       = $lists;
+			$state['slices']      = absint( $state['slices'] ?? 0 ) + 1;
+			if ( $cursor > $state_cursor_at_start || ! empty( $out['processed'] ) ) {
+				$state['updatedAt'] = time(); /* progress made in this slice */
+			}
 			unset( $state['inflight'] );
 			update_option( $option, $state, false );
 			$out['status'] = 'in-progress';
@@ -1252,6 +1324,7 @@ global $wpdb;
 		$result = self::finalize_operational_result( $result, $operational, false );
 		$result['scanMode'] = 'paged';
 		$result['scanStartedAt'] = absint( $state['startedAt'] );
+		$result['scanSlices'] = absint( $state['slices'] ?? 0 ) + 1;
 		delete_option( $option );
 
 		$out['complete'] = true;

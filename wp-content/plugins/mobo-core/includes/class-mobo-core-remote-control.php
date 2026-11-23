@@ -169,7 +169,9 @@ class Mobo_Core_Remote_Control {
 	public static function get_status() {
 		$sync = new Mobo_Core_Product_Sync();
 		$manual = $sync->get_manual_sync_status();
-		$reconciliation = class_exists( 'Mobo_Core_Sync_Health' ) ? ( method_exists( 'Mobo_Core_Sync_Health', 'get_operational_dashboard_status' ) ? Mobo_Core_Sync_Health::get_operational_dashboard_status() : Mobo_Core_Sync_Health::get_dashboard_status() ) : array();
+		/* Converge-page: Health/Portal payload: snapshot or 'pending', never a live
+		 * (deep) classification inside a Backend request. */
+		$reconciliation = class_exists( 'Mobo_Core_Sync_Health' ) ? ( method_exists( 'Mobo_Core_Sync_Health', 'get_operational_snapshot_or_pending' ) ? Mobo_Core_Sync_Health::get_operational_snapshot_or_pending( 15 ) : Mobo_Core_Sync_Health::get_dashboard_status() ) : array();
 		$upgrade = class_exists( 'Mobo_Core_Upgrade_Coordinator' ) ? Mobo_Core_Upgrade_Coordinator::get_status() : array();
 		$last = self::read_last_operation();
 
