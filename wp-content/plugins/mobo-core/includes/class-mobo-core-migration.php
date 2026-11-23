@@ -1875,9 +1875,6 @@ class Mobo_Core_Migration {
 		if ( class_exists( 'Mobo_Core_Sync_Event_Store' ) && Mobo_Core_Sync_Event_Store::table_exists() ) {
 			$table = Mobo_Core_Sync_Event_Store::table_name();
 			$quoted_events = '`' . str_replace( '`', '``', (string) $table ) . '`';
-			if ( ! self::resolve_ownership_conflicts( $quoted_events, (string) $table, $default_id, 'mobo_core_103412_connection_migration_error' ) ) {
-				return false;
-			}
 			if ( ! self::assign_unowned_rows_chunked( $quoted_events, (string) $table, $default_id, 'mobo_core_103412_connection_migration_error' ) ) {
 				return false;
 			}
@@ -2114,10 +2111,8 @@ class Mobo_Core_Migration {
 				return false;
 			}
 			/* Release blocker: a Connection row created by runtime code during the
-			 * upgrade window must never block the reassignment forever. */
-			if ( ! self::resolve_ownership_conflicts( $quoted, (string) $table, $default_id ) ) {
-				return false;
-			}
+			 * upgrade window must never block the reassignment forever; collisions are
+			 * resolved inside the chunked assignment, only when one actually occurs. */
 			if ( ! self::assign_unowned_rows_chunked( $quoted, (string) $table, $default_id ) ) {
 				return false;
 			}
@@ -2163,43 +2158,94 @@ class Mobo_Core_Migration {
 	 * @return bool True when no unowned row is left to assign in this pass.
 	 */
 	/**
-	 * Release blocker (live repro): before connection_id=0 rows are reassigned to
-	 * the Default Connection, resolve every pair that would collide on a unique
-	 * key containing connection_id (a Default row already exists for the same
-	 * key, e.g. created by runtime code during the upgrade window):
-	 *  - both rows point at the same Woo object (or the table has no Woo object
-	 *    column): the connection_id=0 row is the duplicate -> deleted;
-	 *  - they point at different Woo objects: the legacy row is kept (it is
-	 *    reassigned next), the runtime-created row is deleted and a problem is
-	 *    recorded.
-	 * Bounded (500 pairs per query, deadline-aware); a failed read or delete
-	 * stops this request and the next one continues.
+	 * Assign connection_id = 0 rows of one table to the Default Connection in
+	 * bounded chunks (lowest ids first).
 	 *
-	 * @param string $quoted     Quoted table name.
-	 * @param string $table      Table name.
-	 * @param int    $default_id Default Connection id.
+	 * Release blocker (live repro + review): a Default row created by runtime code
+	 * during the upgrade window can collide with a legacy row on a unique key that
+	 * contains connection_id. The UPDATE runs first; only when it fails with a
+	 * duplicate-key error (1062) is that chunk probed for its collisions, with
+	 * index-usable lookups (never a full-table or prefix join), and resolved. A
+	 * request does at most a few resolve rounds and then continues in the next
+	 * request - never an unbounded scan, never a permanent block.
+	 *
 	 * @return bool
 	 */
-	private static function resolve_ownership_conflicts( $quoted, $table, $default_id, $error_option = 'mobo_core_103414_connection_ownership_error' ) {
+	private static function assign_unowned_rows_chunked( $quoted, $table, $default_id, $error_option = 'mobo_core_103414_connection_ownership_error' ) {
 		global $wpdb;
 		$default_id = absint( $default_id );
+		$rounds     = 0;
+		do {
+			$wpdb->last_error = '';
+			$updated = $wpdb->query( $wpdb->prepare( "UPDATE {$quoted} SET connection_id = %d WHERE connection_id = 0 ORDER BY id LIMIT %d", $default_id, self::OWNERSHIP_CHUNK ) );
+			if ( false === $updated ) {
+				if ( ! self::is_duplicate_key_error() ) {
+					update_option( $error_option, 'Could not assign legacy rows in ' . $table . '; database query failed.', false );
+					return false;
+				}
+				if ( ++$rounds > 5 ) {
+					update_option( $error_option, 'Ownership conflicts of ' . $table . ' continue in the next request (chunked).', false );
+					return false;
+				}
+				$resolved = self::resolve_chunk_conflicts( $quoted, (string) $table, $default_id, $error_option );
+				if ( false === $resolved ) {
+					return false; // Reason recorded.
+				}
+				if ( 0 === $resolved ) {
+					update_option( $error_option, 'Could not assign legacy rows in ' . $table . ': a duplicate key was reported but no colliding row was found; retried in the next request.', false );
+					return false;
+				}
+				if ( class_exists( 'Mobo_Core_Request_Deadline' ) && ! Mobo_Core_Request_Deadline::has_time( 3.0 ) ) {
+					update_option( $error_option, 'Ownership conflicts of ' . $table . ' continue in the next request (chunked).', false );
+					return false;
+				}
+				$updated = self::OWNERSHIP_CHUNK; // Retry the same chunk.
+				continue;
+			}
+			if ( absint( $updated ) >= self::OWNERSHIP_CHUNK && class_exists( 'Mobo_Core_Request_Deadline' ) && ! Mobo_Core_Request_Deadline::has_time( 3.0 ) ) {
+				update_option( $error_option, 'Ownership assignment of ' . $table . ' continues in the next request (chunked).', false );
+				return false;
+			}
+		} while ( absint( $updated ) >= self::OWNERSHIP_CHUNK );
+		return true;
+	}
+
+	/** @return bool The last query failed with a duplicate-key error (MySQL 1062). */
+	private static function is_duplicate_key_error() {
+		global $wpdb;
+		if ( isset( $wpdb->dbh ) && $wpdb->dbh instanceof mysqli && 1062 === (int) mysqli_errno( $wpdb->dbh ) ) {
+			return true;
+		}
+		return false !== stripos( (string) $wpdb->last_error, 'Duplicate entry' );
+	}
+
+	/**
+	 * Unique keys containing connection_id, the identity kind of the table and
+	 * the columns needed to resolve a collision.
+	 *
+	 * @return array|false
+	 */
+	private static function ownership_table_meta( $quoted ) {
+		global $wpdb;
 		$wpdb->last_error = '';
-		$index_rows = $wpdb->get_results( "SHOW INDEX FROM {$quoted}", ARRAY_A );
+		$index_rows  = $wpdb->get_results( "SHOW INDEX FROM {$quoted}", ARRAY_A );
 		$column_rows = $wpdb->get_col( "SHOW COLUMNS FROM {$quoted}" );
 		if ( '' !== trim( (string) $wpdb->last_error ) || ! is_array( $index_rows ) || ! is_array( $column_rows ) ) {
-			update_option( $error_option, 'Could not read the unique keys of ' . $table . ' for the ownership conflict check.', false );
 			return false;
 		}
 		$columns = array_map( 'strval', $column_rows );
-		if ( ! in_array( 'id', $columns, true ) ) {
-			return true; // Every Source-owned table has an id primary key; nothing to resolve otherwise.
-		}
-		$object_column = '';
-		foreach ( array( 'wp_post_id', 'woo_product_id', 'woo_variation_id', 'last_wp_product_id', 'wp_term_id', 'attachment_id', 'woo_order_id' ) as $candidate ) {
-			if ( in_array( $candidate, $columns, true ) ) {
-				$object_column = $candidate;
-				break;
-			}
+		$has     = static function ( $name ) use ( $columns ) { return in_array( $name, $columns, true ); };
+		/* Woo object identity per table kind (review: variants compare the
+		 * VARIATION id, not their parent product id). */
+		$kind = array( 'object' => '', 'post_type' => '', 'guid_column' => '', 'guid_meta' => '' );
+		if ( $has( 'wp_post_id' ) && $has( 'remote_guid' ) && $has( 'object_type' ) ) {
+			$kind = array( 'object' => 'wp_post_id', 'post_type' => 'by_object_type', 'guid_column' => 'remote_guid', 'guid_meta' => 'by_object_type' );
+		} elseif ( $has( 'woo_variation_id' ) && $has( 'variant_guid' ) ) {
+			$kind = array( 'object' => 'woo_variation_id', 'post_type' => 'product_variation', 'guid_column' => 'variant_guid', 'guid_meta' => 'variant_guid' );
+		} elseif ( $has( 'woo_product_id' ) && $has( 'product_guid' ) ) {
+			$kind = array( 'object' => 'woo_product_id', 'post_type' => 'product', 'guid_column' => 'product_guid', 'guid_meta' => 'product_guid' );
+		} elseif ( $has( 'last_wp_product_id' ) && $has( 'product_guid' ) ) {
+			$kind = array( 'object' => 'last_wp_product_id', 'post_type' => 'product', 'guid_column' => 'product_guid', 'guid_meta' => 'product_guid' );
 		}
 		$keys = array();
 		foreach ( $index_rows as $index ) {
@@ -2211,74 +2257,257 @@ class Mobo_Core_Migration {
 				'sub'    => absint( $index['Sub_part'] ?? 0 ),
 			);
 		}
-		foreach ( $keys as $key_name => $parts ) {
+		$scoped = array();
+		foreach ( $keys as $name => $parts ) {
 			ksort( $parts );
 			$names = array();
 			foreach ( $parts as $part ) {
 				$names[] = $part['column'];
 			}
 			if ( ! in_array( 'connection_id', $names, true ) || count( $names ) < 2 ) {
-				continue; // Not Connection-scoped: reassignment cannot collide on it.
+				continue;
 			}
-			$conditions = array();
+			$other = array();
 			foreach ( $parts as $part ) {
-				if ( 'connection_id' === $part['column'] || '' === $part['column'] ) {
+				if ( 'connection_id' !== $part['column'] && '' !== $part['column'] && $has( $part['column'] ) ) {
+					$other[] = $part;
+				}
+			}
+			if ( ! empty( $other ) ) {
+				$scoped[ $name ] = array(
+					'parts'     => $other,
+					/* A key other than the row's own identity (e.g. a simple product's
+					 * simple_variant_guid) never decides which whole row survives. */
+					'secondary' => '' !== $kind['guid_column'] && $other[0]['column'] !== $kind['guid_column'],
+				);
+			}
+		}
+		$select = array( 'id' );
+		foreach ( $scoped as $key ) {
+			foreach ( $key['parts'] as $part ) {
+				$select[] = $part['column'];
+			}
+		}
+		foreach ( array( $kind['object'], $kind['guid_column'], 'object_type' ) as $extra ) {
+			if ( '' !== $extra && $has( $extra ) ) {
+				$select[] = $extra;
+			}
+		}
+		$select = array_values( array_unique( $select ) );
+		return array( 'keys' => $scoped, 'kind' => $kind, 'select' => $select, 'columns' => $columns );
+	}
+
+	/** @return string Comparable form of one key part (collation is case-insensitive, prefix-limited). */
+	private static function ownership_key_part( $value, $sub ) {
+		$value = rtrim( (string) $value, ' ' );
+		if ( $sub > 0 ) {
+			$value = function_exists( 'mb_substr' ) ? mb_substr( $value, 0, $sub, 'UTF-8' ) : substr( $value, 0, $sub );
+		}
+		return function_exists( 'mb_strtolower' ) ? mb_strtolower( $value, 'UTF-8' ) : strtolower( $value );
+	}
+
+	/**
+	 * Find and resolve the collisions of the next chunk of legacy rows. Legacy ids
+	 * are paged 500 at a time (lowest first, the rows the UPDATE tries); for each
+	 * Connection-scoped unique key one index-usable lookup per page finds the
+	 * Default rows with the same leading value (IN for short values, an anchored
+	 * LIKE for values longer than the index prefix); the full key, including the
+	 * prefix semantics, is re-checked in PHP.
+	 *
+	 * @return int|false Pairs resolved, or false on a failed query.
+	 */
+	private static function resolve_chunk_conflicts( $quoted, $table, $default_id, $error_option ) {
+		global $wpdb;
+		$meta = self::ownership_table_meta( $quoted );
+		if ( false === $meta ) {
+			update_option( $error_option, 'Could not read the unique keys of ' . $table . ' for the ownership conflict check.', false );
+			return false;
+		}
+		if ( empty( $meta['keys'] ) ) {
+			return 0;
+		}
+		$select = implode( ',', array_map( static function ( $c ) { return '`' . str_replace( '`', '``', $c ) . '`'; }, $meta['select'] ) );
+		$resolved = 0;
+		$last_id  = 0;
+		$pages    = (int) ceil( self::OWNERSHIP_CHUNK / 500 );
+		for ( $page = 0; $page < $pages; $page++ ) {
+			$wpdb->last_error = '';
+			$legacy_rows = $wpdb->get_results( $wpdb->prepare( "SELECT {$select} FROM {$quoted} WHERE connection_id = 0 AND id > %d ORDER BY id LIMIT 500", $last_id ), ARRAY_A );
+			if ( '' !== trim( (string) $wpdb->last_error ) || ! is_array( $legacy_rows ) ) {
+				update_option( $error_option, 'Could not read legacy rows of ' . $table . ' for the ownership conflict check.', false );
+				return false;
+			}
+			if ( empty( $legacy_rows ) ) {
+				break;
+			}
+			$last = end( $legacy_rows );
+			$last_id = absint( $last['id'] ?? 0 );
+			$gone = array();
+			foreach ( $meta['keys'] as $key_name => $key ) {
+				$lead    = $key['parts'][0];
+				$column  = '`' . str_replace( '`', '``', $lead['column'] ) . '`';
+				$in      = array();
+				$likes   = array();
+				foreach ( $legacy_rows as $row ) {
+					if ( isset( $gone[ $row['id'] ] ) || ! isset( $row[ $lead['column'] ] ) ) {
+						continue; // NULL never collides in a unique index.
+					}
+					$value = (string) $row[ $lead['column'] ];
+					$len   = function_exists( 'mb_strlen' ) ? mb_strlen( $value, 'UTF-8' ) : strlen( $value );
+					if ( $lead['sub'] > 0 && $len > $lead['sub'] ) {
+						$likes[ self::ownership_key_part( $value, $lead['sub'] ) ] = $wpdb->esc_like( function_exists( 'mb_substr' ) ? mb_substr( $value, 0, $lead['sub'], 'UTF-8' ) : substr( $value, 0, $lead['sub'] ) ) . '%';
+					} else {
+						$in[ $value ] = $value;
+					}
+				}
+				if ( empty( $in ) && empty( $likes ) ) {
 					continue;
 				}
-				$column = '`' . str_replace( '`', '``', $part['column'] ) . '`';
-				$conditions[] = $part['sub'] > 0
-					? 'LEFT(d.' . $column . ',' . $part['sub'] . ') = LEFT(l.' . $column . ',' . $part['sub'] . ')'
-					: 'd.' . $column . ' = l.' . $column;
-			}
-			$object_select = '' !== $object_column ? ', l.`' . $object_column . '` AS legacy_object, d.`' . $object_column . '` AS runtime_object' : '';
-			for ( $round = 0; $round < 40; $round++ ) {
+				$where = array();
+				$args  = array( $default_id );
+				if ( ! empty( $in ) ) {
+					$where[] = $column . ' IN (' . implode( ',', array_fill( 0, count( $in ), '%s' ) ) . ')';
+					$args    = array_merge( $args, array_values( $in ) );
+				}
+				foreach ( $likes as $pattern ) {
+					$where[] = $column . ' LIKE %s';
+					$args[]  = $pattern;
+				}
 				$wpdb->last_error = '';
-				$pairs = $wpdb->get_results(
-					$wpdb->prepare(
-						"SELECT l.id AS legacy_id, d.id AS runtime_id{$object_select} FROM {$quoted} l INNER JOIN {$quoted} d ON d.connection_id = %d AND " . implode( ' AND ', $conditions ) . ' WHERE l.connection_id = 0 LIMIT 500',
-						$default_id
-					),
-					ARRAY_A
-				);
-				if ( '' !== trim( (string) $wpdb->last_error ) || ! is_array( $pairs ) ) {
+				$default_rows = $wpdb->get_results( $wpdb->prepare( "SELECT {$select} FROM {$quoted} WHERE connection_id = %d AND (" . implode( ' OR ', $where ) . ')', $args ), ARRAY_A );
+				if ( '' !== trim( (string) $wpdb->last_error ) || ! is_array( $default_rows ) ) {
 					update_option( $error_option, 'Could not read ownership conflicts in ' . $table . '.', false );
 					return false;
 				}
-				if ( empty( $pairs ) ) {
-					break;
-				}
-				foreach ( $pairs as $pair ) {
-					$same = '' === $object_column || (string) ( $pair['legacy_object'] ?? '' ) === (string) ( $pair['runtime_object'] ?? '' );
-					if ( $same ) {
-						$deleted = $wpdb->query( $wpdb->prepare( "DELETE FROM {$quoted} WHERE id = %d AND connection_id = 0", absint( $pair['legacy_id'] ) ) );
-					} else {
-						$deleted = $wpdb->query( $wpdb->prepare( "DELETE FROM {$quoted} WHERE id = %d AND connection_id = %d", absint( $pair['runtime_id'] ), $default_id ) );
-						self::record_ownership_conflict( $table, (string) $key_name, $object_column, $pair );
+				$index = array();
+				foreach ( $default_rows as $row ) {
+					$signature = self::ownership_signature( $row, $key['parts'] );
+					if ( null !== $signature ) {
+						$index[ $signature ] = $row;
 					}
-					if ( false === $deleted ) {
+				}
+				foreach ( $legacy_rows as $row ) {
+					if ( isset( $gone[ $row['id'] ] ) ) {
+						continue;
+					}
+					$signature = self::ownership_signature( $row, $key['parts'] );
+					if ( null === $signature || ! isset( $index[ $signature ] ) ) {
+						continue;
+					}
+					$outcome = self::resolve_ownership_pair( $quoted, (string) $table, $default_id, (string) $key_name, $key, $meta['kind'], $row, $index[ $signature ] );
+					if ( false === $outcome ) {
 						update_option( $error_option, 'Could not resolve an ownership conflict in ' . $table . '; database query failed.', false );
 						return false;
 					}
-				}
-				if ( class_exists( 'Mobo_Core_Request_Deadline' ) && ! Mobo_Core_Request_Deadline::has_time( 3.0 ) ) {
-					update_option( $error_option, 'Ownership conflicts of ' . $table . ' continue in the next request (chunked).', false );
-					return false;
+					if ( 'legacy-deleted' === $outcome ) {
+						$gone[ $row['id'] ] = true;
+					}
+					unset( $index[ $signature ] );
+					$resolved++;
 				}
 			}
 		}
-		return true;
+		return $resolved;
 	}
 
-	/** One problem (and a capped diagnostic list) per runtime row dropped for a legacy row. */
-	private static function record_ownership_conflict( $table, $key_name, $object_column, $pair ) {
+	/** @return string|null Comparable full key of a row (null when a part is NULL). */
+	private static function ownership_signature( $row, $parts ) {
+		$out = array();
+		foreach ( $parts as $part ) {
+			if ( ! isset( $row[ $part['column'] ] ) ) {
+				return null;
+			}
+			$out[] = self::ownership_key_part( $row[ $part['column'] ], $part['sub'] );
+		}
+		return implode( "\0", $out );
+	}
+
+	/**
+	 * 0 = unknown (no Woo id), 1 = a Woo id that is missing / trashed / of another
+	 * type / carries another GUID, 2 = a live Woo object with the same GUID.
+	 */
+	private static function ownership_object_validity( $kind, $row ) {
+		if ( '' === $kind['object'] ) {
+			return 0;
+		}
+		$id = isset( $row[ $kind['object'] ] ) ? absint( $row[ $kind['object'] ] ) : 0;
+		if ( $id <= 0 ) {
+			return 0;
+		}
+		$variation = 'variation' === (string) ( $row['object_type'] ?? '' );
+		$post_type = 'by_object_type' === $kind['post_type'] ? ( $variation ? 'product_variation' : 'product' ) : $kind['post_type'];
+		$meta_key  = 'by_object_type' === $kind['guid_meta'] ? ( $variation ? 'variant_guid' : 'product_guid' ) : $kind['guid_meta'];
+		if ( ! function_exists( 'get_post_type' ) || $post_type !== get_post_type( $id ) ) {
+			return 1;
+		}
+		if ( in_array( (string) get_post_status( $id ), array( 'trash', 'auto-draft' ), true ) ) {
+			return 1;
+		}
+		$guid = (string) ( $row[ $kind['guid_column'] ] ?? '' );
+		$meta = (string) get_post_meta( $id, $meta_key, true );
+		return '' !== $guid && '' !== $meta && 0 === strcasecmp( $guid, $meta ) ? 2 : 1;
+	}
+
+	/**
+	 * Resolve one colliding (legacy, Default) pair.
+	 *  - identity key, same Woo object (or no Woo object column): the legacy row is
+	 *    the duplicate -> deleted;
+	 *  - identity key, different Woo objects: the row whose Woo object is live with
+	 *    the same GUID wins (a real id beats an unknown one); a tie keeps the legacy
+	 *    row; the loser is deleted and recorded;
+	 *  - secondary key (e.g. simple_variant_guid): no whole row is deleted; the
+	 *    colliding value is cleared (NULL) on the weaker row and recorded.
+	 *
+	 * @return string|false legacy-deleted | default-deleted | secondary-cleared.
+	 */
+	private static function resolve_ownership_pair( $quoted, $table, $default_id, $key_name, $key, $kind, $legacy, $default ) {
+		global $wpdb;
+		$legacy_score  = self::ownership_object_validity( $kind, $legacy );
+		$default_score = self::ownership_object_validity( $kind, $default );
+		if ( ! empty( $key['secondary'] ) ) {
+			$column = (string) $key['parts'][0]['column'];
+			$loser  = $legacy_score > $default_score ? $default : $legacy;
+			$ok     = $wpdb->query( $wpdb->prepare( 'UPDATE ' . $quoted . ' SET `' . str_replace( '`', '``', $column ) . '` = NULL WHERE id = %d', absint( $loser['id'] ) ) );
+			if ( false === $ok ) {
+				return false;
+			}
+			self::record_ownership_conflict( $table, $key_name, $kind['object'], $legacy, $default, 'secondary-cleared:' . ( $loser === $legacy ? 'legacy' : 'default' ) );
+			return 'secondary-cleared';
+		}
+		$object = $kind['object'];
+		$same   = '' === $object
+			|| ( isset( $legacy[ $object ], $default[ $object ] ) && absint( $legacy[ $object ] ) > 0 && absint( $legacy[ $object ] ) === absint( $default[ $object ] ) );
+		if ( $same ) {
+			$ok = $wpdb->query( $wpdb->prepare( "DELETE FROM {$quoted} WHERE id = %d AND connection_id = 0", absint( $legacy['id'] ) ) );
+			return false === $ok ? false : 'legacy-deleted';
+		}
+		if ( $default_score > $legacy_score ) {
+			$ok = $wpdb->query( $wpdb->prepare( "DELETE FROM {$quoted} WHERE id = %d AND connection_id = 0", absint( $legacy['id'] ) ) );
+			if ( false === $ok ) {
+				return false;
+			}
+			self::record_ownership_conflict( $table, $key_name, $object, $legacy, $default, 'legacy-deleted' );
+			return 'legacy-deleted';
+		}
+		$ok = $wpdb->query( $wpdb->prepare( "DELETE FROM {$quoted} WHERE id = %d AND connection_id = %d", absint( $default['id'] ), absint( $default_id ) ) );
+		if ( false === $ok ) {
+			return false;
+		}
+		self::record_ownership_conflict( $table, $key_name, $object, $legacy, $default, 'default-deleted' );
+		return 'default-deleted';
+	}
+
+	/** One problem (and a capped diagnostic list, ids only) per resolved differing pair. */
+	private static function record_ownership_conflict( $table, $key_name, $object_column, $legacy, $default, $outcome ) {
 		$entry = array(
 			'table'         => (string) $table,
 			'key'           => (string) $key_name,
-			'legacyId'      => absint( $pair['legacy_id'] ?? 0 ),
-			'droppedId'     => absint( $pair['runtime_id'] ?? 0 ),
+			'outcome'       => (string) $outcome,
+			'legacyId'      => absint( $legacy['id'] ?? 0 ),
+			'defaultId'     => absint( $default['id'] ?? 0 ),
 			'objectColumn'  => (string) $object_column,
-			'legacyObject'  => absint( $pair['legacy_object'] ?? 0 ),
-			'droppedObject' => absint( $pair['runtime_object'] ?? 0 ),
+			'legacyObject'  => '' !== $object_column ? absint( $legacy[ $object_column ] ?? 0 ) : 0,
+			'defaultObject' => '' !== $object_column ? absint( $default[ $object_column ] ?? 0 ) : 0,
 			'at'            => time(),
 		);
 		$list = get_option( 'mobo_core_103414_ownership_conflicts', array() );
@@ -2288,35 +2517,23 @@ class Mobo_Core_Migration {
 			update_option( 'mobo_core_103414_ownership_conflicts', $list, false );
 		}
 		if ( class_exists( 'Mobo_Core_Problem_Report' ) ) {
+			$kept = 'default-deleted' === $outcome ? $entry['legacyObject'] : $entry['defaultObject'];
+			$lost = 'default-deleted' === $outcome ? $entry['defaultObject'] : $entry['legacyObject'];
 			Mobo_Core_Problem_Report::record(
 				'connection_ownership_conflict',
 				array(
 					'severity'    => 'warn',
 					'scope'       => 'data',
 					'object_type' => 'site',
-					'object_id'   => 'ownership_' . md5( $entry['table'] . '|' . $entry['legacyId'] . '|' . $entry['droppedId'] ),
-					'title'       => sprintf( 'در انتقال مالکیت داده‌ها به اتصال پیش‌فرض، ردیف تکراری جدول %s (شیء %d) کنار گذاشته شد و ردیف قبلی (شیء %d) حفظ شد', $entry['table'], $entry['droppedObject'], $entry['legacyObject'] ),
-					'detail'      => 'Connection ownership migration: a runtime-created row collided with a legacy row pointing at a different object; the legacy row was kept.',
+					'object_id'   => 'ownership_' . md5( $entry['table'] . '|' . $entry['legacyId'] . '|' . $entry['defaultId'] . '|' . $entry['key'] ),
+					'title'       => 0 === strpos( $outcome, 'secondary-cleared' )
+						? sprintf( 'در انتقال مالکیت داده‌ها به اتصال پیش‌فرض، مقدار تکراری «%s» در جدول %s روی یکی از دو ردیف پاک شد؛ هیچ ردیفی حذف نشد', $entry['key'], $entry['table'] )
+						: sprintf( 'در انتقال مالکیت داده‌ها به اتصال پیش‌فرض، ردیف تکراری جدول %s کنار گذاشته شد؛ ردیف شیء %d حفظ شد و ردیف شیء %d حذف شد', $entry['table'], $kept, $lost ),
+					'detail'      => 'Connection ownership migration resolved a collision between a legacy row and a Default Connection row.',
 					'data'        => $entry,
 				)
 			);
 		}
-	}
-
-	private static function assign_unowned_rows_chunked( $quoted, $table, $default_id, $error_option = 'mobo_core_103414_connection_ownership_error' ) {
-		global $wpdb;
-		do {
-			$updated = $wpdb->query( $wpdb->prepare( "UPDATE {$quoted} SET connection_id = %d WHERE connection_id = 0 LIMIT %d", absint( $default_id ), self::OWNERSHIP_CHUNK ) );
-			if ( false === $updated ) {
-				update_option( $error_option, 'Could not assign legacy rows in ' . $table . '; database query failed.', false );
-				return false;
-			}
-			if ( absint( $updated ) >= self::OWNERSHIP_CHUNK && class_exists( 'Mobo_Core_Request_Deadline' ) && ! Mobo_Core_Request_Deadline::has_time( 3.0 ) ) {
-				update_option( $error_option, 'Ownership assignment of ' . $table . ' continues in the next request (chunked).', false );
-				return false;
-			}
-		} while ( absint( $updated ) >= self::OWNERSHIP_CHUNK );
-		return true;
 	}
 
 	/**

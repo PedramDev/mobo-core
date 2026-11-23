@@ -582,6 +582,15 @@ class Mobo_Core_Price_Calculator {
 	 * @param string $type    static|percentage.
 	 * @return void
 	 */
+	/** Exact value for messages: 12.5 stays "12.5" (number_format() would show 13). */
+	public static function format_benefit_number( $value ) {
+		$value = (float) $value;
+		if ( abs( $value - round( $value ) ) < 0.000001 ) {
+			return number_format( $value );
+		}
+		return rtrim( rtrim( number_format( $value, 4, '.', ',' ), '0' ), '.' );
+	}
+
 	private static function report_benefit_problem( $raw, $problem, $applied, $type = 'static' ) {
 		$key  = substr( sanitize_text_field( (string) $raw ), 0, 32 ) . '|' . sanitize_key( (string) $problem );
 		$done = get_option( 'mobo_core_ambiguous_benefits_reported', array() );
@@ -595,7 +604,7 @@ class Mobo_Core_Price_Calculator {
 			return;
 		}
 		$shown   = substr( sanitize_text_field( (string) $raw ), 0, 32 );
-		$applied_text = number_format( (float) $applied ) . ( 'percentage' === $type ? '٪' : '' );
+		$applied_text = self::format_benefit_number( $applied ) . ( 'percentage' === $type ? '٪' : '' );
 		$catalog = array(
 			'negative'          => array( 'pricing_rule_benefit_negative', sprintf( 'سود «%s» در قیمت‌گذاری پویا منفی است و ۰ در نظر گرفته شد (سود هرگز منفی اعمال نمی‌شود)؛ لطفاً آن را اصلاح کنید', $shown ), 'Negative dynamic-price benefit applied as 0.' ),
 			'unrecognized'      => array( 'pricing_rule_benefit_unrecognized', sprintf( 'سود «%s» در قیمت‌گذاری پویا کاراکتر ناشناخته دارد و مثل نسخه قبل %s در نظر گرفته شد؛ لطفاً آن را فقط با عدد بنویسید', $shown, $applied_text ), 'Dynamic-price benefit with leftover characters applied as its digits (10.33.67 reading).' ),

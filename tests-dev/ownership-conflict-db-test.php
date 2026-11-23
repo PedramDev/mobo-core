@@ -9,12 +9,16 @@
  * dropped by this test). Skipped (exit 0) when no test database is configured:
  *   MOBO_TEST_MYSQL_HOST, MOBO_TEST_MYSQL_PORT, MOBO_TEST_MYSQL_USER, MOBO_TEST_MYSQL_PASS
  *
- *  [1] the unguarded reassignment fails on a seeded duplicate (repro);
- *  [2] conflict resolution + chunked reassignment complete: same-object
- *      duplicates drop the legacy row, different-object duplicates keep the
- *      legacy row, drop the runtime row and record a problem; tables without a
- *      Woo object column and prefix-indexed keys are handled;
- *  [3] product map writers refuse while ownership is pending.
+ *  [1] the plain reassignment fails on a seeded duplicate (repro);
+ *  [2] the chunked reassignment resolves collisions itself (only on 1062):
+ *      same object -> legacy duplicate dropped; different objects -> the live
+ *      Woo object with the same GUID wins, a real id beats an unknown one, a tie
+ *      keeps the legacy row; variants compare the variation id; a secondary key
+ *      (simple_variant_guid) clears the value instead of deleting a row;
+ *      prefix keys and tables without a Woo object column;
+ *  [3] product map writers refuse while ownership is pending;
+ *  [4] 100k-row table after a partial assignment, under a time budget (the old
+ *      prefix join was quadratic).
  *
  * Run: php tests-dev/ownership-conflict-db-test.php   (PHP 7.4 and 8.x)
  */
@@ -65,8 +69,15 @@ final class Mysqli_WPDB {
 $db = new Mysqli_WPDB( $link );
 $GLOBALS['wpdb'] = $db;
 
+if ( ! function_exists( 'get_post_status' ) ) {
+	function get_post_status( $id ) { $p = get_post( $id ); return $p ? ( isset( $p->post_status ) ? $p->post_status : 'publish' ) : false; }
+}
+function t_post( $id, $type, $guid_key = '', $guid = '', $status = 'publish' ) {
+	$GLOBALS['t_posts'][ $id ] = new WP_Post( array( 'ID' => $id, 'post_type' => $type, 'post_parent' => 0 ) );
+	$GLOBALS['t_posts'][ $id ]->post_status = $status;
+	if ( '' !== $guid_key ) { $GLOBALS['t_meta'][ $id ][ $guid_key ] = $guid; }
+}
 require_once $t_inc . 'class-mobo-core-migration.php';
-$resolve = new ReflectionMethod( 'Mobo_Core_Migration', 'resolve_ownership_conflicts' ); $resolve->setAccessible( true );
 $assign  = new ReflectionMethod( 'Mobo_Core_Migration', 'assign_unowned_rows_chunked' ); $assign->setAccessible( true );
 
 $map_ddl = "CREATE TABLE wp_mobo_product_map (
@@ -112,37 +123,97 @@ function seed_map( $link ) {
 echo "[1] repro: the plain reassignment fails on a runtime duplicate\n";
 seed_map( $link );
 t_reset(); $GLOBALS['wpdb'] = $db;
-$ok = $assign->invoke( null, '`wp_mobo_product_map`', 'wp_mobo_product_map', 1 );
-t_check( false === $ok && false !== strpos( (string) get_option( 'mobo_core_103414_connection_ownership_error' ), 'Could not assign legacy rows in wp_mobo_product_map' ), 'UPDATE ... SET connection_id=1 WHERE connection_id=0 fails ("Could not assign legacy rows") - the live blocker' );
+$plain = $db->query( 'UPDATE wp_mobo_product_map SET connection_id = 1 WHERE connection_id = 0 LIMIT 2000' );
+t_check( false === $plain && false !== stripos( $db->last_error, 'Duplicate entry' ), 'UPDATE ... SET connection_id=1 WHERE connection_id=0 fails with a duplicate key - the live blocker' );
 
-echo "\n[2] conflict-safe reassignment completes\n";
+echo "\n[2] the chunked reassignment resolves collisions itself\n";
 seed_map( $link );
 t_reset(); $GLOBALS['wpdb'] = $db;
-$r1 = $resolve->invoke( null, '`wp_mobo_product_map`', 'wp_mobo_product_map', 1 );
-$r2 = $assign->invoke( null, '`wp_mobo_product_map`', 'wp_mobo_product_map', 1 );
-t_check( true === $r1 && true === $r2, 'conflicts resolved, then every legacy row reassigned (no error)' );
+t_post( 1005, 'product', 'product_guid', 'guid-5' );   // legacy guid-5 -> live product with the same GUID
+$ok = $assign->invoke( null, '`wp_mobo_product_map`', 'wp_mobo_product_map', 1 );
+t_check( true === $ok, 'assignment completes (collisions resolved on the 1062 of each chunk)' );
 t_same( '0', (string) $db->get_var( 'SELECT COUNT(*) FROM wp_mobo_product_map WHERE connection_id = 0' ), 'no unowned row is left' );
 t_same( '141', (string) $db->get_var( 'SELECT COUNT(*) FROM wp_mobo_product_map' ), 'exactly one row per object: 140 legacy objects + the new Default row' );
-t_same( '1005', (string) $db->get_var( "SELECT wp_post_id FROM wp_mobo_product_map WHERE remote_guid = 'guid-5' AND object_type = 'product'" ), 'different Woo object: the legacy row (post 1005) is kept, the runtime row (post 9005) dropped' );
-t_same( 'r61', (string) $db->get_var( "SELECT last_hash FROM wp_mobo_product_map WHERE remote_guid = 'guid-61'" ), 'same Woo object: the runtime row (newer) stays, the legacy duplicate is dropped' );
+t_same( '1005', (string) $db->get_var( "SELECT wp_post_id FROM wp_mobo_product_map WHERE remote_guid = 'guid-5' AND object_type = 'product'" ), 'different objects: the live product with the same GUID (1005) wins over a missing post (9005)' );
+t_same( 'r61', (string) $db->get_var( "SELECT last_hash FROM wp_mobo_product_map WHERE remote_guid = 'guid-61'" ), 'same object: the legacy duplicate is dropped, the Default row stays' );
 t_same( '7000', (string) $db->get_var( "SELECT wp_post_id FROM wp_mobo_product_map WHERE remote_guid = 'guid-new'" ), 'an unrelated Default row is untouched' );
 $conf = get_option( 'mobo_core_103414_ownership_conflicts', array() );
-t_check( 1 === count( $conf ) && 1005 === $conf[0]['legacyObject'] && 9005 === $conf[0]['droppedObject'] && 'remote_object' === $conf[0]['key'], 'the dropped runtime row is recorded once (ids only, no customer data) + a problem report' );
+t_check( 1 === count( $conf ) && 'default-deleted' === $conf[0]['outcome'] && 1005 === $conf[0]['legacyObject'] && 9005 === $conf[0]['defaultObject'], 'only the differing pair is recorded (ids only) + a problem report' );
 t_same( '', (string) get_option( 'mobo_core_103414_connection_ownership_error', '' ), 'no ownership error recorded' );
-$r3 = $resolve->invoke( null, '`wp_mobo_product_map`', 'wp_mobo_product_map', 1 );
-t_check( true === $r3 && 1 === count( get_option( 'mobo_core_103414_ownership_conflicts', array() ) ), 'a second pass is a no-op (idempotent)' );
 
-/* Long GUIDs collide on the 140-character prefix only. */
+/* The runtime row is the correct one: the legacy post is trashed. */
+seed_map( $link );
+t_reset(); $GLOBALS['wpdb'] = $db;
+t_post( 1005, 'product', 'product_guid', 'guid-5', 'trash' );
+t_post( 9005, 'product', 'product_guid', 'guid-5' );
+t_check( true === $assign->invoke( null, '`wp_mobo_product_map`', 'wp_mobo_product_map', 1 ) && '9005' === (string) $db->get_var( "SELECT wp_post_id FROM wp_mobo_product_map WHERE remote_guid = 'guid-5' AND object_type = 'product'" ), 'review: legacy points at a trashed post, the runtime row at the live product -> the runtime row is kept' );
+seed_map( $link );
+t_reset(); $GLOBALS['wpdb'] = $db;
+t_post( 1005, 'product', 'product_guid', 'other-guid' );
+t_post( 9005, 'product', 'product_guid', 'guid-5' );
+t_check( true === $assign->invoke( null, '`wp_mobo_product_map`', 'wp_mobo_product_map', 1 ) && '9005' === (string) $db->get_var( "SELECT wp_post_id FROM wp_mobo_product_map WHERE remote_guid = 'guid-5' AND object_type = 'product'" ), '...legacy post carries another GUID -> the runtime row (matching GUID) is kept' );
+
+/* Long GUIDs collide on the 140-character prefix only (anchored LIKE probe). */
 $link->query( 'TRUNCATE wp_mobo_product_map' );
 $long = str_repeat( 'a', 150 );
 $link->query( "INSERT INTO wp_mobo_product_map (connection_id,remote_guid,wp_post_id,object_type,created_at,updated_at) VALUES (0,'{$long}-x',501,'variation',NOW(),NOW()),(1,'{$long}-y',501,'variation',NOW(),NOW())" );
-t_check( true === $resolve->invoke( null, '`wp_mobo_product_map`', 'wp_mobo_product_map', 1 ) && true === $assign->invoke( null, '`wp_mobo_product_map`', 'wp_mobo_product_map', 1 ), 'prefix-indexed key (remote_guid(140)): a prefix collision is detected the way the index sees it' );
+t_check( true === $assign->invoke( null, '`wp_mobo_product_map`', 'wp_mobo_product_map', 1 ) && '1' === (string) $db->get_var( 'SELECT COUNT(*) FROM wp_mobo_product_map' ), 'prefix-indexed key (remote_guid(140)): a prefix-only collision is found and resolved' );
 
-/* A table without a Woo object column (state): the legacy duplicate goes. */
+/* Table without a Woo object column (state): the legacy duplicate goes. */
 $link->query( $state_ddl );
 $link->query( "INSERT INTO wp_mobo_state (connection_id,state_key,state_value) VALUES (0,'mobo_core_reprice_state','legacy'),(1,'mobo_core_reprice_state','runtime'),(0,'other_key','keep')" );
-t_check( true === $resolve->invoke( null, '`wp_mobo_state`', 'wp_mobo_state', 1 ) && true === $assign->invoke( null, '`wp_mobo_state`', 'wp_mobo_state', 1 ), 'state-like table: resolved and reassigned' );
+t_check( true === $assign->invoke( null, '`wp_mobo_state`', 'wp_mobo_state', 1 ), 'state-like table: resolved and reassigned' );
 t_same( 'runtime|keep', implode( '|', $db->get_col( 'SELECT state_value FROM wp_mobo_state WHERE connection_id = 1 ORDER BY state_key' ) ), '...the Default row wins for the same key; other legacy rows are reassigned' );
+
+/* Storage products: NULL Woo id = unknown; secondary key simple_variant_guid. */
+$link->query( "CREATE TABLE wp_mobo_products (
+	id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+	connection_id bigint(20) unsigned NOT NULL DEFAULT 0,
+	product_guid varchar(191) NOT NULL,
+	woo_product_id bigint(20) unsigned NULL DEFAULT NULL,
+	simple_variant_guid varchar(191) NULL DEFAULT NULL,
+	PRIMARY KEY (id),
+	UNIQUE KEY product_guid (connection_id,product_guid(180)),
+	UNIQUE KEY woo_product_id (woo_product_id),
+	UNIQUE KEY simple_variant_guid (connection_id,simple_variant_guid(180))
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci" );
+t_reset(); $GLOBALS['wpdb'] = $db;
+t_post( 301, 'product', 'product_guid', 'p-null' );
+t_post( 401, 'product', 'product_guid', 'p-a' );
+t_post( 402, 'product', 'product_guid', 'p-b' );
+$link->query( "INSERT INTO wp_mobo_products (connection_id,product_guid,woo_product_id,simple_variant_guid) VALUES
+	(0,'p-null',NULL,NULL),(1,'p-null',301,NULL),
+	(0,'p-a',401,'sv-1'),(1,'p-b',402,'sv-1')" );
+t_check( true === $assign->invoke( null, '`wp_mobo_products`', 'wp_mobo_products', 1 ), 'storage products: assignment completes' );
+t_same( '301', (string) $db->get_var( "SELECT woo_product_id FROM wp_mobo_products WHERE product_guid = 'p-null'" ), 'review: a NULL Woo id is unknown -> the row with the real id (301) wins' );
+t_same( '2', (string) $db->get_var( "SELECT COUNT(*) FROM wp_mobo_products WHERE product_guid IN ('p-a','p-b')" ), 'review: a simple_variant_guid collision deletes no product row' );
+t_same( '1', (string) $db->get_var( "SELECT COUNT(*) FROM wp_mobo_products WHERE simple_variant_guid = 'sv-1'" ), '...the duplicate secondary value is cleared on one row (recorded)' );
+$conf = get_option( 'mobo_core_103414_ownership_conflicts', array() );
+$outs = array_map( static function ( $e ) { return $e['outcome']; }, $conf );
+t_check( in_array( 'secondary-cleared:legacy', $outs, true ) || in_array( 'secondary-cleared:default', $outs, true ), '...recorded as secondary-cleared' );
+
+/* Storage variants: identity is the VARIATION id (not the parent product id). */
+$link->query( "CREATE TABLE wp_mobo_variants (
+	id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+	connection_id bigint(20) unsigned NOT NULL DEFAULT 0,
+	variant_guid varchar(191) NOT NULL,
+	product_guid varchar(191) NOT NULL,
+	woo_variation_id bigint(20) unsigned NULL DEFAULT NULL,
+	woo_product_id bigint(20) unsigned NULL DEFAULT NULL,
+	PRIMARY KEY (id),
+	UNIQUE KEY variant_guid (connection_id,variant_guid(180)),
+	UNIQUE KEY woo_variation_id (woo_variation_id)
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci" );
+t_reset(); $GLOBALS['wpdb'] = $db;
+t_post( 601, 'product_variation', 'variant_guid', 'v-1' );
+t_post( 602, 'product_variation', 'variant_guid', 'v-1' );
+$link->query( "INSERT INTO wp_mobo_variants (connection_id,variant_guid,product_guid,woo_variation_id,woo_product_id) VALUES (0,'v-1','p',601,500),(1,'v-1','p',602,500)" );
+t_check( true === $assign->invoke( null, '`wp_mobo_variants`', 'wp_mobo_variants', 1 ) && 1 === count( get_option( 'mobo_core_103414_ownership_conflicts', array() ) ), 'review: same parent (500) but different variations (601/602) is a differing pair, not "the same object"' );
+
+$mg = file_get_contents( $t_inc . 'class-mobo-core-migration.php' );
+$as = substr( $mg, strpos( $mg, 'private static function assign_unowned_rows_chunked(' ), 2600 );
+t_check( false !== strpos( $as, "if ( ++\$rounds > 5 ) {" ) && false !== strpos( $as, "continue in the next request (chunked)." ), 'review: the resolve-round cap returns false and continues in the next request (no misleading "query failed")' );
+t_check( false === strpos( $mg, 'LEFT(d.' ) && false === strpos( $mg, 'function resolve_ownership_conflicts' ), 'no prefix join and no full-table conflict scan remain' );
 
 echo "\n[3] product map writers refuse while ownership is pending\n";
 require_once $t_inc . 'class-mobo-core-product-map.php';
@@ -158,10 +229,45 @@ update_option( 'mobo_core_db_version', MOBO_CORE_VERSION );
 t_check( true === Mobo_Core_Product_Map::writes_allowed(), 'migration completed for this build: map writes allowed' );
 $mg = file_get_contents( $t_inc . 'class-mobo-core-migration.php' );
 $own = substr( $mg, strpos( $mg, 'private static function migrate_103414_connection_ownership()' ), 9000 );
-t_check( strpos( $own, 'self::resolve_ownership_conflicts( $quoted, (string) $table, $default_id )' ) < strpos( $own, 'self::assign_unowned_rows_chunked( $quoted, (string) $table, $default_id )' ), 'ownership migration resolves conflicts before every table reassignment' );
+t_check( false !== strpos( $own, 'self::assign_unowned_rows_chunked( $quoted, (string) $table, $default_id )' ) && false === strpos( $own, 'resolve_ownership_conflicts' ), 'ownership migration: every table goes through the self-resolving chunked assignment (no pre-scan)' );
 $fd = substr( $mg, strpos( $mg, 'private static function migrate_103412_connection_foundation()' ), 2500 );
-t_check( false !== strpos( $fd, 'self::resolve_ownership_conflicts( $quoted_events,' ), '...and so does the webhook-event reassignment (103412)' );
+t_check( false !== strpos( $fd, 'self::assign_unowned_rows_chunked( $quoted_events,' ), '...and so does the webhook-event reassignment (103412)' );
 $pm = file_get_contents( $t_inc . 'class-mobo-core-product-map.php' );
 t_same( 4, substr_count( $pm, '! self::writes_allowed()' ), 'all four product map writers are guarded (upsert, snapshot restore, legacy seed batch, legacy seed row)' );
+
+echo "\n[4] 100k-row table after a partial assignment, under a time budget\n";
+t_reset(); $GLOBALS['wpdb'] = $db;
+$link->query( 'DROP TABLE IF EXISTS wp_mobo_product_map' );
+$link->query( $map_ddl );
+$t0 = microtime( true );
+$seq = $link->query( 'SELECT 1 FROM seq_1_to_2' );
+if ( $seq ) {
+	$link->query( "INSERT INTO wp_mobo_product_map (connection_id,remote_guid,wp_post_id,object_type,last_hash,created_at,updated_at)
+		SELECT IF(seq <= 40000, 1, 0), CONCAT('big-guid-', seq), 100000 + seq, IF(seq % 3 = 0, 'variation', 'product'), '', NOW(), NOW() FROM seq_1_to_100000" );
+} else {
+	for ( $b = 0; $b < 100; $b++ ) {
+		$vals = array();
+		for ( $i = 1; $i <= 1000; $i++ ) { $n = $b * 1000 + $i; $vals[] = '(' . ( $n <= 40000 ? 1 : 0 ) . ",'big-guid-{$n}'," . ( 100000 + $n ) . ",'" . ( 0 === $n % 3 ? 'variation' : 'product' ) . "','',NOW(),NOW())"; }
+		$link->query( 'INSERT INTO wp_mobo_product_map (connection_id,remote_guid,wp_post_id,object_type,last_hash,created_at,updated_at) VALUES ' . implode( ',', $vals ) );
+	}
+}
+/* 60 runtime rows created during the upgrade window, scattered through the legacy part. */
+$dups = array();
+for ( $k = 0; $k < 60; $k++ ) { $n = 40001 + $k * 997; $dups[] = "(1,'big-guid-{$n}'," . ( 100000 + $n ) . ",'" . ( 0 === $n % 3 ? 'variation' : 'product' ) . "','rt',NOW(),NOW())"; }
+$link->query( 'INSERT INTO wp_mobo_product_map (connection_id,remote_guid,wp_post_id,object_type,last_hash,created_at,updated_at) VALUES ' . implode( ',', $dups ) );
+$seeded = microtime( true ) - $t0;
+t_same( '100060', (string) $db->get_var( 'SELECT COUNT(*) FROM wp_mobo_product_map' ), sprintf( 'seeded 100,000 rows (40,000 already assigned) + 60 runtime duplicates in %.1f s', $seeded ) );
+$budget = 25.0; // a shared host request stays below 30 s
+$t1 = microtime( true );
+$passes = 0; $done = false;
+while ( ! $done && $passes < 50 && microtime( true ) - $t1 < $budget ) {
+	$passes++;
+	$done = $assign->invoke( null, '`wp_mobo_product_map`', 'wp_mobo_product_map', 1 );
+}
+$took = microtime( true ) - $t1;
+t_check( $done && $took < $budget, sprintf( 'assignment completed in %.2f s over %d request-sized pass(es) (budget %.0f s)', $took, $passes, $budget ) );
+t_same( '0', (string) $db->get_var( 'SELECT COUNT(*) FROM wp_mobo_product_map WHERE connection_id = 0' ), '...no unowned row is left' );
+t_same( '100000', (string) $db->get_var( 'SELECT COUNT(*) FROM wp_mobo_product_map' ), '...one row per object (the 60 legacy duplicates of the same posts dropped)' );
+t_same( '60', (string) $db->get_var( "SELECT COUNT(*) FROM wp_mobo_product_map WHERE last_hash = 'rt'" ), '...the 60 Default rows written during the window are kept' );
 
 t_done();
