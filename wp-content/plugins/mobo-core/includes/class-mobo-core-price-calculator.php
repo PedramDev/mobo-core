@@ -555,30 +555,44 @@ class Mobo_Core_Price_Calculator {
 		if ( $object_id <= 0 ) {
 			return;
 		}
-		$reported = get_option( 'mobo_core_rounding_floor_reported', array() );
-		$reported = is_array( $reported ) ? $reported : array();
-		if ( isset( $reported[ $object_id ] ) ) {
+		/* Review 7: a per-product meta flag (written once) instead of rewriting a
+		 * 500-entry option per product; one aggregated site report per run. */
+		if ( '' !== (string) get_post_meta( $object_id, '_mobo_rounding_floor_reported', true ) ) {
 			return;
 		}
-		$reported[ $object_id ] = time();
-		if ( count( $reported ) > 500 ) {
-			$reported = array_slice( $reported, -500, null, true );
+		update_post_meta( $object_id, '_mobo_rounding_floor_reported', time() );
+		self::$rounding_floor_hits[] = $object_id;
+		if ( 1 === count( self::$rounding_floor_hits ) ) {
+			if ( class_exists( 'Mobo_Core_Environment' ) && method_exists( 'Mobo_Core_Environment', 'on_shutdown' ) ) {
+				Mobo_Core_Environment::on_shutdown( array( __CLASS__, 'flush_rounding_floor_report' ) );
+			} else {
+				self::flush_rounding_floor_report(); // No shutdown wrapper (disabled-function safe): report now.
+			}
 		}
-		update_option( 'mobo_core_rounding_floor_reported', $reported, false );
-		if ( class_exists( 'Mobo_Core_Problem_Report' ) ) {
-			Mobo_Core_Problem_Report::record(
-				'price_rounding_below_cost',
-				array(
-					'severity'    => 'info',
-					'scope'       => 'product',
-					'object_type' => 'product',
-					'object_id'   => $object_id,
-					'title'       => 'گرد کردن قیمت به پایین، قیمت را کمتر از قیمت خرید از منبع می‌کرد؛ قیمت به بالا گرد شد',
-					'detail'      => 'Rounding down/nearest would have priced below the Source cost; rounded up instead.',
-					'data'        => array( 'objectId' => $object_id ),
-				)
-			);
+	}
+
+	/** @var int[] Products floored in this request (review 7). */
+	private static $rounding_floor_hits = array();
+
+	/** One aggregated problem report per request (count + sample). */
+	public static function flush_rounding_floor_report() {
+		if ( empty( self::$rounding_floor_hits ) || ! class_exists( 'Mobo_Core_Problem_Report' ) ) {
+			return;
 		}
+		$hits = array_values( array_unique( array_map( 'absint', self::$rounding_floor_hits ) ) );
+		self::$rounding_floor_hits = array();
+		Mobo_Core_Problem_Report::record(
+			'price_rounding_below_cost',
+			array(
+				'severity'    => 'info',
+				'scope'       => 'config',
+				'object_type' => 'site',
+				'object_id'   => 'price_rounding',
+				'title'       => 'گرد کردن قیمت به پایین، قیمت برخی محصولات را کمتر از قیمت خرید از منبع می‌کرد؛ قیمت آن‌ها به بالا گرد شد',
+				'detail'      => 'Rounding down/nearest would have priced below the Source cost; rounded up instead.',
+				'data'        => array( 'count' => count( $hits ), 'sample' => array_slice( $hits, 0, 20 ) ),
+			)
+		);
 	}
 
 	private function get_object_additional_price( $object_id ) {

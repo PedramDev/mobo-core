@@ -641,6 +641,12 @@ class Mobo_Core_Shipping_Wizard {
 
 	private function get_block_message() {
 		$message = sanitize_text_field( (string) get_option( self::OPTION_BLOCK_MESSAGE, $this->default_block_message() ) );
+		/* Review 8: the old built-in default named the supplier; a store that never
+		 * customised it gets the neutral default (a merchant's own text is kept). */
+		if ( 'محصولات موبو و سایر محصولات فروشگاه باید در دو سفارش جداگانه ثبت شوند.' === $message ) {
+			$message = $this->default_block_message();
+			update_option( self::OPTION_BLOCK_MESSAGE, $message, false );
+		}
 		return '' !== $message ? $message : $this->default_block_message();
 	}
 

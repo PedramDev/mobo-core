@@ -62,11 +62,14 @@ t_semantics( array( 'markupPrecedence' => true ) );
 $p = calc()->calculate_price_pair( 601, '1000000', null, 'variation', 600 );
 t_same( 'product-percentage-override', $p['policy_type'], 'upgraded store: the parent percentage override wins (10.33.67 order)' );
 t_same( '1100000', $p['regular_price'], '...1,000,000 x 1.10 - the price the merchant already had' );
-t_same( array( 'legacyMarkupPrecedence' => 1 ), Mobo_Core_Pricing_Legacy_Semantics::fingerprint_fragment(), 'legacy semantics are part of the pricing hash (opt-in triggers a re-price)' );
+t_same( array(), Mobo_Core_Pricing_Legacy_Semantics::fingerprint_fragment(), 'review 1: legacy active -> no fragment: the upgraded store keeps the identical 10.33.67 price-policy hash (no full catalog rewrite)' );
 Mobo_Core_Pricing_Legacy_Semantics::opt_in( 'markupPrecedence' );
 $p = calc()->calculate_price_pair( 601, '1000000', null, 'variation', 600 );
 t_same( 'object-additional-price', $p['policy_type'], 'after the administrator opts in: the new order' );
-t_same( array(), Mobo_Core_Pricing_Legacy_Semantics::fingerprint_fragment(), 'fresh/confirmed stores keep their historical hash (empty fragment)' );
+$frag = Mobo_Core_Pricing_Legacy_Semantics::fingerprint_fragment();
+t_check( isset( $frag['newMarkupPrecedenceAt'] ) && 1 === count( $frag ), 'review 1: the opt-in adds a marker, so the opt-in re-prices' );
+t_semantics( null );
+t_same( array(), Mobo_Core_Pricing_Legacy_Semantics::fingerprint_fragment(), 'fresh installs keep their historical hash (empty fragment)' );
 $saved_wpdb = $GLOBALS['wpdb'];
 $GLOBALS['wpdb'] = new Scan_WPDB();
 t_semantics( null );
@@ -124,10 +127,10 @@ t_setting( 'mobo_core_price_rounding_step', 1000 );
 t_setting( 'mobo_core_price_rounding_mode', 'down' );
 $p = calc()->calculate_price_pair( 701, '1000500', null, 'product' );
 t_same( '1001000', $p['regular_price'], 'down: 1,000,500 would become 1,000,000 (< cost 1,000,500) -> rounded up to 1,001,000' );
-t_check( isset( $GLOBALS['t_options']['mobo_core_rounding_floor_reported'][701] ), '...reported once for the product' );
-$GLOBALS['t_options']['mobo_core_rounding_floor_reported'][701] = 1;
+t_check( '' !== (string) ( $GLOBALS['t_meta'][701]['_mobo_rounding_floor_reported'] ?? '' ) && ! isset( $GLOBALS['t_options']['mobo_core_rounding_floor_reported'] ), 'review 7: a per-product meta flag (no 500-entry option rewrite)' );
+$GLOBALS['t_meta'][701]['_mobo_rounding_floor_reported'] = 1;
 calc()->calculate_price_pair( 701, '1000500', null, 'product' );
-t_same( 1, $GLOBALS['t_options']['mobo_core_rounding_floor_reported'][701], '...not again on the next sync' );
+t_same( 1, $GLOBALS['t_meta'][701]['_mobo_rounding_floor_reported'], '...written once, not again on the next sync' );
 t_setting( 'mobo_core_price_rounding_mode', 'nearest' );
 $p = calc()->calculate_price_pair( 702, '1000400', null, 'product' );
 t_same( '1001000', $p['regular_price'], 'nearest: 1,000,400 -> 1,000,000 would be below cost -> 1,001,000' );
@@ -186,5 +189,57 @@ t_check( false !== strpos( $cv_src, "implode( ' ', \$messages ) );" ) && false =
 t_check( 2 <= substr_count( $cv_src, 'self::shopper_safe_message(' ) && false !== strpos( $cv_src, "\$message = self::shopper_safe_message( \$message );\n\t\t\tif ( function_exists( 'wc_has_notice' )" ), 'classic notices, checkout errors and Store API errors all pass the filter' );
 $sw = file_get_contents( $t_inc . 'class-mobo-core-shipping-wizard.php' );
 t_check( false === strpos( substr( $sw, strpos( $sw, 'private function default_block_message()' ), 300 ), 'موبو' ), 'default mixed-cart message names no supplier' );
+
+echo "\n[7] independent review of the coverage code\n";
+$mg = file_get_contents( $t_inc . 'class-mobo-core-migration.php' );
+$act = substr( $mg, strpos( $mg, 'public static function activate()' ), 16000 );
+$p_money = strpos( $act, 'Mobo_Core_Money_Legacy_Mode::adopt_on_upgrade( $previous_version );' );
+$p_price = strpos( $act, 'Mobo_Core_Pricing_Legacy_Semantics::adopt_on_upgrade( $previous_version );' );
+$p_final = strpos( $act, 'self::finalize_database_version(' );
+t_check( false !== $p_money && false !== $p_price && $p_money < $p_price && $p_price < $p_final, 'review 2: a manual upgrade (activate) adopts money then pricing semantics from the pre-activation version, before the version stamp' );
+final class Zero_WPDB {
+	public $postmeta = 'wp_postmeta'; public $posts = 'wp_posts'; public $options = 'wp_options'; public $prefix = 'wp_';
+	public $count = 0;
+	public function prepare( $q, ...$a ) { return $q; }
+	public function esc_like( $t ) { return $t; }
+	public function get_var( $q ) { return false !== strpos( $q, 'SHOW TABLES' ) ? null : (string) $this->count; }
+	public function get_col( $q ) { return $this->count > 0 && false !== strpos( $q, 'DISTINCT v.ID' ) ? array( '910' ) : array(); }
+}
+$saved_wpdb = $GLOBALS['wpdb'];
+$zw = new Zero_WPDB();
+$GLOBALS['wpdb'] = $zw;
+t_reset();
+$GLOBALS['wpdb'] = $zw;
+t_semantics( null );
+Mobo_Core_Pricing_Legacy_Semantics::adopt_on_upgrade( '10.33.67' );
+t_check( false === Mobo_Core_Pricing_Legacy_Semantics::legacy_markup_precedence() && '10.33.67' === Mobo_Core_Pricing_Legacy_Semantics::state()['from'], 'review 3: nothing affected at the upgrade -> precedence flag not set (store recorded as upgraded)' );
+$zw->count = 1;
+Mobo_Core_Pricing_Legacy_Semantics::mark_dirty( 1, 910, 'mobo_additional_price' );
+Mobo_Core_Pricing_Legacy_Semantics::maybe_reevaluate( true );
+t_check( true === Mobo_Core_Pricing_Legacy_Semantics::legacy_markup_precedence() && 1 === Mobo_Core_Pricing_Legacy_Semantics::state()['precedenceAffected']['count'], '...a product saved with both an add-on and an override -> re-evaluated, legacy precedence + opt-in shown' );
+Mobo_Core_Pricing_Legacy_Semantics::opt_in( 'markupPrecedence' );
+$zw->count = 5;
+Mobo_Core_Pricing_Legacy_Semantics::maybe_reevaluate( true );
+t_check( false === Mobo_Core_Pricing_Legacy_Semantics::legacy_markup_precedence(), '...after an opt-in it is never re-flagged' );
+$GLOBALS['wpdb'] = $saved_wpdb;
+$ls = file_get_contents( $t_inc . 'class-mobo-core-pricing-legacy-semantics.php' );
+t_check( false !== strpos( $ls, "v.post_type IN ('product_variation','product')" ) && false !== strpos( $ls, "IF( v.post_type = 'product_variation', v.post_parent, v.ID )" ), 'review 3: simple products with an add-on and their own override are counted too' );
+$cv2 = file_get_contents( $t_inc . 'class-mobo-core-checkout-validator.php' );
+$wrap = substr( $cv2, strpos( $cv2, 'public function process_queued_mobo_order_submissions(' ), 700 );
+t_check( strpos( $wrap, 'process_queued_mobo_order_submissions_inner( $limit, $source )' ) < strpos( $wrap, '$this->recheck_address_holds();' ), 'review 4: the address recheck runs after the submission queue' );
+$rah = substr( $cv2, strpos( $cv2, 'private function recheck_address_holds()' ), 5000 );
+t_check( false !== strpos( $rah, 'array_slice( $keys, $cursor, 5 )' ) && false !== strpos( $rah, "Mobo_Core_Request_Deadline::has_time( 7.0 )" ) && false !== strpos( $rah, "\$args['timeout'] = min( 5," ) && false !== strpos( $rah, "remove_filter( 'http_request_args', \$cap, 999 );" ), '...at most 5 per pass, 5 s timeout, stops at the runner budget' );
+t_check( false !== strpos( $rah, 'continue; // Review 5: still held, just not processing now - keep the entry.' ), 'review 5: an address-held order out of processing keeps its index entry' );
+$wa2 = file_get_contents( $t_inc . 'class-mobo-core-wallet-alert.php' );
+$pre = substr( $wa2, strpos( $wa2, 'if ( $notified ) {' ), 900 );
+t_check( false === strpos( $pre, 'self::clear_delivery_fence();' ) && 1 === substr_count( $wa2, 'if ( $fence_at > 0 && self::sms_retry_due() ) {' ), 'review 6a: the replay fence is cleared only inside the delivery lock' );
+$re = substr( $wa2, strpos( $wa2, 'public static function rearm()' ), 1400 );
+t_check( false !== strpos( $re, 'Mobo_Core_Settings::delete( self::OPTION_SMS_RETRY_COUNT );' ), 'review 6b: re-arm resets the retry budget' );
+t_same( 'محصول «Wallet Case Sourcebook» در حال حاضر موجود نیست.', Mobo_Core_Checkout_Validator::shopper_safe_message( 'محصول «Wallet Case Sourcebook» در حال حاضر موجود نیست.' ), 'review 8: product names inside «» are never inspected' );
+t_same( 'کیف پول Sourcebook موجود نیست.', Mobo_Core_Checkout_Validator::shopper_safe_message( 'کیف پول Sourcebook موجود نیست.' ), '...Latin words only match as whole words' );
+t_same( Mobo_Core_Checkout_Validator::SHOPPER_NEUTRAL_MESSAGE, Mobo_Core_Checkout_Validator::shopper_safe_message( 'خطای api در ثبت سفارش.' ), '...a whole technical word is still neutralised' );
+t_same( Mobo_Core_Checkout_Validator::SHOPPER_NEUTRAL_MESSAGE, Mobo_Core_Checkout_Validator::shopper_safe_message( 'محصول «X» در موبو موجود نیست.' ), '...supplier name outside «» is still neutralised' );
+$sw2 = file_get_contents( $t_inc . 'class-mobo-core-shipping-wizard.php' );
+t_check( false !== strpos( $sw2, "if ( 'محصولات موبو و سایر محصولات فروشگاه باید در دو سفارش جداگانه ثبت شوند.' === \$message ) {" ), 'review 8: a stored old default mixed-cart message is migrated; a custom one is kept' );
 
 t_done();

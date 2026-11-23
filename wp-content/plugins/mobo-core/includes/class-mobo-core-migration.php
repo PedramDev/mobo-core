@@ -112,6 +112,16 @@ class Mobo_Core_Migration {
 			&& false === get_option( 'mobo_price_type', false );
 
 		self::ensure_defaults();
+		/* Review 2: a manual upgrade (deactivate -> replace -> activate, or a
+		 * reinstall that kept mobo_core_db_version) stamps the version here, so
+		 * maybe_run() never sees the old one: adopt the 10.33.67 money and pricing
+		 * semantics now, money first, from the pre-activation version. */
+		if ( class_exists( 'Mobo_Core_Money_Legacy_Mode' ) ) {
+			Mobo_Core_Money_Legacy_Mode::adopt_on_upgrade( $previous_version );
+		}
+		if ( class_exists( 'Mobo_Core_Pricing_Legacy_Semantics' ) ) {
+			Mobo_Core_Pricing_Legacy_Semantics::adopt_on_upgrade( $previous_version );
+		}
 		self::apply_10331613_runtime_option_autoload_cleanup( '' );
 		self::apply_10307_default_adjustments( '' );
 		self::ensure_cron_token();
