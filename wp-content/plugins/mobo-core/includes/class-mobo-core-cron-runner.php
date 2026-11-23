@@ -1817,6 +1817,10 @@ class Mobo_Core_Cron_Runner {
 			}
 
 			if ( $urgent_webhook_yield ) {
+				/* Final review: restore the slice deadline on this early return too. */
+				if ( method_exists( 'Mobo_Core_Request_Deadline', 'set_stage_deadline' ) ) {
+					Mobo_Core_Request_Deadline::set_stage_deadline( $deadline );
+				}
 				$round['scheduler']['webhookPressure'] = true;
 				$round['webhookPriorityYield'] = true;
 				$this->finalize_round_state( $round, $disabled_stages );

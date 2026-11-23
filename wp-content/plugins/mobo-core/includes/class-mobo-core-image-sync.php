@@ -50,7 +50,10 @@ class Mobo_Core_Image_Sync {
 	const ITEM_ESTIMATE_DECAY    = 0.8;
 	const UNIT_MARGIN_SECONDS    = 1.0;
 	const HTTP_MARGIN_SECONDS    = 2.0;
-	const MIN_DOWNLOAD_SECONDS   = 3.0;
+	/* Final review: a download must get at least this timeout, or it is deferred
+	 * to the next slice without consuming a retry (a 3 s timeout made healthy
+	 * images burn retries). */
+	const MIN_DOWNLOAD_SECONDS   = 8.0;
 
 	/** @var float Absolute microtime deadline of the current pass (0 = none). */
 	private $deadline = 0.0;
@@ -72,8 +75,9 @@ class Mobo_Core_Image_Sync {
 	 * @return void
 	 */
 	public static function set_pass_deadline( $deadline, $slice_seconds = 0.0 ) {
-		self::$pass_deadline = max( 0.0, (float) $deadline );
-		self::$pass_slice    = self::$pass_deadline > 0 ? max( 0.0, (float) $slice_seconds ) : 0.0;
+		self::$pass_deadline    = max( 0.0, (float) $deadline );
+		self::$pass_slice       = self::$pass_deadline > 0 ? max( 0.0, (float) $slice_seconds ) : 0.0;
+		self::$decayed_in_slice = false; /* a new slice (or none) */
 	}
 
 	/**
@@ -94,11 +98,57 @@ class Mobo_Core_Image_Sync {
 		return min( $estimate, max( 4.0, 0.5 * (float) $slice ) );
 	}
 
-	/** Review: a pass that could not start any unit decays the estimate (x0.8). @return float New estimate. */
+	/** Review: decay the estimate (x0.8). Use maybe_decay_item_estimate() from passes. @return float New estimate. */
 	public static function decay_item_estimate() {
 		$next = max( self::ITEM_ESTIMATE_MIN, round( self::item_estimate() * self::ITEM_ESTIMATE_DECAY, 3 ) );
 		update_option( self::ITEM_ESTIMATE_OPTION, $next, false );
 		return $next;
+	}
+
+	/** @var bool Final review: the estimate was already decayed in this slice. */
+	private static $decayed_in_slice = false;
+
+	/**
+	 * Pure (final review): is the ESTIMATE what blocked the unit? Most no-start
+	 * passes happen because the slice is nearly spent (image stages run late);
+	 * decaying then drove a 10 s unit's estimate down to 3-7 s and units started
+	 * too late. Only decay when at least half the slice was still left, or when
+	 * the estimate alone exceeds the whole slice.
+	 *
+	 * @param float $remaining Seconds left when the unit was refused.
+	 * @param float $slice     Slice length (0 = unknown -> no decay).
+	 * @param float $estimate  Learned seconds per unit.
+	 * @return bool
+	 */
+	public static function estimate_blocks( $remaining, $slice, $estimate ) {
+		if ( (float) $slice <= 0 ) {
+			return false;
+		}
+		return (float) $remaining >= 0.5 * (float) $slice || (float) $estimate + self::UNIT_MARGIN_SECONDS > (float) $slice;
+	}
+
+	/**
+	 * Decay at most once per slice, and only when the estimate is what blocks.
+	 *
+	 * @param float $remaining Seconds left when the unit was refused.
+	 * @param float $slice     Slice length.
+	 * @return bool Whether it decayed.
+	 */
+	public static function maybe_decay_item_estimate( $remaining, $slice ) {
+		if ( self::$decayed_in_slice || ! self::estimate_blocks( $remaining, $slice, self::item_estimate() ) ) {
+			return false;
+		}
+		self::$decayed_in_slice = true;
+		self::decay_item_estimate();
+		return true;
+	}
+
+	/** Refresh-queue entry: decay check against the runner slice. @return bool */
+	public static function maybe_decay_for_pass() {
+		if ( self::$pass_deadline <= 0 ) {
+			return false;
+		}
+		return self::maybe_decay_item_estimate( self::$pass_deadline - microtime( true ), self::$pass_slice );
 	}
 
 	/** Whether one more image unit fits the runner slice (true without a slice deadline). @return bool */
@@ -706,9 +756,13 @@ class Mobo_Core_Image_Sync {
 
 			/* Round deadline: claim only the units that fit the slice. */
 			if ( $this->deadline > 0 ) {
-				$fit = self::units_that_fit( (float) $this->remaining_seconds(), self::gate_estimate( self::item_estimate(), $this->slice ), $limit );
+				$remaining_now = (float) $this->remaining_seconds();
+				$fit = self::units_that_fit( $remaining_now, self::gate_estimate( self::item_estimate(), $this->slice ), $limit );
 				if ( $fit <= 0 ) {
-					self::decay_item_estimate(); /* review: never freeze above the room */
+					/* Final review: decay only when rows are due and the estimate is what blocks. */
+					if ( method_exists( $queue, 'has_due' ) ? $queue->has_due() : $queue->count_due() > 0 ) {
+						self::maybe_decay_item_estimate( $remaining_now, $this->slice );
+					}
 					return array(
 						'success'   => true,
 						'status'    => 'deferred-budget',
@@ -1639,9 +1693,16 @@ class Mobo_Core_Image_Sync {
 
 		$budget_stopped = false;
 		$units_started  = 0;
-		$loop_started   = microtime( true );
+		$unit_seconds   = 0.0;
+		$unit_t0        = 0.0;
+		$stop_remaining = 0.0;
 		try {
 			foreach ( $rows as $row ) {
+				/* Final review: time only real units (cheap skips are not units). */
+				if ( $unit_t0 > 0 ) {
+					$unit_seconds += microtime( true ) - $unit_t0;
+					$unit_t0       = 0.0;
+				}
 				if ( class_exists( 'Mobo_Core_Upgrade_Coordinator' ) && Mobo_Core_Upgrade_Coordinator::is_active() ) {
 					$paused_for_upgrade = true;
 					break;
@@ -1651,13 +1712,13 @@ class Mobo_Core_Image_Sync {
 				 * rest is released in finally and stays due. */
 				if ( $this->deadline > 0 && 0 === self::units_that_fit( (float) $this->remaining_seconds(), self::gate_estimate( self::item_estimate(), $this->slice ), 1 ) ) {
 					$budget_stopped = true;
+					$stop_remaining = (float) $this->remaining_seconds();
 					break;
 				}
 
 				if ( $processed >= $limit ) {
 					break;
 				}
-				$units_started++; /* review: counted only for a unit that really starts */
 
 				$id            = isset( $row['id'] ) ? absint( $row['id'] ) : 0;
 				$product_id    = isset( $row['product_id'] ) ? absint( $row['product_id'] ) : 0;
@@ -1728,6 +1789,11 @@ class Mobo_Core_Image_Sync {
 					}
 					continue;
 				}
+
+				/* Final review: a real unit starts here (after the cheap skips: bad id,
+				 * missing product, invalid source, lock miss, excluded product). */
+				$units_started++;
+				$unit_t0 = microtime( true );
 
 				/* Per-host breaker: while the image host is isolated, defer rows that need
 				 * a download until its cooldown ends without counting an attempt, so the
@@ -2031,10 +2097,13 @@ class Mobo_Core_Image_Sync {
 			if ( $bulk_claim ) {
 				$queue->release_claimed_images( $claimed_ids, $batch_claim_token );
 			}
+			if ( $unit_t0 > 0 ) {
+				$unit_seconds += microtime( true ) - $unit_t0;
+			}
 			if ( $units_started > 0 ) {
-				update_option( self::ITEM_ESTIMATE_OPTION, self::next_item_estimate( self::item_estimate(), ( microtime( true ) - $loop_started ) / $units_started ), false );
+				update_option( self::ITEM_ESTIMATE_OPTION, self::next_item_estimate( self::item_estimate(), $unit_seconds / $units_started ), false );
 			} elseif ( $budget_stopped ) {
-				self::decay_item_estimate();
+				self::maybe_decay_item_estimate( $stop_remaining, $this->slice );
 			}
 			if ( $host_state_dirty && is_array( $host_state ) ) {
 				$this->save_host_breaker( $host_state );
@@ -2338,6 +2407,15 @@ class Mobo_Core_Image_Sync {
 		 * work item without consuming its retry budget. */
 		$rate_host = self::image_source_host( $url );
 		$rate_slot = null;
+		/* Final review: inside a runner slice, never send a download that would get
+		 * less than MIN_DOWNLOAD_SECONDS: defer it to the next slice WITHOUT
+		 * consuming its retry budget (same path as the per-host cap). */
+		$slice_left = $this->remaining_seconds();
+		if ( null !== $slice_left && self::capped_timeout( 15, $slice_left ) < self::MIN_DOWNLOAD_SECONDS ) {
+			$this->rate_deferred_until = time() + 1;
+			$this->set_last_image_error( 'Runner slice budget: image download deferred to the next slice (less than ' . (int) self::MIN_DOWNLOAD_SECONDS . ' s left for the request).' );
+			return 0;
+		}
 		if ( class_exists( 'Mobo_Core_Image_Host_Rate_Limit' ) ) {
 			$rate_slot = Mobo_Core_Image_Host_Rate_Limit::reserve( $rate_host );
 			if ( empty( $rate_slot['allowed'] ) ) {

@@ -56,16 +56,15 @@ function check( $cond, $label ) {
 }
 $S = 'Mobo_Core_Image_Sync';
 
-echo "\n[1] units start only when they fit\n";
-check( 0 === $S::units_that_fit( 4.0, 3.1, 10 ), 'kick tail (4 s left, 3.1 s/unit): no unit starts' );
-check( 1 === $S::units_that_fit( 6.6, 3.1, 10 ), 'kick slice (6.6 s left): one unit' );
-check( 6 === $S::units_that_fit( 25.0, 3.1, 10 ), 'real-cron slice (25 s): 6 units (each reserves at least a 3 s download window + margin), not the configured 10' );
-check( 3 === $S::units_that_fit( 25.0, 3.1, 3 ), 'never more than requested' );
-check( 0 === $S::units_that_fit( 4.9, 0.6, 5 ), 'even a fast host needs room for a minimal download (lookup + 3 s + 2 s margin)' );
-/* The 27 s kick: 8 s budget, the old stage could run its whole count. */
+echo "\n[1] units start only when they fit (a download needs at least 8 s)\n";
+check( 0 === $S::units_that_fit( 4.0, 3.1, 10 ), 'kick tail (4 s left): no unit starts' );
+check( 0 === $S::units_that_fit( 6.6, 3.1, 10 ), 'kick slice (6.6 s left): no unit (its download would get < 8 s and burn a retry)' );
+check( 1 === $S::units_that_fit( 10.0, 3.1, 10 ), '10 s left: one unit (8 s download window + margins)' );
+check( 2 === $S::units_that_fit( 25.0, 3.1, 10 ), 'real-cron slice (25 s): 2 units (each reserves a full 8 s download window), not the configured 10' );
+check( 1 === $S::units_that_fit( 25.0, 3.1, 1 ), 'never more than requested' );
 $old_total = 10 * 3.1;
-$new_units = $S::units_that_fit( 6.6, 3.1, 10 );
-check( $old_total > 30 && $new_units * 3.1 + 1.0 <= 6.6, 'old: 10 x 3.1 s = 31 s in one request; new: the units fit inside the slice' );
+$new_units = $S::units_that_fit( 25.0, 3.1, 10 );
+check( $old_total > 30 && $new_units * 9.0 + 1.0 <= 25.0, 'old: 10 x 3.1 s = 31 s in one request; new: the units and their download windows fit inside the slice' );
 
 echo "\n[2] downloads never wait past the slice\n";
 check( 20 === $S::capped_timeout( 20, null ), 'no slice deadline (admin/webhook path): unchanged' );
@@ -120,47 +119,81 @@ check( false !== strpos( $src, "if ( \$this->deadline > 0 && 0 === self::units_t
 check( false !== strpos( $src, "\$args['timeout']   = self::capped_timeout( \$args['timeout'], \$remaining );" ) && false !== strpos( $src, "'timeout'            => self::capped_timeout( 15, \$this->remaining_seconds() )," ), 'both download paths cap their HTTP timeout to the slice' );
 check( false !== strpos( $ref, '! Mobo_Core_Image_Sync::pass_unit_fits()' ), 'the image refresh queue checks the slice before every row' );
 
-echo "\n[7] review: the learned estimate can never freeze image work\n";
-check( 10.0 === $S::ITEM_ESTIMATE_MAX, 'estimate capped at 10 s (was 25 s, above a ~24 s request deadline)' );
+echo "\n[7] the learned estimate can never freeze image work\n";
+check( 10.0 === $S::ITEM_ESTIMATE_MAX, 'estimate capped at 10 s' );
 update_option( $S::ITEM_ESTIMATE_OPTION, 25.0 );
 check( 10.0 === $S::item_estimate(), 'a stored legacy 25 s estimate reads as 10 s' );
 check( 4.0 === $S::gate_estimate( 10.0, 8.0 ) && 3.1 === $S::gate_estimate( 3.1, 24.0 ) && 10.0 === $S::gate_estimate( 10.0, 24.0 ) && 12.0 === $S::gate_estimate( 12.0, 0 ), 'gate = min(estimate, max(4 s, half the slice))' );
-/* The reported freeze: per-connection slice ~10 s, ~6 s left at the image stage. */
-check( 0 === $S::units_that_fit( 6.0, 25.0, 1 ), 'old gate with a 25 s estimate: no unit ever starts (and the estimate never updates)' );
-check( 1 === $S::units_that_fit( 6.0, $S::gate_estimate( $S::item_estimate(), 10.0 ), 1 ), 'new gate: one unit starts in the same slice' );
-/* Model of successive passes on a slow host: degraded slices of 6 s with 4.5 s left at the
- * stage (the gate cannot start a unit), real cost 3 s. Every no-start pass decays (x0.8). */
-update_option( $S::ITEM_ESTIMATE_OPTION, 10.0 );
-$started_at_pass = 0;
-for ( $pass = 1; $pass <= 12; $pass++ ) {
-	$slice = $pass <= 3 ? 6.0 : 10.0;   /* degradation ends after 3 slices */
-	$room  = $pass <= 3 ? 4.5 : 6.0;
-	if ( $S::units_that_fit( $room, $S::gate_estimate( $S::item_estimate(), $slice ), 1 ) > 0 ) {
-		update_option( $S::ITEM_ESTIMATE_OPTION, $S::next_item_estimate( $S::item_estimate(), 3.0 ) );
-		if ( 0 === $started_at_pass ) { $started_at_pass = $pass; }
-	} else {
-		$S::decay_item_estimate();
-	}
-}
-check( $started_at_pass > 0 && $started_at_pass <= 4, 'an estimate above the slice recovers: a unit starts as soon as a slice has room (pass ' . $started_at_pass . ')' );
-check( $S::item_estimate() < 3.5, 'and the estimate converges to the real cost (~3 s, now ' . $S::item_estimate() . ')' );
+check( 0 === $S::units_that_fit( 11.0, 25.0, 1 ), 'old: a 25 s estimate never starts a unit (and never updates)' );
+check( 1 === $S::units_that_fit( 11.0, $S::gate_estimate( $S::item_estimate(), 12.0 ), 1 ), 'now: one unit starts in a 12 s slice with 11 s left' );
 update_option( $S::ITEM_ESTIMATE_OPTION, 4.0 );
 check( 3.2 === $S::decay_item_estimate() && 3.2 === $S::item_estimate(), 'decay is x0.8, persisted' );
 update_option( $S::ITEM_ESTIMATE_OPTION, 0.55 );
 check( $S::ITEM_ESTIMATE_MIN === $S::decay_item_estimate(), 'decay never below the minimum' );
-update_option( $S::ITEM_ESTIMATE_OPTION, 3.0 );
-$S::set_pass_deadline( microtime( true ) + 6.0, 8.0 );
 update_option( $S::ITEM_ESTIMATE_OPTION, 10.0 );
-check( true === $S::pass_unit_fits(), 'refresh queue gate: a 10 s estimate in an 8 s slice with 6 s left still starts one row' );
+$S::set_pass_deadline( microtime( true ) + 12.0, 14.0 );
+check( true === $S::pass_unit_fits(), 'refresh queue gate: a 10 s estimate in a 14 s slice with 12 s left starts one row' );
 $S::set_pass_deadline( 0 );
+
+echo "\n[8] final review: decay only when the estimate blocks, at most once per slice\n";
+check( false === $S::estimate_blocks( 6.0, 24.0, 10.0 ), 'refused late in the slice (6 of 24 s left): not the estimate -> no decay' );
+check( true === $S::estimate_blocks( 14.0, 24.0, 10.0 ), 'refused with more than half the slice left: the estimate blocks -> decay' );
+check( true === $S::estimate_blocks( 2.0, 8.0, 10.0 ), 'the estimate alone exceeds the whole slice: decay' );
+check( false === $S::estimate_blocks( 20.0, 0.0, 10.0 ), 'no slice information: no decay' );
+update_option( $S::ITEM_ESTIMATE_OPTION, 10.0 );
+$S::set_pass_deadline( microtime( true ) + 20.0, 24.0 );
+$d1 = $S::maybe_decay_item_estimate( 14.0, 24.0 );
+$d2 = $S::maybe_decay_item_estimate( 14.0, 24.0 );
+check( true === $d1 && false === $d2 && 8.0 === $S::item_estimate(), 'at most one decay per slice' );
+$S::set_pass_deadline( microtime( true ) + 20.0, 24.0 );
+check( true === $S::maybe_decay_item_estimate( 14.0, 24.0 ), 'a new slice may decay again' );
+$S::set_pass_deadline( 0 );
+/* Model: real unit time 10 s, 24 s slices; the image stage is reached with varying time left
+ * (image stages run late). Compare the old rule (decay on every refused pass) with the new one. */
+$arrivals = array( 20, 6, 14, 3, 24, 9, 18, 5, 22, 7, 16, 4, 24, 11, 19, 2, 21, 8, 13, 6 );
+$run = static function ( $new_rule ) use ( $S, $arrivals ) {
+	update_option( $S::ITEM_ESTIMATE_OPTION, 10.0 );
+	$min_after = 99.0; $started = 0; $low_start = 0;
+	foreach ( $arrivals as $rem ) {
+		$rem = (float) $rem;
+		$S::set_pass_deadline( microtime( true ) + 100, 24.0 ); /* resets the once-per-slice flag */
+		$any = false;
+		while ( $S::units_that_fit( $rem, $S::gate_estimate( $S::item_estimate(), 24.0 ), 1 ) > 0 ) {
+			if ( $S::capped_timeout( 15, $rem ) < $S::MIN_DOWNLOAD_SECONDS ) { $low_start++; }
+			$rem -= 10.0; $started++; $any = true;
+			$min_after = min( $min_after, $rem );
+			update_option( $S::ITEM_ESTIMATE_OPTION, $S::next_item_estimate( $S::item_estimate(), 10.0 ) );
+		}
+		if ( ! $any ) {
+			if ( $new_rule ) { $S::maybe_decay_item_estimate( $rem, 24.0 ); } else { $S::decay_item_estimate(); }
+		}
+	}
+	$S::set_pass_deadline( 0 );
+	return array( 'est' => $S::item_estimate(), 'min_after' => $min_after, 'started' => $started, 'low' => $low_start );
+};
+$old = $run( false );
+$new = $run( true );
+check( $new['est'] >= 9.0, 'new rule: the estimate stays near the real unit time across 20 slices (' . $new['est'] . ' s)' );
+check( $old['est'] < $new['est'], '  (the old rule drifted lower: ' . $old['est'] . ' s)' );
+check( 0 === $new['low'] && $new['min_after'] >= 0.0, 'no unit starts with a download timeout below 8 s, and none overruns the slice (min left after a unit: ' . $new['min_after'] . ' s)' );
+check( $new['started'] > 0, '  units still run whenever there is room (' . $new['started'] . ' units)' );
+check( 7 === $S::capped_timeout( 15, 9.5 ) && 8 === $S::capped_timeout( 15, 10.5 ), 'download floor arithmetic: 9.5 s left -> 7 s (deferred), 10.5 s left -> 8 s (sent)' );
 update_option( $S::ITEM_ESTIMATE_OPTION, 3.0 );
+
+echo "\n[9] wiring\n";
 $src = (string) file_get_contents( $inc . 'class-mobo-core-image-sync.php' );
 $ref = (string) file_get_contents( $inc . 'class-mobo-core-image-refresh-service.php' );
-check( 2 === substr_count( $src, 'self::decay_item_estimate()' ) && false !== strpos( $ref, 'Mobo_Core_Image_Sync::decay_item_estimate();' ), 'every no-start path decays (pre-claim, in-loop stop, refresh queue)' );
-$loop = substr( $src, strpos( $src, 'if ( $processed >= $limit ) {' ), 200 );
-check( false !== strpos( $loop, '$units_started++;' ), 'units_started counts only after the per-pass limit check' );
 $cron = (string) file_get_contents( $inc . 'class-mobo-core-cron-runner.php' );
-check( false !== strpos( $cron, 'Mobo_Core_Image_Sync::set_pass_deadline( $deadline, max( 0.0, $deadline - $started_at ) );' ), 'the runner passes the slice length for the gate' );
+check( 0 === substr_count( $src, '					self::decay_item_estimate();' ) && 3 === substr_count( $src, 'self::maybe_decay_item_estimate( ' ) && false !== strpos( $ref, 'Mobo_Core_Image_Sync::maybe_decay_for_pass();' ), 'every no-start path uses the conditional, once-per-slice decay' );
+$pre = substr( $src, strpos( $src, 'if ( $fit <= 0 ) {' ), 400 );
+check( false !== strpos( $pre, '$queue->has_due()' ) && strpos( $pre, '$queue->has_due()' ) < strpos( $pre, 'maybe_decay_item_estimate' ), 'pre-claim: decays only after confirming rows are due' );
+check( false !== strpos( $src, 'self::$decayed_in_slice = false; /* a new slice (or none) */' ), 'the once-per-slice flag resets with every slice' );
+check( false !== strpos( $src, 'if ( null !== $slice_left && self::capped_timeout( 15, $slice_left ) < self::MIN_DOWNLOAD_SECONDS ) {' ) && false !== strpos( $src, '$this->rate_deferred_until = time() + 1;' ), 'a download that would get < 8 s is deferred without consuming a retry (attempt given back)' );
+$unit = strpos( $src, '/* Final review: a real unit starts here' );
+check( false !== $unit && $unit > strpos( $src, 'Mobo_Core_Product_Exclusions::is_local_product_excluded( $product_id ) ) {' ) && false !== strpos( $src, '$unit_seconds / $units_started' ), 'units are counted and timed only after the cheap skips (bad id, missing product, lock miss, excluded)' );
+check( false !== strpos( $cron, 'Mobo_Core_Image_Sync::set_pass_deadline( $deadline, max( 0.0, $deadline - $started_at ) );' ), 'the runner passes the slice length' );
+$yield = substr( $cron, strpos( $cron, 'if ( $urgent_webhook_yield ) {' ), 400 );
+check( false !== strpos( $yield, 'Mobo_Core_Request_Deadline::set_stage_deadline( $deadline );' ), 'the webhook-yield early return restores the slice deadline' );
 
 echo PHP_EOL . $checks . ' checks, ' . $failures . ' failure(s) on PHP ' . PHP_VERSION . PHP_EOL;
 exit( 0 === $failures ? 0 : 1 );
