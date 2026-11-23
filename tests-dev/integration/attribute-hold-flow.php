@@ -179,6 +179,18 @@ function ahf_pid( $guid ) {
 	$m->setAccessible( true );
 	return absint( $m->invoke( $sync, $guid ) );
 }
+/** Retire the queue rows of one test product (marks them done). */
+function ahf_retire( $guid ) {
+	global $wpdb;
+	$t = Mobo_Core_Sync_Event_Store::table_name();
+	$wpdb->query( $wpdb->prepare( "UPDATE {$t} SET status = 'done', next_retry_at = NULL WHERE status IN ('pending','processing') AND payload_json LIKE %s", '%' . $wpdb->esc_like( '"productId":"' . $guid . '"' ) . '%' ) );
+}
+function ahf_pid_variation( $variant_guid ) {
+	$sync = new Mobo_Core_Product_Sync();
+	$m    = new ReflectionMethod( $sync, 'find_variation_id_by_guid' );
+	$m->setAccessible( true );
+	return absint( $m->invoke( $sync, $variant_guid ) );
+}
 function ahf_state( $guid ) {
 	wp_cache_flush();
 	$id = ahf_pid( $guid );
@@ -485,6 +497,60 @@ Mobo_Core_Connection_Context::run(
 		ahf_check( 1 === count( $s['hold']['requests'] ) && $s['hold']['recheckDueAt'] >= time() + 3500, '(e) S11: one due sweep = one request, next one backed off to 1 h' );
 		$sw2 = Mobo_Core_Attribute_Hold::sweep( 100 );
 		ahf_check( 1 === count( ahf_state( $p )['hold']['requests'] ), '(e) S11: an immediate second sweep sends nothing' );
+
+		/* ---- S12 incomplete variant (identity) held before any write */
+		echo "\nS12 a variant without a desired attribute is held before any write\n";
+		$p = ahf_guid( 's12' );
+		$create( $p );
+		$two_attrs = ahf_attrs( array( $N['color'] => array( $N['red'], $N['blue'] ), $N['size_fa'] => array( $N['small'] ) ) );
+		$incomplete = array(
+			ahf_variant( $p, 'c0', array( $N['color'] => $N['red'], $N['size_fa'] => $N['small'] ), 999000 ),
+			ahf_variant( $p, 'c1', array( $N['color'] => $N['blue'] ), 999000 ),
+		);
+		ahf_send( array( ahf_page( $p, ahf_rev(), $two_attrs, $incomplete, array( 'sync' => 'gen-s12', 'page' => 1, 'total' => 2, 'last' => true ) ) ), 'S12 page with an incomplete variant' );
+		$s = ahf_state( $p );
+		$c0 = wc_get_product( ahf_pid_variation( $p . '-v-c0' ) );
+		ahf_check( null !== $s['hold'] && ! $s['sellable'] && 6 === $s['variations'] && '1' !== $s['marker'], '(a)(d) S12: held, nothing retired, no crash marker left' );
+		ahf_check( $c0 && 999000.0 !== (float) $c0->get_regular_price() && ! in_array( $N['size_fa'], $s['attrs'], true ), '(a) S12: nothing of the page was written (no price, no new attribute)' );
+
+		/* ---- S13 shapes that were never held stay unheld */
+		echo "\nS13 variant without GUID / simple product with an empty-option row\n";
+		$p = ahf_guid( 's13' );
+		$create( $p );
+		$list = $pages( $p, 432000 );
+		$noguid = ahf_variant( $p, 'x', array( $N['color'] => $N['red'] ) );
+		$noguid['variantId'] = '';
+		$noguid['portalVariantId'] = 0;
+		$list[2][] = $noguid;
+		/* Pre-existing contract for this shape: the variant without GUID is skipped and the
+		 * page is kept for a retry (skipped > 0). Only "never a hold" is asserted; its rows
+		 * are then retired so the queue stays clean for the next scenarios. */
+		foreach ( $snapshot( $p, $clean, array( 'pages' => $list, 'total' => 7 ) ) as $env ) { ahf_enqueue( $env ); }
+		for ( $i = 0; $i < 6; $i++ ) { ahf_new_request(); ( new Mobo_Core_Webhook_Queue() )->process( 20, 50 ); }
+		ahf_check( null === ahf_state( $p )['hold'] && 6 === ahf_state( $p )['variations'], '(b) S13: a variant without GUID is skipped as before, never a hold' );
+		ahf_retire( $p );
+		$q = ahf_guid( 's13s' );
+		ahf_send( array( ahf_pu( $q, ahf_rev(), $clean ) ), 'S13 create the product' );
+		ahf_send( array( ahf_page( $q, ahf_rev(), array(), array( ahf_variant( $q, 'only', array(), 433000, ahf_title( $q ) ) ), array( 'sync' => 'gen-s13s', 'page' => 1, 'total' => 1, 'last' => true ) ) ), 'S13 simple snapshot' );
+		$empty_row = ahf_variant( $q, 'only', array(), 434000, ahf_title( $q ) );
+		$empty_row['attributes'] = array( array( 'name' => $N['color'], 'option' => '' ) );
+		ahf_send( array( ahf_delta( $q, ahf_rev(), array( $empty_row ) ) ), 'S13 simple delta with an empty-option row' );
+		$s = ahf_state( $q );
+		ahf_check( null === $s['hold'] && 'simple' === $s['type'] && $s['sellable'], '(b) S13: the simple single variant with an empty-option row is applied as before, never a hold' );
+
+		/* ---- S14 a held last page of an answer does not re-ask outside the backoff */
+		echo "\nS14 held last page of a recheck answer\n";
+		$p = ahf_guid( 's14' );
+		$create( $p );
+		ahf_send( array( ahf_delta( $p, ahf_rev(), $bad_page( $p ) ) ), 'S14 held delta' );
+		ahf_recheck( $p );
+		$before = ahf_requests( $p );
+		$list = $pages( $p );
+		$list[2] = $bad_page( $p );
+		ahf_send( $snapshot( $p, $clean, array( 'pages' => $list, 'authoritative' => true ) ), 'S14 answer whose last page is held' );
+		$after = ahf_requests( $p );
+		ahf_check( is_array( $before ) && is_array( $after ) && 'attribute_hold_recheck' === $after['reason'] && (int) $after['at'] === (int) $before['at'], '(e) S14: no authoritative_answer_incomplete re-ask; the hold recheck keeps owning the request' );
+		ahf_check( null !== ahf_state( $p )['hold'] && 6 === ahf_state( $p )['variations'], '(a)(d) S14: still held, nothing retired' );
 	}
 );
 

@@ -44,7 +44,7 @@ $h = $H::normalize( array( 'origins' => array( 'legacy' => array( 'reasons' => a
 check( isset( $h['origins']['variants'], $h['origins']['product'] ) && ! isset( $h['origins']['legacy'] ), 'a "legacy" origin becomes variants, a product origin stays' );
 $h = $H::normalize( array( 'origins' => array( 'variants' => array( 'reasons' => array( 'a' ), 'at' => 5 ) ), 'heldPages' => array( 'gen-A' => array( 2 ), 'no-sync-id-g' => array( 3 ) ), 'heldSyncIds' => array( 'old-gen' ), 'snapshotRequestedAt' => $t0 - 60 ), $t0 );
 check( array( 'gen-A', 'no-sync-id-g', 'old-gen' ) === $h['_taints'], 'guard3/4 page marks become generation taints (never dropped)' );
-check( $t0 - 60 === $h['lastRequestAt'] && $t0 + $H::CLEAN_DELAY === $h['recheckDueAt'], 'old snapshotRequestedAt is kept; an unscheduled old hold is rechecked soon' );
+check( $t0 - 60 === $h['lastRequestAt'] && $h['recheckDueAt'] >= $t0 + $H::CLEAN_DELAY && $h['recheckDueAt'] <= $t0 + $H::CLEAN_DELAY + $H::LEGACY_JITTER, 'old snapshotRequestedAt is kept; an unscheduled old hold is rechecked soon (spread over 30 min)' );
 check( null === $H::normalize( null, $t0 ) && isset( $H::normalize( false, $t0 )['origins']['variants'] ), 'no meta = no hold; an unreadable value is still a (variants) hold' );
 
 echo "2 backoff and held events\n";
@@ -94,9 +94,9 @@ check( $quiet >= 6 && $quiet <= 9, "no events for 3 days: {$quiet} requests (30m
 $held = simulate( $H, $t0, 86400, 0, 5 );
 check( $held <= 2, "a held event every 5 min for a day: {$held} requests (held events never ask)" );
 $storm = simulate( $H, $t0, 86400, 1, 0 );
-check( $storm <= $H::DAILY_CAP && $storm >= 20, "a clean event every minute for a day: {$storm} requests (<= 24/day)" );
+check( $storm <= 7 + $H::CLEAN_DAILY_CAP && $storm >= $H::CLEAN_DAILY_CAP, "a clean event every minute for a day: {$storm} requests (backoff + at most 4 brought forward by clean events)" );
 $storm3 = simulate( $H, $t0, 3 * 86400, 1, 0 );
-check( $storm3 <= 3 * $H::DAILY_CAP, "... over 3 days: {$storm3} requests" );
+check( $storm3 <= 3 * ( 7 + $H::CLEAN_DAILY_CAP ), "... over 3 days: {$storm3} requests" );
 
 echo "5 page ledger\n";
 $L = array();
@@ -152,7 +152,7 @@ $m_upsert = false !== $m_hold ? strpos( $ps, '$product_id = $this->upsert_parent
 $m_clean  = false !== $m_upsert ? strpos( $ps, 'Mobo_Core_Attribute_Hold::product_clean( $product_id, $product_guid, false );', $m_upsert ) : false;
 check( false !== $m_hold && false !== $m_upsert && false !== $m_clean && $m_upsert - $m_hold < 3000, 'Manual Sync / Repair parent: checked before the parent write, released after it (D4)' );
 $pu_rev  = strpos( $ps, "'Product revision watermark could not be persisted; mutation was deferred.'" );
-$pu_hold = strpos( $ps, "\$this->hold_attribute_problems( \$existing_product_id, \$product_guid, \$attribute_problems, 'product', '', \$source_revision );" );
+$pu_hold = strpos( $ps, "\$this->hold_attribute_problems( \$existing_product_id, \$product_guid, \$attribute_problems, 'product', '', \$source_revision ) )" );
 $pu_up   = false !== $pu_hold ? strpos( $ps, '$product_id = $this->upsert_parent_product( $product_data, true );', $pu_hold ) : false;
 $pu_rel  = false !== $pu_up ? strpos( $ps, 'Mobo_Core_Attribute_Hold::product_clean( $product_id, $product_guid );', $pu_up ) : false;
 check( false !== $pu_rev && false !== $pu_hold && $pu_rev < $pu_hold && false !== $pu_rel, 'ProductUpdated: checked AFTER the stale/ordering checks, released after the product write (D4)' );

@@ -2102,7 +2102,10 @@ class Mobo_Core_Product_Sync {
 				 * variants are not fetched (nothing is merged); the run continues. */
 				$parent_attribute_problems = $this->product_attribute_problems( $product_data );
 				if ( ! empty( $parent_attribute_problems ) ) {
-					$this->hold_attribute_problems( $existing_product_id, $product_guid, $parent_attribute_problems, 'product', '', $this->extract_source_revision( $product_data, $product_data ) );
+					if ( ! $this->hold_attribute_problems( $existing_product_id, $product_guid, $parent_attribute_problems, 'product', '', $this->extract_source_revision( $product_data, $product_data ) ) ) {
+						/* Bounded retry of this product by the isolate path below. */
+						throw new RuntimeException( 'Attribute hold could not be stored durably.' );
+					}
 					$state['processedProducts'] = absint( $state['processedProducts'] ) + 1;
 					$state['lastError']         = '';
 					$state['lastMessage']       = 'ویژگی‌های محصول در ووکامرس قابل ساخت نیستند؛ محصول نگه داشته شد (فروخته نمی‌شود) و گزارش شد: ' . $product_guid;
@@ -3593,6 +3596,11 @@ class Mobo_Core_Product_Sync {
 		/* G6: a page that did not complete (kept for retry, skipped, held) leaves a
 		 * gap; the last page of a snapshot with a gap never answers the request. */
 		Mobo_Core_Revision_Recovery::snapshot_gap( (string) $state['guid'], $sync_id, $page, ! self::result_completes_snapshot( $data ) );
+		if ( isset( $data['skippedBecause'] ) && 'attribute_hold' === (string) $data['skippedBecause'] ) {
+			/* A held page never answers, and never re-asks either: the attribute hold's own
+			 * recheck (backoff, daily cap, minimum revision) owns the snapshot request. */
+			return;
+		}
 		if ( $answer && Mobo_Core_Revision_Recovery::snapshot_has_gap( (string) $state['guid'], $sync_id ) ) {
 			$answer = false;
 		}
@@ -4081,7 +4089,9 @@ class Mobo_Core_Product_Sync {
 		 * ProductUpdated never re-holds a product the Source has fixed since. */
 		$attribute_problems = $this->product_attribute_problems( $product_data );
 		if ( ! empty( $attribute_problems ) ) {
-			$this->hold_attribute_problems( $existing_product_id, $product_guid, $attribute_problems, 'product', '', $source_revision );
+			if ( ! $this->hold_attribute_problems( $existing_product_id, $product_guid, $attribute_problems, 'product', '', $source_revision ) ) {
+				return $this->result( false, 'Attribute hold could not be stored durably; event will retry.', array( 'deleteFile' => false, 'productGuid' => $product_guid, 'retryable' => true ) );
+			}
 			$product_index++;
 			$payload['_moboProductIndex'] = $product_index;
 			$payload['_moboImageOffset']  = 0;
@@ -4677,11 +4687,26 @@ class Mobo_Core_Product_Sync {
 		$page_number_known = is_scalar( $page_number_raw ) && absint( $page_number_raw ) > 0;
 		$page_number       = max( 1, absint( $page_number_raw ) );
 		$page_problems     = $this->variant_page_attribute_problems( $desired_attributes, $variants );
-		if ( empty( $page_problems ) ) {
+		/* The single no-selection variant of a simple(-mapped) product is applied to the
+		 * parent, never through upsert_variation: its rows are not variation rows. */
+		$page_simple_candidate = 1 === count( $variants ) && is_array( $variants[0] )
+			&& max( count( $variants ), absint( $this->get_value( $payload, 'totalCount', count( $variants ) ) ) ) <= 1
+			&& ! $this->variant_has_selection_attributes( $variants[0] )
+			&& ( ( $topology_authoritative && 0 === count( $this->build_product_attributes( $desired_attributes ) ) )
+				|| $product instanceof WC_Product_Simple || '1' === (string) get_post_meta( $product_id, '_mobo_simple_variant_mapped', true ) );
+		if ( empty( $page_problems ) && ! $page_simple_candidate ) {
 			$page_problems = $this->variant_rows_attribute_problems( $variants );
 		}
+		if ( empty( $page_problems ) && $topology_authoritative && ! $page_simple_candidate ) {
+			/* The identity check upsert_variation runs against the fresh parent, done
+			 * here against the desired attributes (= the parent's attributes after this
+			 * page): before the crash marker and any write. */
+			$page_problems = $this->variant_completeness_problems( $desired_attributes, $variants );
+		}
 		if ( ! empty( $page_problems ) ) {
-			$this->hold_attribute_problems( $product_id, $product_guid, $page_problems, 'variants', $variant_list_authoritative ? $sync_id : '', $source_revision );
+			if ( ! $this->hold_attribute_problems( $product_id, $product_guid, $page_problems, 'variants', $variant_list_authoritative ? $sync_id : '', $source_revision ) ) {
+				return $this->result( false, 'Attribute hold could not be stored durably; the page is kept for a retry.', array( 'deleteFile' => false, 'productGuid' => $product_guid, 'retryable' => true ) );
+			}
 			return $this->result( true, 'Variant attribute names/values collide or cannot be built in WooCommerce; the product is held (not sold) and reported, nothing was merged.', array( 'deleteFile' => true, 'productGuid' => $product_guid, 'productId' => $product_id, 'healthSkipped' => true, 'skippedBecause' => 'attribute_hold' ) );
 		}
 		$page_multi_unnumbered = ! $page_number_known && ( $this->to_bool( $has_more ) || max( count( $variants ), absint( $this->get_value( $payload, 'totalCount', count( $variants ) ) ) ) > count( $variants ) );
@@ -4822,7 +4847,9 @@ class Mobo_Core_Product_Sync {
 				 * clean generation by itself (one page, one variant): it records a pending
 				 * release (e.g. the merchant fixed a collision by removing the attribute),
 				 * completed below once the completion marker is clear. */
-				if ( Mobo_Core_Attribute_Hold::generation_finalizable( $product_id, $sync_id ) ) {
+				/* Page evidence on the simple path too (it lifts a fallback-syncId taint). */
+				Mobo_Core_Attribute_Hold::note_clean_page( $product_id, $sync_id, 1, true, true, $source_revision );
+				if ( Mobo_Core_Attribute_Hold::generation_finalizable( $product_id, $sync_id, $source_revision ) ) {
 					Mobo_Core_Attribute_Hold::generation_completed( $product_id, array( 'syncId' => $sync_id, 'tainted' => false, 'retirementHeld' => false, 'revision' => $source_revision, 'evidence' => 'ok', 'adminScope' => class_exists( 'Mobo_Core_Revision_Recovery' ) && Mobo_Core_Revision_Recovery::in_admin_scope() ) );
 				}
 			}
@@ -5056,8 +5083,16 @@ class Mobo_Core_Product_Sync {
 				 * fresh parent cannot express) is only known here. The page is held and
 				 * the markers this page set are rolled back (a hold never leaves the
 				 * crash marker / dirty Product Map behind). */
-				$this->hold_attribute_problems( $product_id, $product_guid, $identity_problems, 'variants', $variant_list_authoritative ? $sync_id : '', $source_revision );
-				$this->rollback_page_markers_after_hold( $product_id, $product_guid, $completion_marker_before );
+				if ( ! $this->hold_attribute_problems( $product_id, $product_guid, $identity_problems, 'variants', $variant_list_authoritative ? $sync_id : '', $source_revision ) ) {
+					return $this->result( false, 'Attribute hold could not be stored durably; the page is kept for a retry.', array( 'deleteFile' => false, 'productGuid' => $product_guid, 'retryable' => true ) );
+				}
+				/* Markers are restored only when this page wrote nothing (no parent change,
+				 * no variation applied, not a resumed page); otherwise the crash marker
+				 * stays: the product holds partial data of this page (and is held). */
+				$page_wrote = $parent_mutated || $updated > 0 || $unchanged > 0 || $resume['offset'] > 0;
+				if ( ! $page_wrote ) {
+					$this->rollback_page_markers_after_hold( $product_id, $product_guid, $completion_marker_before );
+				}
 				return $this->result( true, 'Variation identity could not be verified because of an attribute problem; the product is held (not sold) and reported instead of retrying.', array( 'deleteFile' => true, 'productGuid' => $product_guid, 'productId' => $product_id, 'healthSkipped' => true, 'skippedBecause' => 'attribute_hold', 'identityError' => sanitize_text_field( $variation_error->getMessage() ) ) );
 			}
 			$variation_id     = is_array( $variation_result ) && isset( $variation_result['id'] ) ? absint( $variation_result['id'] ) : absint( $variation_result );
@@ -5119,7 +5154,7 @@ class Mobo_Core_Product_Sync {
 			 * a snapshot that is a single page by itself). */
 			$page_total  = max( count( $variants ), absint( $this->get_value( $payload, 'totalCount', count( $variants ) ) ) );
 			$single_page = $is_last_page && ! $this->to_bool( $has_more ) && $page_total <= count( $variants );
-			Mobo_Core_Attribute_Hold::note_clean_page( $product_id, $sync_id, $page_number_known ? $page_number : 0, $is_last_page, $single_page );
+			Mobo_Core_Attribute_Hold::note_clean_page( $product_id, $sync_id, $page_number_known ? $page_number : 0, $is_last_page, $single_page, $source_revision );
 		}
 
 		$deleted_missing_variants          = 0;
@@ -5140,7 +5175,7 @@ class Mobo_Core_Product_Sync {
 			 * seen, so finalize_missing_variants() would retire them. Its clean pages
 			 * are applied and consumed normally (no defer loop, no incomplete marker
 			 * because of the hold). */
-			$attribute_hold_generation = ! Mobo_Core_Attribute_Hold::generation_finalizable( $product_id, $sync_id );
+			$attribute_hold_generation = ! Mobo_Core_Attribute_Hold::generation_finalizable( $product_id, $sync_id, $source_revision );
 			if ( $attribute_hold_generation ) {
 				$snapshot_complete = false;
 				update_post_meta( $product_id, '_mobo_missing_variants_finalize_skipped_at', gmdate( 'c' ) );
@@ -11802,10 +11837,73 @@ class Mobo_Core_Product_Sync {
 	 * @param string $origin       product|variants.
 	 * @param string $sync_id      Generation of an authoritative page ('' for deltas).
 	 * @param int    $revision     Revision of the held event.
-	 * @return void
+	 * @return bool Stored (hold and generation taint); false = keep the event for a retry.
 	 */
 	private function hold_attribute_problems( $product_id, $product_guid, $problems, $origin = 'product', $sync_id = '', $revision = 0 ) {
-		Mobo_Core_Attribute_Hold::hold( $product_id, $product_guid, $problems, $origin, $sync_id, $revision );
+		return Mobo_Core_Attribute_Hold::hold( $product_id, $product_guid, $problems, $origin, $sync_id, $revision );
+	}
+
+	/**
+	 * Attribute guard: each variant must select every desired (variation) attribute
+	 * with one of its values — the completeness rule upsert_variation enforces against
+	 * the parent, whose attributes this authoritative page sets to exactly these.
+	 * Variants that upsert_variation skips (no GUID, merchant-trashed) are skipped.
+	 *
+	 * @param array $desired_attributes Desired product attribute rows.
+	 * @param array $variants Page variants.
+	 * @return array Problems.
+	 */
+	private function variant_completeness_problems( $desired_attributes, $variants ) {
+		$expected = array();
+		foreach ( $this->build_product_attributes( $desired_attributes ) as $attribute ) {
+			$key = sanitize_title( (string) $attribute->get_name() );
+			if ( '' === $key ) {
+				continue;
+			}
+			$options = array();
+			foreach ( (array) $attribute->get_options() as $option ) {
+				$option = sanitize_text_field( (string) $option );
+				if ( '' !== $option ) {
+					$options[] = $option;
+				}
+			}
+			$expected[ $key ] = class_exists( 'Mobo_Core_Unicode_Guard' ) ? Mobo_Core_Unicode_Guard::canonical( array_values( array_unique( $options ) ) ) : array_values( array_unique( $options ) );
+		}
+		if ( empty( $expected ) ) {
+			return array();
+		}
+		$expected_keys = array_keys( $expected );
+		sort( $expected_keys, SORT_STRING );
+		foreach ( is_array( $variants ) ? $variants : array() as $variant ) {
+			if ( ! is_array( $variant ) || ! $this->variant_reaches_upsert( $variant ) ) {
+				continue;
+			}
+			$actual = array();
+			foreach ( $this->normalize_variation_attributes( $this->get_value( $variant, 'attributes', array() ) ) as $key => $value ) {
+				$key   = preg_replace( '/^attribute_/', '', sanitize_title( (string) $key ) );
+				$value = sanitize_text_field( (string) $value );
+				$canon = class_exists( 'Mobo_Core_Unicode_Guard' ) ? Mobo_Core_Unicode_Guard::canonical( $value ) : $value;
+				if ( '' === $key || '' === $value || ( isset( $expected[ $key ] ) && ! empty( $expected[ $key ] ) && ! in_array( $canon, $expected[ $key ], true ) ) ) {
+					return array( array( 'reason' => 'identity_unverifiable', 'attribute' => (string) $key, 'values' => array( 'Mobo variant attribute value is not allowed by the parent attribute: ' . $key . '=' . $value ) ) );
+				}
+				$actual[] = $key;
+			}
+			$actual = array_values( array_unique( $actual ) );
+			sort( $actual, SORT_STRING );
+			if ( $actual !== $expected_keys ) {
+				return array( array( 'reason' => 'identity_unverifiable', 'attribute' => '', 'values' => array( 'Incomplete Mobo variant attributes. Expected: ' . implode( ', ', $expected_keys ) . ' Got: ' . implode( ', ', $actual ) ) ) );
+			}
+		}
+		return array();
+	}
+
+	/** Whether upsert_variation would validate this variant at all (has a GUID, not merchant-trashed). @return bool */
+	private function variant_reaches_upsert( $variant ) {
+		$guid = $this->extract_variant_guid( $variant );
+		if ( '' === $guid ) {
+			return false;
+		}
+		return $this->is_repair_mode() || ! $this->is_remote_variation_trashed( $guid );
 	}
 
 	/**
@@ -11818,7 +11916,9 @@ class Mobo_Core_Product_Sync {
 	 */
 	private function variant_rows_attribute_problems( $variants ) {
 		foreach ( is_array( $variants ) ? $variants : array() as $variant ) {
-			if ( ! is_array( $variant ) ) {
+			/* Variants upsert_variation never validates (no GUID: skipped; merchant-
+			 * trashed: kept in Trash) keep their previous handling: never a hold. */
+			if ( ! is_array( $variant ) || ! $this->variant_reaches_upsert( $variant ) ) {
 				continue;
 			}
 			$row_check = $this->validate_raw_variation_attribute_payload( $this->get_value( $variant, 'attributes', array() ) );

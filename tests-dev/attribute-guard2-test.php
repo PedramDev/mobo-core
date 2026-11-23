@@ -31,8 +31,10 @@ function sanitize_text_field( $v ) { return trim( strip_tags( (string) $v ) ); }
 function sanitize_key( $v ) { return preg_replace( '/[^a-z0-9_\-]/', '', strtolower( (string) $v ) ); }
 function wp_json_encode( $v, $f = 0 ) { return json_encode( $v, $f ); }
 function get_post_meta( $id, $k, $s = false ) { return $GLOBALS['t_meta'][ $id ][ $k ] ?? ''; }
-function update_post_meta( $id, $k, $v ) { $GLOBALS['t_meta'][ $id ][ $k ] = $v; return true; }
-function delete_post_meta( $id, $k ) { unset( $GLOBALS['t_meta'][ $id ][ $k ] ); return true; }
+function update_post_meta( $id, $k, $v, $prev = '' ) { if ( '' !== $prev && ( $GLOBALS['t_meta'][ $id ][ $k ] ?? null ) !== $prev ) { return false; } $GLOBALS['t_meta'][ $id ][ $k ] = $v; return true; }
+function add_post_meta( $id, $k, $v, $unique = false ) { if ( $unique && isset( $GLOBALS['t_meta'][ $id ][ $k ] ) ) { return false; } $GLOBALS['t_meta'][ $id ][ $k ] = $v; return true; }
+function wp_cache_delete( $id, $g = '' ) { return true; }
+function delete_post_meta( $id, $k, $v = '' ) { if ( '' !== $v && ( $GLOBALS['t_meta'][ $id ][ $k ] ?? null ) !== $v ) { return false; } unset( $GLOBALS['t_meta'][ $id ][ $k ] ); return true; }
 class Mobo_Core_Problem_Report {
 	public static function record( $c, $a = array() ) { return 'id'; }
 	public static function resolve( $c, $k, $cid = 0 ) { $GLOBALS['t_resolved'][] = $c . '|' . $k; return 1; }
@@ -129,7 +131,7 @@ echo "Ordering and data safety\n";
 $pre    = strpos( $src, '$page_problems     = $this->variant_page_attribute_problems( $desired_attributes, $variants );' );
 $marker = strpos( $src, "'Authoritative Variant topology crash marker could not be persisted before mutation.'" );
 check( false !== $pre && false !== $marker && $pre < $marker, 'held pages return before the topology crash marker (no lingering mobo_sync_incomplete=1)' );
-$skip     = strpos( $src, '$attribute_hold_generation = ! Mobo_Core_Attribute_Hold::generation_finalizable( $product_id, $sync_id );' );
+$skip     = strpos( $src, '$attribute_hold_generation = ! Mobo_Core_Attribute_Hold::generation_finalizable( $product_id, $sync_id, $source_revision );' );
 $finalize = strpos( $src, '$finalize_result = $this->finalize_missing_variants( $product, $product_guid, $sync_id );' );
 check( false !== $skip && false !== $finalize && $skip < $finalize, 'a held generation is never finalized (no retirement)' );
 $det = (string) file_get_contents( $inc . 'class-mobo-core-stuck-variable-detector.php' );
