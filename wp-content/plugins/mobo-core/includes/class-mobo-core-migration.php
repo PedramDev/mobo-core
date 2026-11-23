@@ -2625,7 +2625,7 @@ class Mobo_Core_Migration {
 				'connection_ownership_conflict',
 				array(
 					'severity'    => 'warn',
-					'scope'       => 'data',
+					'scope'       => 'storage',
 					'object_type' => 'site',
 					'object_id'   => 'ownership_' . md5( $entry['table'] . '|' . $entry['legacyId'] . '|' . $entry['defaultId'] . '|' . $entry['key'] ),
 					'title'       => 0 === strpos( $outcome, 'secondary-cleared' )

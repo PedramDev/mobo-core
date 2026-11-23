@@ -190,6 +190,7 @@ t_check( isset( $GLOBALS['marks'][28498], $GLOBALS['marks'][28499] ) && 'mirror_
 $pk = 'storage_backfill_quarantined|backfill_' . $entry['familyKey'];
 t_check( isset( $GLOBALS['problems'][ $pk ] ) && false !== strpos( $GLOBALS['problems'][ $pk ]['title'], '674512' ) && false !== strpos( $GLOBALS['problems'][ $pk ]['title'], 'repository_write_failed' ), 'one problem per family with the legacy map id and the reason' );
 t_same( '5', (string) $db->get_var( 'SELECT COUNT(*) FROM wp_mobo_product_map' ), 'legacy data untouched' );
+t_same( 'storage', $GLOBALS['problems'][ $pk ]['scope'], 'problem scope is "storage" (a valid Problem_Report scope; "data" was stored as "product")' );
 t_same( 0, $B::get_status()['gaps'], 'quarantined families are not real gaps' );
 
 echo "\n[2] bounded repair path (per family)\n";
@@ -228,6 +229,7 @@ $r = $drive( 50 );
 t_check( 'completed-gaps' === $r['status'] && 12 === $B::quarantined_count(), sprintf( '12 bad families (incl. the first rows of the store and consecutive ones) -> completes with 12 quarantined (%s, %d)', $r['status'], $B::quarantined_count() ) );
 t_check( isset( $GLOBALS['problems']['backfill_degraded|backfill_degraded'] ) && 'error' === $GLOBALS['problems']['backfill_degraded|backfill_degraded']['severity'] && 1 === count( array_filter( array_keys( $GLOBALS['problems'] ), static function ( $k ) { return 0 === strpos( $k, 'backfill_degraded' ); } ) ), '...more than max(10, 1 % of 100 families): ONE high-severity backfill_degraded problem' );
 t_check( ! isset( $GLOBALS['problems']['storage_backfill_systemic|backfill_systemic'] ) && 1 === $B::health()['degraded'] && 0 === $B::health()['systemic'], '...no systemic pause; health degraded=1, systemic=0' );
+t_same( 'storage', $GLOBALS['problems']['backfill_degraded|backfill_degraded']['scope'], '...backfill_degraded scope is "storage"' );
 Mobo_Core_Storage_Bridge::$fixed = true;
 for ( $k = 0; $k < 6 && $B::quarantined_count() > 0; $k++ ) { update_option( Mobo_Core_Storage_Backfill::QUARANTINE_RETRY_AT_OPTION, 0 ); $B::retry_quarantined( 3 ); }
 t_check( 0 === $B::quarantined_count() && in_array( 'backfill_degraded|backfill_degraded', $GLOBALS['resolved'], true ) && 0 === $B::health()['degraded'], '...repaired: degraded resolves' );
@@ -242,6 +244,10 @@ $B::process_batch( 20 );
 Mobo_Core_Storage_Bridge::$fixed = false; Mobo_Core_Storage_Bridge::$bad = 'ALL';
 $r = $drive( 50 );
 t_check( 'paused-systemic' === $r['status'] && 0 === $B::quarantined_count() && isset( $GLOBALS['problems']['storage_backfill_systemic|backfill_systemic'] ), 'the head exhausts its attempts and rows that already mirrored fail too -> paused-systemic, nothing quarantined, one problem' );
+t_same( 'storage', $GLOBALS['problems']['storage_backfill_systemic|backfill_systemic']['scope'], '...storage_backfill_systemic scope is "storage"' );
+$inc_scopes = dirname( __DIR__ ) . '/wp-content/plugins/mobo-core/includes/';
+$scope_src = file_get_contents( $inc_scopes . 'class-mobo-core-problem-report.php' );
+t_check( false !== strpos( $scope_src, "'storage'" ) && false === strpos( file_get_contents( $inc_scopes . 'class-mobo-core-storage-backfill.php' ) . file_get_contents( $inc_scopes . 'class-mobo-core-migration.php' ), "'scope'       => 'data'" ), 'no backfill / ownership problem uses the invalid "data" scope; "storage" is in Problem_Report::SCOPES' );
 $h = $B::health();
 t_check( 1 === $h['systemic'] && 'paused-systemic' === $h['status'] && $h['nextRetryAt'] > time() && $h['nextRetryAt'] - time() <= 600, 'health: status paused-systemic, systemic=1, backoff capped at 10 min' );
 $cursor_paused = $state()['cursor_bigint'];

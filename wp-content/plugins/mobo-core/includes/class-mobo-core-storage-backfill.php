@@ -646,7 +646,7 @@ final class Mobo_Core_Storage_Backfill {
 			self::SYSTEMIC_PROBLEM,
 			array(
 				'severity'    => 'error',
-				'scope'       => 'data',
+				'scope'       => 'storage',
 				'object_type' => 'site',
 				'object_id'   => 'backfill_systemic',
 				'title'       => 'انتقال محصولات به ذخیره‌سازی جدید موقتاً متوقف شد: حتی محصولاتی که قبلاً منتقل شده بودند دوباره منتقل نمی‌شوند (علت عمومی، مثلاً پایگاه داده)؛ چیزی کنار گذاشته نمی‌شود و به محض رفع علت خودکار ادامه می‌یابد',
@@ -689,7 +689,7 @@ final class Mobo_Core_Storage_Backfill {
 					self::DEGRADED_PROBLEM,
 					array(
 						'severity'    => 'error',
-						'scope'       => 'data',
+						'scope'       => 'storage',
 						'object_type' => 'site',
 						'object_id'   => 'backfill_degraded',
 						'title'       => sprintf( '%d محصول (با تنوع‌هایشان) به ذخیره‌سازی جدید منتقل نشدند و کنار گذاشته شدند (بیش از %d)؛ ارتقا کامل می‌شود و این محصولات از داده‌های قبلی خوانده می‌شوند، ولی بررسی لازم است', $count, $threshold ),
@@ -770,7 +770,7 @@ final class Mobo_Core_Storage_Backfill {
 				'storage_backfill_quarantined',
 				array(
 					'severity'    => 'warn',
-					'scope'       => 'data',
+					'scope'       => 'storage',
 					'object_type' => 'site',
 					'object_id'   => 'backfill_' . $key,
 					'title'       => sprintf( 'محصول «%s» با %d ردیف (شناسه نگاشت %d) پس از %d تلاش ناموفق به ذخیره‌سازی جدید منتقل نشد و کنار گذاشته شد تا ارتقا متوقف نماند؛ داده‌های قبلی آن دست‌نخورده است، از همان خوانده می‌شود و بعداً خودکار دوباره تلاش می‌شود (علت: %s)', '' !== $family_guid ? $family_guid : $head_guid, count( $members ), $entry['mapId'], $entry['attempts'], $reason ),
