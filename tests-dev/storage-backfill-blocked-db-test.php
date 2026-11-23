@@ -27,7 +27,10 @@
  *      beyond one page;
  *  [8] cleanup: canary rows per Connection, marks / mark-failed entries of
  *      another Connection, sbq entries post-fence;
- *  [9] the cleanup on a clean 10.33.67-shaped store is a no-op.
+ *  [9] the cleanup on a clean 10.33.67-shaped store is a no-op;
+ * [10] a successful retry (or a gone parent) releases the whole family: the
+ *      variations' exclusion and quarantine problems resolve; one-time heal
+ *      of families an earlier build released parent-only.
  *
  * REAL MySQL/MariaDB scratch database (created and dropped); skipped without
  * MOBO_TEST_MYSQL_* or tests-dev/.db-test.env - see tests-dev/README-db-tests.md.
@@ -109,6 +112,11 @@ final class Mobo_Core_Problem_Report {
 	public static function record( $code, $args ) { $GLOBALS['problems'][ $code . '|' . $args['object_id'] ] = $args; return 'id'; }
 	public static function resolve( $code, $object_id ) { $GLOBALS['resolved'][] = $code . '|' . $object_id; unset( $GLOBALS['problems'][ $code . '|' . $object_id ] ); return true; }
 	public static function resolve_code( $code ) { $GLOBALS['resolved_codes'][] = $code; return 1; }
+	public static function open_items( $limit = 100 ) {
+		$out = array();
+		foreach ( $GLOBALS['problems'] as $key => $args ) { $out[] = array( 'code' => substr( $key, 0, strpos( $key, '|' ) ), 'objectId' => (string) $args['object_id'], 'connectionId' => 0 ); }
+		return $out;
+	}
 }
 /* Sale guard: the excluded hold (the real one sets _mobo_backfill_excluded_hold; see quarantine-sale-guard-test). */
 final class Mobo_Core_Quarantine_Sale_Guard {
@@ -128,6 +136,7 @@ final class Mobo_Core_Storage_Bridge {
 	public static $bad = 'ahf595839-s8'; public static $bad_set = array(); public static $fixed = false; public static $calls = array();
 	private static function attempt( $guid, $id ) {
 		self::$calls[] = $guid;
+		if ( ! ( ( $guid === self::$bad || 'ALL' === self::$bad || isset( self::$bad_set[ $guid ] ) ) && ! self::$fixed ) ) { $GLOBALS['bound'][ absint( $id ) ] = true; }
 		if ( ( $guid === self::$bad || 'ALL' === self::$bad || isset( self::$bad_set[ $guid ] ) ) && ! self::$fixed ) {
 			update_option( 'mobo_core_storage_dual_write_last_error', json_encode( array( 'entityType' => 'product', 'guid' => $guid, 'objectId' => $id, 'message' => 'repository_write_failed' ) ) );
 			return false;
@@ -478,6 +487,69 @@ t_same( $before, $fp(), '...map rows, products, migrations and Custom tables unc
 t_check( $opts_before === (string) $db->get_var( "SELECT GROUP_CONCAT(CONCAT(option_name, '=', option_value) ORDER BY option_name) FROM wp_options WHERE option_name <> 'mobo_core_backfill_simple_cleanup_v1'" ) && false !== get_option( 'mobo_core_backfill_simple_cleanup_v1', false ), '...the only option written is its own done-marker' );
 t_check( array() === $B::excluded() && array() === Mobo_Core_Quarantine_Sale_Guard::$held && array() === $GLOBALS['problems'] && array() === $GLOBALS['marks'] && array() === Mobo_Core_Self_Runner::$kicks, '...nothing excluded, nothing held off sale, no problem recorded, no mark, no kick' );
 t_check( false === $B::cleanup_intermediate_builds(), '...and it does not run again' );
+
+echo "\n[10] the whole family is released (live: product 51, variations 71-74)\n";
+/* From here on a Custom row is "bound" once the bridge mirrored it. */
+if ( ! class_exists( 'Mobo_Core_Product_State_Repository', false ) ) { /* conditional: declared only now (not hoisted) */
+	final class Mobo_Core_Product_State_Repository { public function get_by_woo_product_id( $id ) { return isset( $GLOBALS['bound'][ absint( $id ) ] ) ? array( 'woo_product_id' => $id ) : null; } }
+	final class Mobo_Core_Variant_State_Repository { public function get_by_woo_variation_id( $id ) { return isset( $GLOBALS['bound'][ absint( $id ) ] ) ? array( 'woo_variation_id' => $id ) : null; } }
+}
+$open_problem = static function ( $code, $id ) { $GLOBALS['problems'][ $code . '|' . $id ] = array( 'object_id' => (string) $id, 'severity' => 'warn' ); };
+$reset_all(); $GLOBALS['bound'] = array();
+/* Parent GUID on the variation rows written differently: matched by the Woo parent. */
+$seed_families( array( array( 'r1', 4, 'R1-OTHER' ), array( 'r2', 0 ) ) );
+Mobo_Core_Storage_Bridge::$bad_set = array( 'r1' => true );
+$drive( 50 );
+t_check( true === $B::exclude_blocked( 50001 ), 'r1 (variations 90002-90005) excluded' );
+$drive( 50 );
+/* State as an earlier quarantine build left it. */
+$GLOBALS['marks'] = array( 90002 => array( 'w' => 'backfill' ), 90003 => array( 'w' => 'backfill' ), 90004 => array( 'w' => 'backfill' ), 90005 => array( 'w' => 'identity' ) );
+foreach ( array( 90002, 90003, 90004, 90005 ) as $v ) { $open_problem( 'migration_object_quarantined', $v ); }
+$xl = $B::excluded(); $xl[50003] = array( 'mapId' => 50003, 'postId' => 90003, 'guid' => 'r1-v2', 'kind' => 'variation', 'reason' => 'quarantined_by_earlier_build', 'excludedAt' => time() );
+update_option( 'mobo_core_storage_backfill_excluded_1', $xl );
+Mobo_Core_Quarantine_Sale_Guard::$held[90003] = true;
+$open_problem( 'storage_backfill_excluded', 90003 );
+Mobo_Core_Storage_Bridge::$fixed = true;
+t_check( true === $B::retry_excluded( 50001 ), 'retry of the parent succeeds' );
+$open = array_keys( $GLOBALS['problems'] );
+t_check( ! in_array( 'storage_backfill_excluded|90001', $open, true ) && ! in_array( 'migration_object_quarantined|90002', $open, true ) && ! in_array( 'migration_object_quarantined|90003', $open, true ) && ! in_array( 'migration_object_quarantined|90004', $open, true ), 'the parent\'s AND its variations\' problems resolve (variations matched by Woo parent)' );
+t_check( ! in_array( 'storage_backfill_excluded|90003', $open, true ) && ! isset( $B::excluded()[50003] ) && ! isset( Mobo_Core_Quarantine_Sale_Guard::$held[90003] ), 'a variation\'s own exclusion (entry, hold, problem) is released with the parent' );
+t_check( in_array( 'migration_object_quarantined|90005', $open, true ) && isset( $GLOBALS['marks'][90005] ) && ! isset( $GLOBALS['marks'][90002] ) && ! isset( $GLOBALS['marks'][90004] ), 'a variation held by another worker\'s mark keeps its mark and its problem (a real quarantine)' );
+t_same( array(), $B::excluded(), 'nothing left excluded' );
+
+/* A gone parent: its family follows too. */
+$reset_all(); $GLOBALS['bound'] = array();
+$seed_families( array( array( 'd1', 2 ), array( 'd2', 0 ) ) );
+Mobo_Core_Storage_Bridge::$bad_set = array( 'd1' => true );
+$drive( 50 );
+$B::exclude_blocked( 50001 );
+$drive( 50 );
+$open_problem( 'migration_object_quarantined', 90002 ); $open_problem( 'storage_backfill_excluded', 90003 );
+$link->query( 'DELETE FROM wp_posts WHERE ID = 90001' );
+$B::prune_gone_excluded();
+$open = array_keys( $GLOBALS['problems'] );
+t_check( array() === $B::excluded() && ! in_array( 'storage_backfill_excluded|90001', $open, true ) && ! in_array( 'migration_object_quarantined|90002', $open, true ) && ! in_array( 'storage_backfill_excluded|90003', $open, true ), 'a deleted parent: its and its variations\' problems resolve (legacy parent GUID)' );
+
+/* One-time heal: an earlier build released only the parent. */
+$reset_all(); $GLOBALS['bound'] = array();
+$seed_families( array( array( 'h1', 3 ), array( 'h2', 1 ) ) );
+Mobo_Core_Storage_Bridge::$fixed = true;
+$drive( 50 );                     // everything mirrored (bound)
+unset( $GLOBALS['bound'][90004] ); // h1-v3 has no Custom row
+$GLOBALS['marks'] = array( 90002 => array( 'w' => 'backfill' ), 90003 => array( 'w' => 'backfill' ), 90004 => array( 'w' => 'backfill' ), 90006 => array( 'w' => 'backfill' ) );
+foreach ( array( 90002, 90003, 90004, 90006 ) as $v ) { $open_problem( 'migration_object_quarantined', $v ); }
+$open_problem( 'storage_backfill_excluded', 90007 ); // stale: not excluded any more
+$xl = array( 50005 => array( 'mapId' => 50005, 'postId' => 90005, 'guid' => 'h2', 'kind' => 'product', 'reason' => 'x', 'excludedAt' => time() ) );
+update_option( 'mobo_core_storage_backfill_excluded_1', $xl ); // h2 (90005) still excluded: its variation 90006 is covered
+t_check( true === $B::heal_released_families(), 'the heal runs once' );
+$open = array_keys( $GLOBALS['problems'] );
+t_check( ! isset( $GLOBALS['marks'][90002] ) && ! isset( $GLOBALS['marks'][90003] ) && ! in_array( 'migration_object_quarantined|90002', $open, true ) && ! in_array( 'migration_object_quarantined|90003', $open, true ), '...mirrored variations of a released parent: backfill marks removed, problems resolved' );
+t_check( isset( $GLOBALS['marks'][90004] ) && in_array( 'migration_object_quarantined|90004', $open, true ), '...a variation without a Custom row keeps its mark and problem' );
+t_check( isset( $GLOBALS['marks'][90006] ) && in_array( 'migration_object_quarantined|90006', $open, true ), '...a variation of a still-excluded product is untouched' );
+t_check( ! in_array( 'storage_backfill_excluded|90007', $open, true ), '...a stale exclusion problem of an object no longer excluded resolves' );
+t_check( false === $B::heal_released_families(), '...and does not run again' );
+$mig = file_get_contents( $inc . 'class-mobo-core-migration.php' );
+t_check( 2 === substr_count( $mig, 'Mobo_Core_Storage_Backfill::heal_released_families();' ), 'the heal is wired beside the cleanup (activation and upgrade path)' );
 
 echo "\n" . $GLOBALS['checks'] . ' checks, ' . $GLOBALS['fails'] . ' failure(s) on PHP ' . PHP_VERSION . "\n";
 exit( $GLOBALS['fails'] > 0 ? 1 : 0 );
