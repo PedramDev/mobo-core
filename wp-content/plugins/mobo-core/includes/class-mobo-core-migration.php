@@ -68,7 +68,14 @@ class Mobo_Core_Migration {
 	 * release repairs, but never longer than this after its first wait, or
 	 * than this many consecutive residue-finalizer deferrals. */
 	const CONVERGENCE_NORMALIZATION_WAIT_MAX  = 21600;
-	const CONVERGENCE_SELFHEAL_DEFERRALS_MAX  = 30;
+	/* Converge-stale 3: time-based - continuous finalizer deferral for this long
+	 * (counted at most once per minute, i.e. once per slice). */
+	const CONVERGENCE_SELFHEAL_DEFERRED_MAX_SECONDS = 7200;
+	const SELFHEAL_DEFERRAL_STATE_OPTION      = 'mobo_core_103353_convergence_residue_selfheal_deferral';
+	const SELFHEAL_ORPHAN_STATE_OPTION        = 'mobo_core_103353_convergence_residue_selfheal_orphans';
+	const SELFHEAL_ORPHAN_MAP_CAP             = 20000;
+	const CONVERGENCE_WINDOW_OPTION           = 'mobo_core_103473_convergence_map_window';
+	const CONVERGENCE_PARTIAL_AFTER_OPTION    = 'mobo_core_103473_convergence_partial_after';
 	const CONVERGENCE_WAIT_STARTED_OPTION     = 'mobo_core_103473_convergence_wait_started_at';
 	const CONVERGENCE_NORMALIZED_AT_OPTION    = 'mobo_core_103473_convergence_normalized_at';
 	const CONVERGENCE_WAIT_BYPASS_OPTION      = 'mobo_core_103473_convergence_wait_bypassed';
@@ -1086,15 +1093,34 @@ class Mobo_Core_Migration {
 			if ( $wait_started <= 0 || $wait_started > $now ) {
 				$wait_started = $now;
 				update_option( self::CONVERGENCE_WAIT_STARTED_OPTION, $wait_started, false );
+				/* Converge-stale 3: deferrals before this wait do not count. */
+				delete_option( self::SELFHEAL_DEFERRAL_STATE_OPTION );
+				delete_option( self::SELFHEAL_DEFERRALS_OPTION );
 			}
-			$deferrals = absint( get_option( self::SELFHEAL_DEFERRALS_OPTION, 0 ) );
-			$bypass    = self::convergence_wait_bypass( $now - $wait_started, $deferrals );
+			$deferred_for = self::selfheal_continuous_deferral( get_option( self::SELFHEAL_DEFERRAL_STATE_OPTION, null ), $now );
+			$bypass       = self::convergence_wait_bypass( $now - $wait_started, $deferred_for );
 			if ( '' === $bypass ) {
 				update_option( 'mobo_core_103473_post_upgrade_convergence_deferred_reason', 'awaiting-normalization', false );
 				update_option( 'mobo_core_103473_post_upgrade_convergence_deferred_at', $now, false );
 				return array( 'status' => 'awaiting-normalization' );
 			}
-			update_option( self::CONVERGENCE_WAIT_BYPASS_OPTION, array( 'reason' => $bypass, 'at' => $now, 'waitedSeconds' => $now - $wait_started, 'selfhealDeferrals' => $deferrals, 'selfhealDeferredReason' => sanitize_key( (string) get_option( 'mobo_core_103353_convergence_residue_selfheal_deferred_reason', '' ) ) ), false );
+			/* Converge-stale 3: incomplete-marked products the finalizer has not
+			 * examined yet (map id above its cursor) are left out of this round
+			 * and retried in later rounds (partial windows). */
+			$window = null;
+			if ( '1' === (string) get_option( 'mobo_core_103353_convergence_residue_selfheal_pending', '0' ) ) {
+				$after  = absint( get_option( self::CONVERGENCE_PARTIAL_AFTER_OPTION, 0 ) );
+				$upto   = absint( get_option( 'mobo_core_103353_convergence_residue_selfheal_cursor', 0 ) );
+				$window = array( 'after' => $after, 'upto' => $upto, 'bounded' => true, 'incompleteOnly' => false !== get_option( self::CONVERGENCE_PARTIAL_AFTER_OPTION, false ) );
+				if ( ! empty( $window['incompleteOnly'] ) && $upto <= $after ) {
+					update_option( 'mobo_core_103473_post_upgrade_convergence_deferred_reason', 'awaiting-normalization', false );
+					return array( 'status' => 'partial-waiting', 'detail' => array( 'after' => $after, 'selfhealCursor' => $upto ) );
+				}
+			}
+			update_option( self::CONVERGENCE_WAIT_BYPASS_OPTION, array( 'reason' => $bypass, 'at' => $now, 'waitedSeconds' => $now - $wait_started, 'selfhealDeferredSeconds' => $deferred_for, 'selfhealDeferredReason' => sanitize_key( (string) get_option( 'mobo_core_103353_convergence_residue_selfheal_deferred_reason', '' ) ), 'window' => $window ), false );
+		} elseif ( false !== get_option( self::CONVERGENCE_PARTIAL_AFTER_OPTION, false ) ) {
+			/* Final round after partial ones: the rest of the incomplete-marked products. */
+			$window = array( 'after' => absint( get_option( self::CONVERGENCE_PARTIAL_AFTER_OPTION, 0 ) ), 'upto' => 0, 'bounded' => false, 'incompleteOnly' => true );
 		}
 		/* The first slice that may start marks the normalization time; a decision
 		 * scan started before it (e.g. a store updated mid-scan from a build
@@ -1119,10 +1145,18 @@ class Mobo_Core_Migration {
 			return $sync->start_targeted_convergence_recovery( 'post-upgrade-convergence', $deadline );
 		};
 		$start = null;
-		if ( class_exists( 'Mobo_Core_Connection_Context' ) ) {
-			$start = Mobo_Core_Connection_Context::run( $default_id, $runner );
+		$window = isset( $window ) && is_array( $window ) ? $window : null;
+		if ( null !== $window ) {
+			update_option( self::CONVERGENCE_WINDOW_OPTION, $window, false );
 		}
-		if ( null === $start ) { $start = $runner(); }
+		try {
+			if ( class_exists( 'Mobo_Core_Connection_Context' ) ) {
+				$start = Mobo_Core_Connection_Context::run( $default_id, $runner );
+			}
+			if ( null === $start ) { $start = $runner(); }
+		} finally {
+			delete_option( self::CONVERGENCE_WINDOW_OPTION );
+		}
 		if ( is_array( $start ) && ! empty( $start['data']['scanInProgress'] ) ) {
 			update_option( 'mobo_core_103473_post_upgrade_convergence_progress', array( 'at' => time(), 'scan' => $start['data']['scanProgress'] ?? array() ), false );
 			return array( 'status' => 'scan-in-progress', 'detail' => $start['data']['scanProgress'] ?? array() );
@@ -1130,8 +1164,21 @@ class Mobo_Core_Migration {
 		update_option( 'mobo_core_103473_post_upgrade_convergence_start_result', $start, false );
 		update_option( 'mobo_core_103473_post_upgrade_convergence_start_at', time(), false );
 		delete_option( 'mobo_core_103473_post_upgrade_convergence_progress' );
+		if ( is_array( $start ) && ! empty( $start['success'] ) && null !== $window && ! empty( $window['bounded'] ) ) {
+			/* A partial round: the next round starts after this window. While the
+			 * targeted run of an earlier round still owns Product Sync nothing moves. */
+			if ( ! empty( $start['data']['alreadyAccepted'] ) ) {
+				return array( 'status' => 'partial-running', 'detail' => $window );
+			}
+			update_option( self::CONVERGENCE_PARTIAL_AFTER_OPTION, absint( $window['upto'] ), false );
+			return array( 'status' => 'started-partial', 'detail' => array( 'targetCount' => absint( $start['data']['targetCount'] ?? 0 ), 'window' => $window ) );
+		}
+		if ( is_array( $start ) && ! empty( $start['success'] ) && null !== $window && ! empty( $start['data']['alreadyAccepted'] ) ) {
+			return array( 'status' => 'partial-running', 'detail' => $window );
+		}
 		if ( is_array( $start ) && ! empty( $start['success'] ) ) {
 			delete_option( 'mobo_core_103473_post_upgrade_convergence_pending' );
+			delete_option( self::CONVERGENCE_PARTIAL_AFTER_OPTION );
 			/* The next upgrade's convergence measures its own wait and normalization. */
 			delete_option( self::CONVERGENCE_WAIT_STARTED_OPTION );
 			delete_option( self::CONVERGENCE_NORMALIZED_AT_OPTION );
@@ -1142,23 +1189,57 @@ class Mobo_Core_Migration {
 	}
 
 	/**
-	 * Pure (converge-stale 2): why the normalization wait ends early: ''
+	 * Pure (converge-stale 2/3): why the normalization wait ends early: ''
 	 * (keep waiting), 'wait-timeout' (CONVERGENCE_NORMALIZATION_WAIT_MAX since
-	 * the first wait) or 'selfheal-deferred' (CONVERGENCE_SELFHEAL_DEFERRALS_MAX
-	 * consecutive residue-finalizer deferrals).
+	 * the first wait) or 'selfheal-deferred' (the finalizer has deferred
+	 * continuously for CONVERGENCE_SELFHEAL_DEFERRED_MAX_SECONDS).
 	 *
-	 * @param int $waited_seconds Seconds since the first wait.
-	 * @param int $deferrals      Consecutive residue-finalizer deferrals.
+	 * @param int $waited_seconds   Seconds since the first wait.
+	 * @param int $deferred_seconds Seconds of continuous finalizer deferral.
 	 * @return string
 	 */
-	public static function convergence_wait_bypass( $waited_seconds, $deferrals ) {
+	public static function convergence_wait_bypass( $waited_seconds, $deferred_seconds ) {
 		if ( absint( $waited_seconds ) >= self::CONVERGENCE_NORMALIZATION_WAIT_MAX ) {
 			return 'wait-timeout';
 		}
-		if ( absint( $deferrals ) >= self::CONVERGENCE_SELFHEAL_DEFERRALS_MAX ) {
+		if ( absint( $deferred_seconds ) >= self::CONVERGENCE_SELFHEAL_DEFERRED_MAX_SECONDS ) {
 			return 'selfheal-deferred';
 		}
 		return '';
+	}
+
+	/**
+	 * Converge-stale 3: record one finalizer deferral - the first deferral time,
+	 * and at most one counted deferral per minute (a slice may call the
+	 * finalizer many times).
+	 *
+	 * @param int $now Unix time.
+	 * @return void
+	 */
+	public static function note_selfheal_deferral( $now ) {
+		$now   = absint( $now );
+		$state = get_option( self::SELFHEAL_DEFERRAL_STATE_OPTION, null );
+		$state = is_array( $state ) ? $state : array( 'since' => $now, 'lastAt' => 0, 'slices' => 0 );
+		if ( $now - absint( $state['lastAt'] ?? 0 ) >= 60 ) {
+			$state['slices'] = absint( $state['slices'] ?? 0 ) + 1;
+			$state['lastAt'] = $now;
+			update_option( self::SELFHEAL_DEFERRAL_STATE_OPTION, $state, false );
+		}
+	}
+
+	/**
+	 * Pure (converge-stale 3): seconds of continuous finalizer deferral (0 unless
+	 * deferred in at least two slices and still deferring within 15 min).
+	 *
+	 * @param mixed $state Deferral state.
+	 * @param int   $now   Unix time.
+	 * @return int
+	 */
+	public static function selfheal_continuous_deferral( $state, $now ) {
+		if ( ! is_array( $state ) || absint( $state['since'] ?? 0 ) <= 0 || absint( $state['slices'] ?? 0 ) < 2 || absint( $now ) - absint( $state['lastAt'] ?? 0 ) > 900 ) {
+			return 0;
+		}
+		return max( 0, absint( $now ) - absint( $state['since'] ) );
 	}
 
 	/**
@@ -5797,6 +5878,12 @@ class Mobo_Core_Migration {
 		$product_table = Mobo_Core_Product_State_Repository::table_name();
 		$variant_table = Mobo_Core_Variant_State_Repository::table_name();
 
+		/* Converge-stale 3: before any candidate is examined, attribute failed
+		 * "Incomplete Mobo variant attributes." rows whose variant is missing from
+		 * Custom Variant State through their payload's parent GUID (bounded pages). */
+		if ( self::advance_selfheal_orphan_attribution( $default_id, $event_table, $variant_table ) ) {
+			return true;
+		}
 		$cursor = absint( get_option( 'mobo_core_103353_convergence_residue_selfheal_cursor', 0 ) );
 		$wpdb->last_error = '';
 		/* Sync Health is deliberately absent from the candidate boundary. It is an
@@ -5843,10 +5930,11 @@ class Mobo_Core_Migration {
 		$busy = self::residue_selfheal_busy_guids( $default_id, wp_list_pluck( $candidates, 'product_guid' ), $event_table, $product_table, $variant_table );
 		if ( null === $busy ) {
 			update_option( 'mobo_core_103353_convergence_residue_selfheal_deferred_reason', 'event-ownership-unresolved-or-backlog', false );
-			update_option( self::SELFHEAL_DEFERRALS_OPTION, absint( get_option( self::SELFHEAL_DEFERRALS_OPTION, 0 ) ) + 1, false );
+			self::note_selfheal_deferral( time() );
 			return false;
 		}
 		delete_option( 'mobo_core_103353_convergence_residue_selfheal_deferred_reason' );
+		delete_option( self::SELFHEAL_DEFERRAL_STATE_OPTION );
 		delete_option( self::SELFHEAL_DEFERRALS_OPTION );
 		$active_product_guids   = $busy['active'];
 		$terminal_product_guids = $busy['terminal'];
@@ -6131,7 +6219,101 @@ class Mobo_Core_Migration {
 		} else {
 			delete_option( 'mobo_core_103353_convergence_residue_selfheal_cursor' );
 			delete_option( 'mobo_core_103353_convergence_residue_selfheal_pending' );
+			delete_option( self::SELFHEAL_ORPHAN_STATE_OPTION );
 		}
+		return true;
+	}
+
+	/**
+	 * Converge-stale 3: one bounded page of the orphan attribution pass. Failed
+	 * "Incomplete Mobo variant attributes." UpdateVariant rows whose entity is not
+	 * in Custom Variant State are attributed to their parent product through the
+	 * payload (at most SELFHEAL_PAYLOAD_LOOKUP_CAP payload reads per page); a row
+	 * without a parent GUID is skipped (counted). The map is kept until the
+	 * finalizer completes.
+	 *
+	 * @param int    $connection_id Connection.
+	 * @param string $event_table   Event table.
+	 * @param string $variant_table Variant table.
+	 * @return bool True when a page ran (the pass is not finished).
+	 */
+	private static function advance_selfheal_orphan_attribution( $connection_id, $event_table, $variant_table ) {
+		global $wpdb;
+		$state = get_option( self::SELFHEAL_ORPHAN_STATE_OPTION, array() );
+		$state = is_array( $state ) ? $state : array();
+		if ( ! empty( $state['done'] ) ) {
+			return false;
+		}
+		$state = array_merge( array( 'cursor' => 0, 'map' => array(), 'skipped' => 0, 'capped' => 0 ), $state );
+		$like  = $wpdb->esc_like( 'Incomplete Mobo variant attributes.' ) . '%';
+		$wpdb->last_error = '';
+		$rows = $wpdb->get_results( $wpdb->prepare(
+			"SELECT id,entity_guid FROM {$event_table} WHERE connection_id=%d AND event_type='UpdateVariant' AND status='failed' AND try_count>=5 AND last_error LIKE %s AND id>%d ORDER BY id ASC LIMIT 200",
+			absint( $connection_id ), $like, absint( $state['cursor'] )
+		), ARRAY_A );
+		if ( '' !== trim( (string) $wpdb->last_error ) || ! is_array( $rows ) ) {
+			return false; /* the ownership scan stays conservative for this pass */
+		}
+		if ( empty( $rows ) ) {
+			$state['done'] = true;
+			update_option( self::SELFHEAL_ORPHAN_STATE_OPTION, $state, false );
+			return false;
+		}
+		$guids = array();
+		foreach ( $rows as $row ) {
+			$g = sanitize_text_field( (string) ( $row['entity_guid'] ?? '' ) );
+			if ( '' !== $g ) { $guids[ $g ] = true; }
+		}
+		$known = array();
+		if ( ! empty( $guids ) ) {
+			$list = array_keys( $guids );
+			$ph   = implode( ',', array_fill( 0, count( $list ), '%s' ) );
+			$wpdb->last_error = '';
+			$found = $wpdb->get_col( $wpdb->prepare( "SELECT variant_guid FROM {$variant_table} WHERE connection_id=%d AND variant_guid IN ({$ph})", array_merge( array( absint( $connection_id ) ), $list ) ) );
+			if ( '' !== trim( (string) $wpdb->last_error ) || ! is_array( $found ) ) {
+				return false;
+			}
+			foreach ( $found as $g ) { $known[ (string) $g ] = true; }
+		}
+		$orphans = array();
+		$last    = absint( $state['cursor'] );
+		foreach ( $rows as $row ) {
+			$id = absint( $row['id'] ?? 0 );
+			$g  = sanitize_text_field( (string) ( $row['entity_guid'] ?? '' ) );
+			if ( '' !== $g && ! isset( $known[ $g ] ) && ! isset( $state['map'][ $g ] ) ) {
+				if ( count( $orphans ) >= self::SELFHEAL_PAYLOAD_LOOKUP_CAP ) {
+					break; /* the rest of this page in the next pass */
+				}
+				$orphans[ $id ] = $g;
+			} elseif ( '' === $g ) {
+				$state['skipped']++;
+			}
+			$last = max( $last, $id );
+		}
+		if ( ! empty( $orphans ) ) {
+			$ids = array_keys( $orphans );
+			$ph  = implode( ',', array_fill( 0, count( $ids ), '%d' ) );
+			$wpdb->last_error = '';
+			$payloads = $wpdb->get_results( $wpdb->prepare( "SELECT id,payload_json FROM {$event_table} WHERE id IN ({$ph})", $ids ), ARRAY_A );
+			if ( '' !== trim( (string) $wpdb->last_error ) || ! is_array( $payloads ) ) {
+				return false;
+			}
+			foreach ( $payloads as $prow ) {
+				$id      = absint( $prow['id'] ?? 0 );
+				$payload = json_decode( (string) ( $prow['payload_json'] ?? '' ), true );
+				$parent  = is_array( $payload ) ? self::extract_product_guid_for_residue_repair( $payload ) : '';
+				unset( $payload );
+				if ( '' === $parent ) {
+					$state['skipped']++;
+				} elseif ( count( $state['map'] ) >= self::SELFHEAL_ORPHAN_MAP_CAP ) {
+					$state['capped']++;
+				} else {
+					$state['map'][ $orphans[ $id ] ] = $parent;
+				}
+			}
+		}
+		$state['cursor'] = $last;
+		update_option( self::SELFHEAL_ORPHAN_STATE_OPTION, $state, false );
 		return true;
 	}
 
@@ -6163,6 +6345,12 @@ class Mobo_Core_Migration {
 		 * scan cap and fail the whole finalizer closed. */
 		$entity_owner = array();
 		foreach ( array_keys( $candidates ) as $guid ) { $entity_owner[ $guid ] = $guid; }
+		/* Converge-stale 3: orphan variants (missing from Custom Variant State),
+		 * attributed through their payload's parent GUID beforehand. */
+		$orphan_state = get_option( self::SELFHEAL_ORPHAN_STATE_OPTION, array() );
+		foreach ( (array) ( is_array( $orphan_state ) ? ( $orphan_state['map'] ?? array() ) : array() ) as $orphan_guid => $parent_guid ) {
+			if ( isset( $candidates[ (string) $parent_guid ] ) ) { $entity_owner[ (string) $orphan_guid ] = (string) $parent_guid; }
+		}
 		$cand_list = array_keys( $candidates );
 		foreach ( array_chunk( $cand_list, 200 ) as $chunk ) {
 			$ph = implode( ',', array_fill( 0, count( $chunk ), '%s' ) );
