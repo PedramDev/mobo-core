@@ -132,10 +132,14 @@ final class Mobo_Core_Pricing_Legacy_Semantics {
 			return $out;
 		}
 		/* Review 3: resolve_for_object() applies the override to the variation's
-		 * parent AND to a simple product itself: both kinds are affected. */
-		$sql_from = "FROM {$wpdb->postmeta} add_on
-			INNER JOIN {$wpdb->posts} v ON v.ID = add_on.post_id AND v.post_type IN ('product_variation','product')
-			INNER JOIN {$wpdb->postmeta} ov ON ov.post_id = IF( v.post_type = 'product_variation', v.post_parent, v.ID ) AND ov.meta_key = %s AND ov.meta_value IN ('1','yes')
+		 * parent AND to a simple product itself: both kinds are affected.
+		 * After the entity-meta fence both keys live in Custom Storage, not wp_postmeta:
+		 * reading wp_postmeta there returned 0 (no error) and cleared the flag. */
+		$add_on_src = self::meta_source( 'mobo_additional_price' );
+		$enabled_src = self::meta_source( Mobo_Core_Product_Pricing_Policy::META_ENABLED );
+		$sql_from = "FROM {$add_on_src['table']} add_on
+			INNER JOIN {$wpdb->posts} v ON v.ID = add_on.{$add_on_src['id']} AND v.post_type IN ('product_variation','product')
+			INNER JOIN {$enabled_src['table']} ov ON ov.{$enabled_src['id']} = IF( v.post_type = 'product_variation', v.post_parent, v.ID ) AND ov.meta_key = %s AND ov.meta_value IN ('1','yes')
 			WHERE add_on.meta_key = 'mobo_additional_price' AND add_on.meta_value <> '' AND add_on.meta_value <> '0'";
 		$wpdb->last_error = '';
 		$count = $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(DISTINCT v.ID) ' . $sql_from, Mobo_Core_Product_Pricing_Policy::META_ENABLED ) );
@@ -422,15 +426,46 @@ final class Mobo_Core_Pricing_Legacy_Semantics {
 		self::$state = $state;
 	}
 
+	/**
+	 * Table holding a product meta key: Custom Storage (entity meta) once the entity-meta
+	 * fence is authoritative for the key, wp_postmeta before.
+	 *
+	 * @param string $meta_key Key.
+	 * @return array{table:string,id:string}
+	 */
+	private static function meta_source( $meta_key ) {
+		global $wpdb;
+		if ( class_exists( 'Mobo_Core_Storage_Entity_Meta_Retirement' )
+			&& Mobo_Core_Storage_Entity_Meta_Retirement::is_authoritative()
+			&& Mobo_Core_Storage_Entity_Meta_Retirement::is_managed_key( $meta_key ) ) {
+			$table = preg_replace( '/[^A-Za-z0-9_]/', '', (string) Mobo_Core_Storage_Entity_Meta_Retirement::table_name() );
+			if ( '' !== $table ) {
+				return array( 'table' => $table, 'id' => 'woo_object_id' );
+			}
+		}
+		return array( 'table' => $wpdb->postmeta, 'id' => 'post_id' );
+	}
+
 	/** Review 3: a product's add-on/override changed -> re-evaluate later (cheap flag). */
 	public static function mark_dirty( $meta_id, $object_id, $meta_key ) {
 		if ( in_array( (string) $meta_key, array( 'mobo_additional_price', 'mobo_core_pricing_override_enabled', '_mobo_pricing_override_enabled' ), true ) ) {
-			$state = self::state();
-			if ( ! empty( $state['from'] ) && ! empty( $state[ self::KIND_PRECEDENCE ] ) && empty( $state[ self::KIND_PRECEDENCE . 'OptedInAt' ] ) && empty( $state['dirty'] ) ) {
-				$state['dirty'] = 1;
-				update_option( self::OPTION, $state, false );
-				self::$state = $state;
-			}
+			self::note_precedence_input_changed();
+		}
+	}
+
+	/**
+	 * A variation add-on or a parent percentage override was written. Called by the
+	 * writers themselves too: after the entity-meta fence those writes are served by
+	 * Custom Storage and fire no added/updated/deleted_post_meta hook.
+	 *
+	 * @return void
+	 */
+	public static function note_precedence_input_changed() {
+		$state = self::state();
+		if ( ! empty( $state['from'] ) && ! empty( $state[ self::KIND_PRECEDENCE ] ) && empty( $state[ self::KIND_PRECEDENCE . 'OptedInAt' ] ) && empty( $state['dirty'] ) ) {
+			$state['dirty'] = 1;
+			update_option( self::OPTION, $state, false );
+			self::$state = $state;
 		}
 	}
 

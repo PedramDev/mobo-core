@@ -97,7 +97,15 @@ final class Mobo_Core_Product_Pricing_Policy {
 		$override = self::resolve_for_object( $object_id, $parent_id, $context );
 		if ( ! empty( $override['error'] ) ) { return 'product-override-invalid'; }
 
-		if ( $object_id > 0 && absint( get_post_meta( $object_id, 'mobo_additional_price', true ) ) > 0 ) {
+		/* Same precedence as Mobo_Core_Price_Calculator::calculate_price_pair(): under the
+		 * legacy (10.33.67) markup precedence the parent's percentage wins over the
+		 * variation's fixed add-on; otherwise the add-on (decimal, as written) wins. */
+		$legacy_precedence = class_exists( 'Mobo_Core_Pricing_Legacy_Semantics' ) && Mobo_Core_Pricing_Legacy_Semantics::legacy_markup_precedence();
+		if ( $legacy_precedence && ! empty( $override['enabled'] ) ) {
+			return 'product-percentage-override';
+		}
+
+		if ( $object_id > 0 && null !== self::positive_amount( get_post_meta( $object_id, 'mobo_additional_price', true ) ) ) {
 			return 'object-additional-price';
 		}
 
@@ -117,10 +125,20 @@ final class Mobo_Core_Product_Pricing_Policy {
 		if ( is_wp_error( $pending_error ) ) {
 			$error = '' === $error ? $pending_error->get_error_message() : $error . ' ' . $pending_error->get_error_message();
 		}
+		/* The last apply error of a pending request (lock busy, missing Source price,
+		 * reprice failure) is shown with it; a request that used up its attempts is no
+		 * longer "pending" (nothing will retry it) but an error until it is saved again. */
+		$last_error = '' !== $pending_raw ? sanitize_text_field( (string) get_post_meta( $product_id, self::META_PENDING_ERROR, true ) ) : '';
+		$exhausted  = '' !== $pending_raw && self::attempts( $product_id ) >= self::MAX_ATTEMPTS;
+		if ( $exhausted ) {
+			$stopped = sprintf( 'اعمال سود اختصاصی پس از %d تلاش متوقف شد.', self::MAX_ATTEMPTS );
+			$error   = trim( $error . ' ' . ( '' !== $last_error ? $last_error : $stopped ) );
+		}
 		return array(
 			'mode' => ! empty( $resolved['enabled'] ) ? 'custom' : 'global',
 			'value' => ! empty( $resolved['enabled'] ) ? (string) $resolved['value'] : '',
-			'pending' => '' !== $pending_raw,
+			'pending' => '' !== $pending_raw && ! $exhausted,
+			'pendingError' => $exhausted ? '' : $last_error,
 			'error' => sanitize_text_field( $error ),
 		);
 	}
@@ -224,9 +242,10 @@ final class Mobo_Core_Product_Pricing_Policy {
 	 * @param bool|null $authoritative Null = ask the retirement worker (tests pass a bool).
 	 * @return string
 	 */
-	public static function pending_candidates_sql( $limit, $authoritative = null ) {
+	public static function pending_candidates_sql( $limit, $authoritative = null, $after_id = 0 ) {
 		global $wpdb;
 		$limit = max( 1, min( 100, absint( $limit ) ) );
+		$after_id = absint( $after_id );
 		if ( null === $authoritative ) {
 			$authoritative = class_exists( 'Mobo_Core_Storage_Entity_Meta_Retirement' )
 				&& Mobo_Core_Storage_Entity_Meta_Retirement::is_authoritative()
@@ -235,27 +254,48 @@ final class Mobo_Core_Product_Pricing_Policy {
 		if ( $authoritative && class_exists( 'Mobo_Core_Storage_Entity_Meta_Retirement' ) ) {
 			$table = preg_replace( '/[^A-Za-z0-9_]/', '', (string) Mobo_Core_Storage_Entity_Meta_Retirement::table_name() );
 			if ( '' !== $table ) {
-				return $wpdb->prepare( "SELECT DISTINCT woo_object_id FROM {$table} WHERE meta_key = %s AND COALESCE(meta_value,'') <> '' ORDER BY woo_object_id ASC LIMIT %d", self::META_PENDING, $limit );
+				return $wpdb->prepare( "SELECT DISTINCT woo_object_id FROM {$table} WHERE meta_key = %s AND COALESCE(meta_value,'') <> '' AND woo_object_id > %d ORDER BY woo_object_id ASC LIMIT %d", self::META_PENDING, $after_id, $limit );
 			}
 		}
-		return $wpdb->prepare( "SELECT post_id FROM {$wpdb->postmeta} WHERE meta_key = %s AND meta_value <> '' ORDER BY meta_id ASC LIMIT %d", self::META_PENDING, $limit );
+		return $wpdb->prepare( "SELECT post_id FROM {$wpdb->postmeta} WHERE meta_key = %s AND meta_value <> '' AND post_id > %d ORDER BY post_id ASC LIMIT %d", self::META_PENDING, $after_id, $limit );
+	}
+
+	/**
+	 * Option key of a per-Connection sweeper value. The cron runner runs every
+	 * enabled Connection in one invocation: one site-wide throttle let only the first
+	 * Connection sweep, so pending requests of the others were never re-scheduled.
+	 *
+	 * @param string $base          Option base name.
+	 * @param int    $connection_id Connection (0 = no Connection context).
+	 * @return string
+	 */
+	private static function sweep_option_key( $base, $connection_id ) {
+		$connection_id = absint( $connection_id );
+		return $connection_id > 0 ? $base . '_' . $connection_id : $base;
 	}
 
 	public static function sweep_stuck_requests( $limit = 20, $force = false ) {
 		global $wpdb;
 		$now = time();
-		$last = absint( get_option( self::SWEEP_OPTION, 0 ) );
+		$current_connection = class_exists( 'Mobo_Core_Connection_Context' ) ? absint( Mobo_Core_Connection_Context::get_effective_connection_id() ) : 0;
+		$throttle_key = self::sweep_option_key( self::SWEEP_OPTION, $current_connection );
+		$cursor_key   = self::sweep_option_key( self::SWEEP_OPTION . '_cursor', $current_connection );
+		$last = absint( get_option( $throttle_key, 0 ) );
 		if ( ! $force && $last > 0 && ( $now - $last ) < self::SWEEP_INTERVAL ) {
 			return array( 'status' => 'skipped-not-due' );
 		}
-		update_option( self::SWEEP_OPTION, $now, false );
-		$current_connection = class_exists( 'Mobo_Core_Connection_Context' ) ? absint( Mobo_Core_Connection_Context::get_effective_connection_id() ) : 0;
+		update_option( $throttle_key, $now, false );
 		$limit = max( 1, min( 100, absint( $limit ) ) );
+		/* Page through the pending rows with a cursor: exhausted or other-Connection
+		 * rows at the head of the list can no longer hide the rows behind them. */
+		$after = absint( get_option( $cursor_key, 0 ) );
 		$wpdb->last_error = '';
-		$ids = $wpdb->get_col( self::pending_candidates_sql( $limit ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared -- prepared in pending_candidates_sql(); bounded indexed meta_key probe.
+		$ids = $wpdb->get_col( self::pending_candidates_sql( $limit, null, $after ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared -- prepared in pending_candidates_sql(); bounded indexed meta_key probe.
 		if ( '' !== trim( (string) $wpdb->last_error ) || ! is_array( $ids ) ) {
 			return array( 'status' => 'read-failed' );
 		}
+		$ids = array_map( 'absint', $ids );
+		update_option( $cursor_key, count( $ids ) < $limit || empty( $ids ) ? 0 : max( $ids ), false );
 		$summary = array( 'status' => 'ok', 'pending' => count( $ids ), 'rescheduled' => 0, 'exhausted' => 0, 'otherConnection' => 0, 'driven' => 0 );
 		foreach ( array_map( 'absint', $ids ) as $product_id ) {
 			$owner = self::resolve_owner_connection_id( $product_id );
@@ -563,6 +603,7 @@ final class Mobo_Core_Product_Pricing_Policy {
 					return new WP_Error( 'mobo_core_pricing_override_clear_failed', 'Product pricing override could not be cleared durably.' );
 				}
 			}
+			self::note_precedence_input_changed();
 			return true;
 		}
 		$value = self::normalize_percentage( $value );
@@ -575,6 +616,7 @@ final class Mobo_Core_Product_Pricing_Policy {
 				return new WP_Error( 'mobo_core_pricing_override_active_persist_failed', 'Product pricing override could not be persisted durably.' );
 			}
 		}
+		self::note_precedence_input_changed();
 		return true;
 	}
 
@@ -585,7 +627,29 @@ final class Mobo_Core_Product_Pricing_Policy {
 		if ( '' === $raw || ! preg_match( '/^(?:[0-9]+(?:\.[0-9]{0,4})?|\.[0-9]{1,4})$/D', $raw ) ) { return null; }
 		$number = (float) $raw;
 		if ( ! is_finite( $number ) || $number < 0 || $number > 10000 ) { return null; }
-		return function_exists( 'wc_format_decimal' ) ? wc_format_decimal( $number, 4 ) : rtrim( rtrim( number_format( $number, 4, '.', '' ), '0' ), '.' );
+		return function_exists( 'wc_format_decimal' ) ? wc_format_decimal( $number, 4, true ) : rtrim( rtrim( number_format( $number, 4, '.', '' ), '0' ), '.' );
+	}
+
+	/**
+	 * A positive amount as written (decimals kept), or null. Used for a variation's
+	 * fixed add-on (mobo_additional_price): "0.5" is an add-on, "1500.5" is 1500.5.
+	 *
+	 * @param mixed $value Raw value.
+	 * @return float|null
+	 */
+	public static function positive_amount( $value ) {
+		if ( is_bool( $value ) || is_array( $value ) || is_object( $value ) || null === $value ) { return null; }
+		$raw = trim( (string) $value );
+		if ( '' === $raw || ! is_numeric( $raw ) ) { return null; }
+		$number = (float) $raw;
+		return is_finite( $number ) && $number > 0 ? $number : null;
+	}
+
+	/** The legacy markup-precedence state must re-evaluate (the fence fires no post-meta hooks). */
+	private static function note_precedence_input_changed() {
+		if ( class_exists( 'Mobo_Core_Pricing_Legacy_Semantics' ) && method_exists( 'Mobo_Core_Pricing_Legacy_Semantics', 'note_precedence_input_changed' ) ) {
+			Mobo_Core_Pricing_Legacy_Semantics::note_precedence_input_changed();
+		}
 	}
 	private static function persist_meta_verified( $post_id, $key, $value ) {
 		$current = get_post_meta( $post_id, $key, true );
