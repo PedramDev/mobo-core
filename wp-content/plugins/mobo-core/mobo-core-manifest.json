@@ -1,7 +1,7 @@
 {
   "version": "10.34.78",
   "algorithm": "sha256",
-  "generatedAt": "2026-11-24T13:40:15Z",
+  "generatedAt": "2026-11-24T14:23:17Z",
   "files": {
     "assets/admin/css/mobo-admin-components.css": "0a0589e2a37a5eee4e54e2008c41409ea4f9e5d44b6a614fc0409e8e8da360ed",
     "assets/admin/css/mobo-admin-core.css": "da27e853a70f179326d3a054d2ea2948afe5922abb79cc01c79910c431af263b",
@@ -250,7 +250,7 @@
     "includes/class-mobo-core-category-map.php": "0a4f476b502e85052b245f1d81d4bd7ea916a38b1975db0c72ddf5dad1672f8e",
     "includes/class-mobo-core-category-sync.php": "cb49c0536ad36207b9d8677c22774b5b31d99f579c91ee4039905d61137ff7b8",
     "includes/class-mobo-core-checkout-preflight.php": "a0e1c055965d0e7c72be5b9edce4f208665478a6006ec6ab672a0e0f83f6d459",
-    "includes/class-mobo-core-checkout-validator.php": "cce26e10662eba3c81e438dd18e384ae0fa2e585f605e9fce8176c89fb40746b",
+    "includes/class-mobo-core-checkout-validator.php": "f10ba6a53b8ff55137ade375a47e1e9afac0138a2ff98b00ae60933036c4249a",
     "includes/class-mobo-core-circuit-breaker.php": "291e30e9526ad1b161739864e0a5ee39a36dadb8a7fb061747bccc05f9994609",
     "includes/class-mobo-core-clone-guard.php": "0178301b50c1dc0962a32939e0c9771fde050928114fa37af98b264e70d66f20",
     "includes/class-mobo-core-connection-context.php": "7c9adc00dc3caef1e2d6d4aff58bf33b02b1a757a97d9845ec993fbbf8c10922",
