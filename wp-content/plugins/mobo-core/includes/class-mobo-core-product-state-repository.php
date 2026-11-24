@@ -551,6 +551,43 @@ final class Mobo_Core_Product_State_Repository {
 		return self::cached_row( 'o|' . $woo_product_id, $wpdb->prepare( "SELECT * FROM {$table} WHERE woo_product_id=%d LIMIT 1", $woo_product_id ), $woo_product_id );
 	}
 
+	/**
+	 * Batch form of get_owner_by_woo_product_id() for one admin list page: one IN query
+	 * per 500 ids (woo_product_id is UNIQUE). Every id gets an entry (row or null), and
+	 * the request row cache is primed with the same 'o|' keys, so later single lookups
+	 * (pricing owner resolution) do not query again.
+	 *
+	 * @param int[] $woo_product_ids Woo product ids.
+	 * @return array<int,array|null>|null Map id => row|null; null when the read failed.
+	 */
+	public function get_owners_by_woo_product_ids( $woo_product_ids ) {
+		global $wpdb;
+		$ids = array_values( array_unique( array_filter( array_map( 'absint', (array) $woo_product_ids ) ) ) );
+		if ( empty( $ids ) ) { return array(); }
+		if ( ! Mobo_Core_Storage_Schema::is_ready() ) { return null; }
+		$table = self::table_name();
+		$out   = array();
+		foreach ( array_chunk( $ids, 500 ) as $chunk ) {
+			$wpdb->last_error = '';
+			$rows = $wpdb->get_results( "SELECT * FROM {$table} WHERE woo_product_id IN (" . implode( ',', array_map( 'absint', $chunk ) ) . ')', ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- integer list built from absint().
+			if ( '' !== trim( (string) $wpdb->last_error ) || ! is_array( $rows ) ) { return null; }
+			foreach ( $rows as $row ) {
+				$id = absint( $row['woo_product_id'] ?? 0 );
+				if ( $id > 0 ) { $out[ $id ] = $row; }
+			}
+			foreach ( $chunk as $id ) {
+				if ( ! array_key_exists( $id, $out ) ) { $out[ $id ] = null; }
+			}
+		}
+		if ( class_exists( 'Mobo_Core_Storage_Row_Cache' ) ) {
+			Mobo_Core_Storage_Row_Cache::register_table( self::ROW_CACHE_BUCKET, $table );
+			foreach ( $out as $id => $row ) {
+				Mobo_Core_Storage_Row_Cache::set( self::ROW_CACHE_BUCKET, 'o|' . $id, $row, $id );
+			}
+		}
+		return $out;
+	}
+
 	/** @return string */
 	private static function normalize_hash( $hash ) {
 		return class_exists( 'Mobo_Core_Source_Hash_Policy' ) ? Mobo_Core_Source_Hash_Policy::normalize( $hash ) : '';

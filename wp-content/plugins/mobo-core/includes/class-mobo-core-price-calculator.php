@@ -700,19 +700,11 @@ class Mobo_Core_Price_Calculator {
 			return null;
 		}
 
-		$value = get_post_meta( $object_id, 'mobo_additional_price', true );
-
-		if ( null === $value || '' === $value ) {
-			return null;
-		}
-
-		$value = absint( $value );
-
-		if ( $value <= 0 ) {
-			return null;
-		}
-
-		return $value;
+		/* As written: a decimal add-on (legacy / imported, e.g. "1500.5" or "0.5") is kept,
+		 * never truncated (absint() made "0.5" no add-on at all). */
+		return class_exists( 'Mobo_Core_Product_Pricing_Policy' ) && method_exists( 'Mobo_Core_Product_Pricing_Policy', 'positive_amount' )
+			? Mobo_Core_Product_Pricing_Policy::positive_amount( get_post_meta( $object_id, 'mobo_additional_price', true ) )
+			: ( absint( get_post_meta( $object_id, 'mobo_additional_price', true ) ) > 0 ? (float) absint( get_post_meta( $object_id, 'mobo_additional_price', true ) ) : null );
 	}
 
 	/**

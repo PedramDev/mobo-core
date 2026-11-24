@@ -1198,11 +1198,17 @@ class Mobo_Core_Reprice_Queue {
 		}
 		$targets = array_values( array_unique( array_filter( array_map( 'absint', $targets ) ) ) );
 
-		/* Validate the entire desired family before changing the first storefront price. */
-		foreach ( $targets as $target_id ) {
+		/* Validate the entire desired family before changing the first storefront price.
+		 * A member without a stored Source price (and not marked "no price") is left
+		 * untouched, exactly as reprice_object_locked() does; it no longer blocks the
+		 * whole family (one legacy variation made the override fail forever). */
+		$preflight_skipped = 0;
+		foreach ( $targets as $index => $target_id ) {
 			$raw_price = get_post_meta( $target_id, 'mobo_api_price', true );
 			if ( ( '' === $raw_price || null === $raw_price ) && '' === (string) get_post_meta( $target_id, self::META_PRICE_UNAVAILABLE, true ) ) {
-				return new WP_Error( 'mobo_core_family_reprice_source_missing', 'Stored Mobo source price is missing for object ' . $target_id . '.' );
+				unset( $targets[ $index ] );
+				$preflight_skipped++;
+				continue;
 			}
 			$product = wc_get_product( $target_id );
 			if ( ! $product instanceof WC_Product ) {
@@ -1219,6 +1225,7 @@ class Mobo_Core_Reprice_Queue {
 				return new WP_Error( 'mobo_core_family_reprice_source_invalid', 'Stored Mobo source price is invalid for object ' . $target_id . ': ' . sanitize_text_field( (string) $pair['error'] ) );
 			}
 		}
+		$targets = array_values( $targets );
 
 		$snapshots = array();
 		foreach ( $targets as $target_id ) {
@@ -1228,10 +1235,12 @@ class Mobo_Core_Reprice_Queue {
 		}
 
 		$updated = 0;
+		$object_skipped = 0;
 		try {
 			foreach ( $targets as $target_id ) {
 				$result = $this->reprice_object_locked( $target_id, true );
 				if ( ! empty( $result['updated'] ) ) { $updated++; }
+				if ( ! empty( $result['skipped'] ) ) { $object_skipped++; }
 			}
 			if ( $parent->is_type( 'variable' ) && class_exists( 'WC_Product_Variable' ) ) {
 				WC_Product_Variable::sync( $product_id );
@@ -1251,7 +1260,8 @@ class Mobo_Core_Reprice_Queue {
 			return new WP_Error( 'mobo_core_family_reprice_failed', $message );
 		}
 
-		return array( 'success' => true, 'status' => 'applied', 'processed' => count( $targets ), 'updated' => $updated );
+		/* processed = members actually priced (skipped ones are reported apart). */
+		return array( 'success' => true, 'status' => 'applied', 'processed' => max( 0, count( $targets ) - $object_skipped ), 'updated' => $updated, 'skipped' => $preflight_skipped + $object_skipped );
 	}
 
 	private function snapshot_price_state( $post_id ) {

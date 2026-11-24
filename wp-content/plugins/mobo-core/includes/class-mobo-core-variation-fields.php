@@ -165,6 +165,9 @@ class Mobo_Core_Variation_Fields {
 			return;
 		}
 
+		if ( class_exists( 'Mobo_Core_Pricing_Legacy_Semantics' ) && method_exists( 'Mobo_Core_Pricing_Legacy_Semantics', 'note_precedence_input_changed' ) ) {
+			Mobo_Core_Pricing_Legacy_Semantics::note_precedence_input_changed(); /* the fence fires no post-meta hook */
+		}
 		$this->reprice_after_override_change( $variation_id );
 		$this->queue_cache_purge( $variation_id, 'variation-additional-price-updated' );
 	}
@@ -223,6 +226,9 @@ class Mobo_Core_Variation_Fields {
 		}
 		delete_post_meta( $variation_id, 'mobo_additional_price' );
 		clean_post_cache( $variation_id );
+		if ( class_exists( 'Mobo_Core_Pricing_Legacy_Semantics' ) && method_exists( 'Mobo_Core_Pricing_Legacy_Semantics', 'note_precedence_input_changed' ) ) {
+			Mobo_Core_Pricing_Legacy_Semantics::note_precedence_input_changed();
+		}
 		return '' === (string) get_post_meta( $variation_id, 'mobo_additional_price', true );
 	}
 

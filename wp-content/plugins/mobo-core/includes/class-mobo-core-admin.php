@@ -28,6 +28,15 @@ class Mobo_Core_Admin {
 	/** @var bool|null Request-local multi-Connection topology readiness cache. */
 	private $product_list_topology_ready = null;
 
+	/** @var array<int,array|null> Request-local durable owner rows (Custom Storage) of the listed products, batch-loaded once. */
+	private $product_list_owner_rows = array();
+
+	/** @var bool The current list page's owner rows were batch-loaded (or the batch was attempted). */
+	private $product_list_owner_rows_primed = false;
+
+	/** @var array<int,array>|null Request-local list of all Connections (id => row) for the Products list. */
+	private $product_list_connections = null;
+
 	/** Batch H: resume a Sync/Repair frozen by an error, or skip its failing product. */
 	public function handle_sync_error_action() {
 		if ( ! current_user_can( 'manage_options' ) ) {
@@ -453,11 +462,22 @@ class Mobo_Core_Admin {
 
 		$selected = $this->get_product_source_filter_value();
 		$authority = $this->product_list_identity_authority_status();
+		$connections = $this->product_list_connections();
 		?>
-		<label class="screen-reader-text" for="mobo-core-product-source-filter">فیلتر محصولات بر اساس مالکیت موبو در همه اتصال‌ها</label>
+		<label class="screen-reader-text" for="mobo-core-product-source-filter">فیلتر محصولات بر اساس مالکیت موبو و اتصال مالک</label>
 		<select name="mobo_core_product_source" id="mobo-core-product-source-filter" <?php disabled( empty( $authority['available'] ) ); ?>>
 			<option value="" <?php selected( '', $selected ); ?>>همه محصولات</option>
-			<option value="mobo" <?php selected( 'mobo', $selected ); ?>>محصولات موبویی — همه اتصال‌ها</option>
+			<option value="mobo" <?php selected( 'mobo', $selected ); ?>>همه اتصال‌ها (همه محصولات موبویی)</option>
+			<?php foreach ( $connections as $connection_id => $connection ) : ?>
+				<?php
+				$option_value = 'connection_' . absint( $connection_id );
+				$option_label = 'اتصال: ' . $this->product_list_connection_label( $connection );
+				if ( empty( $connection['is_enabled'] ) ) {
+					$option_label .= ' (غیرفعال)';
+				}
+				?>
+				<option value="<?php echo esc_attr( $option_value ); ?>" <?php selected( $option_value, $selected ); ?>><?php echo esc_html( $option_label ); ?></option>
+			<?php endforeach; ?>
 			<option value="non_mobo" <?php selected( 'non_mobo', $selected ); ?>>محصولات غیر موبویی</option>
 		</select>
 		<?php if ( empty( $authority['available'] ) ) : ?>
@@ -505,7 +525,8 @@ class Mobo_Core_Admin {
 		}
 
 		$filter = $this->get_product_source_filter_value();
-		if ( ! in_array( $filter, array( 'mobo', 'non_mobo' ), true ) || ! class_exists( 'Mobo_Core_Product_Identity_Policy' ) ) {
+		$filter_connection_id = $this->product_source_filter_connection_id( $filter );
+		if ( ( ! in_array( $filter, array( 'mobo', 'non_mobo' ), true ) && $filter_connection_id <= 0 ) || ! class_exists( 'Mobo_Core_Product_Identity_Policy' ) ) {
 			return $where;
 		}
 
@@ -520,7 +541,13 @@ class Mobo_Core_Admin {
 		}
 		if ( ! empty( $authority['terminal'] ) ) {
 			$products_table = Mobo_Core_Storage_Schema::table_name( 'products' );
-			$exists_sql = "EXISTS (SELECT 1 FROM {$products_table} AS mobo_identity_custom WHERE mobo_identity_custom.woo_product_id = {$wpdb->posts}.ID AND (mobo_identity_custom.product_guid <> '' OR mobo_identity_custom.portal_product_id > 0 OR mobo_identity_custom.simple_variant_guid <> '' OR mobo_identity_custom.simple_portal_variant_id > 0))";
+			$identity_sql   = "(mobo_identity_custom.product_guid <> '' OR mobo_identity_custom.portal_product_id > 0 OR mobo_identity_custom.simple_variant_guid <> '' OR mobo_identity_custom.simple_portal_variant_id > 0)";
+			if ( $filter_connection_id > 0 ) {
+				/* One Connection: the durable owner row of Custom Storage (same source as the badge). */
+				$where .= ' AND ' . $wpdb->prepare( "EXISTS (SELECT 1 FROM {$products_table} AS mobo_identity_custom WHERE mobo_identity_custom.woo_product_id = {$wpdb->posts}.ID AND mobo_identity_custom.connection_id = %d AND {$identity_sql})", $filter_connection_id ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table names and the fixed identity predicate.
+				return $where;
+			}
+			$exists_sql = "EXISTS (SELECT 1 FROM {$products_table} AS mobo_identity_custom WHERE mobo_identity_custom.woo_product_id = {$wpdb->posts}.ID AND {$identity_sql})";
 			$where .= ' AND ' . ( 'mobo' === $filter ? $exists_sql : 'NOT ' . $exists_sql );
 			return $where;
 		}
@@ -553,18 +580,156 @@ class Mobo_Core_Admin {
 		$identity_predicate = $wpdb->prepare( implode( ' OR ', $identity_parts ), $prepare_values );
 		$exists_sql         = "EXISTS (SELECT 1 FROM {$wpdb->postmeta} AS mobo_identity_pm WHERE mobo_identity_pm.post_id = {$wpdb->posts}.ID AND ({$identity_predicate}))";
 
+		if ( $filter_connection_id > 0 ) {
+			$where .= ' AND ' . $exists_sql . ' AND ' . $this->product_list_owner_predicate_sql( $filter_connection_id );
+			return $where;
+		}
+
 		$where .= ' AND ' . ( 'mobo' === $filter ? $exists_sql : 'NOT ' . $exists_sql );
 		return $where;
 	}
 
 	/**
-	 * Read and normalize the current Products-list Mobo filter.
+	 * Before the identity fence: "owned by Connection X" for a Mobo product, with the same
+	 * rule the pricing policy uses (Mobo_Core_Product_Pricing_Policy::owner_connection_id):
+	 * the durable Custom-Storage owner row; a product without one belongs to the request's
+	 * fallback Connection only while the ownership migration is not published.
+	 *
+	 * @param int $connection_id Connection.
+	 * @return string SQL predicate on {$wpdb->posts}.ID.
+	 */
+	private function product_list_owner_predicate_sql( $connection_id ) {
+		global $wpdb;
+		$connection_id = absint( $connection_id );
+		$storage_ready = class_exists( 'Mobo_Core_Storage_Schema' ) && Mobo_Core_Storage_Schema::is_ready() && class_exists( 'Mobo_Core_Product_State_Repository' );
+		$ownership_ready = class_exists( 'Mobo_Core_Connection_Repository' ) && Mobo_Core_Connection_Repository::connection_ownership_ready();
+		$fallback = ! $ownership_ready && $connection_id === absint( $this->current_admin_connection_id() );
+		if ( ! $storage_ready ) {
+			return $fallback ? '1=1' : '1=0';
+		}
+		$products_table = Mobo_Core_Storage_Schema::table_name( 'products' );
+		$owned = $wpdb->prepare( "EXISTS (SELECT 1 FROM {$products_table} AS mobo_owner WHERE mobo_owner.woo_product_id = {$wpdb->posts}.ID AND mobo_owner.connection_id = %d)", $connection_id ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table names.
+		if ( ! $fallback ) {
+			return $owned;
+		}
+		return "({$owned} OR NOT EXISTS (SELECT 1 FROM {$products_table} AS mobo_owner_any WHERE mobo_owner_any.woo_product_id = {$wpdb->posts}.ID AND mobo_owner_any.connection_id > 0))";
+	}
+
+	/**
+	 * Read and normalize the current Products-list Mobo filter: '', 'mobo' (all
+	 * Connections), 'non_mobo' or 'connection_<id>' (one existing Connection).
 	 *
 	 * @return string
 	 */
 	private function get_product_source_filter_value() {
 		$value = isset( $_GET['mobo_core_product_source'] ) ? sanitize_key( wp_unslash( $_GET['mobo_core_product_source'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only admin list filtering.
-		return in_array( $value, array( 'mobo', 'non_mobo' ), true ) ? $value : '';
+		if ( in_array( $value, array( 'mobo', 'non_mobo' ), true ) ) {
+			return $value;
+		}
+		if ( preg_match( '/^connection_([0-9]{1,18})$/', $value, $m ) && isset( $this->product_list_connections()[ absint( $m[1] ) ] ) ) {
+			return 'connection_' . absint( $m[1] );
+		}
+		return '';
+	}
+
+	/** @return int The Connection of a 'connection_<id>' filter value (0 otherwise). */
+	private function product_source_filter_connection_id( $filter ) {
+		return preg_match( '/^connection_([0-9]{1,18})$/', (string) $filter, $m ) ? absint( $m[1] ) : 0;
+	}
+
+	/**
+	 * All Connections (id => row), loaded once per request for the Products list.
+	 *
+	 * @return array<int,array>
+	 */
+	private function product_list_connections() {
+		if ( null !== $this->product_list_connections ) {
+			return $this->product_list_connections;
+		}
+		$this->product_list_connections = array();
+		if ( class_exists( 'Mobo_Core_Connection_Repository' ) && Mobo_Core_Connection_Repository::table_exists() ) {
+			foreach ( Mobo_Core_Connection_Repository::list_all() as $row ) {
+				$id = is_array( $row ) ? absint( $row['id'] ?? 0 ) : 0;
+				if ( $id > 0 ) {
+					$this->product_list_connections[ $id ] = $row;
+					$this->product_list_connection_cache[ $id ] = $row;
+				}
+			}
+		}
+		return $this->product_list_connections;
+	}
+
+	/**
+	 * Human-readable Connection name for the Products list (plain text; escape on output):
+	 * the admin-visible / provisioned display name; the legacy placeholder name or an
+	 * empty one falls back to the Source host, then the Source key, then "اتصال #id".
+	 *
+	 * @param array $row Connection row.
+	 * @return string
+	 */
+	private function product_list_connection_label( $row ) {
+		$row  = is_array( $row ) ? $row : array();
+		$id   = absint( $row['id'] ?? 0 );
+		$name = trim( sanitize_text_field( (string) ( $row['display_name'] ?? '' ) ) );
+		$placeholder = class_exists( 'Mobo_Core_Connection_Repository' ) && defined( 'Mobo_Core_Connection_Repository::DEFAULT_NAME' ) ? Mobo_Core_Connection_Repository::DEFAULT_NAME : 'Default Connection';
+		if ( '' !== $name && $placeholder !== $name ) {
+			return $name;
+		}
+		$url  = trim( (string) ( $row['source_site_url'] ?? '' ) );
+		$host = '' !== $url ? (string) wp_parse_url( ( false === strpos( $url, '://' ) ? 'https://' : '' ) . $url, PHP_URL_HOST ) : '';
+		$host = sanitize_text_field( strtolower( preg_replace( '/^www\./i', '', $host ) ) );
+		if ( '' !== $host ) {
+			return $host;
+		}
+		$source = sanitize_key( (string) ( $row['source_key'] ?? '' ) );
+		if ( '' !== $source ) {
+			return $source;
+		}
+		if ( '' !== $name ) {
+			return 'اتصال پیش‌فرض';
+		}
+		return 'اتصال #' . $id;
+	}
+
+	/**
+	 * Durable owner row (Custom Storage) of a listed product. The first lookup batch-loads
+	 * the owner rows of every product on the current list page in one query, so the
+	 * state badges and row actions never query per row.
+	 *
+	 * @param int $product_id Woo product id.
+	 * @return array|null|false Row, null (no row), false (Custom Storage unavailable).
+	 */
+	private function product_list_owner_row( $product_id ) {
+		$product_id = absint( $product_id );
+		if ( $product_id <= 0 || ! class_exists( 'Mobo_Core_Storage_Schema' ) || ! Mobo_Core_Storage_Schema::is_ready() || ! class_exists( 'Mobo_Core_Product_State_Repository' ) ) {
+			return false;
+		}
+		if ( array_key_exists( $product_id, $this->product_list_owner_rows ) ) {
+			return $this->product_list_owner_rows[ $product_id ];
+		}
+		$repository = new Mobo_Core_Product_State_Repository();
+		if ( ! $this->product_list_owner_rows_primed && method_exists( $repository, 'get_owners_by_woo_product_ids' ) ) {
+			$this->product_list_owner_rows_primed = true;
+			$ids = array( $product_id );
+			global $wp_query;
+			if ( isset( $wp_query ) && $wp_query instanceof WP_Query && is_array( $wp_query->posts ) ) {
+				foreach ( $wp_query->posts as $listed ) {
+					if ( $listed instanceof WP_Post && 'product' === $listed->post_type ) {
+						$ids[] = absint( $listed->ID );
+					}
+				}
+			}
+			$rows = $repository->get_owners_by_woo_product_ids( $ids );
+			if ( is_array( $rows ) ) {
+				$this->product_list_owner_rows = $rows + $this->product_list_owner_rows;
+				if ( array_key_exists( $product_id, $this->product_list_owner_rows ) ) {
+					return $this->product_list_owner_rows[ $product_id ];
+				}
+			}
+		}
+		$row = $repository->get_owner_by_woo_product_id( $product_id );
+		$this->product_list_owner_rows[ $product_id ] = is_array( $row ) ? $row : null;
+		return $this->product_list_owner_rows[ $product_id ];
 	}
 
 
@@ -602,7 +767,7 @@ class Mobo_Core_Admin {
 				$this->product_list_context_cache[ $product_id ] = $context;
 				return $context;
 			}
-			$row = ( new Mobo_Core_Product_State_Repository() )->get_owner_by_woo_product_id( $product_id );
+			$row = $this->product_list_owner_row( $product_id );
 			if ( is_array( $row ) ) {
 				$has_identity = '' !== trim( (string) ( $row['product_guid'] ?? '' ) )
 					|| absint( $row['portal_product_id'] ?? 0 ) > 0
@@ -615,7 +780,22 @@ class Mobo_Core_Admin {
 			}
 		} elseif ( class_exists( 'Mobo_Core_Product_Identity_Policy' ) ) {
 			$context['isMobo'] = Mobo_Core_Product_Identity_Policy::is_mobo_object_id( $product_id );
-			$context['ownerId'] = $context['isMobo'] ? $this->current_admin_connection_id() : 0;
+			if ( $context['isMobo'] ) {
+				/* Same owner rule as the pricing request (Product_Pricing_Policy::owner_connection_id):
+				 * the durable owner row; without one, the fallback Connection only while the
+				 * ownership migration is unpublished (else unknown: no mutation). Using the
+				 * admin's current Connection for every product made a product of Connection B
+				 * show A's name and its pricing request fail the owner check. */
+				$row = $this->product_list_owner_row( $product_id );
+				$row_owner = is_array( $row ) ? absint( $row['connection_id'] ?? 0 ) : 0;
+				if ( $row_owner > 0 ) {
+					$context['ownerId'] = $row_owner;
+				} elseif ( false !== $row && class_exists( 'Mobo_Core_Connection_Repository' ) && Mobo_Core_Connection_Repository::connection_ownership_ready() ) {
+					$context['ownerId'] = 0;
+				} else {
+					$context['ownerId'] = $this->current_admin_connection_id();
+				}
+			}
 		}
 
 		if ( ! $context['isMobo'] ) {
@@ -626,8 +806,13 @@ class Mobo_Core_Admin {
 		$owner_id = absint( $context['ownerId'] );
 		$owner = null;
 		if ( $owner_id > 0 && class_exists( 'Mobo_Core_Connection_Repository' ) ) {
+			$all_connections = $this->product_list_connections(); /* one query for every owner on the page */
 			if ( array_key_exists( $owner_id, $this->product_list_connection_cache ) ) {
 				$owner = $this->product_list_connection_cache[ $owner_id ];
+			} elseif ( ! empty( $all_connections ) ) {
+				/* The full list is loaded: an owner missing from it does not exist (removed). */
+				$owner = null;
+				$this->product_list_connection_cache[ $owner_id ] = null;
 			} else {
 				$fetched_owner = Mobo_Core_Connection_Repository::get_by_id( $owner_id );
 				$owner = is_array( $fetched_owner ) ? $fetched_owner : null;
@@ -636,9 +821,7 @@ class Mobo_Core_Admin {
 		}
 		$context['owner'] = is_array( $owner ) ? $owner : null;
 		if ( is_array( $owner ) ) {
-			$name = sanitize_text_field( (string) ( $owner['display_name'] ?? '' ) );
-			$source = sanitize_key( (string) ( $owner['source_key'] ?? '' ) );
-			$context['connectionLabel'] = '' !== $name ? $name : ( '' !== $source ? $source : 'اتصال #' . $owner_id );
+			$context['connectionLabel'] = $this->product_list_connection_label( $owner );
 			$provisioned = Mobo_Core_Connection_Repository::is_provisioned( $owner );
 			if ( null === $this->product_list_topology_ready ) {
 				$this->product_list_topology_ready = ! method_exists( 'Mobo_Core_Connection_Repository', 'multi_connection_runtime_ready' ) || Mobo_Core_Connection_Repository::multi_connection_runtime_ready();
@@ -711,7 +894,12 @@ class Mobo_Core_Admin {
 			return $post_states;
 		}
 
-		$post_states['mobo_core_product'] = '<span class="mobo-product-state" title="محصول متصل به موبو"><span class="dashicons dashicons-update-alt" aria-hidden="true"></span> موبویی</span>';
+		/* The owning Connection's name (also on single-Connection stores); «موبویی» only
+		 * while the owner cannot be named (unknown / removed Connection). */
+		$connection_label = trim( (string) ( $context['connectionLabel'] ?? '' ) );
+		$badge_text  = '' !== $connection_label ? $connection_label : 'موبویی';
+		$badge_title = '' !== $connection_label ? 'محصول متصل به موبو — اتصال مالک: ' . $connection_label : 'محصول متصل به موبو';
+		$post_states['mobo_core_product'] = '<span class="mobo-product-state" title="' . esc_attr( $badge_title ) . '"><span class="dashicons dashicons-update-alt" aria-hidden="true"></span> ' . esc_html( $badge_text ) . '</span>';
 		if ( ! empty( $context['excluded'] ) ) {
 			$post_states['mobo_core_excluded'] = '<span class="mobo-excluded-state" title="این محصول موبویی است اما از تغییرات خودکار منبع مستثنا شده است">مستثنا از همگام‌سازی</span>';
 		}
@@ -726,7 +914,11 @@ class Mobo_Core_Admin {
 			$post_states['mobo_core_pricing_error'] = '<span class="mobo-pricing-error-state" title="' . esc_attr( $pricing['error'] ) . '">خطای سیاست قیمت</span>';
 		}
 		if ( ! empty( $pricing['pending'] ) ) {
-			$post_states['mobo_core_pricing_pending'] = '<span class="mobo-pricing-pending-state" title="درخواست قیمت‌گذاری منتظر اجرای امن است">قیمت‌گذاری در صف</span>';
+			$pending_title = 'درخواست قیمت‌گذاری منتظر اجرای امن است';
+			if ( '' !== (string) ( $pricing['pendingError'] ?? '' ) ) {
+				$pending_title .= ' — آخرین خطا: ' . (string) $pricing['pendingError'];
+			}
+			$post_states['mobo_core_pricing_pending'] = '<span class="mobo-pricing-pending-state" title="' . esc_attr( $pending_title ) . '">قیمت‌گذاری در صف</span>';
 		}
 		return $post_states;
 	}
@@ -817,7 +1009,15 @@ class Mobo_Core_Admin {
 				<p id="mobo-pricing-product" style="margin:0 0 6px;font-weight:600"></p>
 				<p id="mobo-pricing-connection" style="margin:0 0 14px;color:#646970"></p>
 				<label style="display:block;margin:10px 0"><input type="radio" name="mobo_pricing_mode" value="global"> استفاده از تنظیمات عمومی اتصال مالک</label>
-				<label style="display:block;margin:10px 0"><input type="radio" name="mobo_pricing_mode" value="custom"> سود اختصاصی درصدی برای این محصول و تنوع‌های موبویی آن (به‌جز واریانت‌هایی که سود اختصاصی خودشان را دارند)</label>
+				<?php
+				/* The text follows the effective precedence (Price_Calculator): under the legacy
+				 * 10.33.67 precedence the parent percentage also wins over a variation's add-on. */
+				$legacy_precedence = class_exists( 'Mobo_Core_Pricing_Legacy_Semantics' ) && Mobo_Core_Pricing_Legacy_Semantics::legacy_markup_precedence();
+				$custom_scope = $legacy_precedence
+					? 'سود اختصاصی درصدی برای این محصول و همه‌ی تنوع‌های موبویی آن (حالت سازگار با نسخه‌ی قبلی: سود ثابت واریانت‌ها هم نادیده گرفته می‌شود)'
+					: 'سود اختصاصی درصدی برای این محصول و تنوع‌های موبویی آن (به‌جز واریانت‌هایی که سود اختصاصی خودشان را دارند)';
+				?>
+				<label style="display:block;margin:10px 0"><input type="radio" name="mobo_pricing_mode" value="custom"> <?php echo esc_html( $custom_scope ); ?></label>
 				<div id="mobo-pricing-custom-wrap" style="margin:12px 0"><label for="mobo-pricing-value">درصد سود اختصاصی</label><div style="display:flex;align-items:center;gap:6px;margin-top:6px"><input id="mobo-pricing-value" type="number" min="0" max="10000" step="0.01" style="width:150px" inputmode="decimal"><strong>%</strong></div></div>
 				<p id="mobo-pricing-global-description" style="color:#646970"></p>
 				<div id="mobo-pricing-message" role="status" aria-live="polite" style="display:none;margin:10px 0;padding:8px 10px;border-radius:6px"></div>
@@ -852,7 +1052,10 @@ class Mobo_Core_Admin {
 		if ( empty( $context['available'] ) ) {
 			wp_send_json_error( array( 'message' => 'هویت/مالکیت موبو در حال حاضر قابل اثبات نیست؛ قیمت‌گذاری انجام نشد.' ), 503 );
 		}
-		if ( empty( $context['isMobo'] ) || absint( $context['ownerId'] ?? 0 ) <= 0 ) {
+		if ( empty( $context['isMobo'] ) ) {
+			wp_send_json_error( array( 'message' => 'این محصول موبویی نیست؛ قیمت‌گذاری موبو روی آن انجام نمی‌شود.' ), 409 );
+		}
+		if ( absint( $context['ownerId'] ?? 0 ) <= 0 ) {
 			wp_send_json_error( array( 'message' => 'اتصال مالک این محصول قابل تشخیص نیست؛ قیمت‌گذاری انجام نشد.' ), 409 );
 		}
 		if ( ! empty( $context['excluded'] ) ) {
@@ -869,10 +1072,24 @@ class Mobo_Core_Admin {
 		};
 		$result = class_exists( 'Mobo_Core_Connection_Context' ) ? Mobo_Core_Connection_Context::run( $owner_id, $runner ) : call_user_func( $runner );
 		if ( is_wp_error( $result ) ) { wp_send_json_error( array( 'message' => $result->get_error_message() ), 400 ); }
+		$result = is_array( $result ) ? $result : array();
+		/* A failed apply is reported as a failure (it was shown as "applied to 0" or
+		 * "queued"): with a retry scheduled it says so, otherwise nothing will retry it. */
+		if ( empty( $result['success'] ) ) {
+			$reason = sanitize_text_field( (string) ( $result['message'] ?? $result['status'] ?? '' ) );
+			$message = ! empty( $result['queued'] )
+				? 'قیمت‌گذاری این محصول اکنون انجام نشد و دوباره خودکار تلاش می‌شود' . ( '' !== $reason ? ': ' . $reason : '.' )
+				: 'قیمت‌گذاری این محصول انجام نشد' . ( '' !== $reason ? ': ' . $reason : '.' );
+			wp_send_json_error( array( 'status' => sanitize_key( (string) ( $result['status'] ?? 'failed' ) ), 'message' => $message ), ! empty( $result['queued'] ) ? 409 : 500 );
+		}
 		if ( ! empty( $result['queued'] ) ) {
 			wp_send_json_success( array( 'status' => 'queued', 'message' => 'درخواست ذخیره شد و برای اجرای امن پس از آزاد شدن قفل محصول در صف قرار گرفت.' ) );
 		}
-		wp_send_json_success( array( 'status' => 'applied', 'message' => sprintf( 'سیاست قیمت‌گذاری ذخیره شد و روی %d مورد موبویی اعمال شد.', isset( $result['processed'] ) ? absint( $result['processed'] ) : 0 ) ) );
+		$message = sprintf( 'سیاست قیمت‌گذاری ذخیره شد و روی %d مورد موبویی اعمال شد.', isset( $result['processed'] ) ? absint( $result['processed'] ) : 0 );
+		if ( ! empty( $result['skipped'] ) ) {
+			$message .= sprintf( ' %d مورد (بدون قیمت ذخیره‌شده‌ی منبع، یا پیش‌نویس/خصوصی) دست‌نخورده ماند و با همگام‌سازی بعدی قیمت می‌گیرد.', absint( $result['skipped'] ) );
+		}
+		wp_send_json_success( array( 'status' => 'applied', 'message' => $message ) );
 	}
 
 
