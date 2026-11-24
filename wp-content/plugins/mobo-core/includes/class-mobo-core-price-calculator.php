@@ -700,11 +700,14 @@ class Mobo_Core_Price_Calculator {
 			return null;
 		}
 
-		/* As written: a decimal add-on (legacy / imported, e.g. "1500.5" or "0.5") is kept,
-		 * never truncated (absint() made "0.5" no add-on at all). */
-		return class_exists( 'Mobo_Core_Product_Pricing_Policy' ) && method_exists( 'Mobo_Core_Product_Pricing_Policy', 'positive_amount' )
-			? Mobo_Core_Product_Pricing_Policy::positive_amount( get_post_meta( $object_id, 'mobo_additional_price', true ) )
-			: ( absint( get_post_meta( $object_id, 'mobo_additional_price', true ) ) > 0 ? (float) absint( get_post_meta( $object_id, 'mobo_additional_price', true ) ) : null );
+		/* A decimal entered in the variation UI after the update is applied as written;
+		 * an older stored value keeps its 10.33.67 (absint) reading, so a forced update
+		 * never changes its price silently (see additional_price_reading()). */
+		if ( class_exists( 'Mobo_Core_Product_Pricing_Policy' ) && method_exists( 'Mobo_Core_Product_Pricing_Policy', 'object_additional_price' ) ) {
+			return Mobo_Core_Product_Pricing_Policy::object_additional_price( $object_id );
+		}
+		$legacy = absint( get_post_meta( $object_id, 'mobo_additional_price', true ) );
+		return $legacy > 0 ? (float) $legacy : null;
 	}
 
 	/**

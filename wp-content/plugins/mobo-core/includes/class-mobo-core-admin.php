@@ -603,10 +603,14 @@ class Mobo_Core_Admin {
 		$connection_id = absint( $connection_id );
 		$storage_ready = class_exists( 'Mobo_Core_Storage_Schema' ) && Mobo_Core_Storage_Schema::is_ready() && class_exists( 'Mobo_Core_Product_State_Repository' );
 		$ownership_ready = class_exists( 'Mobo_Core_Connection_Repository' ) && Mobo_Core_Connection_Repository::connection_ownership_ready();
-		$fallback = ! $ownership_ready && $connection_id === absint( $this->current_admin_connection_id() );
+		$is_fallback_connection = $connection_id === absint( $this->current_admin_connection_id() );
 		if ( ! $storage_ready ) {
-			return $fallback ? '1=1' : '1=0';
+			/* No owner rows to read: like Product_Pricing_Policy::owner_connection_id() and the
+			 * badge, every Mobo product belongs to the request's fallback Connection
+			 * (ownership readiness is not consulted without Custom Storage). */
+			return $is_fallback_connection ? '1=1' : '1=0';
 		}
+		$fallback = ! $ownership_ready && $is_fallback_connection;
 		$products_table = Mobo_Core_Storage_Schema::table_name( 'products' );
 		$owned = $wpdb->prepare( "EXISTS (SELECT 1 FROM {$products_table} AS mobo_owner WHERE mobo_owner.woo_product_id = {$wpdb->posts}.ID AND mobo_owner.connection_id = %d)", $connection_id ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table names.
 		if ( ! $fallback ) {

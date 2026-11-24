@@ -1654,6 +1654,10 @@ class Mobo_Core_Cron_Runner {
 				if ( class_exists( 'Mobo_Core_Pricing_Legacy_Semantics' ) && method_exists( 'Mobo_Core_Pricing_Legacy_Semantics', 'maybe_queue_reprice' ) ) {
 					$round['pricingSemanticsReprice'] = Mobo_Core_Pricing_Legacy_Semantics::maybe_queue_reprice();
 				}
+				/* Once: list stored variation add-ons that keep their 10.33.67 integer reading. */
+				if ( class_exists( 'Mobo_Core_Pricing_Legacy_Semantics' ) && method_exists( 'Mobo_Core_Pricing_Legacy_Semantics', 'maybe_report_legacy_add_ons' ) ) {
+					$round['legacyAddOnReport'] = Mobo_Core_Pricing_Legacy_Semantics::maybe_report_legacy_add_ons();
+				}
 				/* A category re-apply requested during the upgrade window starts now. */
 				if ( class_exists( 'Mobo_Core_Recategorize_Queue' ) && method_exists( 'Mobo_Core_Recategorize_Queue', 'maybe_start_deferred_reapply' ) ) {
 					$round['deferredCategoryReapply'] = Mobo_Core_Recategorize_Queue::maybe_start_deferred_reapply();
