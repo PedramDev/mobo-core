@@ -18,6 +18,11 @@
  *
  * Never blocks intake: any error is swallowed. Skipped before the Connection
  * foundation and for locally excluded products (they are never applied).
+ * A product that does not exist and whose payload does not allow creation
+ * (hidden / absent / draft on the Source - product sync acknowledges such an
+ * event without creating anything) gets no marker, and an earlier marker of it
+ * is dropped: it would otherwise count as "received but not created" for 24 h
+ * (8082 bazhirca staging: 12 absent stage test products in the resend).
  *
  * PHP 7.4 compatible.
  */
@@ -106,6 +111,7 @@ final class Mobo_Core_Revision_Intake {
 			$now     = current_time( 'mysql', true );
 			$done    = 0;
 			$missing = array();
+			$unmark  = array();
 			foreach ( $t['targets'] as $guid => $item ) {
 				if ( self::excluded( $guid, $item ) ) {
 					continue;
@@ -125,12 +131,23 @@ final class Mobo_Core_Revision_Intake {
 				}
 				$exists = $wpdb->get_var( $wpdb->prepare( "SELECT 1 FROM {$table} WHERE connection_id = %d AND product_guid = %s LIMIT 1", $connection_id, $guid ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- internal table.
 				if ( null === $exists ) {
+					if ( self::creation_not_expected( $item, $payload ) ) {
+						$unmark[ $connection_id . '|' . $guid ] = true; /* never created: no marker */
+						continue;
+					}
 					$missing[ $guid ] = $rev; /* not created yet: marker, never a placeholder row */
 				}
 			}
 			if ( ! empty( $missing ) ) {
 				self::add_markers( $connection_id, $missing, time() );
 				$done += count( $missing );
+			}
+			if ( ! empty( $unmark ) && array() !== array_intersect_key( self::markers(), $unmark ) ) {
+				self::update_markers(
+					static function ( $markers ) use ( $unmark ) {
+						return array_diff_key( $markers, $unmark );
+					}
+				);
 			}
 			return $done;
 		} catch ( Throwable $e ) {
@@ -325,6 +342,28 @@ final class Mobo_Core_Revision_Intake {
 	}
 
 	/** A locally excluded product is never applied: do not mark it. @return bool */
+	/**
+	 * Pure: whether product sync will NOT create the product from this event:
+	 * a ProductUpdated item whose payload does not allow creation, or an
+	 * UpdateVariant page whose parent product is hidden on the Source. Unknown
+	 * visibility keeps the marker (the old behaviour).
+	 *
+	 * @param array $item    ProductUpdated item (empty for UpdateVariant).
+	 * @param array $payload Webhook body.
+	 * @return bool
+	 */
+	public static function creation_not_expected( $item, $payload ) {
+		if ( ! class_exists( 'Mobo_Core_Source_Visibility' ) ) {
+			return false;
+		}
+		if ( is_array( $item ) && ! empty( $item ) ) {
+			return ! Mobo_Core_Source_Visibility::payload_allows_creation( $item );
+		}
+		$data = is_array( $payload ) && isset( $payload['data'] ) && is_array( $payload['data'] ) ? $payload['data'] : array();
+		return method_exists( 'Mobo_Core_Source_Visibility', 'variant_page_parent_visibility' )
+			&& Mobo_Core_Source_Visibility::HIDDEN === Mobo_Core_Source_Visibility::variant_page_parent_visibility( $data );
+	}
+
 	private static function excluded( $guid, $item ) {
 		if ( ! class_exists( 'Mobo_Core_Product_Exclusions' ) ) {
 			return false;
