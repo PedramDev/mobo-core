@@ -90,6 +90,7 @@ $GLOBALS['wpdb'] = new T_WPDB();
 
 $inc = dirname( __DIR__ ) . '/wp-content/plugins/mobo-core/includes/';
 require $inc . 'class-mobo-core-ordering-policy.php';
+require $inc . 'class-mobo-core-source-visibility.php';
 require $inc . 'class-mobo-core-revision-intake.php';
 require $inc . 'class-mobo-core-migration-kick.php';
 $I = 'Mobo_Core_Revision_Intake';
@@ -117,6 +118,31 @@ ok( isset( $markers['1|g-2'] ) && 1005 === $markers['1|g-2']['rev'] && 2 === $n,
 $db->queries = array();
 $I::mark( array( 'event' => 'ProductUpdated', 'sourceRevision' => 1003, 'data' => array( 'data' => array( array( 'productId' => 'g-1' ) ) ) ), 1 );
 ok( 1005 === $db->rows['1|g-1'][0], 'an older revision never lowers desired' );
+
+echo "\n[absent / hidden on the Source: never created, so no marker (8082 bazhirca staging)]\n";
+$db->rows = array();
+$GLOBALS['t_opts'][ $I::MARKER_OPTION ] = array( '1|g-was' => array( 'rev' => 40, 'at' => time() - 60 ) );
+$hid = array( 'event' => 'ProductUpdated', 'sourceRevision' => 61, 'data' => array( 'data' => array(
+	array( 'productId' => 'g-absent', 'sourceStatus' => 'absent', 'visibility' => 'hidden', 'purchasable' => false ),
+	array( 'productId' => 'g-draft', 'sourceStatus' => 'draft' ),
+	array( 'productId' => 'g-was', 'sourceStatus' => 'absent', 'visibility' => 'hidden' ),
+	array( 'productId' => 'g-pub', 'sourceStatus' => 'published', 'visibility' => 'visible' ),
+	array( 'productId' => 'g-nostatus' ),
+) ) );
+$n = $I::mark( $hid, 1 );
+$mk = $I::markers();
+ok( ! isset( $mk['1|g-absent'] ) && ! isset( $mk['1|g-draft'] ), 'missing product that is absent / draft / hidden on the Source: no "received but not created" marker' );
+ok( ! isset( $mk['1|g-was'] ), '  an earlier marker of a product that is now hidden is dropped' );
+ok( isset( $mk['1|g-pub'] ) && isset( $mk['1|g-nostatus'] ) && 2 === $n, '  published, or visibility unknown: marked as before' );
+$GLOBALS['t_opts'][ $I::MARKER_OPTION ] = array();
+$I::mark( array( 'event' => 'UpdateVariant', 'sourceRevision' => 62, 'data' => array( 'productId' => 'g-uvh', 'productVisibility' => 'hidden', 'data' => array( array( 'variantId' => 'v' ) ) ) ), 1 );
+$I::mark( array( 'event' => 'UpdateVariant', 'sourceRevision' => 63, 'data' => array( 'productId' => 'g-uva', 'productSourceStatus' => 'absent', 'data' => array( array( 'variantId' => 'v' ) ) ) ), 1 );
+$I::mark( array( 'event' => 'UpdateVariant', 'sourceRevision' => 64, 'data' => array( 'productId' => 'g-uvp', 'productSourceStatus' => 'published', 'data' => array( array( 'variantId' => 'v' ) ) ) ), 1 );
+$mk = $I::markers();
+ok( ! isset( $mk['1|g-uvh'] ) && ! isset( $mk['1|g-uva'] ) && isset( $mk['1|g-uvp'] ), 'UpdateVariant of a missing product whose parent is hidden / absent: no marker; published parent: marked' );
+$ps = (string) file_get_contents( $inc . 'class-mobo-core-product-sync.php' );
+ok( false !== strpos( $ps, 'if ( $existing_product_id <= 0 && ! Mobo_Core_Source_Visibility::payload_allows_creation( $product_data ) ) {' ), '  same rule as product sync (it never creates such a product)' );
+$GLOBALS['t_opts'][ $I::MARKER_OPTION ] = array();
 
 echo "\n[marker set]\n";
 $now = 1800000000;
