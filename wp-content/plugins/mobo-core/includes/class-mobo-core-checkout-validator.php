@@ -6113,7 +6113,7 @@ class Mobo_Core_Checkout_Validator {
 	/** Bought-status walker: throttle, id cursor, done after one full pass. */
 	const BOUGHT_HEAL_AT       = 'mobo_core_bought_status_heal_at';
 	const BOUGHT_HEAL_CURSOR   = 'mobo_core_bought_status_heal_after_v4';
-	const BOUGHT_HEAL_DONE     = 'mobo_core_bought_status_scan_done_v4'; // v4: stores that ran a dev v3 build re-scan once.
+	const BOUGHT_HEAL_DONE     = 'mobo_core_bought_status_scan_done_v5'; // v5: test stores that ran a v4 build re-scan once.
 	const BOUGHT_HEAL_INTERVAL = 600;
 	const BOUGHT_HEAL_PAGE     = 200;
 
@@ -6172,6 +6172,10 @@ class Mobo_Core_Checkout_Validator {
 					if ( null !== $others && $others > 0 ) {
 						$this->flag_unproven_bought( $order, 'unproven', 'bought_scan' );
 						$this->flag_shared_orders( $order );
+					} elseif ( 0 === $others && ( 'copy' === $this->purchase_time_verdict( $order ) || $this->ledger_names_other_order( $order ) ) ) {
+						/* Alone, but its purchase time reads as a copy or the ledger names another
+						 * (deleted) order: flagged for review now, not at its next status change. */
+						$this->flag_unproven_bought( $order, 'unproven', 'bought_scan' );
 					}
 				} elseif ( 'proven' === $proof ) {
 					if ( $this->restore_bought_status( $order, 'bought_heal' ) ) {
@@ -6913,7 +6917,12 @@ class Mobo_Core_Checkout_Validator {
 			 * this store carries the same Mobo order (a duplicate within the
 			 * tolerance, meta copied onto an OLDER order, a completed copy whose
 			 * revenue record an earlier build wrote): unproven, flagged - only
-			 * the purchase binding or the ledger prove a shared Mobo order. */
+			 * the purchase binding or the ledger prove a shared Mobo order.
+			 * The ledger naming ANOTHER order (existing or permanently deleted)
+			 * outranks time / record evidence: this order did not buy it. */
+			if ( $mobo_id > 0 && $this->ledger_names_other_order( $order ) ) {
+				return 'unproven';
+			}
 			$others = $this->other_orders_with_same_mobo_id( $order );
 			if ( null === $others ) {
 				return 'unproven'; // Lookup failed: no binding now (not flagged, see bought_order_locked()).
@@ -6975,7 +6984,27 @@ class Mobo_Core_Checkout_Validator {
 		} elseif ( function_exists( 'get_option' ) ) {
 			$offset = (int) round( (float) get_option( 'gmt_offset', 0 ) * 3600 );
 		}
-		return (int) min( self::MAX_TIMEZONE_SKEW, abs( $offset ) + 3600 );
+		/* A genuine skew is (local - UTC) and is negative west of UTC, where it never
+		 * reaches this bound: only a positive offset widens the window. */
+		return (int) min( self::MAX_TIMEZONE_SKEW, max( 0, $offset ) + 3600 );
+	}
+
+	/**
+	 * Clears an order's payment guard only when it belongs to the order's recorded
+	 * purchase (same Mobo order) or the purchase is proven; a guard of an unproven /
+	 * copied order is left for review.
+	 */
+	private function clear_payment_guard_if_owned( $order ) {
+		$order_id = absint( $order->get_id() );
+		$guard    = $this->read_order_payment_guard( $order_id );
+		if ( ! is_array( $guard ) ) {
+			return;
+		}
+		$context    = isset( $guard['context'] ) && is_array( $guard['context'] ) ? $guard['context'] : array();
+		$guard_mobo = absint( $context['moboOrderId'] ?? ( $guard['moboOrderId'] ?? 0 ) );
+		if ( ( $guard_mobo > 0 && $guard_mobo === absint( $order->get_meta( '_mobo_order_id', true ) ) ) || 'proven' === $this->bought_proof( $order ) ) {
+			$this->clear_order_payment_guard( $order_id );
+		}
 	}
 
 	/** @return bool The purchase ledger maps this order's Mobo order to a DIFFERENT order id (deleted ones included). */
@@ -9246,11 +9275,7 @@ class Mobo_Core_Checkout_Validator {
 				/* A payment guard is cleared only when it belongs to this order's
 				 * recorded purchase (same Mobo order) or the purchase is proven; a
 				 * guard of an unproven / copied order is left for review. */
-				$guard       = $this->read_order_payment_guard( $order_id );
-				$guard_mobo  = is_array( $guard ) ? absint( $guard['context']['moboOrderId'] ?? ( $guard['moboOrderId'] ?? 0 ) ) : 0;
-				if ( is_array( $guard ) && ( ( $guard_mobo > 0 && $guard_mobo === absint( $early->get_meta( '_mobo_order_id', true ) ) ) || 'proven' === $this->bought_proof( $early ) ) ) {
-					$this->clear_order_payment_guard( $order_id );
-				}
+				$this->clear_payment_guard_if_owned( $early );
 				return new WP_Error( 'mobo_core_order_submission_superseded', 'این سفارش داده‌ی خرید موبو دارد؛ هیچ خرید یا تغییری انجام نشد.', array( 'reason' => 'already_sent' ) );
 			}
 			if ( ! class_exists( 'Mobo_Core_Money_Policy' ) ) {
@@ -9310,7 +9335,7 @@ class Mobo_Core_Checkout_Validator {
 			}
 
 			if ( $this->order_was_already_sent_to_mobo( $fresh ) ) {
-				$this->clear_order_payment_guard( $order_id );
+				$this->clear_payment_guard_if_owned( $fresh );
 				/* B2-10: a second runner must not report its own success (false
 				 * review flag, duplicate "completed" status/e-mail). */
 				return new WP_Error( 'mobo_core_order_submission_superseded', 'این سفارش هم‌زمان توسط اجرای دیگری در موبو ثبت شد.', array( 'reason' => 'already_sent' ) );
