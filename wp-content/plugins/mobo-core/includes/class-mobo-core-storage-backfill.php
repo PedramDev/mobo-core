@@ -562,8 +562,11 @@ final class Mobo_Core_Storage_Backfill {
 
 	/** @return string Per-Connection option name. */
 	private static function scoped_option( $base ) {
-		return $base . '_' . self::connection_id();
+		return $base . '_' . ( null !== self::$scope_override ? self::$scope_override : self::connection_id() );
 	}
+
+	/** @var int|null Connection whose scoped options are used (the prune of every list, Connection 0 included). */
+	private static $scope_override = null;
 
 	/** @return array|null The blocked object of this Connection (null = not blocked). */
 	public static function blocked_object() {
@@ -1151,14 +1154,21 @@ final class Mobo_Core_Storage_Backfill {
 		}
 		$dropped = 0;
 		foreach ( (array) $names as $name ) {
-			$cid = absint( substr( (string) $name, strlen( self::EXCLUDED_OPTION . '_' ) ) );
-			if ( $cid <= 0 ) {
+			$suffix = substr( (string) $name, strlen( self::EXCLUDED_OPTION . '_' ) );
+			if ( ! ctype_digit( (string) $suffix ) ) {
 				continue;
 			}
-			$prune = static function () {
-				return empty( self::excluded() ) ? 0 : self::prune_gone_excluded();
+			$cid   = absint( $suffix ); // 0 = the legacy (pre-Connection) list, included.
+			$prune = static function () use ( $cid ) {
+				$previous             = self::$scope_override;
+				self::$scope_override = $cid;
+				try {
+					return empty( self::excluded() ) ? 0 : self::prune_gone_excluded();
+				} finally {
+					self::$scope_override = $previous;
+				}
 			};
-			$dropped += absint( class_exists( 'Mobo_Core_Connection_Context' ) && method_exists( 'Mobo_Core_Connection_Context', 'run' ) && $cid !== self::connection_id()
+			$dropped += absint( $cid > 0 && class_exists( 'Mobo_Core_Connection_Context' ) && method_exists( 'Mobo_Core_Connection_Context', 'run' ) && $cid !== self::connection_id()
 				? Mobo_Core_Connection_Context::run( $cid, $prune )
 				: $prune() );
 		}

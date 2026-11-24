@@ -745,6 +745,9 @@ update_option( 'mobo_core_storage_backfill_excluded_2', array( 83001 => array( '
 $m = $B::maintenance_from_runner();
 $c2 = get_option( 'mobo_core_storage_backfill_excluded_2', array() );
 t_check( 1 === $m['pruned'] && isset( $c2[83001] ) && ! isset( $c2[83002] ), 'maintenance: a deleted product in Connection 2\'s excluded list is pruned (not only the current Connection)' );
+update_option( 'mobo_core_storage_backfill_excluded_0', array( 84001 => array( 'mapId' => 84001, 'postId' => 99003, 'guid' => 'c0', 'kind' => 'product', 'reason' => 'x', 'excludedAt' => time() ) ) );
+$m0 = $B::maintenance_from_runner();
+t_check( 1 === $m0['pruned'] && array() === get_option( 'mobo_core_storage_backfill_excluded_0', array( 'x' ) ), '...and the Connection-0 legacy list too' );
 
 echo "\n" . $GLOBALS['checks'] . ' checks, ' . $GLOBALS['fails'] . ' failure(s) on PHP ' . PHP_VERSION . "\n";
 exit( $GLOBALS['fails'] > 0 ? 1 : 0 );

@@ -19,10 +19,21 @@ $GLOBALS['wpdb'] = new Read_WPDB();
 $GLOBALS['o']    = array();
 $GLOBALS['fail'] = array();
 $GLOBALS['reads'] = 0;
+$GLOBALS['cache'] = array();
+function wp_cache_get( $k, $g = '' ) { return $GLOBALS['cache'][ $g . ':' . $k ] ?? false; }
+function wp_cache_set( $k, $v, $g = '' ) { $GLOBALS['cache'][ $g . ':' . $k ] = $v; return true; }
+$GLOBALS['writes'] = array();
+function update_option( $n, $v, $a = null ) { $GLOBALS['writes'][] = $n; $GLOBALS['o'][ $n ] = $v; return true; }
+function delete_option( $n ) { $GLOBALS['writes'][] = 'delete:' . $n; unset( $GLOBALS['o'][ $n ] ); return true; }
+function get_post_type( $id ) { return 'product'; }
+function get_post_status( $id ) { return 'publish'; }
+function sanitize_text_field( $t ) { return trim( (string) $t ); }
 function get_option( $name, $default = false ) {
 	$GLOBALS['reads']++;
 	if ( ! empty( $GLOBALS['fail'][ $name ] ) ) {
 		$GLOBALS['wpdb']->last_error = 'simulated failure';
+		/* As WordPress: a lookup that returned nothing is cached as "does not exist". */
+		$no = wp_cache_get( 'notoptions', 'options' ); $no = is_array( $no ) ? $no : array(); $no[ $name ] = true; wp_cache_set( 'notoptions', $no, 'options' );
 		return $default;
 	}
 	$GLOBALS['wpdb']->last_error = ''; // wpdb::flush() on every query
@@ -58,9 +69,25 @@ t_check( true === $Q::last_read_failed(), 'page 1 failed: flagged (partial list 
 $GLOBALS['fail'] = array();
 t_check( 3 === count( $Q::all() ) && false === $Q::last_read_failed(), '...and not cached: the next read has all three' );
 
+echo "\n[2b] notoptions and writers after a failed read\n";
+$Q::reset_request_cache();
+$GLOBALS['fail'][ $Q::OPTION ] = true;
+$Q::all();
+$no = wp_cache_get( 'notoptions', 'options' );
+t_check( ! isset( $no[ $Q::OPTION ] ), 'a failed read is removed from notoptions (the next read asks the database again)' );
+$GLOBALS['writes'] = array();
+t_check( false === $Q::mark( 555, 'backfill', 'x' ) && false === $Q::unmark( 101 ) && array() === $GLOBALS['writes'], 'mark() / unmark() after a failed read: refused, NOTHING written (marks never overwritten with a partial list)' );
+$GLOBALS['fail'] = array();
+$Q::reset_request_cache();
+t_check( true === $Q::unmark( 102 ) && ! isset( $Q::all()[102] ) && isset( $Q::all()[101] ), '...after a good read they work (other marks kept)' );
+
 echo "\n[3] callers check the flag\n";
 $bf = file_get_contents( dirname( __DIR__ ) . '/wp-content/plugins/mobo-core/includes/class-mobo-core-storage-backfill.php' );
 t_check( 2 <= substr_count( $bf, 'Mobo_Core_Migration_Quarantine::last_read_failed()' ), 'the backfill family heal and the cleanup conversion check last_read_failed()' );
+$mq = file_get_contents( dirname( __DIR__ ) . '/wp-content/plugins/mobo-core/includes/class-mobo-core-migration-quarantine.php' );
+$rp = substr( $mq, strpos( $mq, 'public static function run_reprobe_batch(' ), 900 );
+$ps = substr( $mq, strpos( $mq, 'private static function persist_items(' ), 300 );
+t_check( false !== strpos( $rp, "if ( self::\$read_failed ) { \$out['errors']++; return \$out; }" ) && false !== strpos( $ps, 'if ( self::$read_failed ) {' ), 'run_reprobe_batch() probes nothing and persist_items() writes nothing after a failed read' );
 
 echo "\n" . $GLOBALS['checks'] . ' checks, ' . $GLOBALS['fails'] . ' failure(s) on PHP ' . PHP_VERSION . "\n";
 exit( $GLOBALS['fails'] > 0 ? 1 : 0 );

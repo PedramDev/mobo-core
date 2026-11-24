@@ -68,7 +68,11 @@ class T_Wpdb {
 	public function prepare( $q, ...$a ) { if ( 1 === count( $a ) && is_array( $a[0] ) ) { $a = $a[0]; } foreach ( $a as $v ) { $q = preg_replace( '/%[dsf]/', is_int( $v ) ? (string) $v : "'" . addslashes( (string) $v ) . "'", $q, 1 ); } return $q; }
 	public function get_results( $q, $o = null ) {
 		$GLOBALS['t_queries'][] = $q;
-		if ( false !== strpos( $q, "meta_key = 'mobo_additional_price' AND meta_value <> '' AND meta_value NOT REGEXP" ) ) { return $GLOBALS['t_addon_rows']; }
+		if ( false !== strpos( $q, "meta_key = 'mobo_additional_price' AND meta_value <> '' AND meta_value NOT REGEXP" ) ) {
+			$after = preg_match( '/> (\d+) ORDER BY/', $q, $m1 ) ? (int) $m1[1] : 0;
+			$limit = preg_match( '/LIMIT (\d+)/', $q, $m2 ) ? (int) $m2[1] : 1000;
+			return array_slice( array_values( array_filter( $GLOBALS['t_addon_rows'], static function ( $r ) use ( $after ) { return (int) $r['object_id'] > $after; } ) ), 0, $limit );
+		}
 		if ( preg_match( '/FROM wp_mobo_products WHERE woo_product_id IN \(([0-9,]+)\)/', $q, $m ) ) {
 			$out = array();
 			foreach ( explode( ',', $m[1] ) as $id ) { if ( isset( $GLOBALS['t_rows'][ (int) $id ] ) ) { $out[] = $GLOBALS['t_rows'][ (int) $id ]; } }
@@ -236,6 +240,16 @@ $GLOBALS['t_queries'] = array();
 Mobo_Core_Pricing_Legacy_Semantics::maybe_report_legacy_add_ons();
 check( false !== strpos( implode( "\n", array_filter( $GLOBALS['t_queries'], 'is_string' ) ), "FROM wp_mobo_entity_meta WHERE meta_key = 'mobo_additional_price'" ), 'after the entity-meta fence it scans Custom Storage' );
 $GLOBALS['t_entity_authoritative'] = false;
+/* Paged until complete (no longer stops at the first 1000 rows). */
+delete_option( 'mobo_core_legacy_addon_report_v1' ); delete_option( 'mobo_core_legacy_addon_report_v1_progress' );
+$GLOBALS['t_addon_rows'] = array( array( 'object_id' => 91, 'meta_value' => '0.5' ), array( 'object_id' => 92, 'meta_value' => '1.0' ), array( 'object_id' => 93, 'meta_value' => '-5' ), array( 'object_id' => 94, 'meta_value' => '2.5' ), array( 'object_id' => 95, 'meta_value' => '7.5' ) );
+$GLOBALS['t_reports'] = array();
+$r1 = Mobo_Core_Pricing_Legacy_Semantics::maybe_report_legacy_add_ons( 2 );
+$r2 = Mobo_Core_Pricing_Legacy_Semantics::maybe_report_legacy_add_ons( 2 );
+check( 'partial' === $r1['status'] && 'partial' === $r2['status'] && array() === $GLOBALS['t_reports'] && false === get_option( 'mobo_core_legacy_addon_report_v1', false ), 'paged (2 rows per call): partial, partial - nothing reported or marked done yet' );
+$r3 = Mobo_Core_Pricing_Legacy_Semantics::maybe_report_legacy_add_ons( 2 );
+$rep = $GLOBALS['t_reports']['legacy_additional_price_value'] ?? null;
+check( 'reported' === $r3['status'] && 4 === $r3['count'] && is_array( $rep ) && array( 91, 93, 94, 95 ) === array_column( $rep['data']['items'], 'id' ), 'the last page reports ALL legacy values across the pages (count 4) and marks done' );
 
 echo "3 filter fallback without Custom Storage\n";
 $GLOBALS['t_storage_ready'] = false;

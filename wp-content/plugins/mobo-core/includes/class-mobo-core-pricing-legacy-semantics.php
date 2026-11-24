@@ -339,30 +339,48 @@ final class Mobo_Core_Pricing_Legacy_Semantics {
 			|| ! class_exists( 'Mobo_Core_Migration' ) || ! Mobo_Core_Migration::normal_runtime_ready() ) {
 			return array( 'status' => 'not-ready' );
 		}
-		$src = self::meta_source( Mobo_Core_Product_Pricing_Policy::META_ADDITIONAL_PRICE );
+		$src   = self::meta_source( Mobo_Core_Product_Pricing_Policy::META_ADDITIONAL_PRICE );
+		$limit = max( 1, min( 5000, absint( $limit ) ) );
+		/* Paged by object id until complete (progress kept between calls). */
+		$progress = get_option( self::ADDON_REPORT_OPTION . '_progress', array() );
+		$progress = is_array( $progress ) ? $progress : array();
+		$after    = absint( $progress['after'] ?? 0 );
+		$total    = absint( $progress['count'] ?? 0 );
+		$items    = isset( $progress['sample'] ) && is_array( $progress['sample'] ) ? $progress['sample'] : array();
 		$wpdb->last_error = '';
 		/* Plain digit strings read the same both ways; only the rest can differ. */
 		$rows = $wpdb->get_results(
 			$wpdb->prepare(
-				"SELECT {$src['id']} AS object_id, meta_value FROM {$src['table']} WHERE meta_key = %s AND meta_value <> '' AND meta_value NOT REGEXP '^[0-9]+$' ORDER BY {$src['id']} ASC LIMIT %d",
+				"SELECT {$src['id']} AS object_id, meta_value FROM {$src['table']} WHERE meta_key = %s AND meta_value <> '' AND meta_value NOT REGEXP '^[0-9]+$' AND {$src['id']} > %d ORDER BY {$src['id']} ASC LIMIT %d",
 				Mobo_Core_Product_Pricing_Policy::META_ADDITIONAL_PRICE,
-				max( 1, min( 5000, absint( $limit ) ) )
+				$after,
+				$limit
 			),
 			ARRAY_A
 		);
 		if ( ! is_array( $rows ) || '' !== trim( (string) ( $wpdb->last_error ?? '' ) ) ) {
 			return array( 'status' => 'read-failed' );
 		}
-		$items = array();
+		foreach ( $rows as $row ) {
+			$after = max( $after, absint( $row['object_id'] ?? 0 ) );
+		}
+		$page_items = array();
 		foreach ( $rows as $row ) {
 			$object_id = absint( $row['object_id'] ?? 0 );
 			$raw       = (string) ( $row['meta_value'] ?? '' );
 			$reading   = Mobo_Core_Product_Pricing_Policy::additional_price_reading( $raw, get_post_meta( $object_id, Mobo_Core_Product_Pricing_Policy::META_ADDITIONAL_PRICE_AS_WRITTEN, true ) );
 			if ( $object_id > 0 && ! empty( $reading['legacy'] ) ) {
-				$items[] = array( 'id' => $object_id, 'stored' => sanitize_text_field( $raw ), 'applied' => null === $reading['value'] ? 0 : absint( $reading['value'] ) );
+				$page_items[] = array( 'id' => $object_id, 'stored' => sanitize_text_field( $raw ), 'applied' => null === $reading['value'] ? 0 : absint( $reading['value'] ) );
 			}
 		}
-		if ( ! empty( $items ) && class_exists( 'Mobo_Core_Problem_Report' ) ) {
+		$total += count( $page_items );
+		$items  = array_slice( array_merge( $items, $page_items ), 0, 50 );
+		if ( count( $rows ) >= $limit ) {
+			update_option( self::ADDON_REPORT_OPTION . '_progress', array( 'after' => $after, 'count' => $total, 'sample' => $items ), false );
+			return array( 'status' => 'partial', 'count' => $total );
+		}
+		delete_option( self::ADDON_REPORT_OPTION . '_progress' );
+		if ( $total > 0 && class_exists( 'Mobo_Core_Problem_Report' ) ) {
 			$sample = array_slice( $items, 0, 50 );
 			Mobo_Core_Problem_Report::record(
 				self::ADDON_PROBLEM_CODE,
@@ -371,7 +389,7 @@ final class Mobo_Core_Pricing_Legacy_Semantics {
 					'scope'       => 'config',
 					'object_type' => 'site',
 					'object_id'   => 'legacy_additional_price',
-					'title'       => sprintf( 'سود اختصاصی %d واریانت با مقداری غیر از عدد صحیح ذخیره شده است؛ برای ثابت ماندن قیمت‌ها مانند نسخه قبل (عدد صحیح) خوانده می‌شود. مقدار مورد نظر را در خود واریانت دوباره وارد کنید', count( $items ) ),
+					'title'       => sprintf( 'سود اختصاصی %d واریانت با مقداری غیر از عدد صحیح ذخیره شده است؛ برای ثابت ماندن قیمت‌ها مانند نسخه قبل (عدد صحیح) خوانده می‌شود. مقدار مورد نظر را در خود واریانت دوباره وارد کنید', $total ),
 					'detail'      => implode(
 						' | ',
 						array_map(
@@ -381,12 +399,12 @@ final class Mobo_Core_Pricing_Legacy_Semantics {
 							array_slice( $sample, 0, 15 )
 						)
 					),
-					'data'        => array( 'count' => count( $items ), 'items' => $sample ),
+					'data'        => array( 'count' => $total, 'items' => $sample ),
 				)
 			);
 		}
-		update_option( self::ADDON_REPORT_OPTION, array( 'reportedAt' => time(), 'count' => count( $items ) ), false );
-		return array( 'status' => 'reported', 'count' => count( $items ) );
+		update_option( self::ADDON_REPORT_OPTION, array( 'reportedAt' => time(), 'count' => $total ), false );
+		return array( 'status' => 'reported', 'count' => $total );
 	}
 
 	/** Problem report while a legacy semantics with affected data is active. */
