@@ -1,7 +1,7 @@
 {
   "version": "10.34.78",
   "algorithm": "sha256",
-  "generatedAt": "2026-11-24T16:09:56Z",
+  "generatedAt": "2026-11-24T17:41:45Z",
   "files": {
     "assets/admin/css/mobo-admin-components.css": "0a0589e2a37a5eee4e54e2008c41409ea4f9e5d44b6a614fc0409e8e8da360ed",
     "assets/admin/css/mobo-admin-core.css": "da27e853a70f179326d3a054d2ea2948afe5922abb79cc01c79910c431af263b",
@@ -250,7 +250,7 @@
     "includes/class-mobo-core-category-map.php": "0a4f476b502e85052b245f1d81d4bd7ea916a38b1975db0c72ddf5dad1672f8e",
     "includes/class-mobo-core-category-sync.php": "cb49c0536ad36207b9d8677c22774b5b31d99f579c91ee4039905d61137ff7b8",
     "includes/class-mobo-core-checkout-preflight.php": "a0e1c055965d0e7c72be5b9edce4f208665478a6006ec6ab672a0e0f83f6d459",
-    "includes/class-mobo-core-checkout-validator.php": "fb4f6fe838a175ed5b35c0c362e5f29244a54c004149bc3e4a5489d295e24e3e",
+    "includes/class-mobo-core-checkout-validator.php": "7ad45418d06b6803661079315de07be412676d836a7ff4ecb2886e98129b0aa0",
     "includes/class-mobo-core-circuit-breaker.php": "291e30e9526ad1b161739864e0a5ee39a36dadb8a7fb061747bccc05f9994609",
     "includes/class-mobo-core-clone-guard.php": "0178301b50c1dc0962a32939e0c9771fde050928114fa37af98b264e70d66f20",
     "includes/class-mobo-core-connection-context.php": "7c9adc00dc3caef1e2d6d4aff58bf33b02b1a757a97d9845ec993fbbf8c10922",
@@ -362,7 +362,7 @@
     "includes/class-mobo-core-reprice-queue.php": "511f18404d672e7690b6d4949dfdaac91a2532ac05f2a816de79fed321084897",
     "includes/class-mobo-core-request-deadline.php": "1471dccd928e18bb2fdf28afc600d61c20221bb33e1e257f718837a38a3ec101",
     "includes/class-mobo-core-rest-controller.php": "cebac162f4abfa89e133c12b3035a4291eb613cc0cc740a8d64beecce6b44372",
-    "includes/class-mobo-core-revenue-ledger.php": "e7fe61182eebff9a5e2d8d771b93717320172b2d5052ad4dfae499289f110856",
+    "includes/class-mobo-core-revenue-ledger.php": "7c5294528176b9da53eb70c8c421d6fdff5f78de3ad2c2de87a0729a8711beca",
     "includes/class-mobo-core-revision-intake.php": "f2bdce329924e7da3f990f08b8705934231fa365909ad028e4f8d16d59130dd1",
     "includes/class-mobo-core-revision-recovery-admin.php": "d10d8cc36ba618ff8955305993079242b479bf664965feeb044e8b8411184933",
     "includes/class-mobo-core-revision-recovery.php": "6534caec970c24df46c3c1100037afe492cd93bed6213c8d5e32228ed6f58150",
