@@ -202,6 +202,7 @@ function wp_mkdir_p( $d ) { return is_dir( $d ) || @mkdir( $d, 0777, true ); }
 $GLOBALS['upload_base'] = '';
 function wp_upload_dir( $a = null, $b = false ) { return '' === $GLOBALS['upload_base'] ? array( 'basedir' => '', 'error' => 'none' ) : array( 'basedir' => $GLOBALS['upload_base'], 'error' => false ); }
 final class Lock_WPDB {
+	public $posts = 'wp_posts'; public $postmeta = 'wp_postmeta';
 	public $prefix = 'wp_';
 	public $options = 'wp_options';
 	public $last_error = '';

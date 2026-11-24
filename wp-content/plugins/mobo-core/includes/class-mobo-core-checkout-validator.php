@@ -6114,7 +6114,7 @@ class Mobo_Core_Checkout_Validator {
 	/** Bought-status walker: throttle, id cursor, done after one full pass. */
 	const BOUGHT_HEAL_AT       = 'mobo_core_bought_status_heal_at';
 	const BOUGHT_HEAL_CURSOR   = 'mobo_core_bought_status_heal_after';
-	const BOUGHT_HEAL_DONE     = 'mobo_core_bought_status_scan_done_v2';
+	const BOUGHT_HEAL_DONE     = 'mobo_core_bought_status_scan_done_v3'; // v3: stores that ran the v2 scan re-scan once.
 	const BOUGHT_HEAL_INTERVAL = 600;
 	const BOUGHT_HEAL_PAGE     = 200;
 
@@ -6791,10 +6791,15 @@ class Mobo_Core_Checkout_Validator {
 	 *              always created after the original was bought), or - with no
 	 *              time evidence - the revenue record names this order id.
 	 *              A proven unbound order gets its binding written now.
-	 *  - copied:   the binding names another order (always - the purchase time
-	 *              never overrides it), or, with no binding, the purchase predates
-	 *              this order;
-	 *  - unproven: no evidence either way.
+	 *              Time / record evidence never self-binds while another order
+	 *              shares the Mobo order, unless this order's OWN revenue record
+	 *              names it (copies carry the source's record).
+	 *  - copied:   POSITIVE LOCAL PROOF of a source (local_copy_source(): a lower
+	 *              id order of this store that owns the purchase independently of
+	 *              any date) and the binding names it, or the purchase predates
+	 *              this order - never when this order's own revenue record or the
+	 *              purchase ledger names this order, never for an import;
+	 *  - unproven: everything else (the administrator verifies in the Mobo panel).
 	 * Copies are flagged and never bought automatically, never stripped
 	 * automatically (only the administrator's "clear copied purchase data").
 	 *
@@ -6814,46 +6819,83 @@ class Mobo_Core_Checkout_Validator {
 		}
 		if ( $bound > 0 ) {
 			/* Bound to another order: "copied" only with POSITIVE LOCAL PROOF - that
-			 * order exists in this store with the same Mobo order and was created
-			 * earlier. Otherwise (an import from another store, a deleted source)
-			 * at most unproven: verified by the administrator, never stripped. */
-			return null !== $this->local_copy_source( $order ) && ! self::created_by_import( $order ) ? 'copied' : 'unproven';
+			 * order exists in this store, owns the purchase and has a lower id.
+			 * Otherwise (an import from another store, a deleted source) at most
+			 * unproven: verified by the administrator, never cleared. */
+			return $this->copied_or_unproven( $order );
 		}
 		if ( $mobo_id > 0 && $this->ledger_mobo_order_id( $order_id, $order ) === $mobo_id ) {
 			return $this->bind_proven_purchase( $order );
 		}
 		$time = $this->purchase_time_verdict( $order );
 		if ( 'copy' === $time ) {
-			return null !== $this->local_copy_source( $order ) && ! self::created_by_import( $order ) ? 'copied' : 'unproven';
+			return $this->copied_or_unproven( $order );
 		}
-		if ( 'original' === $time ) {
-			/* Never self-bind on time evidence while ANY other order of this store
-			 * carries the same Mobo order (a duplicate within the tolerance, meta
-			 * copied onto an OLDER order): unproven, the administrator decides. */
+		$own_record = self::revenue_record_names( $order, $order_id );
+		if ( 'original' === $time || $own_record ) {
+			/* Never self-bind on time / record evidence while ANY other order of
+			 * this store carries the same Mobo order (a duplicate within the
+			 * tolerance, meta copied onto an OLDER order) - unless this order's OWN
+			 * revenue record names it (copies carry the source's record). */
+			if ( $own_record ) {
+				return $this->bind_proven_purchase( $order );
+			}
 			$others = $this->other_orders_with_same_mobo_id( $order );
 			if ( null === $others ) {
 				return 'unproven'; // Lookup failed: no binding now (not flagged, see bought_order_locked()).
 			}
 			return $others > 0 ? 'unproven' : $this->bind_proven_purchase( $order );
 		}
-		$record = $order->get_meta( '_mobo_revenue_ledger_v1', true );
-		if ( is_array( $record ) && absint( $record['orderId'] ?? 0 ) === $order_id ) {
-			$others = $this->other_orders_with_same_mobo_id( $order );
-			if ( null === $others ) {
-				return 'unproven';
-			}
-			return $others > 0 ? 'unproven' : $this->bind_proven_purchase( $order );
-		}
 		return 'unproven';
+	}
+
+	/**
+	 * "copied" only with positive local proof of a source, and never when this
+	 * order's own revenue record or the purchase ledger names this order (it
+	 * owns the purchase whatever its dates say); never for an import.
+	 *
+	 * @param WC_Order $order Order.
+	 * @return string copied|unproven
+	 */
+	private function copied_or_unproven( $order ) {
+		$order_id = absint( $order->get_id() );
+		$mobo_id  = absint( $order->get_meta( '_mobo_order_id', true ) );
+		if ( self::revenue_record_names( $order, $order_id ) || ( $mobo_id > 0 && $this->ledger_mobo_order_id( $order_id, $order ) === $mobo_id ) ) {
+			return 'unproven';
+		}
+		return null !== $this->local_copy_source( $order ) && ! self::created_by_import( $order ) ? 'copied' : 'unproven';
+	}
+
+	/** @return bool The order's revenue-ledger record names this order id. */
+	private static function revenue_record_names( $order, $order_id ) {
+		$record = $order->get_meta( '_mobo_revenue_ledger_v1', true );
+		return is_array( $record ) && absint( $record['orderId'] ?? 0 ) > 0 && absint( $record['orderId'] ) === absint( $order_id );
+	}
+
+	/**
+	 * Date-independent proof that an order owns its purchase: bound to itself,
+	 * the purchase ledger maps it to its Mobo order, or its revenue record names it.
+	 *
+	 * @param WC_Order $order Order.
+	 * @return bool
+	 */
+	private function owns_purchase_independently( $order ) {
+		$order_id = absint( $order->get_id() );
+		$mobo_id  = absint( $order->get_meta( '_mobo_order_id', true ) );
+		return absint( $order->get_meta( self::META_BOUGHT_FOR, true ) ) === $order_id
+			|| ( $mobo_id > 0 && $this->ledger_mobo_order_id( $order_id, $order ) === $mobo_id )
+			|| self::revenue_record_names( $order, $order_id );
 	}
 
 	/** @var bool The last bought_proof() could not complete a lookup (a DB error, not evidence). */
 	private static $proof_lookup_failed = false;
 
 	/**
-	 * Positive local proof of a copy: another order IN THIS STORE, a different
-	 * id, with the same _mobo_order_id, created earlier - and, when this order
-	 * is bound, exactly the bound order.
+	 * Positive local proof of a copy: another order IN THIS STORE with a lower
+	 * id, the same _mobo_order_id, an earlier creation date when both are
+	 * known, that OWNS the purchase by date-independent proof (bound to itself,
+	 * ledger, or its own revenue record) - and, when this order is bound,
+	 * exactly the bound order.
 	 *
 	 * @param WC_Order $order Order.
 	 * @return int|null Source order id, or null (none / unknown).
@@ -6883,6 +6925,13 @@ class Mobo_Core_Checkout_Validator {
 			}
 			$source = function_exists( 'wc_get_order' ) ? wc_get_order( $candidate_id ) : null;
 			if ( ! $source instanceof WC_Order || absint( $source->get_meta( '_mobo_order_id', true ) ) !== $mobo_id ) {
+				continue;
+			}
+			/* The candidate must own the purchase by DATE-INDEPENDENT proof; one
+			 * whose binding or record names THIS order carries this order's copied
+			 * meta (merge into an older order) and is never the source. */
+			$names_this = absint( $source->get_meta( self::META_BOUGHT_FOR, true ) ) === $order_id || self::revenue_record_names( $source, $order_id );
+			if ( $names_this || ! $this->owns_purchase_independently( $source ) ) {
 				continue;
 			}
 			$source_created = self::order_created_timestamp( $source );
@@ -7045,7 +7094,7 @@ class Mobo_Core_Checkout_Validator {
 				$mobo_id = absint( $fresh->get_meta( '_mobo_order_id', true ) );
 				$src     = 'copied' === $proof ? absint( $this->local_copy_source( $fresh ) ) : 0;
 				$note    = 'copied' === $proof
-					? sprintf( 'اطلاعات خرید موبو (سفارش موبو %1$d) روی این سفارش از سفارش #%2$d همین فروشگاه کپی شده است (مثلاً افزونه کپی سفارش). برای جلوگیری از خرید دوباره خودکار خریده نمی‌شود؛ اگر باید خریده شود، «پاک کردن اطلاعات خرید کپی‌شده» را بزنید. اگر این سفارش بخشی از سفارش #%2$d است یا از آن جدا شده، پاک نکنید.', $mobo_id, $src )
+					? sprintf( 'اطلاعات خرید موبو (سفارش موبو %1$d) روی این سفارش از سفارش #%2$d همین فروشگاه کپی شده است (مثلاً افزونه کپی سفارش). برای جلوگیری از خرید دوباره خودکار خریده نمی‌شود؛ اگر باید خریده شود، «پاک کردن اطلاعات خرید کپی‌شده» را بزنید. اگر این سفارش بخشی از سفارش #%2$d است، از آن جدا شده یا جایگزین/نسخه‌ی ویرایش‌شده‌ی سفارش #%2$d است، پاک نکنید.', $mobo_id, $src )
 					: sprintf( 'این سفارش اطلاعات خرید موبو دارد اما از داده‌های این فروشگاه ثابت نمی‌شود که برای همین سفارش است. سفارش موبو %d را در پنل موبو بررسی کنید. برای جلوگیری از خرید دوباره خودکار خریده نمی‌شود.', $mobo_id );
 				$fresh->add_order_note( $note );
 				$this->append_order_log( $fresh, 'order_bought_unproven', array( 'proof' => sanitize_key( (string) $proof ), 'source' => sanitize_key( (string) $source ), 'copySource' => $src ) );
@@ -12899,7 +12948,7 @@ class Mobo_Core_Checkout_Validator {
 		$this->render_held_order_actions( $order );
 		if ( $this->order_was_already_sent_to_mobo( $order ) && 'copied' === $this->bought_proof( $order ) && current_user_can( 'manage_woocommerce' ) ) {
 			$copy_src = absint( $this->local_copy_source( $order ) );
-			echo '<p><strong>' . esc_html( sprintf( 'اطلاعات خرید این سفارش از سفارش #%d همین فروشگاه کپی شده است', $copy_src ) ) . '</strong> ' . esc_html( sprintf( '(مثلاً افزونه کپی سفارش). اگر این سفارش بخشی از سفارش #%d است یا از آن جدا شده، پاک نکنید؛ در غیر این صورت سفارش موبو آن را در پنل موبو بررسی کنید.', $copy_src ) ) . '</p>';
+			echo '<p><strong>' . esc_html( sprintf( 'اطلاعات خرید این سفارش از سفارش #%d همین فروشگاه کپی شده است', $copy_src ) ) . '</strong> ' . esc_html( sprintf( '(مثلاً افزونه کپی سفارش). اگر این سفارش بخشی از سفارش #%1$d است، از آن جدا شده یا جایگزین/نسخه‌ی ویرایش‌شده‌ی سفارش #%1$d است، پاک نکنید؛ در غیر این صورت سفارش موبو آن را در پنل موبو بررسی کنید.', $copy_src ) ) . '</p>';
 			$inner = '<p><label><input type="checkbox" data-mobo-name="mobo_confirm" data-mobo-required="1" value="1"> تأیید می‌کنم این سفارش در موبو خریده نشده و باید خریده شود.</label></p>';
 			$this->render_box_action( 'mobo_core_clear_copied_purchase', $order_id, 'پاک کردن اطلاعات خرید کپی‌شده', 'button', 'اطلاعات خرید کپی‌شده پاک و سفارش برای خرید از موبو ارسال شود؟', array(), $inner );
 		}
