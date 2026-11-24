@@ -298,7 +298,7 @@ class Mobo_Core_Checkout_Validator {
 	 * status=processing. This marker is NOT a Source quote or purchase grant.
 	 */
 	private function p17_hold_no_send( $order, $reason ) {
-		if ( ! $order instanceof WC_Order ) {
+		if ( ! $order instanceof WC_Order || $this->bought_order_locked( $order, 'p17_hold' ) ) {
 			return false;
 		}
 		$staged_hold = defined( 'MOBO_CORE_PUBLISH_STAGED_NO_SEND' ) && MOBO_CORE_PUBLISH_STAGED_NO_SEND;
@@ -3788,6 +3788,10 @@ class Mobo_Core_Checkout_Validator {
 	 */
 	private function decide_completion( $order_id ) {
 		$order = function_exists( 'wc_get_order' ) ? wc_get_order( absint( $order_id ) ) : null;
+		if ( $this->bought_order_locked( $order, 'completion' ) ) {
+			$this->restore_bought_status( $order, 'completion' );
+			return;
+		}
 		if ( ! $order instanceof WC_Order || $this->order_was_already_sent_to_mobo( $order ) ) {
 			return;
 		}
@@ -3838,6 +3842,9 @@ class Mobo_Core_Checkout_Validator {
 	 * @return void
 	 */
 	private function hold_completed_for_review( $order, $previous, $scope ) {
+		if ( $this->bought_order_locked( $order, 'completed_review' ) ) {
+			return;
+		}
 		$order_id = absint( $order->get_id() );
 		$order->delete_meta_data( '_mobo_order_paid_trigger' );
 		$order->delete_meta_data( '_mobo_order_submit_queued' );
@@ -4511,6 +4518,12 @@ class Mobo_Core_Checkout_Validator {
 		}
 
 		$order_object = $order instanceof WC_Order ? $order : ( function_exists( 'wc_get_order' ) ? wc_get_order( absint( $order_id ) ) : null );
+		/* Bought lock: a re-fired hook on a bought order never re-evaluates its
+		 * scope (exclusion / quarantine / owner) nor flags it for review. */
+		if ( $this->bought_order_locked( $order_object, 'status_processing' ) ) {
+			$this->restore_bought_status( $order_object, 'status_processing' );
+			return;
+		}
 		if ( $order_object instanceof WC_Order && self::COMPLETED_REVIEW_STATUS === sanitize_key( (string) $order_object->get_meta( '_mobo_order_submit_status', true ) ) ) {
 			return; // Round 5: back to processing never revives it; only the admin's Send.
 		}
@@ -4636,6 +4649,10 @@ class Mobo_Core_Checkout_Validator {
 	 */
 	public function handle_payment_complete( $order_id ) {
 		$order = function_exists( 'wc_get_order' ) ? wc_get_order( absint( $order_id ) ) : null;
+		if ( $this->bought_order_locked( $order, 'payment_complete' ) ) {
+			$this->restore_bought_status( $order, 'payment_complete' );
+			return;
+		}
 		if ( ! $order instanceof WC_Order || $this->order_was_already_sent_to_mobo( $order ) ) {
 			return;
 		}
@@ -5466,7 +5483,7 @@ class Mobo_Core_Checkout_Validator {
 	 * @return void
 	 */
 	private function hold_stale_order( $order, $reason, $source = '' ) {
-		if ( ! $order instanceof WC_Order ) {
+		if ( ! $order instanceof WC_Order || $this->bought_order_locked( $order, 'hold_stale' ) ) {
 			return;
 		}
 		$order->delete_meta_data( '_mobo_order_submit_queued' );
@@ -5879,6 +5896,9 @@ class Mobo_Core_Checkout_Validator {
 	 * @return bool Whether the order became submittable for this Connection.
 	 */
 	private function resolve_owner_pending_items( $order, $connection_id ) {
+		if ( $this->bought_order_locked( $order, 'owner_pending' ) ) {
+			return false;
+		}
 		$pending = array();
 		foreach ( $order->get_items( 'line_item' ) as $line_item ) {
 			if ( ! $this->is_owner_pending_line_item( $line_item ) ) {
@@ -6008,6 +6028,9 @@ class Mobo_Core_Checkout_Validator {
 	 * @return bool
 	 */
 	private function requeue_recovered_order( $order, $reason, $connection_id ) {
+		if ( $this->bought_order_locked( $order, 'requeue_recovered' ) ) {
+			return false;
+		}
 		$previous_status = sanitize_key( (string) $order->get_meta( '_mobo_order_submit_status', true ) );
 		$count           = absint( $order->get_meta( '_mobo_order_auto_recheck_count', true ) ) + 1;
 		/* The queue guard refuses failed/price_review orders: reset only the
@@ -6064,7 +6087,56 @@ class Mobo_Core_Checkout_Validator {
 			} catch ( Throwable $e ) {
 				unset( $e );
 			}
+			try {
+				$this->heal_bought_statuses();
+			} catch ( Throwable $e ) {
+				unset( $e );
+			}
 		}
+	}
+
+	/** Bought-status heal progress / done markers. */
+	const BOUGHT_HEAL_CURSOR = 'mobo_core_bought_status_heal_cursor';
+	const BOUGHT_HEAL_DONE   = 'mobo_core_bought_status_heal_v1';
+
+	/**
+	 * One-time, bounded (100 bought orders per pass, resumable): bought orders
+	 * whose purchase status an earlier build's later hook overwrote (blocked_*,
+	 * held_*, ...) show as bought again. Option-gated no-op once done.
+	 *
+	 * @return int Restored.
+	 */
+	public function heal_bought_statuses() {
+		if ( false !== get_option( self::BOUGHT_HEAL_DONE, false ) || ! function_exists( 'wc_get_orders' ) ) {
+			return 0;
+		}
+		$offset = absint( get_option( self::BOUGHT_HEAL_CURSOR, 0 ) );
+		$ids    = wc_get_orders(
+			array(
+				'limit'      => 100,
+				'offset'     => $offset,
+				'return'     => 'ids',
+				'orderby'    => 'ID',
+				'order'      => 'ASC',
+				'meta_key'   => '_mobo_order_submitted', // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- one-time bounded heal.
+				'meta_value' => 'yes', // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_value
+			)
+		);
+		$ids      = is_array( $ids ) ? array_values( array_filter( array_map( 'absint', $ids ) ) ) : array();
+		$restored = 0;
+		foreach ( $ids as $id ) {
+			$order = wc_get_order( $id );
+			if ( $order instanceof WC_Order && $this->restore_bought_status( $order, 'bought_heal' ) ) {
+				$restored++;
+			}
+		}
+		if ( count( $ids ) < 100 ) {
+			update_option( self::BOUGHT_HEAL_DONE, time(), false );
+			delete_option( self::BOUGHT_HEAL_CURSOR );
+		} else {
+			update_option( self::BOUGHT_HEAL_CURSOR, $offset + count( $ids ), false );
+		}
+		return $restored;
 	}
 
 	/** Queue pass proper (see process_queued_mobo_order_submissions()). */
@@ -6606,6 +6678,66 @@ class Mobo_Core_Checkout_Validator {
 		$mobo_id   = absint( $order->get_meta( '_mobo_order_id', true ) );
 
 		return 'yes' === $submitted || $mobo_id > 0;
+	}
+
+	/**
+	 * Bought lock: once an order has a confirmed Source purchase, no later hook,
+	 * sweep or scope / hold evaluation may change its purchase status or flag it
+	 * for review (the purchase itself, cancel/refund notes and the admin's own
+	 * actions are separate paths).
+	 *
+	 * @param mixed  $order  Order.
+	 * @param string $source Caller (log only).
+	 * @return bool True when the order is bought and must not be touched.
+	 */
+	private function bought_order_locked( $order, $source = '' ) {
+		if ( ! $order instanceof WC_Order || ! $this->order_was_already_sent_to_mobo( $order ) ) {
+			return false;
+		}
+		if ( class_exists( 'Mobo_Core_Logger' ) && method_exists( 'Mobo_Core_Logger', 'debug' ) ) {
+			Mobo_Core_Logger::debug( 'Bought order left untouched by a later hook.', array( 'orderId' => absint( $order->get_id() ), 'source' => sanitize_key( (string) $source ) ) );
+		}
+		return true;
+	}
+
+	/**
+	 * A bought order (success recorded: submitted + Mobo order id) whose purchase
+	 * status was later overwritten by a hold / scope evaluation (before the
+	 * bought lock) shows as bought again. Review stays when a real post-purchase
+	 * reason exists (changed after submission, divergence, line mismatch).
+	 *
+	 * @param WC_Order $order  Order.
+	 * @param string   $source Caller.
+	 * @return bool Restored.
+	 */
+	private function restore_bought_status( $order, $source = '' ) {
+		if ( ! $order instanceof WC_Order || 'yes' !== (string) $order->get_meta( '_mobo_order_submitted', true ) || absint( $order->get_meta( '_mobo_order_id', true ) ) <= 0 ) {
+			return false;
+		}
+		$status = sanitize_key( (string) $order->get_meta( '_mobo_order_submit_status', true ) );
+		if ( 'success' === $status || ! self::is_later_overwrite_status( $status ) ) {
+			return false;
+		}
+		$order->update_meta_data( '_mobo_order_submit_status', 'success' );
+		$order->delete_meta_data( '_mobo_order_scope_status' );
+		$order->delete_meta_data( '_mobo_order_owner_pending_since' );
+		$real_reason = ! empty( $order->get_meta( '_mobo_order_changed_after_submission', true ) )
+			|| 'yes' === (string) $order->get_meta( '_mobo_order_post_payment_diverged', true )
+			|| ! empty( $order->get_meta( '_mobo_order_remote_lines_mismatch', true ) );
+		if ( ! $real_reason ) {
+			$order->delete_meta_data( '_mobo_order_requires_review' );
+		}
+		$order->save_meta_data();
+		$order->add_order_note( sprintf( 'وضعیت خرید این سفارش (خریداری‌شده در موبو، Mobo Order ID: %d) پس از خرید به‌اشتباه به «%s» تغییر کرده بود و به «خریداری‌شده» برگردانده شد. خرید دوباره‌ای انجام نشد.', absint( $order->get_meta( '_mobo_order_id', true ) ), $status ) );
+		$this->append_order_log( $order, 'order_bought_status_restored', array( 'from' => $status, 'source' => sanitize_key( (string) $source ) ) );
+		return true;
+	}
+
+	/** Pure: purchase statuses that only a later hold / scope evaluation writes. @return bool */
+	public static function is_later_overwrite_status( $status ) {
+		$status = sanitize_key( (string) $status );
+		return 0 === strpos( $status, 'blocked_' ) || 0 === strpos( $status, 'held_' )
+			|| in_array( $status, array( 'recovering', 'not_mobo', self::ADDRESS_HOLD_STATUS, self::SHIPPING_HOLD_STATUS, self::COMPLETED_REVIEW_STATUS ), true );
 	}
 
 	/**
@@ -7957,6 +8089,7 @@ class Mobo_Core_Checkout_Validator {
 	/** Persist a terminal local block for a scope that must never mutate Mobo. */
 	private function mark_order_scope_unsubmittable( $order, $scope, $source = '' ) {
 		if ( ! $order instanceof WC_Order ) { return; }
+		if ( $this->bought_order_locked( $order, 'scope_unsubmittable' ) ) { return; } // Scope applies only before submission.
 		$status = sanitize_key( (string) ( is_array( $scope ) && isset( $scope['status'] ) ? $scope['status'] : 'invalid' ) );
 		$message = $this->build_unsubmittable_order_message( $scope );
 		$order->delete_meta_data( '_mobo_order_submit_queued' );
@@ -8008,7 +8141,7 @@ class Mobo_Core_Checkout_Validator {
 		if ( ! $order instanceof WC_Order ) {
 			$order = absint( $order ) > 0 && function_exists( 'wc_get_order' ) ? wc_get_order( absint( $order ) ) : null;
 		}
-		if ( ! $order instanceof WC_Order || ! class_exists( 'Mobo_Core_Clone_Guard' ) ) {
+		if ( ! $order instanceof WC_Order || ! class_exists( 'Mobo_Core_Clone_Guard' ) || $this->bought_order_locked( $order, 'clone_review' ) ) {
 			return false;
 		}
 		if ( 'yes' === (string) $order->get_meta( Mobo_Core_Clone_Guard::ORDER_META_BLOCKED, true ) ) {
@@ -8074,7 +8207,7 @@ class Mobo_Core_Checkout_Validator {
 	 * @return void
 	 */
 	private function mark_order_scope_invalid( $order, $scope, $source = '' ) {
-		if ( ! $order instanceof WC_Order ) {
+		if ( ! $order instanceof WC_Order || $this->bought_order_locked( $order, 'scope_invalid' ) ) {
 			return;
 		}
 
@@ -8119,7 +8252,7 @@ class Mobo_Core_Checkout_Validator {
 	 * @return void
 	 */
 	private function mark_order_as_not_mobo( $order, $scope, $source = '' ) {
-		if ( ! $order instanceof WC_Order ) {
+		if ( ! $order instanceof WC_Order || $this->bought_order_locked( $order, 'not_mobo' ) ) {
 			return;
 		}
 
@@ -10638,6 +10771,9 @@ class Mobo_Core_Checkout_Validator {
 	 * @return true|WP_Error
 	 */
 	private function hold_if_shipping_method_unmapped( $order ) {
+		if ( $this->bought_order_locked( $order, 'shipping_hold' ) ) {
+			return true; // Nothing to hold: already bought.
+		}
 		$status = $this->order_shipping_mapping_status_safe( $order );
 		if ( ! is_wp_error( $status ) ) {
 			return true;
@@ -10750,7 +10886,7 @@ class Mobo_Core_Checkout_Validator {
 		foreach ( $slice as $order_id ) {
 			$method = (string) $index[ $order_id ];
 			$order  = wc_get_order( absint( $order_id ) );
-			if ( ! $order instanceof WC_Order || self::SHIPPING_HOLD_STATUS !== sanitize_key( (string) $order->get_meta( '_mobo_order_submit_status', true ) ) || self::order_is_gone( $order ) ) {
+			if ( ! $order instanceof WC_Order || self::SHIPPING_HOLD_STATUS !== sanitize_key( (string) $order->get_meta( '_mobo_order_submit_status', true ) ) || self::order_is_gone( $order ) || $this->bought_order_locked( $order, 'shipping_recheck' ) ) {
 				unset( $index[ $order_id ] );
 				$touched[ $method ] = true;
 				continue;
@@ -10867,6 +11003,9 @@ class Mobo_Core_Checkout_Validator {
 	 * @return WP_Error
 	 */
 	private function hold_address_pending( $order, $error ) {
+		if ( $this->bought_order_locked( $order, 'address_hold' ) ) {
+			return $error; // Nothing to hold: already bought.
+		}
 		$order->delete_meta_data( '_mobo_order_submit_queued' );
 		$order->delete_meta_data( '_mobo_order_submit_context' );
 		$order->delete_meta_data( '_mobo_order_submit_attempted' );
@@ -10946,7 +11085,7 @@ class Mobo_Core_Checkout_Validator {
 			$visited++;
 			$last_id = absint( $order_id );
 			$order = wc_get_order( absint( $order_id ) );
-			if ( ! $order instanceof WC_Order || self::ADDRESS_HOLD_STATUS !== sanitize_key( (string) $order->get_meta( '_mobo_order_submit_status', true ) ) || self::order_is_gone( $order ) ) {
+			if ( ! $order instanceof WC_Order || self::ADDRESS_HOLD_STATUS !== sanitize_key( (string) $order->get_meta( '_mobo_order_submit_status', true ) ) || self::order_is_gone( $order ) || $this->bought_order_locked( $order, 'address_recheck' ) ) {
 				unset( $index[ $order_id ] );
 				continue;
 			}
