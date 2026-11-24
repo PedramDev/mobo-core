@@ -275,6 +275,13 @@ class Mobo_Core_Revenue_Ledger {
 			return new WP_Error( 'mobo_core_revenue_not_mobo_order', 'Order has no successful Mobo submission.' );
 		}
 
+		/* Only a purchase proven to be THIS order's gets a revenue record: a
+		 * completed copy carrying another order's purchase data must never get an
+		 * "own" record (it would later read as proof of a purchase it never had). */
+		if ( class_exists( 'Mobo_Core_Checkout_Validator' ) && method_exists( 'Mobo_Core_Checkout_Validator', 'purchase_proven' ) && ! Mobo_Core_Checkout_Validator::purchase_proven( $order ) ) {
+			return new WP_Error( 'mobo_core_revenue_purchase_unproven', 'The Mobo purchase data on this order is not proven to be its own (copied or unprovable); no revenue record.' );
+		}
+
 		$order_id = absint( $order->get_id() );
 		$lock = class_exists( 'Mobo_Core_Lock' )
 			? Mobo_Core_Lock::acquire( 'revenue_order_' . $order_id, 30 )

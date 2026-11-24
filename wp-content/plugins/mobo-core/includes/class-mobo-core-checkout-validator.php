@@ -417,7 +417,6 @@ class Mobo_Core_Checkout_Validator {
 			add_action( 'admin_post_mobo_core_retry_mobo_order_submission', array( $this, 'handle_admin_retry_mobo_order_submission' ) );
 			add_action( 'admin_post_mobo_core_confirm_remote_cancelled', array( $this, 'handle_admin_confirm_remote_cancelled' ) );
 			add_action( 'admin_post_mobo_core_clear_mobo_order_log', array( $this, 'handle_admin_clear_mobo_order_log' ) );
-			add_action( 'admin_post_mobo_core_clear_copied_purchase', array( $this, 'handle_admin_clear_copied_purchase' ) );
 			add_action( 'add_meta_boxes', array( $this, 'register_order_meta_box' ), 20 );
 			add_filter( 'manage_edit-shop_order_columns', array( $this, 'add_legacy_order_column' ), 30 );
 			add_action( 'manage_shop_order_posts_custom_column', array( $this, 'render_legacy_order_column' ), 30, 2 );
@@ -6792,16 +6791,17 @@ class Mobo_Core_Checkout_Validator {
 	 *              time evidence - the revenue record names this order id.
 	 *              A proven unbound order gets its binding written now.
 	 *              Time / record evidence never self-binds while another order
-	 *              shares the Mobo order, unless this order's OWN revenue record
-	 *              names it (copies carry the source's record).
+	 *              shares the Mobo order (only the purchase binding or the
+	 *              ledger prove a shared Mobo order).
 	 *  - copied:   POSITIVE LOCAL PROOF of a source (local_copy_source(): a lower
 	 *              id order of this store that owns the purchase independently of
 	 *              any date) and the binding names it, or the purchase predates
 	 *              this order - never when this order's own revenue record or the
 	 *              purchase ledger names this order, never for an import;
 	 *  - unproven: everything else (the administrator verifies in the Mobo panel).
-	 * Copies are flagged and never bought automatically, never stripped
-	 * automatically (only the administrator's "clear copied purchase data").
+	 * "copied" only chooses the note text. Copies and unproven orders are
+	 * flagged; no plugin path (automatic or manual) re-buys an order that
+	 * carries purchase meta.
 	 *
 	 * @param WC_Order $order Order.
 	 * @return string proven|copied|unproven
@@ -6831,15 +6831,12 @@ class Mobo_Core_Checkout_Validator {
 		if ( 'copy' === $time ) {
 			return $this->copied_or_unproven( $order );
 		}
-		$own_record = self::revenue_record_names( $order, $order_id );
-		if ( 'original' === $time || $own_record ) {
+		if ( 'original' === $time || self::revenue_record_names( $order, $order_id ) ) {
 			/* Never self-bind on time / record evidence while ANY other order of
 			 * this store carries the same Mobo order (a duplicate within the
-			 * tolerance, meta copied onto an OLDER order) - unless this order's OWN
-			 * revenue record names it (copies carry the source's record). */
-			if ( $own_record ) {
-				return $this->bind_proven_purchase( $order );
-			}
+			 * tolerance, meta copied onto an OLDER order, a completed copy whose
+			 * revenue record an earlier build wrote): unproven, flagged - only
+			 * the purchase binding or the ledger prove a shared Mobo order. */
 			$others = $this->other_orders_with_same_mobo_id( $order );
 			if ( null === $others ) {
 				return 'unproven'; // Lookup failed: no binding now (not flagged, see bought_order_locked()).
@@ -6885,6 +6882,28 @@ class Mobo_Core_Checkout_Validator {
 		return absint( $order->get_meta( self::META_BOUGHT_FOR, true ) ) === $order_id
 			|| ( $mobo_id > 0 && $this->ledger_mobo_order_id( $order_id, $order ) === $mobo_id )
 			|| self::revenue_record_names( $order, $order_id );
+	}
+
+	/**
+	 * Whether the Mobo purchase recorded on an order is proven to be THIS
+	 * order's (the revenue ledger records only those). Fail closed.
+	 *
+	 * @param WC_Order $order Order.
+	 * @return bool
+	 */
+	public static function purchase_proven( $order ) {
+		static $instance = null;
+		if ( ! $order instanceof WC_Order ) {
+			return false;
+		}
+		if ( null === $instance ) {
+			$instance = new self();
+		}
+		try {
+			return 'proven' === $instance->bought_proof( $order );
+		} catch ( Throwable $e ) {
+			return false;
+		}
 	}
 
 	/** @var bool The last bought_proof() could not complete a lookup (a DB error, not evidence). */
@@ -7060,7 +7079,7 @@ class Mobo_Core_Checkout_Validator {
 		if ( class_exists( 'Mobo_Core_Problem_Report' ) ) {
 			Mobo_Core_Problem_Report::resolve( 'order_purchase_meta_unproven', absint( $order->get_id() ) );
 		}
-		$order->add_order_note( sprintf( 'یادداشت قبلی درباره کپی‌شده/اثبات‌نشده بودن اطلاعات خرید این سفارش درست نبود: خرید آن (Mobo Order ID: %d) برای همین سفارش ثبت شده است. نیازی به اقدام نیست.', absint( $order->get_meta( '_mobo_order_id', true ) ) ) );
+		$order->add_order_note( sprintf( 'یادداشت قبلی درباره کپی‌شده/اثبات‌نشده بودن اطلاعات خرید این سفارش درست نبود: خرید آن (Mobo Order ID: %d) برای همین سفارش ثبت شده است.', absint( $order->get_meta( '_mobo_order_id', true ) ) ) );
 		$this->append_order_log( $order, 'order_bought_unproven_cleared', array() );
 		return true;
 	}
@@ -7092,11 +7111,8 @@ class Mobo_Core_Checkout_Validator {
 				}
 				$fresh->save_meta_data();
 				$mobo_id = absint( $fresh->get_meta( '_mobo_order_id', true ) );
-				$src     = 'copied' === $proof ? absint( $this->local_copy_source( $fresh ) ) : 0;
-				$note    = 'copied' === $proof
-					? sprintf( 'اطلاعات خرید موبو (سفارش موبو %1$d) روی این سفارش از سفارش #%2$d همین فروشگاه کپی شده است (مثلاً افزونه کپی سفارش). برای جلوگیری از خرید دوباره خودکار خریده نمی‌شود؛ اگر باید خریده شود، «پاک کردن اطلاعات خرید کپی‌شده» را بزنید. اگر این سفارش بخشی از سفارش #%2$d است، از آن جدا شده یا جایگزین/نسخه‌ی ویرایش‌شده‌ی سفارش #%2$d است، پاک نکنید.', $mobo_id, $src )
-					: sprintf( 'این سفارش اطلاعات خرید موبو دارد اما از داده‌های این فروشگاه ثابت نمی‌شود که برای همین سفارش است. سفارش موبو %d را در پنل موبو بررسی کنید. برای جلوگیری از خرید دوباره خودکار خریده نمی‌شود.', $mobo_id );
-				$fresh->add_order_note( $note );
+				$src     = $this->shared_purchase_order( $fresh, $proof );
+				$fresh->add_order_note( $this->shared_purchase_note( $fresh, $proof ) );
 				$this->append_order_log( $fresh, 'order_bought_unproven', array( 'proof' => sanitize_key( (string) $proof ), 'source' => sanitize_key( (string) $source ), 'copySource' => $src ) );
 				$this->report_order_problem( $fresh, 'order_purchase_meta_unproven', 'warn', 'اطلاعات خرید موبو روی این سفارش ثابت نمی‌شود؛ سفارش موبو را در پنل بررسی کنید', 'Purchase meta on the order is copied (local source) or cannot be proven locally; never bought automatically.', array( 'proof' => sanitize_key( (string) $proof ), 'moboOrderId' => $mobo_id ) );
 			}
@@ -7104,9 +7120,45 @@ class Mobo_Core_Checkout_Validator {
 	}
 
 	/**
+	 * The other order this purchase data is shared with (for the note): the
+	 * local copy source, the bound order, or another order carrying the same
+	 * Mobo order (0 = none known).
+	 *
+	 * @param WC_Order $order Order.
+	 * @param string   $proof copied|unproven.
+	 * @return int
+	 */
+	private function shared_purchase_order( $order, $proof ) {
+		$order_id = absint( $order->get_id() );
+		$src      = 'copied' === $proof ? absint( $this->local_copy_source( $order ) ) : 0;
+		$bound    = absint( $order->get_meta( self::META_BOUGHT_FOR, true ) );
+		if ( $src <= 0 && $bound > 0 && $bound !== $order_id && function_exists( 'wc_get_order' ) && wc_get_order( $bound ) instanceof WC_Order ) {
+			$src = $bound; // Only an order of THIS store is named (an import's old-store id is not).
+		}
+		if ( $src <= 0 ) {
+			$ids = $this->order_ids_with_mobo_id( absint( $order->get_meta( '_mobo_order_id', true ) ) );
+			foreach ( is_array( $ids ) ? $ids : array() as $id ) {
+				if ( absint( $id ) !== $order_id ) {
+					$src = absint( $id );
+					break;
+				}
+			}
+		}
+		return $src;
+	}
+
+	/** @return string The note for an order whose purchase data is shared / unprovable (no plugin path re-buys it). */
+	private function shared_purchase_note( $order, $proof ) {
+		$other = $this->shared_purchase_order( $order, $proof );
+		if ( $other > 0 ) {
+			return sprintf( 'داده‌ی خرید این سفارش با سفارش #%d یکی است و خودکار خریده نمی‌شود. اگر این سفارش واقعاً جدا است، آن را در پنل موبو بررسی و در صورت نیاز سفارش جدید ثبت کنید.', $other );
+		}
+		return sprintf( 'داده‌ی خرید این سفارش (سفارش موبو %d) از داده‌های این فروشگاه ثابت نمی‌شود و خودکار خریده نمی‌شود. اگر این سفارش واقعاً جدا است، آن را در پنل موبو بررسی و در صورت نیاز سفارش جدید ثبت کنید.', absint( $order->get_meta( '_mobo_order_id', true ) ) );
+	}
+
+	/**
 	 * A "copied" flag of an earlier build whose current proof is only
-	 * "unproven": the flag becomes unproven, with a correcting note (the clear
-	 * action is no longer offered).
+	 * "unproven": the flag becomes unproven, with a correcting note.
 	 *
 	 * @param WC_Order $order Order.
 	 * @return void
@@ -7122,7 +7174,7 @@ class Mobo_Core_Checkout_Validator {
 					$target->update_meta_data( '_mobo_order_bought_unproven', 'unproven' );
 				}
 				$fresh->save_meta_data();
-				$fresh->add_order_note( sprintf( 'اصلاح یادداشت قبلی: «کپی‌شده» بودن اطلاعات خرید این سفارش از داده‌های این فروشگاه ثابت نمی‌شود. سفارش موبو %d را در پنل موبو بررسی کنید؛ این سفارش خودکار خریده نمی‌شود.', absint( $fresh->get_meta( '_mobo_order_id', true ) ) ) );
+				$fresh->add_order_note( 'اصلاح یادداشت قبلی: ' . $this->shared_purchase_note( $fresh, 'unproven' ) );
 				$this->append_order_log( $fresh, 'order_bought_copied_reclassified', array() );
 			}
 		);
@@ -11237,66 +11289,6 @@ class Mobo_Core_Checkout_Validator {
 	}
 
 	/**
-	 * Administrator: "clear copied purchase data" - only for an order whose
-	 * purchase meta is proven COPIED from another order. Strips it (with a note)
-	 * so the order is bought like any new order. Nonce, capability and an
-	 * explicit confirmation are required.
-	 *
-	 * @return void
-	 */
-	public function handle_admin_clear_copied_purchase() {
-		$order_id = isset( $_POST['order_id'] ) ? absint( wp_unslash( $_POST['order_id'] ) ) : 0;
-		if ( $order_id <= 0 || ! current_user_can( 'manage_woocommerce' ) || ! current_user_can( 'edit_shop_order', $order_id ) ) {
-			wp_die( esc_html__( 'شما دسترسی لازم را ندارید.', 'mobo-core' ) );
-		}
-		check_admin_referer( 'mobo_core_clear_copied_purchase_' . $order_id );
-		if ( empty( $_POST['mobo_confirm'] ) ) {
-			wp_die( esc_html( 'برای ادامه باید گزینه تأیید را انتخاب کنید.' ), '', array( 'response' => 400, 'back_link' => true ) );
-		}
-		$order  = wc_get_order( $order_id );
-		$result = $this->clear_copied_purchase( $order, get_current_user_id() );
-		if ( is_wp_error( $result ) && $order instanceof WC_Order ) {
-			$order->add_order_note( 'پاک کردن اطلاعات خرید کپی‌شده انجام نشد: ' . $result->get_error_message() );
-		}
-		wp_safe_redirect( wp_get_referer() ? wp_get_referer() : ( $order instanceof WC_Order ? $order->get_edit_order_url() : admin_url( 'edit.php?post_type=shop_order' ) ) );
-		exit;
-	}
-
-	/**
-	 * Strip proven-copied purchase meta from an order and let it be bought.
-	 *
-	 * @param WC_Order $order   Order.
-	 * @param int      $user_id Acting user.
-	 * @return true|WP_Error
-	 */
-	public function clear_copied_purchase( $order, $user_id = 0 ) {
-		if ( ! $order instanceof WC_Order ) {
-			return new WP_Error( 'mobo_core_order_missing', 'سفارش پیدا نشد.' );
-		}
-		if ( ! $this->order_was_already_sent_to_mobo( $order ) || 'copied' !== $this->bought_proof( $order ) ) {
-			return new WP_Error( 'mobo_core_not_copied', 'اطلاعات خرید این سفارش کپی‌شده تشخیص داده نشده است؛ برای جلوگیری از خرید دوباره پاک نمی‌شود.' );
-		}
-		$from    = absint( $order->get_meta( self::META_BOUGHT_FOR, true ) );
-		$mobo_id = absint( $order->get_meta( '_mobo_order_id', true ) );
-		foreach ( method_exists( $order, 'get_meta_data' ) ? (array) $order->get_meta_data() : array() as $meta ) {
-			$key = is_object( $meta ) && isset( $meta->key ) ? (string) $meta->key : '';
-			if ( '' !== $key && self::is_purchase_meta_key( $key ) ) {
-				$order->delete_meta_data( $key );
-			}
-		}
-		$order->save_meta_data();
-		if ( class_exists( 'Mobo_Core_Problem_Report' ) ) {
-			Mobo_Core_Problem_Report::resolve( 'order_purchase_meta_unproven', absint( $order->get_id() ) );
-		}
-		$order->add_order_note( sprintf( 'اطلاعات خرید کپی‌شده (Mobo Order ID: %d%s) توسط مدیر (کاربر #%d) پاک شد؛ این سفارش مثل هر سفارش تازه به موبو ارسال می‌شود.', $mobo_id, $from > 0 ? '، از سفارش #' . $from : '', absint( $user_id ) ) );
-		$this->append_order_log( $order, 'order_copied_purchase_cleared', array( 'from' => $from, 'moboOrderId' => $mobo_id, 'userId' => absint( $user_id ) ) );
-		if ( 'processing' === sanitize_key( (string) $order->get_status() ) ) {
-			$this->handle_order_status_changed( absint( $order->get_id() ), 'pending', 'processing', $order );
-		}
-		return true;
-	}
-
-	/**
 	 * B2-8 poison row: an exception thrown while one order is processed must never
 	 * stop the queue for every later paid order. A few retries with backoff; an
 	 * attempt that already started is left to the stale/uncertain reconciliation;
@@ -12946,11 +12938,9 @@ class Mobo_Core_Checkout_Validator {
 		}
 		$this->render_admin_order_action_form( $order_id, $state );
 		$this->render_held_order_actions( $order );
-		if ( $this->order_was_already_sent_to_mobo( $order ) && 'copied' === $this->bought_proof( $order ) && current_user_can( 'manage_woocommerce' ) ) {
-			$copy_src = absint( $this->local_copy_source( $order ) );
-			echo '<p><strong>' . esc_html( sprintf( 'اطلاعات خرید این سفارش از سفارش #%d همین فروشگاه کپی شده است', $copy_src ) ) . '</strong> ' . esc_html( sprintf( '(مثلاً افزونه کپی سفارش). اگر این سفارش بخشی از سفارش #%1$d است، از آن جدا شده یا جایگزین/نسخه‌ی ویرایش‌شده‌ی سفارش #%1$d است، پاک نکنید؛ در غیر این صورت سفارش موبو آن را در پنل موبو بررسی کنید.', $copy_src ) ) . '</p>';
-			$inner = '<p><label><input type="checkbox" data-mobo-name="mobo_confirm" data-mobo-required="1" value="1"> تأیید می‌کنم این سفارش در موبو خریده نشده و باید خریده شود.</label></p>';
-			$this->render_box_action( 'mobo_core_clear_copied_purchase', $order_id, 'پاک کردن اطلاعات خرید کپی‌شده', 'button', 'اطلاعات خرید کپی‌شده پاک و سفارش برای خرید از موبو ارسال شود؟', array(), $inner );
+		if ( '' !== (string) $order->get_meta( '_mobo_order_bought_unproven', true ) ) {
+			/* Information only: no plugin path re-buys an order carrying purchase meta. */
+			echo '<p><strong>' . esc_html( $this->shared_purchase_note( $order, (string) $order->get_meta( '_mobo_order_bought_unproven', true ) ) ) . '</strong></p>';
 		}
 
 		echo '<details style="margin-top:12px;">';
