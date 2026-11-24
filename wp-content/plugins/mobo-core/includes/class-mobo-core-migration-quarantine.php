@@ -141,6 +141,15 @@ final class Mobo_Core_Migration_Quarantine {
 		$value = get_option( $name, $default );
 		if ( isset( $wpdb ) && is_object( $wpdb ) && '' !== (string) $wpdb->last_error ) {
 			$failed = true;
+			/* get_option() caches a failed lookup as "does not exist" (notoptions):
+			 * forget it so the next read asks the database again. */
+			if ( function_exists( 'wp_cache_get' ) && function_exists( 'wp_cache_set' ) ) {
+				$notoptions = wp_cache_get( 'notoptions', 'options' );
+				if ( is_array( $notoptions ) && isset( $notoptions[ $name ] ) ) {
+					unset( $notoptions[ $name ] );
+					wp_cache_set( 'notoptions', $notoptions, 'options' );
+				}
+			}
 		}
 		return $value;
 	}
@@ -170,6 +179,7 @@ final class Mobo_Core_Migration_Quarantine {
 		$post_id = absint( $post_id );
 		if ( $post_id <= 0 ) { return false; }
 		$items = self::all();
+		if ( self::$read_failed ) { return false; } // Unknown marks: never persist over them.
 		if ( isset( $items[ $post_id ] ) ) { return true; }
 		if ( count( $items ) >= self::MAX_ITEMS ) {
 			/* Entries of posts that no longer exist are dead weight: prune them first. */
@@ -203,6 +213,7 @@ final class Mobo_Core_Migration_Quarantine {
 	public static function unmark( $post_id ) {
 		$post_id = absint( $post_id );
 		$items = self::all();
+		if ( self::$read_failed ) { return false; } // Unknown marks: never persist over them.
 		if ( ! isset( $items[ $post_id ] ) ) { return true; }
 		unset( $items[ $post_id ] );
 		$ok = self::persist_items( $items );
@@ -214,6 +225,9 @@ final class Mobo_Core_Migration_Quarantine {
 
 	/** @return bool */
 	private static function persist_items( $items ) {
+		if ( self::$read_failed ) {
+			return false; // The marks could not be read: never overwrite them with a partial list.
+		}
 		ksort( $items );
 		self::$items = $items;
 		$pages = array_chunk( $items, self::PAGE_SIZE, true );
@@ -591,6 +605,7 @@ final class Mobo_Core_Migration_Quarantine {
 		if ( ! class_exists( 'Mobo_Core_Storage_Identity_Meta_Retirement' ) || ! class_exists( 'Mobo_Core_Storage_Operational_Meta_Retirement' ) ) { return $out; }
 		if ( ! Mobo_Core_Storage_Identity_Meta_Retirement::is_fenced() || ! Mobo_Core_Storage_Operational_Meta_Retirement::is_fenced() ) { return $out; }
 		$items = self::all();
+		if ( self::$read_failed ) { $out['errors']++; return $out; } // Unknown marks: probe nothing, persist nothing.
 		if ( empty( $items ) ) { return $out; }
 		/* Oldest probe first so every object eventually gets its turn. */
 		uasort( $items, static function ( $a, $b ) { return absint( $a['probeAt'] ?? 0 ) <=> absint( $b['probeAt'] ?? 0 ); } );
