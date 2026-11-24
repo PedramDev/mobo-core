@@ -922,7 +922,7 @@ final class Mobo_Core_Storage_Backfill {
 		$parent_post_id = absint( $parent_post_id );
 		$posts          = array();
 		if ( '' !== (string) $parent_guid && class_exists( 'Mobo_Core_Product_Map' ) ) {
-			$ids = $wpdb->get_col( $wpdb->prepare( 'SELECT wp_post_id FROM ' . Mobo_Core_Product_Map::table_name() . ' WHERE connection_id = %d AND parent_remote_guid = %s AND object_type = %s LIMIT 5000', self::connection_id(), (string) $parent_guid, Mobo_Core_Product_Map::TYPE_VARIATION ) );
+			$ids = $wpdb->get_col( $wpdb->prepare( 'SELECT wp_post_id FROM ' . Mobo_Core_Product_Map::table_name() . ' WHERE connection_id = %d AND parent_remote_guid = %s AND object_type = %s LIMIT 5000', null !== self::$scope_override ? self::$scope_override : self::connection_id(), (string) $parent_guid, Mobo_Core_Product_Map::TYPE_VARIATION ) );
 			/* A failed lookup only means fewer variations released (fail closed). */
 			$posts = array_merge( $posts, ! self::query_failed( $ids ) && is_array( $ids ) ? $ids : array() );
 		}
