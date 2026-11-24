@@ -1090,20 +1090,23 @@ add_action(
 				'no'
 			);
 		}
-		if ( MOBO_CORE_VERSION !== $current_db_version && ! $is_budgeted_cron_bootstrap ) {
-			if ( '' !== $current_db_version && ( false === get_option( 'mobo_core_upgrade_gap_started_at', false ) || MOBO_CORE_VERSION !== (string) get_option( 'mobo_core_upgrade_gap_version', '' ) ) ) {
-				/* Batch G2: when the post-swap gap began. The post-upgrade catch-up
-				 * re-checks order-item identities captured after this moment. Reset
-				 * per target version (problem origin compares against it), except
-				 * while the one-time order catch-up of an earlier, still open gap is
-				 * pending: moving the start later would skip orders of that gap. */
-				$mobo_core_gap_keep = false !== get_option( 'mobo_core_upgrade_gap_started_at', false )
-					&& false === get_option( 'mobo_core_post_upgrade_order_catchup_done', false );
-				if ( ! $mobo_core_gap_keep ) {
-					update_option( 'mobo_core_upgrade_gap_started_at', time(), false );
-				}
-				update_option( 'mobo_core_upgrade_gap_version', MOBO_CORE_VERSION, false );
+		/* Batch G2: when the post-swap gap began. The post-upgrade catch-up
+		 * re-checks order-item identities captured after this moment. Reset per
+		 * target version (problem origin compares against it), except while the
+		 * one-time order catch-up of an earlier, still open gap is pending: moving
+		 * the start later would skip orders of that gap.
+		 * Converge-simple 3: stamped by EVERY request while the DB version is old,
+		 * the mobo-cron.php bootstrap included (a store served only by mobo-cron.php
+		 * kept the previous gap version, and the convergence cap counted as used). */
+		if ( MOBO_CORE_VERSION !== $current_db_version && '' !== $current_db_version && ( false === get_option( 'mobo_core_upgrade_gap_started_at', false ) || MOBO_CORE_VERSION !== (string) get_option( 'mobo_core_upgrade_gap_version', '' ) ) ) {
+			$mobo_core_gap_keep = false !== get_option( 'mobo_core_upgrade_gap_started_at', false )
+				&& false === get_option( 'mobo_core_post_upgrade_order_catchup_done', false );
+			if ( ! $mobo_core_gap_keep ) {
+				update_option( 'mobo_core_upgrade_gap_started_at', time(), false );
 			}
+			update_option( 'mobo_core_upgrade_gap_version', MOBO_CORE_VERSION, false );
+		}
+		if ( MOBO_CORE_VERSION !== $current_db_version && ! $is_budgeted_cron_bootstrap ) {
 			/* mobo-cron.php defines its context before wp-load.php. Let the dedicated
 			 * runner own the first migration pass so one Cron request cannot replay the
 			 * full historical pipeline once during bootstrap and again inside its slice.

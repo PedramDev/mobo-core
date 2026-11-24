@@ -1092,7 +1092,7 @@ class Mobo_Core_Migration {
 			 * are bounded load); the reason is recorded. */
 			/* Converge-simple 2: the cap belongs to one upgrade gap. */
 			$gap_version  = (string) get_option( 'mobo_core_upgrade_gap_version', '' );
-			$wait         = self::convergence_wait_anchor( get_option( self::CONVERGENCE_WAIT_STARTED_OPTION, null ), $gap_version, $now );
+			$wait         = self::convergence_wait_anchor( get_option( self::CONVERGENCE_WAIT_STARTED_OPTION, null ), $gap_version, $now, defined( 'MOBO_CORE_VERSION' ) ? (string) MOBO_CORE_VERSION : '' );
 			if ( $wait !== get_option( self::CONVERGENCE_WAIT_STARTED_OPTION, null ) ) {
 				update_option( self::CONVERGENCE_WAIT_STARTED_OPTION, $wait, false );
 			}
@@ -1176,28 +1176,38 @@ class Mobo_Core_Migration {
 	}
 
 	/**
-	 * Pure (converge-simple 2): the wait anchor {gapVersion, startedAt}. It is
-	 * kept for the same upgrade gap and restarted when mobo_core_upgrade_gap_version
-	 * changes; an int stored by converge-simple is adopted for the current gap.
+	 * Pure (converge-simple 2/3): the wait anchor {gapVersion, codeVersion,
+	 * startedAt}. It is kept for the same upgrade gap and plugin version, and
+	 * restarted when mobo_core_upgrade_gap_version changes OR when the plugin
+	 * version changed since it was set (a store served only by mobo-cron.php
+	 * could keep the previous gap version). An anchor without codeVersion
+	 * (converge-simple 2) is judged by its gapVersion (the target version of its
+	 * gap); an empty version never restarts it. An int anchor (converge-simple)
+	 * is adopted for the current gap and version.
 	 *
-	 * @param mixed  $stored      Stored anchor.
-	 * @param string $gap_version Current upgrade gap version.
-	 * @param int    $now         Unix time.
-	 * @return array{gapVersion:string,startedAt:int}
+	 * @param mixed  $stored       Stored anchor.
+	 * @param string $gap_version  Current upgrade gap version.
+	 * @param int    $now          Unix time.
+	 * @param string $code_version Running plugin version (MOBO_CORE_VERSION).
+	 * @return array{gapVersion:string,codeVersion:string,startedAt:int}
 	 */
-	public static function convergence_wait_anchor( $stored, $gap_version, $now ) {
-		$now = absint( $now );
+	public static function convergence_wait_anchor( $stored, $gap_version, $now, $code_version = '' ) {
+		$now          = absint( $now );
+		$code_version = (string) $code_version;
 		if ( is_array( $stored ) ) {
-			$started = absint( $stored['startedAt'] ?? 0 );
-			$version = (string) ( $stored['gapVersion'] ?? '' );
+			$started     = absint( $stored['startedAt'] ?? 0 );
+			$version     = (string) ( $stored['gapVersion'] ?? '' );
+			$stored_code = array_key_exists( 'codeVersion', $stored ) ? (string) $stored['codeVersion'] : $version;
 		} else {
-			$started = absint( $stored );
-			$version = (string) $gap_version;
+			$started     = absint( $stored );
+			$version     = (string) $gap_version;
+			$stored_code = $code_version;
 		}
-		if ( $started <= 0 || $started > $now || $version !== (string) $gap_version ) {
-			return array( 'gapVersion' => (string) $gap_version, 'startedAt' => $now );
+		$code_changed = '' !== $stored_code && '' !== $code_version && $stored_code !== $code_version;
+		if ( $started <= 0 || $started > $now || $version !== (string) $gap_version || $code_changed ) {
+			return array( 'gapVersion' => (string) $gap_version, 'codeVersion' => $code_version, 'startedAt' => $now );
 		}
-		return array( 'gapVersion' => $version, 'startedAt' => $started );
+		return array( 'gapVersion' => $version, 'codeVersion' => '' !== $stored_code ? $stored_code : $code_version, 'startedAt' => $started );
 	}
 
 	/**

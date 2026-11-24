@@ -15,6 +15,8 @@
  * Converge-simple 2: the cap is tied to the upgrade gap version; a windowed
  * targeted run left by the stale3 build keeps the convergence pending until it
  * ends; the wait-timeout record is written once.
+ * Converge-simple 3: the gap version is stamped by the mobo-cron.php bootstrap
+ * too, and the anchor restarts when the plugin version changed since it was set.
  *
  * The real Mobo_Core_Migration methods are extracted and run against stubs.
  * Run: php tests-dev/converge-stale-test.php
@@ -285,15 +287,42 @@ Mobo_Core_Product_Sync::$starts = array(); Mobo_Core_Product_Sync::$state = arra
 T_Store::seed();
 $T = time();
 $base = array( 'mobo_core_103473_post_upgrade_convergence_pending' => '1', 'mobo_core_db_version' => '10.34.78', 'mobo_core_103353_convergence_residue_selfheal_pending' => '1' );
-$GLOBALS['o'] = $base + array( 'mobo_core_upgrade_gap_version' => '10.34.79', T_Migration::CONVERGENCE_WAIT_STARTED_OPTION => array( 'gapVersion' => '10.34.78', 'startedAt' => $T - 25200 ) );
+$GLOBALS['o'] = $base + array( 'mobo_core_upgrade_gap_version' => '10.34.78', T_Migration::CONVERGENCE_WAIT_STARTED_OPTION => array( 'gapVersion' => '10.34.77', 'startedAt' => $T - 25200 ) );
 $r = T_Migration::advance_post_upgrade_convergence( microtime( true ) + 5 );
 $a = get_option( T_Migration::CONVERGENCE_WAIT_STARTED_OPTION );
-ok( 'awaiting-normalization' === $r['status'] && '10.34.79' === $a['gapVersion'] && $a['startedAt'] >= $T && array() === Mobo_Core_Product_Sync::$starts, 'a 7 h old wait of the PREVIOUS upgrade gap does not count: the wait restarts for the new gap (no start)' );
-$GLOBALS['o'] = $base + array( 'mobo_core_upgrade_gap_version' => '10.34.79', T_Migration::CONVERGENCE_WAIT_STARTED_OPTION => array( 'gapVersion' => '10.34.79', 'startedAt' => $T - 25200 ) );
+ok( 'awaiting-normalization' === $r['status'] && '10.34.78' === $a['gapVersion'] && '10.34.78' === $a['codeVersion'] && $a['startedAt'] >= $T && array() === Mobo_Core_Product_Sync::$starts, 'a 7 h old wait of the PREVIOUS upgrade gap does not count: the wait restarts for the new gap (no start)' );
+$GLOBALS['o'] = $base + array( 'mobo_core_upgrade_gap_version' => '10.34.78', T_Migration::CONVERGENCE_WAIT_STARTED_OPTION => array( 'gapVersion' => '10.34.78', 'codeVersion' => '10.34.78', 'startedAt' => $T - 25200 ) );
 $r = T_Migration::advance_post_upgrade_convergence( microtime( true ) + 5 );
-ok( 'started' === $r['status'] && '10.34.79' === ( get_option( T_Migration::CONVERGENCE_WAIT_BYPASS_OPTION )['gapVersion'] ?? '' ), '  the same gap 7 h on: the cap applies (started, gap version recorded)' );
-$legacy = T_Migration::convergence_wait_anchor( $T - 100, '10.34.79', $T );
-ok( $T - 100 === $legacy['startedAt'] && '10.34.79' === $legacy['gapVersion'] && $T === T_Migration::convergence_wait_anchor( null, 'x', $T )['startedAt'], '  an int anchor from converge-simple is adopted for the current gap; none -> now' );
+ok( 'started' === $r['status'] && '10.34.78' === ( get_option( T_Migration::CONVERGENCE_WAIT_BYPASS_OPTION )['gapVersion'] ?? '' ), '  the same gap 7 h on: the cap applies (started, gap version recorded)' );
+$legacy = T_Migration::convergence_wait_anchor( $T - 100, '10.34.78', $T, '10.34.78' );
+ok( $T - 100 === $legacy['startedAt'] && '10.34.78' === $legacy['gapVersion'] && '10.34.78' === $legacy['codeVersion'] && $T === T_Migration::convergence_wait_anchor( null, 'x', $T, 'x' )['startedAt'], '  an int anchor from converge-simple is adopted for the current gap and version; none -> now' );
+/* Review 4: a store served only by mobo-cron.php never re-stamped the gap version (still the previous one). */
+Mobo_Core_Product_Sync::$starts = array();
+$GLOBALS['o'] = $base + array( 'mobo_core_upgrade_gap_version' => '10.34.77', T_Migration::CONVERGENCE_WAIT_STARTED_OPTION => array( 'gapVersion' => '10.34.77', 'startedAt' => $T - 25200 ) );
+$r = T_Migration::advance_post_upgrade_convergence( microtime( true ) + 5 );
+$a = get_option( T_Migration::CONVERGENCE_WAIT_STARTED_OPTION );
+ok( 'awaiting-normalization' === $r['status'] && $a['startedAt'] >= $T && '10.34.78' === $a['codeVersion'] && array() === Mobo_Core_Product_Sync::$starts, 'cron-only store, gap version never re-stamped: the previous upgrade\'s 7 h old anchor is restarted by the plugin version change (cap not used up)' );
+$GLOBALS['o'][ T_Migration::CONVERGENCE_WAIT_STARTED_OPTION ]['startedAt'] = $T - 25200;
+$r = T_Migration::advance_post_upgrade_convergence( microtime( true ) + 5 );
+ok( 'started' === $r['status'], '  and 6 h after that restart the cap applies normally' );
+$x1 = T_Migration::convergence_wait_anchor( array( 'gapVersion' => '', 'startedAt' => $T - 500 ), '', $T, '10.34.78' );
+$x2 = T_Migration::convergence_wait_anchor( $x1, '', $T + 60, '10.34.78' );
+ok( $T - 500 === $x1['startedAt'] && $x1 === $x2 && $T + 60 === T_Migration::convergence_wait_anchor( array( 'gapVersion' => '', 'codeVersion' => '10.34.77', 'startedAt' => $T - 500 ), '', $T + 60, '10.34.78' )['startedAt'], '  no gap version at all: the anchor is stable (no restart loop); a recorded older plugin version restarts it' );
+/* The stamp itself: the real block of mobo-core.php runs for the mobo-cron.php bootstrap too. */
+$main = (string) file_get_contents( dirname( __DIR__ ) . '/wp-content/plugins/mobo-core/mobo-core.php' );
+$sa = strpos( $main, "if ( MOBO_CORE_VERSION !== \$current_db_version && '' !== \$current_db_version && ( false === get_option( 'mobo_core_upgrade_gap_started_at', false )" );
+$sb = strpos( $main, "\n\t\t}\n", $sa );
+$stamp = false !== $sa ? substr( $main, $sa, $sb - $sa + 4 ) : '';
+$runner_gate = strpos( $main, 'if ( MOBO_CORE_VERSION !== $current_db_version && ! $is_budgeted_cron_bootstrap ) {' );
+ok( '' !== $stamp && false === strpos( $stamp, '$is_budgeted_cron_bootstrap' ) && $sa < $runner_gate, 'mobo-core.php: the gap stamp is outside the non-cron condition' );
+$run_stamp = function ( $current_db_version, $is_budgeted_cron_bootstrap ) use ( $stamp ) { eval( $stamp ); };
+$GLOBALS['o'] = array( 'mobo_core_upgrade_gap_version' => '10.34.77', 'mobo_core_upgrade_gap_started_at' => 100, 'mobo_core_post_upgrade_order_catchup_done' => 1 );
+$run_stamp( '10.34.77', true );
+ok( '10.34.78' === get_option( 'mobo_core_upgrade_gap_version' ) && get_option( 'mobo_core_upgrade_gap_started_at' ) >= $T, '  executed as the mobo-cron.php bootstrap with the DB still at 10.34.77: gap version and start stamped' );
+$GLOBALS['o'] = array( 'mobo_core_upgrade_gap_version' => '10.34.77' );
+$run_stamp( '10.34.78', true );
+$run_stamp( '', true );
+ok( '10.34.77' === get_option( 'mobo_core_upgrade_gap_version' ), '  not stamped once the DB version is current, nor on a fresh install' );
 
 echo "\n[9] review: a windowed run left by the stale3 build\n";
 Mobo_Core_Product_Sync::$starts = array();
