@@ -1,7 +1,7 @@
 {
   "version": "10.34.78",
   "algorithm": "sha256",
-  "generatedAt": "2026-11-24T13:02:10Z",
+  "generatedAt": "2026-11-24T13:40:15Z",
   "files": {
     "assets/admin/css/mobo-admin-components.css": "0a0589e2a37a5eee4e54e2008c41409ea4f9e5d44b6a614fc0409e8e8da360ed",
     "assets/admin/css/mobo-admin-core.css": "da27e853a70f179326d3a054d2ea2948afe5922abb79cc01c79910c431af263b",
@@ -250,7 +250,7 @@
     "includes/class-mobo-core-category-map.php": "0a4f476b502e85052b245f1d81d4bd7ea916a38b1975db0c72ddf5dad1672f8e",
     "includes/class-mobo-core-category-sync.php": "cb49c0536ad36207b9d8677c22774b5b31d99f579c91ee4039905d61137ff7b8",
     "includes/class-mobo-core-checkout-preflight.php": "a0e1c055965d0e7c72be5b9edce4f208665478a6006ec6ab672a0e0f83f6d459",
-    "includes/class-mobo-core-checkout-validator.php": "6fcd5907c8633b510e4335481b8c23e505fa5f6b67f3c941f15d6db60e4a51ad",
+    "includes/class-mobo-core-checkout-validator.php": "cce26e10662eba3c81e438dd18e384ae0fa2e585f605e9fce8176c89fb40746b",
     "includes/class-mobo-core-circuit-breaker.php": "291e30e9526ad1b161739864e0a5ee39a36dadb8a7fb061747bccc05f9994609",
     "includes/class-mobo-core-clone-guard.php": "0178301b50c1dc0962a32939e0c9771fde050928114fa37af98b264e70d66f20",
     "includes/class-mobo-core-connection-context.php": "7c9adc00dc3caef1e2d6d4aff58bf33b02b1a757a97d9845ec993fbbf8c10922",
@@ -380,7 +380,7 @@
     "includes/class-mobo-core-source-visibility.php": "484481a11b1eb13171bf7d6759e84d5f3b801364239055e0687c91edde44acde",
     "includes/class-mobo-core-state-store.php": "1aecc488c1815e3feac41c40dfa09e9d1ab6b084190aee15bc9f35ad20fd81c0",
     "includes/class-mobo-core-stock-policy.php": "301424447973eeee1cbdb7c59eab5d6c6babd8b0c414e7413cfdf80c04df8a65",
-    "includes/class-mobo-core-storage-backfill.php": "e072d09fdaa041abcb00459aee50f78e99bef8b91f3d300e133d9343b961846d",
+    "includes/class-mobo-core-storage-backfill.php": "805717f8dcabedab4e2f20ef8978830e871a02186041f7d8d24ae4b7ef1fcf2a",
     "includes/class-mobo-core-storage-bridge.php": "5fa301ee7e36643a70b9ad458878af8c9bb8c7e26938fc641e20fe9091d44f40",
     "includes/class-mobo-core-storage-custom-only-gate.php": "82603ccd2c8e8391f890269324587199f62cf1c4d189a4f843cb751e6687c82a",
     "includes/class-mobo-core-storage-entity-meta-retirement.php": "d1c5de6a7414ac12110b71c8f00503a0a348b8bcc0849dac4acf4ca7378729f3",
