@@ -719,7 +719,7 @@ $oldI = $mk( 1080, 10 * $D6, array() );
 $tzI  = $mk( 1081, 3600, $S + array( '_mobo_order_id' => 9180, '_mobo_order_submitted_at' => time() - 3600 - 12600 + 100 ) );
 $oldI->meta = $tzI->meta;
 check( 'copied' !== $pf( $tzI ) && ! $clr( $tzI ) && ! $qd( 1081 ), 'I timezone-skewed genuine order with an older carrier: never "copied", no clear, never bought again' );
-check( 'mobo_core_bought_status_scan_done_v4' === $V::BOUGHT_HEAL_DONE, 'the scan option is v4 (stores that ran a dev v3 build re-scan once)' );
+check( 'mobo_core_bought_status_scan_done_v5' === $V::BOUGHT_HEAL_DONE, 'the scan option is v5 (test stores that ran a v4 build re-scan once)' );
 
 
 echo "\n[13] review of 4b6e659: no clear action; own record never proves a shared Mobo order; revenue ledger\n";
@@ -886,7 +886,7 @@ $GLOBALS['opts']['gmt_offset'] = 0;   $w0  = $V::allowed_timezone_skew();
 $GLOBALS['opts']['gmt_offset'] = -5;  $w5  = $V::allowed_timezone_skew();
 $GLOBALS['opts']['gmt_offset'] = 14;  $w14 = $V::allowed_timezone_skew();
 $GLOBALS['opts']['gmt_offset'] = 3.5;
-check( 3600 === $w0 && 21600 === $w5 && 50400 === $w14, '(4) window = |site UTC offset| + 1 h, capped at 14 h (UTC: 1 h; UTC-5: 6 h; UTC+14: 14 h)' );
+check( 3600 === $w0 && 3600 === $w5 && 50400 === $w14, '(4) window = max(0, site UTC offset) + 1 h, capped at 14 h (UTC: 1 h; UTC-5: 1 h; UTC+14: 14 h)' );
 $GLOBALS['opts']['gmt_offset'] = 0;
 $GLOBALS['orders'] = array(); $q4();
 $z = $mk( 1300, 3600, $S + array( '_mobo_order_id' => 9500, '_mobo_order_submitted_at' => time() - 3600 - 12600, '_mobo_revenue_ledger_v1' => array( 'orderId' => 1300 ) ), 'checkout', 'completed' );
@@ -919,6 +919,40 @@ $vsrc6 = file_get_contents( $inc . 'class-mobo-core-checkout-validator.php' );
 $rb = substr( $vsrc6, strpos( $vsrc6, 'Re-run now: a deleted twin clears the flag on this page view.' ) - 300, 600 );
 $pf( $ab );
 check( '' === $ab->get_meta( '_mobo_order_bought_unproven' ) && false !== strpos( $rb, '$this->bought_proof( $order );' ), '(6) after the twin is deleted the proof clears the flag; the admin box re-runs it on view' );
+
+/* (11) the ledger naming a deleted order outranks time / record evidence (no submitted_at, a non-Unix one, an 'original' time). */
+$GLOBALS['orders'] = array(); $q4();
+$GLOBALS['upload_base'] = sys_get_temp_dir() . '/mobo_b11_' . getmypid(); @mkdir( $GLOBALS['upload_base'], 0777, true );
+$lp11 = new ReflectionMethod( $V, 'submission_ledger_path' ); $lp11->setAccessible( true ); $path11 = $lp11->invoke( $cv ); @mkdir( dirname( $path11 ), 0777, true );
+file_put_contents( $path11, json_encode( array( 'seq' => 1, 'orders' => array( '1400' => 9600 ), 'created' => array() ) ) ); // #1400 bought 9600, then permanently deleted
+$n1 = $mk( 1402, 2 * $D6, $S + array( '_mobo_order_id' => 9600 ) );
+check( 'unproven' === $pf( $n1 ) && '' === $n1->get_meta( '_mobo_order_bought_for' ), '(11) no submitted_at, the ledger names deleted #1400: unproven, not bound' );
+unset( $GLOBALS['orders'][1402] );
+$n2 = $mk( 1403, 2 * $D6, $S + array( '_mobo_order_id' => 9600, '_mobo_order_submitted_at' => 'yesterday' ) );
+check( 'unproven' === $pf( $n2 ), '(11) non-Unix submitted_at, the ledger names deleted #1400: unproven' );
+unset( $GLOBALS['orders'][1403] );
+$n3 = $mk( 1404, 2 * $D6, $S + array( '_mobo_order_id' => 9600, '_mobo_order_submitted_at' => time() - 2 * $D6 + 30 ) );
+check( 'unproven' === $pf( $n3 ) && '' === $n3->get_meta( '_mobo_order_bought_for' ), '(11) an \'original\' purchase time, the ledger names deleted #1400: unproven, not bound' );
+/* (12) the scan flags a lonely order the ledger does not name as its buyer. */
+delete_option( '_unused_' ); $n3->delete_meta_data( '_mobo_order_bought_unproven' );
+$scan7();
+check( 'unproven' === $n3->get_meta( '_mobo_order_bought_unproven' ), '(12) the scan flags a lonely order whose Mobo order the ledger gives to deleted #1400' );
+/* (13) the late already-sent check keeps the guard of an unproven order whose guard names another Mobo order. */
+$gp13 = new ReflectionMethod( $V, 'order_payment_guard_path' ); $gp13->setAccessible( true );
+$rc13 = new ReflectionMethod( $V, 'clear_payment_guard_if_owned' ); $rc13->setAccessible( true );
+$p1404 = $gp13->invoke( $cv, 1404 ); @mkdir( dirname( $p1404 ), 0777, true );
+file_put_contents( $p1404, json_encode( array( 'orderId' => 1404, 'state' => 'payment_inflight', 'context' => array( 'moboOrderId' => 7777 ) ) ) );
+$rc13->invoke( $cv, $n3 );
+$kept13 = is_file( $p1404 );
+file_put_contents( $p1404, json_encode( array( 'orderId' => 1404, 'state' => 'payment_inflight', 'context' => array( 'moboOrderId' => 9600 ) ) ) );
+$rc13->invoke( $cv, $n3 );
+check( $kept13 && ! is_file( $p1404 ), '(13) shared guard rule: another Mobo order -> kept; the same Mobo order -> cleared' );
+file_put_contents( $p1404, json_encode( array( 'orderId' => 1404, 'state' => 'payment_inflight', 'context' => 'broken' ) ) );
+$rc13->invoke( $cv, $n3 );
+check( is_file( $p1404 ), '(13) a string guard context gives no warning and keeps the guard of an unproven order' );
+$vsrc13 = file_get_contents( $inc . 'class-mobo-core-checkout-validator.php' );
+check( 2 === substr_count( $vsrc13, '$this->clear_payment_guard_if_owned(' ) && false === strpos( $vsrc13, "already_sent_to_mobo( \$fresh ) ) {\n\t\t\t\t\$this->clear_order_payment_guard(" ), '(13) both already-sent returns use the shared guard rule' );
+@unlink( $p1404 ); @unlink( $path11 ); $GLOBALS['upload_base'] = '';
 
 check( empty( $GLOBALS['http_calls'] ), 'no Source request in the whole suite (nothing purchased)' );
 
