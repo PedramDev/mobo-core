@@ -34,6 +34,8 @@
  *      a variation's own exclusion stays unless it was mirrored.
  * [13] post reads fail closed (unit / retry), heal reads fail closed, the
  *      cron runner continues cleanup / heal / prune after the stamp.
+ * [14] the heal trusts Migration_Quarantine::last_read_failed() (an earlier
+ *      failed, cached-empty read); the runner prunes every Connection.
  * [10] a successful retry (or a gone parent) releases the whole family: the
  *      variations' exclusion and quarantine problems resolve; one-time heal
  *      of families an earlier build released parent-only.
@@ -145,6 +147,7 @@ final class Mobo_Core_Migration_Quarantine {
 	public static function all() { if ( ! empty( $GLOBALS['marks_fail'] ) ) { $GLOBALS['wpdb']->last_error = 'simulated failure'; return array(); } return $GLOBALS['marks']; }
 	public static function is_marked( $id ) { return isset( $GLOBALS['marks'][ absint( $id ) ] ); }
 	public static function unmark( $id ) { unset( $GLOBALS['marks'][ absint( $id ) ] ); return true; }
+	public static function last_read_failed() { return ! empty( $GLOBALS['marks_read_failed'] ); }
 }
 final class Mobo_Core_Storage_Operational_Meta_Retirement { public static $fenced = false; public static function is_fenced() { return self::$fenced; } }
 /** Bridge: one product can never mirror (as on griffinstore) until $fixed. */
@@ -725,6 +728,23 @@ $m = $B::maintenance_from_runner();
 t_check( false === $m['cleanup'] && false === $m['heal'] && 0 === $m['pruned'], '...then option-gated no-ops' );
 $cr = file_get_contents( $inc . 'class-mobo-core-cron-runner.php' );
 t_check( false !== strpos( $cr, "Mobo_Core_Storage_Backfill::maintenance_from_runner();" ) && false !== strpos( $cr, "self::set_stage( 'backfill-maintenance' );" ), 'the cron runner calls it (leftover budget, not while the upgrade is paused)' );
+
+echo "\n[14] earlier failed marks read; prune every Connection\n";
+$reset_all(); $GLOBALS['bound'] = array( 90002 => true );
+$link->query( "INSERT INTO wp_posts (ID, post_type, post_status) VALUES (90002, 'product', 'publish')" );
+$GLOBALS['marks'] = array( 90002 => array( 'w' => 'backfill' ) );
+$GLOBALS['problems']['migration_object_quarantined|90002'] = array( 'object_id' => '90002', 'severity' => 'warn' );
+$GLOBALS['marks_read_failed'] = true; // an earlier query of all() failed; last_error was cleared by later queries
+t_check( false === $B::heal_released_families() && false === get_option( 'mobo_core_backfill_family_heal_v1', false ) && isset( $GLOBALS['marks'][90002] ) && isset( $GLOBALS['problems']['migration_object_quarantined|90002'] ), 'heal: Migration_Quarantine::last_read_failed() -> not done, nothing unmarked, no notice resolved' );
+$GLOBALS['marks_read_failed'] = false;
+t_check( true === $B::heal_released_families(), '...done once the marks read is good' );
+/* The runner prunes every Connection's excluded list. */
+$reset_all(); $GLOBALS['bound'] = array();
+$link->query( "INSERT INTO wp_posts (ID, post_type, post_status) VALUES (99001, 'product', 'publish')" );
+update_option( 'mobo_core_storage_backfill_excluded_2', array( 83001 => array( 'mapId' => 83001, 'postId' => 99001, 'guid' => 'c2a', 'kind' => 'product', 'reason' => 'x', 'excludedAt' => time() ), 83002 => array( 'mapId' => 83002, 'postId' => 99002, 'guid' => 'c2b', 'kind' => 'product', 'reason' => 'x', 'excludedAt' => time() ) ) );
+$m = $B::maintenance_from_runner();
+$c2 = get_option( 'mobo_core_storage_backfill_excluded_2', array() );
+t_check( 1 === $m['pruned'] && isset( $c2[83001] ) && ! isset( $c2[83002] ), 'maintenance: a deleted product in Connection 2\'s excluded list is pruned (not only the current Connection)' );
 
 echo "\n" . $GLOBALS['checks'] . ' checks, ' . $GLOBALS['fails'] . ' failure(s) on PHP ' . PHP_VERSION . "\n";
 exit( $GLOBALS['fails'] > 0 ? 1 : 0 );

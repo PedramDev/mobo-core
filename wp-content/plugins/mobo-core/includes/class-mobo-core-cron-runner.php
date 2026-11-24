@@ -1256,6 +1256,18 @@ class Mobo_Core_Cron_Runner {
 			}
 			self::set_stage( 'runner-tail' );
 		}
+		/* Bought-status heal (throttled): also when automatic ordering is off and
+		 * the order queue stage does not run. */
+		if ( ! $lock_lost && ! $upgrade_paused && class_exists( 'Mobo_Core_Checkout_Validator' ) && method_exists( 'Mobo_Core_Checkout_Validator', 'heal_bought_statuses' )
+			&& $this->has_time_remaining( $deadline, (float) $config['safetyMarginSeconds'] + 2.0 ) ) {
+			self::set_stage( 'bought-status-heal' );
+			try {
+				$aggregate['boughtStatusHeal'] = ( new Mobo_Core_Checkout_Validator() )->heal_bought_statuses();
+			} catch ( Throwable $e ) {
+				$aggregate['boughtStatusHeal'] = $this->exception_result( 'bought-status-heal-exception', $e );
+			}
+			self::set_stage( 'runner-tail' );
+		}
 
 		/*
 		 * Health/read-cache refresh is owned by the same deterministic real cron as

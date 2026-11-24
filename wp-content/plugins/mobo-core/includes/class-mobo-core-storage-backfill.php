@@ -843,9 +843,7 @@ final class Mobo_Core_Storage_Backfill {
 		if ( false === get_option( self::FAMILY_HEAL_OPTION, false ) ) {
 			$out['heal'] = self::heal_released_families();
 		}
-		if ( ! empty( self::excluded() ) ) {
-			$out['pruned'] = self::prune_gone_excluded();
-		}
+		$out['pruned'] = self::prune_every_connection();
 		return $out;
 	}
 
@@ -975,7 +973,7 @@ final class Mobo_Core_Storage_Backfill {
 			$cursor = absint( get_option( self::FAMILY_HEAL_CURSOR, 0 ) );
 			$wpdb->last_error = ''; // Judge only the read below.
 			$marks  = Mobo_Core_Migration_Quarantine::all();
-			if ( self::query_failed( $marks ) || ! is_array( $marks ) ) {
+			if ( self::query_failed( $marks ) || ! is_array( $marks ) || ( method_exists( 'Mobo_Core_Migration_Quarantine', 'last_read_failed' ) && Mobo_Core_Migration_Quarantine::last_read_failed() ) ) {
 				return false; // An empty list on a failed read is not "no marks".
 			}
 			ksort( $marks );
@@ -1140,6 +1138,29 @@ final class Mobo_Core_Storage_Backfill {
 				self::drop_excluded( $map_id, $entry );
 				$dropped++;
 			}
+		}
+		return $dropped;
+	}
+
+	/** @return int Dropped across every Connection's excluded list (fail closed). */
+	private static function prune_every_connection() {
+		global $wpdb;
+		$names = $wpdb->get_col( $wpdb->prepare( "SELECT option_name FROM {$wpdb->options} WHERE option_name LIKE %s", $wpdb->esc_like( self::EXCLUDED_OPTION . '_' ) . '%' ) );
+		if ( self::query_failed( $names ) ) {
+			return 0;
+		}
+		$dropped = 0;
+		foreach ( (array) $names as $name ) {
+			$cid = absint( substr( (string) $name, strlen( self::EXCLUDED_OPTION . '_' ) ) );
+			if ( $cid <= 0 ) {
+				continue;
+			}
+			$prune = static function () {
+				return empty( self::excluded() ) ? 0 : self::prune_gone_excluded();
+			};
+			$dropped += absint( class_exists( 'Mobo_Core_Connection_Context' ) && method_exists( 'Mobo_Core_Connection_Context', 'run' ) && $cid !== self::connection_id()
+				? Mobo_Core_Connection_Context::run( $cid, $prune )
+				: $prune() );
 		}
 		return $dropped;
 	}
@@ -1314,7 +1335,11 @@ final class Mobo_Core_Storage_Backfill {
 		global $wpdb;
 		$marked = array();
 		if ( class_exists( 'Mobo_Core_Migration_Quarantine' ) ) {
-			foreach ( Mobo_Core_Migration_Quarantine::all() as $post_id => $entry ) {
+			$all = Mobo_Core_Migration_Quarantine::all();
+			if ( method_exists( 'Mobo_Core_Migration_Quarantine', 'last_read_failed' ) && Mobo_Core_Migration_Quarantine::last_read_failed() ) {
+				return false; // Unknown marks: convert nothing now.
+			}
+			foreach ( $all as $post_id => $entry ) {
 				if ( 'backfill' === (string) ( $entry['w'] ?? '' ) ) {
 					$marked[] = absint( $post_id );
 				}
