@@ -6766,11 +6766,12 @@ class Mobo_Core_Checkout_Validator {
 	 *              always created after the original was bought), or - with no
 	 *              time evidence - the revenue record names this order id.
 	 *              A proven unbound order gets its binding written now.
-	 *  - copied:   the binding names another order (and the purchase predates this
-	 *              order), or the purchase predates this order;
-	 *  - unproven: no evidence either way, or a binding to another order with a
-	 *              purchase recorded after this order was created (an import with
-	 *              new ids that kept the creation date - never treated as a copy).
+	 *  - copied:   the binding names another order (always - the purchase time
+	 *              never overrides it), or, with no binding, the purchase predates
+	 *              this order;
+	 *  - unproven: no evidence either way.
+	 * Copies are flagged and never bought automatically; an import (new id) is
+	 * never stripped on creation (see strip_copied_purchase_meta_on_new_order()).
 	 *
 	 * @param WC_Order $order Order.
 	 * @return string proven|copied|unproven
@@ -6780,10 +6781,9 @@ class Mobo_Core_Checkout_Validator {
 		$bound    = absint( $order->get_meta( self::META_BOUGHT_FOR, true ) );
 		$time     = $this->purchase_time_verdict( $order );
 		if ( $bound > 0 ) {
-			if ( $bound === $order_id ) {
-				return 'proven';
-			}
-			return 'original' === $time ? 'unproven' : 'copied';
+			/* A binding naming ANOTHER order always means copied: the purchase time
+			 * never overrides it (a late copy carries the source's submitted_at). */
+			return $bound === $order_id ? 'proven' : 'copied';
 		}
 		$mobo_id = absint( $order->get_meta( '_mobo_order_id', true ) );
 		if ( $mobo_id > 0 && $this->ledger_mobo_order_id( $order_id, $order ) === $mobo_id ) {
@@ -6810,6 +6810,12 @@ class Mobo_Core_Checkout_Validator {
 	 */
 	private function purchase_time_verdict( $order ) {
 		return self::purchase_time_verdict_with( absint( $order->get_meta( '_mobo_order_submitted_at', true ) ), self::order_created_timestamp( $order ) );
+	}
+
+	/** @return bool The order was created by an import (its purchase may be genuine: never stripped). */
+	private static function created_by_import( $order ) {
+		$via = method_exists( $order, 'get_created_via' ) ? sanitize_key( (string) $order->get_created_via() ) : '';
+		return '' !== $via && false !== strpos( $via, 'import' );
 	}
 
 	/** Pure: see purchase_time_verdict(). @return string */
@@ -6954,8 +6960,8 @@ class Mobo_Core_Checkout_Validator {
 		 * a sync / re-save of a genuinely bought order must never lose its
 		 * purchase state (that could buy it twice). Unprovable meta stays and is
 		 * flagged for review by the bought lock instead. */
-		if ( ! $has || 'copied' !== $this->bought_proof( $order ) || 'copy' !== $this->purchase_time_verdict( $order ) ) {
-			return; // An import (creation date kept) or no time evidence: only flagged later, never stripped.
+		if ( ! $has || 'copied' !== $this->bought_proof( $order ) || 'copy' !== $this->purchase_time_verdict( $order ) || self::created_by_import( $order ) ) {
+			return; // An import (new id: created_via import, or creation date kept) or no time evidence: only flagged later, never stripped.
 		}
 		$from    = $bound > 0 ? $bound : 0;
 		$removed = 0;

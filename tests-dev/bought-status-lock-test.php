@@ -135,6 +135,8 @@ class WC_Order {
 	public function save() { return $this->id; }
 	public function save_meta_data() { return true; }
 	public function add_order_note( $n ) { $this->notes[] = $n; }
+	public $created_via = 'checkout';
+	public function get_created_via() { return $this->created_via; }
 	public function get_meta_data() { $out = array(); foreach ( $this->meta as $k => $v ) { $out[] = (object) array( 'key' => $k, 'value' => $v ); } return $out; }
 	public $created = 0; public $paid = 0; public $refunded = 0;
 	public function get_date_created() { return $this->created ? new T_Date( $this->created ) : null; }
@@ -423,7 +425,7 @@ $GLOBALS['orders'][6006] = $imp;
 $cv->strip_copied_purchase_meta_on_new_order( 6006, $imp );
 check( 770006006 === $imp->get_meta( '_mobo_order_id' ) && 4242 === $imp->get_meta( '_mobo_order_bought_for' ), 'import (new id, original creation date kept, binding to the old id): NOT stripped - never bought twice' );
 $cv->handle_order_status_changed( 6006, 'pending', 'processing', $imp );
-check( 'unproven' === $imp->get_meta( '_mobo_order_bought_unproven' ) && ! isset( q_rows()['6006'] ), '...only flagged (unproven, not "copied"), never queued' );
+check( 'copied' === $imp->get_meta( '_mobo_order_bought_unproven' ) && ! isset( q_rows()['6006'] ) && 770006006 === $imp->get_meta( '_mobo_order_id' ), '...flagged (a binding to another order is always "copied"), never stripped, never queued' );
 
 echo "\n[8b] the walker\n";
 $GLOBALS['orders'] = array(); $GLOBALS['opts']['mobo_core_mobo_order_submission_queue'] = array();
@@ -446,13 +448,49 @@ echo "\n[8c] administrator: clear copied purchase data\n";
 $GLOBALS['opts']['mobo_core_mobo_order_submission_queue'] = array();
 $res = $cv->clear_copied_purchase( $w1, 7 );
 check( is_wp_error( $res ) && 770006101 === $w1->get_meta( '_mobo_order_id' ), 'refused for a proven (genuinely bought) order' );
-$res = $cv->clear_copied_purchase( $imp, 7 );
-check( is_wp_error( $res ) && 770006006 === $imp->get_meta( '_mobo_order_id' ), 'refused for an unproven order (e.g. an import)' );
+$unp = order_at( 6110, 600, array( '_mobo_order_submitted' => 'yes', '_mobo_order_id' => 770006110, '_mobo_order_submit_status' => 'success' ) ); $GLOBALS['orders'][6110] = $unp; // no binding, no time, no record
+$res = $cv->clear_copied_purchase( $unp, 7 );
+check( is_wp_error( $res ) && 770006110 === $unp->get_meta( '_mobo_order_id' ), 'refused for an unproven order (no evidence either way)' );
 $w2->notes = array();
 $res = $cv->clear_copied_purchase( $w2, 7 );
 check( true === $res && '' === $w2->get_meta( '_mobo_order_id' ) && '' === $w2->get_meta( '_mobo_order_submitted' ) && '' === $w2->get_meta( '_mobo_order_bought_unproven' ) && isset( q_rows()['6102'] ) && false !== strpos( $w2->notes[0], '#7' ), 'a proven copy: purchase meta stripped (note with the user), then queued for a normal purchase' );
 $h = substr( $src_hooks, strpos( $src_hooks, 'public function handle_admin_clear_copied_purchase()' ), 900 );
 check( false !== strpos( $h, "current_user_can( 'manage_woocommerce' )" ) && false !== strpos( $h, "check_admin_referer( 'mobo_core_clear_copied_purchase_' . \$order_id );" ) && false !== strpos( $h, "empty( \$_POST['mobo_confirm'] )" ), 'admin action: capability, nonce and an explicit confirmation' );
+
+
+echo "\n[9] env-matrix-b rules (306b601 live cases)\n";
+$GLOBALS['opts']['mobo_core_mobo_order_submission_queue'] = array();
+$P_ = new ReflectionMethod( $V, 'bought_proof' ); $P_->setAccessible( true );
+/* (a) late copy: created AFTER the original (#1541) was bought; carries the source's submitted_at AND bought_for = 1541. */
+$late = order_at( 7001, 600, array( '_mobo_order_submitted' => 'yes', '_mobo_order_id' => 880001541, '_mobo_order_submit_status' => 'success', '_mobo_order_bought_for' => 1541, '_mobo_order_submitted_at' => time() + 120 ) );
+$GLOBALS['orders'][7001] = $late;
+check( 'copied' === $P_->invoke( $cv, $late ), 'late copy with bought_for = another order: copied - submitted_at (even after this order\'s creation) never overrides the binding' );
+$cv->handle_order_status_changed( 7001, 'pending', 'processing', $late );
+check( 'copied' === $late->get_meta( '_mobo_order_bought_unproven' ) && ! isset( q_rows()['7001'] ) && empty( $GLOBALS['http_calls'] ), '...flagged, never bought automatically' );
+/* (b) 10.33.67 processing order: no bought_for, submitted_at after its creation -> proven. */
+$p67 = order_at( 7002, 7200, array( '_mobo_order_submitted' => 'yes', '_mobo_order_id' => 880007002, '_mobo_order_submit_status' => 'success', '_mobo_order_submitted_at' => time() - 7000 ) );
+$GLOBALS['orders'][7002] = $p67;
+check( 'proven' === $P_->invoke( $cv, $p67 ) && 7002 === $p67->get_meta( '_mobo_order_bought_for' ), '10.33.67 processing order (no bought_for, submitted_at >= created - 60 s): proven, binding written' );
+/* (c) 10.33.67 renewal copy: no bought_for, submitted_at before its creation -> copied. */
+$r67 = order_at( 7003, 600, array( '_mobo_order_submitted' => 'yes', '_mobo_order_id' => 880007000, '_mobo_order_submit_status' => 'success', '_mobo_order_submitted_at' => time() - 86400 * 30 ) );
+$GLOBALS['orders'][7003] = $r67;
+check( 'copied' === $P_->invoke( $cv, $r67 ), '10.33.67 renewal copy (no bought_for, submitted_at < created - 60 s): copied' );
+$cv->handle_order_status_changed( 7003, 'pending', 'processing', $r67 );
+check( 'copied' === $r67->get_meta( '_mobo_order_bought_unproven' ) && ! isset( q_rows()['7003'] ), '...flagged, never bought automatically' );
+check( 'original' === $V::purchase_time_verdict_with( 1000, 1060 ) && 'copy' === $V::purchase_time_verdict_with( 1000, 1061 ) && 'unknown' === $V::purchase_time_verdict_with( 0, 1061 ), 'the 60 s tolerance boundary' );
+/* (d) import with a new id: submitted_at < date_created (import time), created_via import, binding to the old id. */
+$imp2 = order_at( 7004, 600, array( '_mobo_order_submitted' => 'yes', '_mobo_order_id' => 880000999, '_mobo_order_submit_status' => 'success', '_mobo_order_bought_for' => 999, '_mobo_order_submitted_at' => time() - 86400 * 90 ) );
+$imp2->created_via = 'import';
+$GLOBALS['orders'][7004] = $imp2;
+$cv->strip_copied_purchase_meta_on_new_order( 7004, $imp2 );
+check( 880000999 === $imp2->get_meta( '_mobo_order_id' ) && 999 === $imp2->get_meta( '_mobo_order_bought_for' ) && 0 === count( $imp2->notes ), 'import with a new id (created_via import): NOT stripped on creation' );
+$cv->handle_order_status_changed( 7004, 'pending', 'processing', $imp2 );
+check( 'copied' === $imp2->get_meta( '_mobo_order_bought_unproven' ) && 'yes' === $imp2->get_meta( '_mobo_order_requires_review' ) && ! isset( q_rows()['7004'] ), '...only flagged for review, never bought automatically (never bought twice)' );
+/* the same shape NOT from an import, created after the purchase: a real copy, stripped on creation */
+$cp = order_at( 7005, 600, array( '_mobo_order_submitted' => 'yes', '_mobo_order_id' => 880000999, '_mobo_order_submit_status' => 'success', '_mobo_order_bought_for' => 999, '_mobo_order_submitted_at' => time() - 86400 * 90 ) );
+$GLOBALS['orders'][7005] = $cp;
+$cv->strip_copied_purchase_meta_on_new_order( 7005, $cp );
+check( '' === $cp->get_meta( '_mobo_order_id' ), '(control) the same shape from a duplication plugin is stripped on creation and bought normally' );
 
 check( empty( $GLOBALS['http_calls'] ), 'no Source request in the whole suite (nothing purchased)' );
 
