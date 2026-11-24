@@ -341,7 +341,6 @@ final class Mobo_Core_Revision_Intake {
 		return $removed;
 	}
 
-	/** A locally excluded product is never applied: do not mark it. @return bool */
 	/**
 	 * Pure: whether product sync will NOT create the product from this event:
 	 * a ProductUpdated item whose payload does not allow creation, or an
@@ -364,6 +363,7 @@ final class Mobo_Core_Revision_Intake {
 			&& Mobo_Core_Source_Visibility::HIDDEN === Mobo_Core_Source_Visibility::variant_page_parent_visibility( $data );
 	}
 
+	/** A locally excluded product is never applied: do not mark it. @return bool */
 	private static function excluded( $guid, $item ) {
 		if ( ! class_exists( 'Mobo_Core_Product_Exclusions' ) ) {
 			return false;

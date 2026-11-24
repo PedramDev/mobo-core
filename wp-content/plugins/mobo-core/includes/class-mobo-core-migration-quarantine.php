@@ -100,22 +100,49 @@ final class Mobo_Core_Migration_Quarantine {
 	/** @return array<int,array> */
 	public static function all() {
 		if ( null === self::$items ) {
-			self::$items = array();
-			$raw = get_option( self::OPTION, array() );
+			$items  = array();
+			$failed = false;
+			$raw    = self::read_option( self::OPTION, array(), $failed );
 			for ( $page = 0; $page <= self::MAX_PAGES; $page++ ) {
 				if ( $page > 0 ) {
-					$raw = get_option( self::page_option( $page ), null );
+					$raw = self::read_option( self::page_option( $page ), null, $failed );
 					if ( ! is_array( $raw ) ) { break; }
 				}
 				if ( is_array( $raw ) ) {
 					foreach ( $raw as $post_id => $entry ) {
 						$post_id = absint( $post_id );
-						if ( $post_id > 0 && is_array( $entry ) ) { self::$items[ $post_id ] = $entry; }
+						if ( $post_id > 0 && is_array( $entry ) ) { $items[ $post_id ] = $entry; }
 					}
 				}
 			}
+			self::$read_failed = $failed;
+			if ( $failed ) {
+				return $items; // Never cached: an empty / partial list on a failed read is not "no marks".
+			}
+			self::$items = $items;
 		}
 		return self::$items;
+	}
+
+	/** @var bool The last uncached read of the marks failed (see last_read_failed()). */
+	private static $read_failed = false;
+
+	/** @return bool Whether the last uncached all() read hit a database error. */
+	public static function last_read_failed() {
+		return self::$read_failed;
+	}
+
+	/** get_option() with the database error of THIS read recorded. @return mixed */
+	private static function read_option( $name, $default, &$failed ) {
+		global $wpdb;
+		if ( isset( $wpdb ) && is_object( $wpdb ) ) {
+			$wpdb->last_error = '';
+		}
+		$value = get_option( $name, $default );
+		if ( isset( $wpdb ) && is_object( $wpdb ) && '' !== (string) $wpdb->last_error ) {
+			$failed = true;
+		}
+		return $value;
 	}
 
 	/** @return int */
