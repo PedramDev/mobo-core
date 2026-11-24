@@ -12,10 +12,11 @@
  *  [2] every later hold / scope writer leaves a bought order untouched;
  *  [3] scope (exclusion / quarantine) still applies to an order not yet submitted;
  *  [4] an already-overwritten bought order shows as bought again (hook /
- *      periodic heal, fail closed); a real post-purchase review reason is kept;
- *  [5] renewals / resubscribes / duplicates never inherit the purchase state
- *      (a renewal copy is bought normally); unprovable purchase meta is never
- *      stripped, never bought automatically, flagged once;
+ *      one-pass scan, fail closed); a real post-purchase review reason is kept;
+ *  [5] renewals / resubscribes never inherit the purchase state (a renewal is
+ *      bought normally); duplicates are never stripped automatically (flagged,
+ *      bought once after the administrator clears a proven copy); unprovable
+ *      purchase meta is never bought automatically, flagged once;
  *  [6] every real review reason survives the restore;
  *  [7] the status hook judges a fresh order;
  *  [8] 10.33.67-shaped orders (no binding, no ledger file): proven by the
@@ -27,6 +28,9 @@
  *      needs POSITIVE LOCAL PROOF of a source order in this store; anything
  *      else is at most "unproven" (verify in the Mobo panel), never stripped,
  *      never clearable, never bought automatically;
+ * [12] review of 810e964 (probe5): a copy source must OWN the purchase by
+ *      date-independent proof; an order's own revenue record / ledger entry
+ *      never lets it be "copied" (and binds it even when the id is shared);
  * [11] review of de362ef (probe4): the source needs a LOWER id; nothing is
  *      ever stripped automatically on new orders (copies are flagged, the
  *      administrator clears); never self-bound on time evidence while another
@@ -350,7 +354,7 @@ $restored = $cv->heal_bought_statuses();
 check( 1 === $restored && $untouched( $e ) && 'failed' === $f->get_meta( '_mobo_order_submit_status' ) && false !== get_option( $V::BOUGHT_HEAL_DONE, false ), 'scan: restores the overwritten bought order, leaves other statuses, done after one full pass' );
 check( $V::is_later_overwrite_status( 'blocked_quarantined' ) && $V::is_later_overwrite_status( 'held_stale' ) && ! $V::is_later_overwrite_status( 'success' ) && ! $V::is_later_overwrite_status( 'uncertain' ), 'later-overwrite statuses: blocked_* / held_* / holds; never success / uncertain' );
 
-echo "\n[5] renewals / duplicates never inherit the purchase state\n";
+echo "\n[5] renewals never inherit the purchase state; duplicates are flagged, never stripped automatically\n";
 $P0 = new ReflectionMethod( $V, 'bought_proof' ); $P0->setAccessible( true );
 $parent_rows = array(
 	array( 'meta_key' => '_mobo_order_submitted', 'meta_value' => 'yes' ), array( 'meta_key' => '_mobo_order_id', 'meta_value' => '880000001' ),
@@ -374,7 +378,7 @@ $dup = order_at( 5101, 60, array( '_mobo_order_submitted_at' => time() - 86400, 
 $GLOBALS['orders'][5101] = $dup;
 check( 880000001 === $dup->get_meta( '_mobo_order_id' ) && 0 === count( $dup->notes ), 'duplicate bound to local order #5001: NOT stripped on creation' );
 $cv->handle_order_status_changed( 5101, 'pending', 'processing', $dup );
-check( 'copied' === $dup->get_meta( '_mobo_order_bought_unproven' ) && ! isset( q_rows()['5101'] ) && false !== strpos( implode( ' ', $dup->notes ), 'اگر این سفارش بخشی از سفارش #5001 است یا از آن جدا شده، پاک نکنید' ), '...flagged copied (note: do not clear if it is part of / split from #5001), not bought automatically' );
+check( 'copied' === $dup->get_meta( '_mobo_order_bought_unproven' ) && ! isset( q_rows()['5101'] ) && false !== strpos( implode( ' ', $dup->notes ), 'اگر این سفارش بخشی از سفارش #5001 است، از آن جدا شده یا جایگزین/نسخه‌ی ویرایش‌شده‌ی سفارش #5001 است، پاک نکنید' ), '...flagged copied (note: do not clear a part of / split from / replacement or edited version of #5001), not bought automatically' );
 check( true === $cv->clear_copied_purchase( $dup, 2 ) && isset( q_rows()['5101'] ) && 'kept' === $dup->get_meta( '_billing_phone' ) && is_wp_error( $cv->clear_copied_purchase( $dup, 2 ) ), '...after the administrator clears it: bought once (purchase meta only, other meta kept; a second clear refused)' );
 /* A copy of a pre-binding order (purchase older than the copy): stripped only with the source in this store. */
 $dup2 = order_at( 5102, 60, array( '_mobo_order_submitted_at' => time() - 86400, '_mobo_order_submitted' => 'yes', '_mobo_order_id' => 880000007, '_mobo_order_submit_status' => 'success', '_mobo_revenue_ledger_v1' => array( 'orderId' => 4000 ) ) );
@@ -430,10 +434,10 @@ check( '' === $v2->get_meta( '_mobo_order_requires_review' ) && 6002 === $v2->ge
 $v3 = $legacy( 6003, 7200, 7000, array( '_mobo_order_submit_status' => 'blocked_quarantined', '_mobo_order_requires_review' => 'yes' ) );
 $cv->handle_order_status_changed( 6003, 'pending', 'processing', $v3 );
 check( 'success' === $v3->get_meta( '_mobo_order_submit_status' ) && '' === $v3->get_meta( '_mobo_order_requires_review' ), 'overwritten 10.33.67 order: restored to bought (the heal no longer refuses it)' );
-$GLOBALS['orders'][5994] = order_at( 5994, 86400 * 31, array( '_mobo_order_submitted' => 'yes', '_mobo_order_id' => 770006004, '_mobo_order_submit_status' => 'success' ) ); // its parent order, in this store
+$GLOBALS['orders'][5994] = order_at( 5994, 86400 * 31, array( '_mobo_order_submitted' => 'yes', '_mobo_order_id' => 770006004, '_mobo_order_submit_status' => 'success', '_mobo_revenue_ledger_v1' => array( 'orderId' => 5994 ) ) ); // its parent order, in this store (completed: own revenue record)
 $v4 = $legacy( 6004, 600, 86400 * 30, array( '_mobo_revenue_ledger_v1' => array( 'orderId' => 6004 ) ) ); // renewal copy: meta of a purchase a month older than the copy; completed -> own revenue record
 $cv->handle_order_status_changed( 6004, 'pending', 'processing', $v4 );
-check( 'copied' === $v4->get_meta( '_mobo_order_bought_unproven' ) && 'yes' === $v4->get_meta( '_mobo_order_requires_review' ) && ! isset( q_rows()['6004'] ) && 770006004 === $v4->get_meta( '_mobo_order_id' ), '10.33.67 renewal copy (purchase older than the order): copied, flagged, NOT stripped, never queued - even with its own revenue record' );
+check( 'unproven' === $v4->get_meta( '_mobo_order_bought_unproven' ) && 'yes' === $v4->get_meta( '_mobo_order_requires_review' ) && ! isset( q_rows()['6004'] ) && 770006004 === $v4->get_meta( '_mobo_order_id' ) && '' === $v4->get_meta( '_mobo_order_bought_for' ) && is_wp_error( $cv->clear_copied_purchase( $v4, 1 ) ), '10.33.67 renewal copy (purchase older than the order) that wrote its OWN revenue record: unproven (never "copied" while its own record names it), flagged, never self-bound, never cleared or bought' );
 /* A false flag of the previous build is cleared once proven. */
 $v5 = $legacy( 6005, 7200, 7000, array( '_mobo_order_bought_unproven' => 'copied', '_mobo_order_requires_review' => 'yes' ) );
 $cv->handle_payment_complete( 6005 );
@@ -448,7 +452,7 @@ check( 'unproven' === $imp->get_meta( '_mobo_order_bought_unproven' ) && ! isset
 echo "\n[8b] the walker\n";
 $GLOBALS['orders'] = array(); $GLOBALS['opts']['mobo_core_mobo_order_submission_queue'] = array();
 $w1 = $legacy( 6101, 7200, 7000 );                                                     // proven, unbound
-$GLOBALS['orders'][6090] = order_at( 6090, 86400 * 31, array( '_mobo_order_id' => 770006102 ) );   // the copy's source, in this store (not submitted itself here)
+$GLOBALS['orders'][6090] = order_at( 6090, 86400 * 31, array( '_mobo_order_id' => 770006102, '_mobo_revenue_ledger_v1' => array( 'orderId' => 6090 ) ) );   // the copy's source, in this store, owning the purchase (own record)
 $w2 = $legacy( 6102, 600, 86400 * 30 );                                                // copy
 $w3 = $legacy( 6103, 7200, 7000, array( '_mobo_order_submit_status' => 'recovering' ) ); // overwritten (recovering)
 $w4 = $legacy( 6104, 7200, 7000, array( '_mobo_order_submit_status' => 'not_mobo' ) );   // overwritten (not_mobo)
@@ -492,7 +496,7 @@ $p67 = order_at( 7002, 7200, array( '_mobo_order_submitted' => 'yes', '_mobo_ord
 $GLOBALS['orders'][7002] = $p67;
 check( 'proven' === $P_->invoke( $cv, $p67 ) && 7002 === $p67->get_meta( '_mobo_order_bought_for' ), '10.33.67 processing order (no bought_for, submitted_at >= created - 60 s): proven, binding written' );
 /* (c) 10.33.67 renewal copy: no bought_for, submitted_at before its creation -> copied. */
-$GLOBALS['orders'][6993] = order_at( 6993, 86400 * 31, array( '_mobo_order_submitted' => 'yes', '_mobo_order_id' => 880007000, '_mobo_order_submit_status' => 'success' ) );
+$GLOBALS['orders'][6993] = order_at( 6993, 86400 * 31, array( '_mobo_order_submitted' => 'yes', '_mobo_order_id' => 880007000, '_mobo_order_submit_status' => 'success', '_mobo_revenue_ledger_v1' => array( 'orderId' => 6993 ) ) );
 $r67 = order_at( 7003, 600, array( '_mobo_order_submitted' => 'yes', '_mobo_order_id' => 880007000, '_mobo_order_submit_status' => 'success', '_mobo_order_submitted_at' => time() - 86400 * 30 ) );
 $GLOBALS['orders'][7003] = $r67;
 check( 'copied' === $P_->invoke( $cv, $r67 ), '10.33.67 renewal copy (no bought_for, submitted_at < created - 60 s): copied' );
@@ -504,10 +508,10 @@ check( 'original' === $V::purchase_time_verdict_with( $t0, $t0 + 60 ) && 'copy' 
 $imp2 = order_at( 7004, 600, array( '_mobo_order_submitted' => 'yes', '_mobo_order_id' => 880000999, '_mobo_order_submit_status' => 'success', '_mobo_order_bought_for' => 999, '_mobo_order_submitted_at' => time() - 86400 * 90 ) );
 $imp2->created_via = 'import';
 $GLOBALS['orders'][7004] = $imp2;
-check( 880000999 === $imp2->get_meta( '_mobo_order_id' ) && 999 === $imp2->get_meta( '_mobo_order_bought_for' ) && 0 === count( $imp2->notes ), 'import with a new id (created_via import): NOT stripped on creation' );
+check( 880000999 === $imp2->get_meta( '_mobo_order_id' ) && 999 === $imp2->get_meta( '_mobo_order_bought_for' ) && 0 === count( $imp2->notes ), 'import with a new id (created_via import): purchase meta kept' );
 $cv->handle_order_status_changed( 7004, 'pending', 'processing', $imp2 );
 check( 'unproven' === $imp2->get_meta( '_mobo_order_bought_unproven' ) && 'yes' === $imp2->get_meta( '_mobo_order_requires_review' ) && ! isset( q_rows()['7004'] ), '...only flagged "unproven" for review, never bought automatically (never bought twice)' );
-/* the same shape NOT from an import, created after the purchase: a real copy, stripped on creation */
+/* the same shape NOT from an import, created after the purchase: a real copy - flagged, never stripped automatically */
 $GLOBALS['orders'][999] = order_at( 999, 86400 * 91, array( '_mobo_order_submitted' => 'yes', '_mobo_order_id' => 880000999, '_mobo_order_submit_status' => 'success', '_mobo_order_bought_for' => 999 ) );
 $cp = order_at( 7005, 600, array( '_mobo_order_submitted' => 'yes', '_mobo_order_id' => 880000999, '_mobo_order_submit_status' => 'success', '_mobo_order_bought_for' => 999, '_mobo_order_submitted_at' => time() - 86400 * 90 ) );
 $GLOBALS['orders'][7005] = $cp;
@@ -587,7 +591,7 @@ $S = array( '_mobo_order_submitted' => 'yes', '_mobo_order_submit_status' => 'su
 $q4();
 $i1 = $mk( 120, 40, $S + array( '_mobo_order_id' => 5003, '_mobo_order_submitted_at' => time() - 86400 * 40 ), 'rest-api' ); $fire( $i1 );
 $i2 = $mk( 121, 20, $S + array( '_mobo_order_id' => 5003, '_mobo_order_submitted_at' => time() - 86400 * 40 ), 'rest-api' ); $fire( $i2 );
-check( $kept( $i1 ) && $kept( $i2 ) && ! $qd( 120 ) && ! $qd( 121 ) && 'copied' === $pf( $i2 ) && 'unproven' === $pf( $i1 ), 'S2b repeated REST import: nothing stripped, nothing bought again (second = copied, flagged; the administrator decides)' );
+check( $kept( $i1 ) && $kept( $i2 ) && ! $qd( 120 ) && ! $qd( 121 ) && 'unproven' === $pf( $i2 ) && 'unproven' === $pf( $i1 ) && ! $clr( $i2 ), 'S2b repeated REST import: nothing stripped or bought again; both unproven (the first owns nothing provable), no clear' );
 /* S4: duplicate within 60 s of an unbound order: both unproven, neither clearable, nothing bought. */
 $q4();
 $a4 = $mk( 140, 100, $S + array( '_mobo_order_id' => 5005, '_mobo_order_submitted_at' => time() - 60 ) );
@@ -615,11 +619,11 @@ $e6b = $mk( 163, 60, $s6b->meta ); $fire( $e6b );
 check( 'unproven' === $pf( $e6b ) && $kept( $e6b ) && ! $clr( $e6b ) && ! $qd( 163 ), 'S6b early copy of an unbound order: unproven, no clear, not bought' );
 /* S6c/d: 10.33.67 renewal (parent local) with the meta present / copied after creation. */
 $q4();
-$par = $mk( 164, 86400 * 31, $S + array( '_mobo_order_id' => 5009, '_mobo_order_submitted_at' => time() - 86400 * 31 + 30 ), 'checkout', 'completed' );
+$par = $mk( 164, 86400 * 31, $S + array( '_mobo_order_id' => 5009, '_mobo_order_submitted_at' => time() - 86400 * 31 + 30, '_mobo_revenue_ledger_v1' => array( 'orderId' => 164 ) ), 'checkout', 'completed' );
 $ren6 = $mk( 165, 30, $par->meta, 'subscription' ); $fire( $ren6 );
 check( $kept( $ren6 ) && 'copied' === $pf( $ren6 ) && ! $qd( 165 ), 'S6c legacy renewal with the parent\'s meta: copied, not stripped, not bought automatically' );
-check( 'unproven' === $pf( $par ) && '' === $par->get_meta( '_mobo_order_bought_for' ), 'S6c ...the parent is not self-bound while the renewal shares its Mobo order' );
-$ren7 = $mk( 166, 30, array(), 'subscription' ); $ren7->meta = $par->meta; $fire( $ren7 );
+check( 'proven' === $pf( $par ) && 164 === $par->get_meta( '_mobo_order_bought_for' ), 'S6c ...the parent (its OWN revenue record names it) is proven and bound even while the renewal shares its Mobo order' );
+$ren7 = $mk( 166, 30, array(), 'subscription' ); $ren7->meta = $par->meta; unset( $ren7->meta['_mobo_order_bought_for'] ); $fire( $ren7 );
 check( 'copied' === $pf( $ren7 ) && $clr( $ren7 ) && $qd( 166 ), 'S6d renewal with meta copied after creation: copied; bought once after clear' );
 /* S7: genuine orders are never clearable. */
 $q4();
@@ -639,7 +643,7 @@ check( 'copied' !== $pf( $ga ) && ! $clr( $ga ) && ! $qd( 180 ) && false === str
 $q4();
 $sp = $mk( 200, 86400, $S + array( '_mobo_order_id' => 5030, '_mobo_order_bought_for' => 200, '_mobo_order_submitted_at' => time() - 86400 + 60 ) );
 $ch = $mk( 201, 60, $sp->meta, 'admin' ); $fire( $ch );
-check( $kept( $ch ) && ! $qd( 201 ) && false !== strpos( implode( ' ', $ch->notes ), 'اگر این سفارش بخشی از سفارش #200 است یا از آن جدا شده، پاک نکنید' ), 'S8 split child: never stripped or bought automatically; the note warns not to clear a part of / split from #200' );
+check( $kept( $ch ) && ! $qd( 201 ) && false !== strpos( implode( ' ', $ch->notes ), 'اگر این سفارش بخشی از سفارش #200 است، از آن جدا شده یا جایگزین/نسخه‌ی ویرایش‌شده‌ی سفارش #200 است، پاک نکنید' ), 'S8 split child: never stripped or bought automatically; the note warns not to clear a part of / split from #200' );
 /* S9: meta copied onto an OLDER order: neither self-binds. */
 $q4();
 $old9 = $mk( 210, 7200, array() );
@@ -663,6 +667,40 @@ $s11 = $mk( 230, 86400 * 31, $S + array( '_mobo_order_id' => 5060, '_mobo_order_
 $c11 = $mk( 231, 30, $s11->meta );
 $GLOBALS['heal_fail'] = true; $fire( $c11 ); $r11 = $clr( $c11 ); $GLOBALS['heal_fail'] = false;
 check( $kept( $c11 ) && '' === $c11->get_meta( '_mobo_order_bought_unproven' ) && ! $r11 && ! $qd( 231 ), 'S11 lookup failure: nothing stripped, flagged or cleared, nothing bought' );
+
+
+echo "\n[12] review of 810e964 (probe5)\n";
+$D6 = 86400;
+/* H: genuine unbound order G; a merge plugin copied its meta onto an OLDER order L; the admin edits G's date later. */
+$q4();
+$oldH = $mk( 1070, 10 * $D6, array() );
+$genH = $mk( 1071, 5 * $D6, $S + array( '_mobo_order_id' => 9170, '_mobo_order_submitted_at' => time() - 5 * $D6 + 40 ) );
+$oldH->meta = $genH->meta; $fire( $oldH ); $fire( $genH );
+$genH->created = time() - 2 * $D6;
+check( 'copied' !== $pf( $genH ) && ! $clr( $genH ) && ! $qd( 1071 ), 'H genuine order + its meta on an older order + an edited date: never "copied" (the older order owns nothing provable), no clear, never bought again' );
+check( 'unproven' === $pf( $oldH ) && ! $clr( $oldH ) && ! $qd( 1070 ), 'H ...the older carrier is unproven too, not clearable' );
+/* H2: the same, and G's OWN revenue record names G. */
+$q4();
+$oldH2 = $mk( 1072, 10 * $D6, array() );
+$genH2 = $mk( 1073, 5 * $D6, $S + array( '_mobo_order_id' => 9172, '_mobo_order_submitted_at' => time() - 5 * $D6 + 40, '_mobo_revenue_ledger_v1' => array( 'orderId' => 1073 ) ) );
+$oldH2->meta = $genH2->meta;
+$genH2->created = time() - 2 * $D6;
+$cv->handle_order_status_changed( 1073, 'pending', 'processing', $genH2 );
+check( 'copied' !== $pf( $genH2 ) && ! $clr( $genH2 ) && ! $qd( 1073 ) && false === strpos( implode( ' ', $genH2->notes ), 'کپی شده است' ), 'H2 genuine order whose own revenue record names it: never "copied" (no copy note), no clear, never bought again' );
+check( 'unproven' === $pf( $oldH2 ) && ! $clr( $oldH2 ), 'H2 ...the older carrier (its record names the genuine order) is never a source and not clearable' );
+/* H3: own record + shared id + time evidence "original": bound as proven (item 3). */
+$q4();
+$genH3 = $mk( 1075, 5 * $D6, $S + array( '_mobo_order_id' => 9175, '_mobo_order_submitted_at' => time() - 5 * $D6 + 40, '_mobo_revenue_ledger_v1' => array( 'orderId' => 1075 ) ) );
+$cpyH3 = $mk( 1076, 1 * $D6, $genH3->meta ); // a copy carrying the genuine order's record
+check( 'proven' === $pf( $genH3 ) && 1075 === $genH3->get_meta( '_mobo_order_bought_for' ), 'H3 own revenue record + shared Mobo order: the genuine order is proven and bound' );
+check( 'copied' === $pf( $cpyH3 ) && '' === $cpyH3->get_meta( '_mobo_order_bought_for' ), 'H3 ...the copy (carrying the source\'s record) never passes: copied' );
+/* I: timezone-skewed genuine 10.33.67 order + an OLDER order carrying the same Mobo id. */
+$q4();
+$oldI = $mk( 1080, 10 * $D6, array() );
+$tzI  = $mk( 1081, 3600, $S + array( '_mobo_order_id' => 9180, '_mobo_order_submitted_at' => time() - 3600 - 12600 + 100 ) );
+$oldI->meta = $tzI->meta;
+check( 'copied' !== $pf( $tzI ) && ! $clr( $tzI ) && ! $qd( 1081 ), 'I timezone-skewed genuine order with an older carrier: never "copied", no clear, never bought again' );
+check( 'mobo_core_bought_status_scan_done_v3' === $V::BOUGHT_HEAL_DONE, 'the scan option is v3 (stores that ran status4/5 re-scan once)' );
 
 check( empty( $GLOBALS['http_calls'] ), 'no Source request in the whole suite (nothing purchased)' );
 
