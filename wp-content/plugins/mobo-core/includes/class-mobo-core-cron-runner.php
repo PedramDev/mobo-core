@@ -1242,6 +1242,22 @@ class Mobo_Core_Cron_Runner {
 		}
 
 		/*
+		 * Backfill maintenance: the one-time cleanup / heal continue after the
+		 * version is stamped, and gone exclusions are pruned without an admin page
+		 * view. Option-gated no-ops once done; leftover budget only.
+		 */
+		if ( ! $lock_lost && ! $upgrade_paused && class_exists( 'Mobo_Core_Storage_Backfill' ) && method_exists( 'Mobo_Core_Storage_Backfill', 'maintenance_from_runner' )
+			&& $this->has_time_remaining( $deadline, (float) $config['safetyMarginSeconds'] + 2.0 ) ) {
+			self::set_stage( 'backfill-maintenance' );
+			try {
+				$aggregate['backfillMaintenance'] = Mobo_Core_Storage_Backfill::maintenance_from_runner();
+			} catch ( Throwable $e ) {
+				$aggregate['backfillMaintenance'] = $this->exception_result( 'backfill-maintenance-exception', $e );
+			}
+			self::set_stage( 'runner-tail' );
+		}
+
+		/*
 		 * Health/read-cache refresh is owned by the same deterministic real cron as
 		 * every other Mobo background stage. Run it only from leftover budget so
 		 * webhook/product/image work keeps priority and WP-Cron is never required.

@@ -319,6 +319,17 @@ final class Mobo_Core_Storage_Backfill {
 		 * removes repeated type/status/parent queries without creating a large retained
 		 * meta cache across a multi-iteration Cron slice. */
 		$post_ids = array_values( array_unique( array_filter( array_map( 'absint', wp_list_pluck( $rows, 'wp_post_id' ) ) ) ) );
+		/* Residue detection reads type/status directly: a failed read must never
+		 * look like "deleted" (that would advance the cursor past a live row). */
+		$post_states = self::post_states( $post_ids );
+		if ( null === $post_states ) {
+			self::persist_progress( $cursor, $gaps, 'blocked' === $status ? 'blocked' : 'retry', 'Custom-storage backfill: reading the posts of this unit failed; retried.', false, false, false, $failed_attempts );
+			$result['success']   = false;
+			$result['status']    = 'retry';
+			$result['remaining'] = true;
+			$result['cursor']    = $cursor;
+			return $result;
+		}
 		if ( ! empty( $post_ids ) && function_exists( '_prime_post_caches' ) ) {
 			_prime_post_caches( $post_ids, false, false );
 		}
@@ -359,8 +370,8 @@ final class Mobo_Core_Storage_Backfill {
 			}
 
 			$expected_type = Mobo_Core_Product_Map::TYPE_VARIATION === $object_type ? 'product_variation' : 'product';
-			$current_type  = $post_id > 0 ? get_post_type( $post_id ) : false;
-			$current_status = $post_id > 0 ? sanitize_key( (string) get_post_status( $post_id ) ) : '';
+			$current_type   = $post_id > 0 && isset( $post_states[ $post_id ] ) ? $post_states[ $post_id ]['type'] : false;
+			$current_status = $post_id > 0 && isset( $post_states[ $post_id ] ) ? $post_states[ $post_id ]['status'] : '';
 
 			/* Deleted/trash/retargeted map rows are legacy residue, not backfill gaps. */
 			if ( $post_id <= 0 || $current_type !== $expected_type || in_array( $current_status, array( 'trash', 'auto-draft' ), true ) ) {
@@ -733,10 +744,16 @@ final class Mobo_Core_Storage_Backfill {
 					$ok = false; // Unknown variations: the product stays off sale.
 					break;
 				}
+				$vstates = self::post_states( array_map( static function ( $v ) { return absint( $v['wp_post_id'] ); }, $variations ) );
+				if ( null === $vstates ) {
+					$ok = false; // Unknown post states: the product stays off sale.
+					break;
+				}
 				foreach ( $variations as $variation ) {
 					$after   = absint( $variation['id'] );
-					$vtype   = get_post_type( absint( $variation['wp_post_id'] ) );
-					$vstatus = sanitize_key( (string) get_post_status( absint( $variation['wp_post_id'] ) ) );
+					$vpost   = absint( $variation['wp_post_id'] );
+					$vtype   = isset( $vstates[ $vpost ] ) ? $vstates[ $vpost ]['type'] : false;
+					$vstatus = isset( $vstates[ $vpost ] ) ? $vstates[ $vpost ]['status'] : '';
 					if ( 'product_variation' !== $vtype || in_array( $vstatus, array( 'trash', 'auto-draft' ), true ) ) {
 						continue; // Residue, as in the backfill.
 					}
@@ -786,6 +803,50 @@ final class Mobo_Core_Storage_Backfill {
 	private static function query_failed( $result ) {
 		global $wpdb;
 		return false === $result || ( isset( $wpdb->last_error ) && '' !== (string) $wpdb->last_error );
+	}
+
+	/**
+	 * Type and status of posts, read directly (one SELECT), fail closed.
+	 *
+	 * @param int[] $post_ids Post ids.
+	 * @return array<int,array{type:string,status:string}>|null Null when the read failed; a missing id = no post.
+	 */
+	private static function post_states( $post_ids ) {
+		global $wpdb;
+		$ids = array_values( array_unique( array_filter( array_map( 'absint', (array) $post_ids ) ) ) );
+		$out = array();
+		if ( empty( $ids ) ) {
+			return $out;
+		}
+		$rows = $wpdb->get_results( $wpdb->prepare( "SELECT ID, post_type, post_status FROM {$wpdb->posts} WHERE ID IN (" . implode( ',', array_fill( 0, count( $ids ), '%d' ) ) . ')', $ids ), ARRAY_A );
+		if ( self::query_failed( $rows ) || ! is_array( $rows ) ) {
+			return null;
+		}
+		foreach ( $rows as $row ) {
+			$out[ absint( $row['ID'] ) ] = array( 'type' => (string) $row['post_type'], 'status' => sanitize_key( (string) $row['post_status'] ) );
+		}
+		return $out;
+	}
+
+	/**
+	 * Cron-runner maintenance: the one-time cleanup and heal continue after the
+	 * version is stamped (activate()/maybe_run() stop then), and gone exclusions
+	 * are pruned without an admin page view. Option-gated no-ops once done.
+	 *
+	 * @return array Summary.
+	 */
+	public static function maintenance_from_runner() {
+		$out = array( 'cleanup' => false, 'heal' => false, 'pruned' => 0 );
+		if ( false === get_option( self::CLEANUP_OPTION, false ) ) {
+			$out['cleanup'] = self::cleanup_intermediate_builds();
+		}
+		if ( false === get_option( self::FAMILY_HEAL_OPTION, false ) ) {
+			$out['heal'] = self::heal_released_families();
+		}
+		if ( ! empty( self::excluded() ) ) {
+			$out['pruned'] = self::prune_gone_excluded();
+		}
+		return $out;
 	}
 
 	/**
@@ -912,7 +973,11 @@ final class Mobo_Core_Storage_Backfill {
 		};
 		if ( class_exists( 'Mobo_Core_Migration_Quarantine' ) ) {
 			$cursor = absint( get_option( self::FAMILY_HEAL_CURSOR, 0 ) );
+			$wpdb->last_error = ''; // Judge only the read below.
 			$marks  = Mobo_Core_Migration_Quarantine::all();
+			if ( self::query_failed( $marks ) || ! is_array( $marks ) ) {
+				return false; // An empty list on a failed read is not "no marks".
+			}
 			ksort( $marks );
 			foreach ( $marks as $post_id => $mark ) {
 				$post_id = absint( $post_id );
@@ -934,7 +999,11 @@ final class Mobo_Core_Storage_Backfill {
 			update_option( self::FAMILY_HEAL_CURSOR, $cursor, false );
 		}
 		if ( class_exists( 'Mobo_Core_Problem_Report' ) && method_exists( 'Mobo_Core_Problem_Report', 'open_items' ) ) {
+			$wpdb->last_error = '';
 			$items    = Mobo_Core_Problem_Report::open_items( 500 );
+			if ( self::query_failed( $items ) || ! is_array( $items ) ) {
+				return false; // An empty list on a failed read is not "nothing open".
+			}
 			$resolved = 0;
 			foreach ( $items as $item ) {
 				if ( ! $has_time() ) {

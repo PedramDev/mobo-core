@@ -32,6 +32,8 @@
  *      on sale, never completes the backfill; drops capped and confirmed;
  *      the heal covers every Connection and continues after a deadline;
  *      a variation's own exclusion stays unless it was mirrored.
+ * [13] post reads fail closed (unit / retry), heal reads fail closed, the
+ *      cron runner continues cleanup / heal / prune after the stamp.
  * [10] a successful retry (or a gone parent) releases the whole family: the
  *      variations' exclusion and quarantine problems resolve; one-time heal
  *      of families an earlier build released parent-only.
@@ -126,6 +128,7 @@ final class Mobo_Core_Problem_Report {
 	public static function resolve( $code, $object_id ) { $GLOBALS['resolved'][] = $code . '|' . $object_id; unset( $GLOBALS['problems'][ $code . '|' . $object_id ] ); return true; }
 	public static function resolve_code( $code ) { $GLOBALS['resolved_codes'][] = $code; return 1; }
 	public static function open_items( $limit = 100 ) {
+		if ( ! empty( $GLOBALS['open_fail'] ) ) { $GLOBALS['wpdb']->last_error = 'simulated failure'; return array(); }
 		$out = array();
 		foreach ( $GLOBALS['problems'] as $key => $args ) { $out[] = array( 'code' => substr( $key, 0, strpos( $key, '|' ) ), 'objectId' => (string) $args['object_id'], 'connectionId' => 0 ); }
 		return $out;
@@ -139,7 +142,7 @@ final class Mobo_Core_Quarantine_Sale_Guard {
 }
 final class Mobo_Core_Self_Runner { public static $kicks = array(); public static function kick( $reason, $force = false ) { self::$kicks[] = $reason; return true; } }
 final class Mobo_Core_Migration_Quarantine {
-	public static function all() { return $GLOBALS['marks']; }
+	public static function all() { if ( ! empty( $GLOBALS['marks_fail'] ) ) { $GLOBALS['wpdb']->last_error = 'simulated failure'; return array(); } return $GLOBALS['marks']; }
 	public static function is_marked( $id ) { return isset( $GLOBALS['marks'][ absint( $id ) ] ); }
 	public static function unmark( $id ) { unset( $GLOBALS['marks'][ absint( $id ) ] ); return true; }
 }
@@ -621,7 +624,10 @@ Mobo_Core_Storage_Bridge::$fixed = true;
 $db->fail_like = array( 'parent_remote_guid = ' );
 t_check( false === $B::retry_excluded( 50001 ) && isset( $B::excluded()[50001] ) && isset( Mobo_Core_Quarantine_Sale_Guard::$held[90001] ), 'retry whose variation lookup fails: not restored, still off sale' );
 $db->fail_like = array( 'SELECT post_type FROM wp_posts WHERE ID =' );
-t_check( false === $B::retry_excluded( 50001 ) || isset( $B::excluded()[50001] ) === false && ! isset( Mobo_Core_Quarantine_Sale_Guard::$held[90001] ) && 3 <= count( Mobo_Core_Storage_Bridge::$calls ), 'retry whose gone-check fails: never treated as gone (a normal retry instead)' );
+Mobo_Core_Storage_Bridge::$fixed = false; // the retry itself fails too
+$calls_before = count( Mobo_Core_Storage_Bridge::$calls );
+$held_before  = Mobo_Core_Quarantine_Sale_Guard::$held;
+t_check( false === $B::retry_excluded( 50001 ) && isset( $B::excluded()[50001] ) && $held_before === Mobo_Core_Quarantine_Sale_Guard::$held && count( Mobo_Core_Storage_Bridge::$calls ) > $calls_before, 'retry whose gone-check fails: never treated as gone - a normal (failed) retry runs; excluded()[50001] still set, the hold unchanged' );
 $db->fail_like = array();
 /* The backfill: a failed row query is not completion. */
 $reset_all(); $GLOBALS['bound'] = array();
@@ -673,6 +679,52 @@ t_check( false === $B::heal_released_families() && 3 === count( $GLOBALS['marks'
 Mobo_Core_Request_Deadline::$ok = true;
 t_check( true === $B::heal_released_families() && false !== get_option( 'mobo_core_backfill_family_heal_v1', false ), 'heal: completes on the next request, then done' );
 t_check( ! isset( $GLOBALS['marks'][90002] ) && isset( $GLOBALS['marks'][90003] ) && ! isset( $GLOBALS['marks'][90004] ), '...a mark of a product excluded in ANOTHER Connection is kept; the others (bound, not excluded) are removed' );
+
+echo "\n[13] post reads, heal reads, cron maintenance\n";
+/* (1) the unit's post read fails: the cursor never advances over live rows. */
+$reset_all(); $GLOBALS['bound'] = array();
+$seed_families( array( array( 'p1', 0 ), array( 'p2', 0 ), array( 'p3', 0 ) ) );
+$db->fail_like = array( 'SELECT ID, post_type, post_status FROM wp_posts', 'SELECT post_type FROM wp_posts WHERE ID =', 'SELECT post_status FROM wp_posts WHERE ID =' );
+$age( 700 );
+$r  = $B::process_batch( 50 );
+$st = $state();
+t_check( 'retry' === $r['status'] && '0' === (string) $st['cursor_bigint'] && 'retry' === $st['status'] && 0 === count( Mobo_Core_Storage_Bridge::$calls ) && 0 === (int) ( $r['skipped'] ?? 0 ), 'the unit\'s post read fails: status retry persisted, cursor not advanced, nothing skipped as residue or mirrored' );
+$db->fail_like = array();
+$age( 700 );
+$r = $drive( 50 );
+t_check( 'completed' === $r['status'] && array( 'p1', 'p2', 'p3' ) === Mobo_Core_Storage_Bridge::$calls, '...the next pass mirrors all three (none was lost as "deleted")' );
+/* (1) the retry's post read fails: not restored. */
+$reset_all(); $GLOBALS['bound'] = array();
+$seed_families( array( array( 'k1', 2 ), array( 'k2', 0 ) ) );
+Mobo_Core_Storage_Bridge::$bad_set = array( 'k1' => true );
+$drive( 50 );
+$B::exclude_blocked( 50001 );
+$drive( 50 );
+Mobo_Core_Storage_Bridge::$fixed = true;
+$db->fail_like = array( 'SELECT ID, post_type, post_status FROM wp_posts', 'SELECT post_type FROM wp_posts WHERE ID =', 'SELECT post_status FROM wp_posts WHERE ID =' );
+t_check( false === $B::retry_excluded( 50001 ) && isset( $B::excluded()[50001] ) && isset( Mobo_Core_Quarantine_Sale_Guard::$held[90001] ), 'retry whose variation post read fails: not restored, still off sale (variations not read as residue)' );
+$db->fail_like = array();
+t_check( true === $B::retry_excluded( 50001 ) && in_array( 'k1-v1', Mobo_Core_Storage_Bridge::$calls, true ) && in_array( 'k1-v2', Mobo_Core_Storage_Bridge::$calls, true ), '...restored once the read works, its variations mirrored' );
+/* (3) heal: a failed marks / open-items read is not "nothing to do". */
+$reset_all(); $GLOBALS['bound'] = array( 90002 => true );
+$link->query( "INSERT INTO wp_posts (ID, post_type, post_status) VALUES (90002, 'product', 'publish')" );
+$GLOBALS['marks'] = array( 90002 => array( 'w' => 'backfill' ) );
+$GLOBALS['marks_fail'] = true;
+t_check( false === $B::heal_released_families() && false === get_option( 'mobo_core_backfill_family_heal_v1', false ), 'heal: the marks read fails -> not done' );
+$GLOBALS['marks_fail'] = false; $GLOBALS['open_fail'] = true;
+t_check( false === $B::heal_released_families() && false === get_option( 'mobo_core_backfill_family_heal_v1', false ), 'heal: the open-problems read fails -> not done' );
+$GLOBALS['open_fail'] = false;
+t_check( true === $B::heal_released_families() && ! isset( $GLOBALS['marks'][90002] ), '...done once both reads work' );
+/* (2, 5) the cron runner continues them after the stamp and prunes. */
+$reset_all(); $GLOBALS['bound'] = array();
+$seed_excluded( 3, 82000, 98000 );
+$link->query( 'DELETE FROM wp_posts WHERE ID = 98002' );
+$m = $B::maintenance_from_runner();
+t_check( true === $m['cleanup'] && true === $m['heal'] && 1 === $m['pruned'] && ! isset( $B::excluded()[82002] ), 'maintenance_from_runner(): cleanup and heal run (not done yet), a gone exclusion is pruned without an admin page view' );
+$m = $B::maintenance_from_runner();
+t_check( false === $m['cleanup'] && false === $m['heal'] && 0 === $m['pruned'], '...then option-gated no-ops' );
+$cr = file_get_contents( $inc . 'class-mobo-core-cron-runner.php' );
+t_check( false !== strpos( $cr, "Mobo_Core_Storage_Backfill::maintenance_from_runner();" ) && false !== strpos( $cr, "self::set_stage( 'backfill-maintenance' );" ), 'the cron runner calls it (leftover budget, not while the upgrade is paused)' );
 
 echo "\n" . $GLOBALS['checks'] . ' checks, ' . $GLOBALS['fails'] . ' failure(s) on PHP ' . PHP_VERSION . "\n";
 exit( $GLOBALS['fails'] > 0 ? 1 : 0 );
