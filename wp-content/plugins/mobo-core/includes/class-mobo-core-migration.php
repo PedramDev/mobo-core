@@ -1090,17 +1090,23 @@ class Mobo_Core_Migration {
 			/* Converge-simple: one wall-clock cap from the first wait. After it the
 			 * normal full start runs (stale extra targets in that rare backlog case
 			 * are bounded load); the reason is recorded. */
-			$wait_started = absint( get_option( self::CONVERGENCE_WAIT_STARTED_OPTION, 0 ) );
-			if ( $wait_started <= 0 || $wait_started > $now ) {
-				$wait_started = $now;
-				update_option( self::CONVERGENCE_WAIT_STARTED_OPTION, $wait_started, false );
+			/* Converge-simple 2: the cap belongs to one upgrade gap. */
+			$gap_version  = (string) get_option( 'mobo_core_upgrade_gap_version', '' );
+			$wait         = self::convergence_wait_anchor( get_option( self::CONVERGENCE_WAIT_STARTED_OPTION, null ), $gap_version, $now );
+			if ( $wait !== get_option( self::CONVERGENCE_WAIT_STARTED_OPTION, null ) ) {
+				update_option( self::CONVERGENCE_WAIT_STARTED_OPTION, $wait, false );
 			}
+			$wait_started = absint( $wait['startedAt'] );
 			if ( '' === self::convergence_wait_bypass( $now - $wait_started ) ) {
 				update_option( 'mobo_core_103473_post_upgrade_convergence_deferred_reason', 'awaiting-normalization', false );
 				update_option( 'mobo_core_103473_post_upgrade_convergence_deferred_at', $now, false );
 				return array( 'status' => 'awaiting-normalization' );
 			}
-			update_option( self::CONVERGENCE_WAIT_BYPASS_OPTION, array( 'reason' => 'wait-timeout', 'at' => $now, 'waitedSeconds' => $now - $wait_started, 'selfhealPending' => '1' === (string) get_option( 'mobo_core_103353_convergence_residue_selfheal_pending', '0' ), 'selfhealDeferredReason' => sanitize_key( (string) get_option( 'mobo_core_103353_convergence_residue_selfheal_deferred_reason', '' ) ) ), false );
+			/* Recorded once per wait (not rewritten every slice). */
+			$recorded = get_option( self::CONVERGENCE_WAIT_BYPASS_OPTION, null );
+			if ( ! is_array( $recorded ) || absint( $recorded['waitStartedAt'] ?? 0 ) !== $wait_started ) {
+				update_option( self::CONVERGENCE_WAIT_BYPASS_OPTION, array( 'reason' => 'wait-timeout', 'at' => $now, 'waitStartedAt' => $wait_started, 'gapVersion' => $gap_version, 'waitedSeconds' => $now - $wait_started, 'selfhealPending' => '1' === (string) get_option( 'mobo_core_103353_convergence_residue_selfheal_pending', '0' ), 'selfhealDeferredReason' => sanitize_key( (string) get_option( 'mobo_core_103353_convergence_residue_selfheal_deferred_reason', '' ) ) ), false );
+			}
 		}
 		/* The first slice that may start marks the normalization time; a decision
 		 * scan started before it (e.g. a store updated mid-scan from a build
@@ -1117,6 +1123,13 @@ class Mobo_Core_Migration {
 				delete_option( $scan_option );
 				update_option( 'mobo_core_103473_convergence_stale_scan_reset_at', $now, false );
 			}
+		}
+		/* Converge-simple 2: a stale3 build may have left a windowed targeted run
+		 * (it does not own every unowned gap). Its alreadyAccepted answer is no
+		 * full start: keep pending until it ends, then run the full start. */
+		if ( self::leftover_partial_convergence_run( $default_id ) ) {
+			update_option( 'mobo_core_103473_post_upgrade_convergence_deferred_reason', 'partial-run-active', false );
+			return array( 'status' => 'partial-running' );
 		}
 		delete_option( 'mobo_core_103473_post_upgrade_convergence_deferred_reason' );
 		$deadline = (float) $deadline;
@@ -1160,6 +1173,65 @@ class Mobo_Core_Migration {
 	 */
 	public static function convergence_wait_bypass( $waited_seconds ) {
 		return absint( $waited_seconds ) >= self::CONVERGENCE_NORMALIZATION_WAIT_MAX ? 'wait-timeout' : '';
+	}
+
+	/**
+	 * Pure (converge-simple 2): the wait anchor {gapVersion, startedAt}. It is
+	 * kept for the same upgrade gap and restarted when mobo_core_upgrade_gap_version
+	 * changes; an int stored by converge-simple is adopted for the current gap.
+	 *
+	 * @param mixed  $stored      Stored anchor.
+	 * @param string $gap_version Current upgrade gap version.
+	 * @param int    $now         Unix time.
+	 * @return array{gapVersion:string,startedAt:int}
+	 */
+	public static function convergence_wait_anchor( $stored, $gap_version, $now ) {
+		$now = absint( $now );
+		if ( is_array( $stored ) ) {
+			$started = absint( $stored['startedAt'] ?? 0 );
+			$version = (string) ( $stored['gapVersion'] ?? '' );
+		} else {
+			$started = absint( $stored );
+			$version = (string) $gap_version;
+		}
+		if ( $started <= 0 || $started > $now || $version !== (string) $gap_version ) {
+			return array( 'gapVersion' => (string) $gap_version, 'startedAt' => $now );
+		}
+		return array( 'gapVersion' => $version, 'startedAt' => $started );
+	}
+
+	/**
+	 * Converge-simple 2: whether a windowed targeted run left by the stale3 build
+	 * (targetedConvergenceOwnsUnowned = false, or the partial-after marker while
+	 * a targeted run is active) still owns Product Sync.
+	 *
+	 * @param int $default_id Default Connection.
+	 * @return bool
+	 */
+	private static function leftover_partial_convergence_run( $default_id ) {
+		if ( ! class_exists( 'Mobo_Core_Product_Sync' ) ) {
+			return false;
+		}
+		$read = static function () {
+			$sync = new Mobo_Core_Product_Sync();
+			return $sync->get_manual_sync_state();
+		};
+		$state = class_exists( 'Mobo_Core_Connection_Context' ) ? Mobo_Core_Connection_Context::run( absint( $default_id ), $read ) : $read();
+		return self::is_leftover_partial_run( $state, false !== get_option( 'mobo_core_103473_convergence_partial_after', false ) );
+	}
+
+	/**
+	 * Pure (converge-simple 2): a running windowed targeted convergence run.
+	 *
+	 * @param mixed $state         Manual Sync state.
+	 * @param bool  $partial_after The stale3 partial-after marker exists.
+	 * @return bool
+	 */
+	public static function is_leftover_partial_run( $state, $partial_after ) {
+		if ( ! is_array( $state ) || empty( $state['targetedConvergenceOnly'] ) || ! in_array( (string) ( $state['status'] ?? '' ), array( 'running', 'waiting_for_portal' ), true ) ) {
+			return false;
+		}
+		return ( array_key_exists( 'targetedConvergenceOwnsUnowned', $state ) && empty( $state['targetedConvergenceOwnsUnowned'] ) ) || (bool) $partial_after;
 	}
 
 	/**
@@ -5854,6 +5926,7 @@ class Mobo_Core_Migration {
 			return false;
 		}
 		delete_option( 'mobo_core_103353_convergence_residue_selfheal_deferred_reason' );
+		delete_option( 'mobo_core_103353_convergence_residue_selfheal_deferred_at' );
 		$active_product_guids   = $busy['active'];
 		$terminal_product_guids = $busy['terminal'];
 
@@ -6138,6 +6211,7 @@ class Mobo_Core_Migration {
 			delete_option( 'mobo_core_103353_convergence_residue_selfheal_cursor' );
 			delete_option( 'mobo_core_103353_convergence_residue_selfheal_pending' );
 			delete_option( self::SELFHEAL_ORPHAN_STATE_OPTION );
+			delete_option( 'mobo_core_103353_convergence_residue_selfheal_deferred_at' );
 		}
 		return true;
 	}
