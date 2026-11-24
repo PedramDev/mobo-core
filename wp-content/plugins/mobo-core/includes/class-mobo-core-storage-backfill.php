@@ -41,6 +41,10 @@ final class Mobo_Core_Storage_Backfill {
 	const CANARY_GUID        = '__mobo_backfill_canary__';
 	/** One-time heal of families released by an earlier build's retry (variation marks / problems left open). */
 	const FAMILY_HEAL_OPTION = 'mobo_core_backfill_family_heal_v1';
+	/** Heal progress (last mark post id handled) while it continues over requests. */
+	const FAMILY_HEAL_CURSOR = 'mobo_core_backfill_family_heal_cursor';
+	/** At most this many excluded entries are dropped per prune call. */
+	const PRUNE_MAX_DROPS = 20;
 
 	/** @return string */
 	private static function migration_table() {
@@ -287,6 +291,13 @@ final class Mobo_Core_Storage_Backfill {
 			),
 			ARRAY_A
 		);
+		if ( self::query_failed( $rows ) ) {
+			/* A failed SELECT is not "no rows left": never complete (or prune) on it. */
+			$result['success']   = false;
+			$result['status']    = 'db-error';
+			$result['remaining'] = true;
+			return $result;
+		}
 
 		if ( empty( $rows ) ) {
 			/* Completion: no row is left after the cursor, so a remembered blocked
@@ -705,9 +716,9 @@ final class Mobo_Core_Storage_Backfill {
 		if ( ! isset( $list[ $map_id ] ) ) {
 			return false;
 		}
-		if ( self::excluded_target_gone( $list[ $map_id ] ) ) {
+		if ( true === self::excluded_target_gone( $list[ $map_id ] ) ) {
 			self::drop_excluded( $map_id, $list[ $map_id ] );
-			return true; // Deleted / retargeted: nothing left to sell or to mirror.
+			return true; // Deleted / retargeted (confirmed): nothing left to sell or to mirror.
 		}
 		$row = $wpdb->get_row( $wpdb->prepare( 'SELECT id, remote_guid, wp_post_id, object_type, parent_remote_guid, sync_incomplete FROM ' . Mobo_Core_Product_Map::table_name() . ' WHERE connection_id = %d AND id = %d LIMIT 1', self::connection_id(), $map_id ), ARRAY_A );
 		$ok  = is_array( $row ) && self::mirror_one_with_legacy_reads( $row );
@@ -718,7 +729,10 @@ final class Mobo_Core_Storage_Backfill {
 			$after = 0;
 			do {
 				$variations = $wpdb->get_results( $wpdb->prepare( 'SELECT id, remote_guid, wp_post_id, object_type, parent_remote_guid, sync_incomplete FROM ' . Mobo_Core_Product_Map::table_name() . " WHERE connection_id = %d AND object_type = %s AND id > %d AND ( parent_remote_guid = %s OR wp_post_id IN ( SELECT ID FROM {$wpdb->posts} WHERE post_parent = %d AND post_type = 'product_variation' ) ) ORDER BY id ASC LIMIT %d", self::connection_id(), Mobo_Core_Product_Map::TYPE_VARIATION, $after, (string) $row['remote_guid'], absint( $row['wp_post_id'] ), self::VARIATION_PAGE ), ARRAY_A );
-				$variations = is_array( $variations ) ? $variations : array();
+				if ( self::query_failed( $variations ) ) {
+					$ok = false; // Unknown variations: the product stays off sale.
+					break;
+				}
 				foreach ( $variations as $variation ) {
 					$after   = absint( $variation['id'] );
 					$vtype   = get_post_type( absint( $variation['wp_post_id'] ) );
@@ -756,50 +770,76 @@ final class Mobo_Core_Storage_Backfill {
 			Mobo_Core_Problem_Report::resolve( self::EXCLUDED_PROBLEM, (string) $post_id );
 		}
 		if ( Mobo_Core_Product_Map::TYPE_PRODUCT === (string) ( $row['object_type'] ?? '' ) ) {
-			self::release_family( $post_id, (string) $row['remote_guid'] );
+			self::release_family( $post_id, (string) $row['remote_guid'], $mirrored_variations );
 		}
 		return true;
 	}
 
 	/**
+	 * Whether a query result is a failure (fail closed): false, or wpdb reports
+	 * an error for the last query. wpdb::get_results() returns array() on a
+	 * failed query, so an empty result alone proves nothing.
+	 *
+	 * @param mixed $result Query result.
+	 * @return bool
+	 */
+	private static function query_failed( $result ) {
+		global $wpdb;
+		return false === $result || ( isset( $wpdb->last_error ) && '' !== (string) $wpdb->last_error );
+	}
+
+	/**
 	 * A product is back on sale (retry succeeded) or gone: its variations - the
 	 * same matching as the hold, parent_remote_guid OR the Woo parent - follow
-	 * it. Each variation's own exclusion (entry, hold, problem) is released and
-	 * its quarantine problem resolved once no mark remains (a mark of another
-	 * worker is a real quarantine and keeps its problem).
+	 * it. A variation's OWN exclusion (entry, hold, problem) is released only
+	 * when it was mirrored by this retry or has a bound Custom row; otherwise it
+	 * stays off sale. Quarantine problems resolve once no mark remains (a mark
+	 * of another worker is a real quarantine and keeps its problem).
 	 *
 	 * @param int    $parent_post_id Woo product id.
 	 * @param string $parent_guid    Source product GUID ('' unknown).
+	 * @param int[]  $mirrored       Variation ids mirrored by the retry.
 	 * @return int Variations released.
 	 */
-	private static function release_family( $parent_post_id, $parent_guid ) {
+	private static function release_family( $parent_post_id, $parent_guid, $mirrored = array() ) {
 		$posts = self::family_variation_posts( $parent_post_id, $parent_guid );
 		if ( empty( $posts ) ) {
 			return 0;
 		}
-		$by_post = array_flip( $posts );
-		$list    = self::excluded();
-		$held = array();
-		foreach ( $list as $map_id => $entry ) {
-			if ( isset( $by_post[ absint( $entry['postId'] ?? 0 ) ] ) ) {
-				$held[ absint( $entry['postId'] ) ] = true;
-				unset( $list[ $map_id ] );
-			}
+		$mirrored = array_flip( array_map( 'absint', (array) $mirrored ) );
+		$entries  = array(); // post id => map ids of its own entries
+		foreach ( self::excluded() as $map_id => $entry ) {
+			$entries[ absint( $entry['postId'] ?? 0 ) ][] = $map_id;
 		}
-		if ( ! empty( $held ) ) {
-			update_option( self::scoped_option( self::EXCLUDED_OPTION ), $list, false );
-		}
+		$released = 0;
+		$drop     = array();
 		foreach ( $posts as $variation_id ) {
-			$has_hold = isset( $held[ $variation_id ] ) || ( function_exists( 'get_post_meta' ) && class_exists( 'Mobo_Core_Quarantine_Sale_Guard' ) && '' !== (string) get_post_meta( $variation_id, Mobo_Core_Quarantine_Sale_Guard::META_EXCLUDED_HOLD, true ) );
-			if ( $has_hold && class_exists( 'Mobo_Core_Quarantine_Sale_Guard' ) && method_exists( 'Mobo_Core_Quarantine_Sale_Guard', 'release_excluded' ) ) {
+			$own_entry = isset( $entries[ $variation_id ] );
+			$own_hold  = function_exists( 'get_post_meta' ) && class_exists( 'Mobo_Core_Quarantine_Sale_Guard' ) && '' !== (string) get_post_meta( $variation_id, Mobo_Core_Quarantine_Sale_Guard::META_EXCLUDED_HOLD, true );
+			$migrated  = isset( $mirrored[ $variation_id ] ) || self::has_bound_custom_row( $variation_id, 'variation' );
+			if ( ( $own_entry || $own_hold ) && ! $migrated ) {
+				continue; // Its own exclusion stands: not mirrored, stays off sale.
+			}
+			if ( $own_entry ) {
+				$drop = array_merge( $drop, $entries[ $variation_id ] );
+			}
+			if ( ( $own_entry || $own_hold ) && class_exists( 'Mobo_Core_Quarantine_Sale_Guard' ) && method_exists( 'Mobo_Core_Quarantine_Sale_Guard', 'release_excluded' ) ) {
 				Mobo_Core_Quarantine_Sale_Guard::release_excluded( $variation_id );
 			}
-			if ( self::has_bound_custom_row( $variation_id, 'variation' ) ) {
-				self::unmark_backfill( $variation_id ); // Mirrored (now or by an earlier sync).
+			if ( $migrated ) {
+				self::unmark_backfill( $variation_id );
 			}
 			self::resolve_object_problems( $variation_id );
+			$released++;
 		}
-		return count( $posts );
+		if ( ! empty( $drop ) ) {
+			$list = self::excluded();
+			foreach ( $drop as $map_id ) {
+				unset( $list[ $map_id ] );
+			}
+			update_option( self::scoped_option( self::EXCLUDED_OPTION ), $list, false );
+		}
+		return $released;
 	}
 
 	/** Resolve the exclusion problem and, when no mark remains, the quarantine problem of one object. */
@@ -821,11 +861,12 @@ final class Mobo_Core_Storage_Backfill {
 		$posts          = array();
 		if ( '' !== (string) $parent_guid && class_exists( 'Mobo_Core_Product_Map' ) ) {
 			$ids = $wpdb->get_col( $wpdb->prepare( 'SELECT wp_post_id FROM ' . Mobo_Core_Product_Map::table_name() . ' WHERE connection_id = %d AND parent_remote_guid = %s AND object_type = %s LIMIT 5000', self::connection_id(), (string) $parent_guid, Mobo_Core_Product_Map::TYPE_VARIATION ) );
-			$posts = array_merge( $posts, is_array( $ids ) ? $ids : array() );
+			/* A failed lookup only means fewer variations released (fail closed). */
+			$posts = array_merge( $posts, ! self::query_failed( $ids ) && is_array( $ids ) ? $ids : array() );
 		}
 		if ( $parent_post_id > 0 && isset( $wpdb->posts ) ) {
 			$ids = $wpdb->get_col( $wpdb->prepare( "SELECT ID FROM {$wpdb->posts} WHERE post_parent = %d AND post_type = 'product_variation' LIMIT 5000", $parent_post_id ) );
-			$posts = array_merge( $posts, is_array( $ids ) ? $ids : array() );
+			$posts = array_merge( $posts, ! self::query_failed( $ids ) && is_array( $ids ) ? $ids : array() );
 		}
 		return array_values( array_unique( array_filter( array_map( 'absint', $posts ) ) ) );
 	}
@@ -841,34 +882,64 @@ final class Mobo_Core_Storage_Backfill {
 	 * @return bool Whether it ran now.
 	 */
 	public static function heal_released_families() {
+		global $wpdb;
 		if ( false !== get_option( self::FAMILY_HEAL_OPTION, false ) ) {
 			return false;
 		}
 		if ( ! class_exists( 'Mobo_Core_Storage_Schema' ) || ! Mobo_Core_Storage_Schema::is_ready() || ! class_exists( 'Mobo_Core_Product_Map' ) || ! Mobo_Core_Product_Map::table_exists() ) {
 			return false;
 		}
+		/* Exclusions of EVERY Connection (fail closed: unknown = do nothing now). */
+		$lists = $wpdb->get_col( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name LIKE %s", $wpdb->esc_like( self::EXCLUDED_OPTION . '_' ) . '%' ) );
+		if ( self::query_failed( $lists ) ) {
+			return false;
+		}
 		$covered = array();
-		foreach ( self::excluded() as $entry ) {
-			$covered[ absint( $entry['postId'] ?? 0 ) ] = true;
+		foreach ( $lists as $raw ) {
+			$list = maybe_unserialize( $raw );
+			foreach ( is_array( $list ) ? $list : array() as $entry ) {
+				if ( is_array( $entry ) && absint( $entry['postId'] ?? 0 ) > 0 ) {
+					$covered[ absint( $entry['postId'] ) ] = true;
+				}
+			}
 		}
 		$is_covered = static function ( $post_id ) use ( $covered ) {
 			$parent = function_exists( 'wp_get_post_parent_id' ) ? absint( wp_get_post_parent_id( $post_id ) ) : 0;
 			return isset( $covered[ $post_id ] ) || ( $parent > 0 && isset( $covered[ $parent ] ) );
 		};
+		$has_time = static function () {
+			return ! class_exists( 'Mobo_Core_Request_Deadline' ) || ! method_exists( 'Mobo_Core_Request_Deadline', 'has_time' ) || Mobo_Core_Request_Deadline::has_time( 2.0 );
+		};
 		if ( class_exists( 'Mobo_Core_Migration_Quarantine' ) ) {
-			foreach ( array_slice( Mobo_Core_Migration_Quarantine::all(), 0, 2000, true ) as $post_id => $mark ) {
+			$cursor = absint( get_option( self::FAMILY_HEAL_CURSOR, 0 ) );
+			$marks  = Mobo_Core_Migration_Quarantine::all();
+			ksort( $marks );
+			foreach ( $marks as $post_id => $mark ) {
 				$post_id = absint( $post_id );
-				if ( 'backfill' !== (string) ( $mark['w'] ?? '' ) || $is_covered( $post_id ) ) {
+				if ( $post_id <= $cursor ) {
 					continue;
 				}
-				$kind = function_exists( 'get_post_type' ) && 'product_variation' === get_post_type( $post_id ) ? 'variation' : 'product';
-				if ( self::has_bound_custom_row( $post_id, $kind ) ) {
-					Mobo_Core_Migration_Quarantine::unmark( $post_id );
+				if ( ! $has_time() ) {
+					update_option( self::FAMILY_HEAL_CURSOR, $cursor, false );
+					return false; // Continues on the next request.
 				}
+				if ( 'backfill' === (string) ( $mark['w'] ?? '' ) && ! $is_covered( $post_id ) ) {
+					$kind = function_exists( 'get_post_type' ) && 'product_variation' === get_post_type( $post_id ) ? 'variation' : 'product';
+					if ( self::has_bound_custom_row( $post_id, $kind ) ) {
+						Mobo_Core_Migration_Quarantine::unmark( $post_id );
+					}
+				}
+				$cursor = $post_id;
 			}
+			update_option( self::FAMILY_HEAL_CURSOR, $cursor, false );
 		}
 		if ( class_exists( 'Mobo_Core_Problem_Report' ) && method_exists( 'Mobo_Core_Problem_Report', 'open_items' ) ) {
-			foreach ( Mobo_Core_Problem_Report::open_items( 500 ) as $item ) {
+			$items    = Mobo_Core_Problem_Report::open_items( 500 );
+			$resolved = 0;
+			foreach ( $items as $item ) {
+				if ( ! $has_time() ) {
+					return false; // Continues on the next request.
+				}
 				$code = (string) ( $item['code'] ?? '' );
 				$oid  = absint( $item['objectId'] ?? 0 );
 				if ( $oid <= 0 || ! in_array( $code, array( 'migration_object_quarantined', self::EXCLUDED_PROBLEM ), true ) || $is_covered( $oid ) ) {
@@ -876,10 +947,15 @@ final class Mobo_Core_Storage_Backfill {
 				}
 				if ( self::EXCLUDED_PROBLEM === $code || ! class_exists( 'Mobo_Core_Migration_Quarantine' ) || ! Mobo_Core_Migration_Quarantine::is_marked( $oid ) ) {
 					Mobo_Core_Problem_Report::resolve( $code, (string) $oid, absint( $item['connectionId'] ?? 0 ) );
+					$resolved++;
 				}
+			}
+			if ( count( $items ) >= 500 && $resolved > 0 ) {
+				return false; // A full page with progress: more on the next request.
 			}
 		}
 		update_option( self::FAMILY_HEAL_OPTION, time(), false );
+		delete_option( self::FAMILY_HEAL_CURSOR );
 		return true;
 	}
 
@@ -909,14 +985,24 @@ final class Mobo_Core_Storage_Backfill {
 		}
 	}
 
-	/** @return bool The excluded object's Woo post is gone or no longer of its kind. */
+	/**
+	 * Whether the excluded object's Woo post is gone or no longer of its kind,
+	 * read directly (no cache) and fail closed.
+	 *
+	 * @return bool|null true gone, false present, null unknown (query failed).
+	 */
 	private static function excluded_target_gone( $entry ) {
+		global $wpdb;
 		$post_id = absint( $entry['postId'] ?? 0 );
 		if ( $post_id <= 0 ) {
 			return true;
 		}
 		$expected = 'variation' === ( $entry['kind'] ?? '' ) ? 'product_variation' : 'product';
-		return get_post_type( $post_id ) !== $expected;
+		$type     = $wpdb->get_var( $wpdb->prepare( "SELECT post_type FROM {$wpdb->posts} WHERE ID = %d LIMIT 1", $post_id ) );
+		if ( self::query_failed( $type ) ) {
+			return null;
+		}
+		return null === $type || (string) $type !== $expected;
 	}
 
 	/** Forget an excluded entry whose object is gone: release its hold, resolve its problem. */
@@ -937,8 +1023,11 @@ final class Mobo_Core_Storage_Backfill {
 	}
 
 	/**
-	 * Drop excluded entries whose post was deleted or retargeted: ALL entries
-	 * are checked, with one SELECT ID, post_type per chunk.
+	 * Drop excluded entries whose post was deleted or retargeted. ALL entries
+	 * are screened with one SELECT ID, post_type per chunk; fail closed: any
+	 * failed chunk query drops nothing, each candidate is confirmed by its own
+	 * lookup before it is dropped, and at most PRUNE_MAX_DROPS are dropped per
+	 * call (a drop puts the object back on sale).
 	 *
 	 * @return int Dropped.
 	 */
@@ -957,7 +1046,7 @@ final class Mobo_Core_Storage_Backfill {
 		$types = array();
 		foreach ( array_chunk( array_values( array_unique( $ids ) ), self::PRUNE_CHUNK ) as $chunk ) {
 			$rows = $wpdb->get_results( $wpdb->prepare( "SELECT ID, post_type FROM {$wpdb->posts} WHERE ID IN (" . implode( ',', array_fill( 0, count( $chunk ), '%d' ) ) . ')', $chunk ), ARRAY_A );
-			if ( ! is_array( $rows ) ) {
+			if ( self::query_failed( $rows ) || ! is_array( $rows ) ) {
 				return 0; // Unknown (query failed): never drop on missing data.
 			}
 			foreach ( $rows as $row ) {
@@ -966,9 +1055,19 @@ final class Mobo_Core_Storage_Backfill {
 		}
 		$dropped = 0;
 		foreach ( $list as $map_id => $entry ) {
+			if ( $dropped >= self::PRUNE_MAX_DROPS ) {
+				break; // The rest on the next call.
+			}
 			$post_id  = absint( $entry['postId'] ?? 0 );
 			$expected = 'variation' === ( $entry['kind'] ?? '' ) ? 'product_variation' : 'product';
-			if ( $post_id <= 0 || ( $types[ $post_id ] ?? '' ) !== $expected ) {
+			if ( $post_id > 0 && ( $types[ $post_id ] ?? '' ) === $expected ) {
+				continue;
+			}
+			$gone = self::excluded_target_gone( $entry ); // Second, per-ID confirmation.
+			if ( null === $gone ) {
+				return $dropped; // Query failed now: stop, drop nothing more.
+			}
+			if ( true === $gone ) {
 				self::drop_excluded( $map_id, $entry );
 				$dropped++;
 			}
@@ -1040,9 +1139,13 @@ final class Mobo_Core_Storage_Backfill {
 				Mobo_Core_Problem_Report::resolve_code( $code );
 			}
 		}
-		/* Read the quarantine-build entries before deleting them: their rows were
-		 * skipped by the cursor, with or without a mark (mark-failed). */
+		/* Read the quarantine-build entries and convert their rows BEFORE deleting
+		 * anything; a failed query stops the step (retried on the next pass) so no
+		 * entry is lost and nothing is unmarked or released on missing data. */
 		$skipped = self::earlier_build_entries();
+		if ( null === $skipped || false === self::convert_earlier_build_rows( $skipped ) ) {
+			return false;
+		}
 		foreach ( array( 'mobo_core_sbq_', 'mobo_core_storage_backfill_quarantine' ) as $prefix ) {
 			$wpdb->query( $wpdb->prepare( "DELETE FROM {$wpdb->options} WHERE option_name LIKE %s", $wpdb->esc_like( $prefix ) . '%' ) );
 		}
@@ -1064,7 +1167,6 @@ final class Mobo_Core_Storage_Backfill {
 		$migrations = self::migration_table();
 		$wpdb->query( $wpdb->prepare( "UPDATE {$migrations} SET status = 'completed' WHERE migration_key = %s AND status = 'completed-gaps' AND cursor_text = '0'", self::MIGRATION_KEY ) );
 		$wpdb->query( $wpdb->prepare( "UPDATE {$migrations} SET status = 'retry', attempt_count = 0 WHERE migration_key = %s AND status IN ('paused-systemic','blocked-systemic')", self::MIGRATION_KEY ) );
-		self::convert_earlier_build_rows( $skipped );
 		update_option( self::CLEANUP_OPTION, time(), false );
 		return true;
 	}
@@ -1074,12 +1176,15 @@ final class Mobo_Core_Storage_Backfill {
 	 * and the older single-array store): {connectionId, mapId, postId} of every
 	 * member. Read before the cleanup deletes them.
 	 *
-	 * @return array<int,array{connectionId:int,mapId:int,postId:int}>
+	 * @return array<int,array{connectionId:int,mapId:int,postId:int}>|null Null when the read failed.
 	 */
 	private static function earlier_build_entries() {
 		global $wpdb;
 		$out  = array();
 		$rows = $wpdb->get_results( $wpdb->prepare( "SELECT option_name n, option_value v FROM {$wpdb->options} WHERE option_name LIKE %s OR option_name LIKE %s", $wpdb->esc_like( 'mobo_core_sbq_' ) . '%', $wpdb->esc_like( 'mobo_core_storage_backfill_quarantine' ) . '%' ), ARRAY_A );
+		if ( self::query_failed( $rows ) ) {
+			return null;
+		}
 		foreach ( is_array( $rows ) ? $rows : array() as $row ) {
 			$cid   = preg_match( '/^mobo_core_sbq_(\d+)_/', (string) $row['n'], $m ) ? absint( $m[1] ) : 0;
 			$value = maybe_unserialize( $row['v'] );
@@ -1110,10 +1215,13 @@ final class Mobo_Core_Storage_Backfill {
 		}
 	}
 
-	/** @return int[] Connection ids present in the legacy Product Map (index-led) plus the current one. */
+	/** @return int[]|null Connection ids present in the legacy Product Map (index-led) plus the current one; null when the read failed. */
 	private static function map_connection_ids() {
 		global $wpdb;
 		$cids = $wpdb->get_col( 'SELECT DISTINCT connection_id FROM ' . Mobo_Core_Product_Map::table_name() );
+		if ( self::query_failed( $cids ) ) {
+			return null;
+		}
 		$cids = array_map( 'absint', is_array( $cids ) ? $cids : array() );
 		$cids[] = self::connection_id();
 		return array_values( array_unique( array_filter( $cids ) ) );
@@ -1131,7 +1239,7 @@ final class Mobo_Core_Storage_Backfill {
 	 *    (their legacy rows are kept for the retry).
 	 *
 	 * @param array $entries earlier_build_entries().
-	 * @return void
+	 * @return bool False when a read failed (nothing was changed).
 	 */
 	private static function convert_earlier_build_rows( $entries ) {
 		global $wpdb;
@@ -1151,19 +1259,29 @@ final class Mobo_Core_Storage_Backfill {
 			}
 		}
 		if ( empty( $marked ) && empty( $by_map ) ) {
-			return;
+			return true;
 		}
 		$fields = 'id, remote_guid, wp_post_id, object_type, parent_remote_guid';
 		$rows   = array(); // cid => map id => row
-		foreach ( self::map_connection_ids() as $cid ) {
+		$cids   = self::map_connection_ids();
+		if ( null === $cids ) {
+			return false;
+		}
+		foreach ( $cids as $cid ) {
 			$found = array();
 			if ( ! empty( $marked ) ) {
 				$r = $wpdb->get_results( $wpdb->prepare( "SELECT {$fields} FROM " . Mobo_Core_Product_Map::table_name() . ' WHERE connection_id = %d AND wp_post_id IN (' . implode( ',', array_fill( 0, count( $marked ), '%d' ) ) . ')', array_merge( array( $cid ), $marked ) ), ARRAY_A );
+				if ( self::query_failed( $r ) ) {
+					return false;
+				}
 				$found = array_merge( $found, is_array( $r ) ? $r : array() );
 			}
 			if ( ! empty( $by_map[ $cid ] ) ) {
 				$ids = array_keys( $by_map[ $cid ] );
 				$r   = $wpdb->get_results( $wpdb->prepare( "SELECT {$fields} FROM " . Mobo_Core_Product_Map::table_name() . ' WHERE connection_id = %d AND id IN (' . implode( ',', array_fill( 0, count( $ids ), '%d' ) ) . ')', array_merge( array( $cid ), $ids ) ), ARRAY_A );
+				if ( self::query_failed( $r ) ) {
+					return false;
+				}
 				$found = array_merge( $found, is_array( $r ) ? $r : array() );
 			}
 			foreach ( $found as $row ) {
@@ -1179,7 +1297,7 @@ final class Mobo_Core_Storage_Backfill {
 				$min = min( array_keys( $list ) );
 				$wpdb->query( $wpdb->prepare( 'UPDATE ' . self::migration_table() . " SET status = 'running', cursor_bigint = LEAST(cursor_bigint, %d), attempt_count = 0, completed_at = NULL WHERE connection_id = %d AND migration_key = %s", $min - 1, $cid, self::MIGRATION_KEY ) );
 			}
-			return;
+			return true;
 		}
 		foreach ( $rows as $cid => $list ) {
 			$convert = static function () use ( $list ) {
@@ -1219,6 +1337,7 @@ final class Mobo_Core_Storage_Backfill {
 				$convert();
 			}
 		}
+		return true;
 	}
 
 	/** @return bool A Custom row bound to this Woo object exists (the migration reached it). */

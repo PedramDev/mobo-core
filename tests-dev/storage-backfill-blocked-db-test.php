@@ -28,6 +28,10 @@
  *  [8] cleanup: canary rows per Connection, marks / mark-failed entries of
  *      another Connection, sbq entries post-fence;
  *  [9] the cleanup on a clean 10.33.67-shaped store is a no-op;
+ * [12] fail closed: a failed query never drops an exclusion, puts nothing back
+ *      on sale, never completes the backfill; drops capped and confirmed;
+ *      the heal covers every Connection and continues after a deadline;
+ *      a variation's own exclusion stays unless it was mirrored.
  * [10] a successful retry (or a gone parent) releases the whole family: the
  *      variations' exclusion and quarantine problems resolve; one-time heal
  *      of families an earlier build released parent-only.
@@ -90,9 +94,18 @@ final class Mysqli_WPDB {
 		$i = 0; $l = $this->l;
 		return preg_replace_callback( '/%[dsf]/', static function ( $m ) use ( &$i, $a, $l ) { $v = $a[ $i++ ]; if ( null === $v ) { return 'NULL'; } return '%d' === $m[0] ? (string) (int) $v : ( '%f' === $m[0] ? (string) (float) $v : "'" . $l->real_escape_string( (string) $v ) . "'" ); }, $q );
 	}
-	private function run( $q ) { $r = $this->l->query( $q ); $this->last_error = $r ? '' : (string) $this->l->error; return $r; }
+	public $fail_like = array(); /* simulated failures: queries containing one of these fail */
+	public $log = array();
+	private function run( $q ) {
+		$this->log[] = $q;
+		foreach ( (array) $this->fail_like as $needle ) {
+			if ( '' !== $needle && false !== stripos( $q, $needle ) ) { $this->last_error = 'simulated failure'; return false; }
+		}
+		$r = $this->l->query( $q ); $this->last_error = $r ? '' : (string) $this->l->error; return $r;
+	}
 	public function query( $q ) { $r = $this->run( $q ); if ( false === $r ) { return false; } return true === $r ? $this->l->affected_rows : $r->num_rows; }
-	public function get_results( $q, $o = null ) { $r = $this->run( $q ); if ( ! $r || true === $r ) { return $r ? array() : null; } $out = array(); while ( $row = $r->fetch_assoc() ) { $out[] = $row; } return $out; }
+	/* As wpdb: a failed query returns array() (only last_error tells). */
+	public function get_results( $q, $o = null ) { $r = $this->run( $q ); if ( ! $r || true === $r ) { return array(); } $out = array(); while ( $row = $r->fetch_assoc() ) { $out[] = $row; } return $out; }
 	public function get_row( $q, $o = null ) { $r = $this->run( $q ); if ( ! $r || true === $r ) { return null; } $row = $r->fetch_assoc(); return $row ? $row : null; }
 	public function get_col( $q ) { $r = $this->run( $q ); if ( ! $r || true === $r ) { return array(); } $out = array(); while ( $row = $r->fetch_row() ) { $out[] = $row[0]; } return $out; }
 	public function get_var( $q ) { $r = $this->run( $q ); if ( ! $r || true === $r ) { return null; } $row = $r->fetch_row(); return $row ? $row[0] : null; }
@@ -561,7 +574,8 @@ $xl[80200] = array( 'mapId' => 80200, 'postId' => 96200, 'guid' => 'zv', 'kind' 
 $posts[] = "(96200, 'product', 'publish')"; // retargeted: no longer a variation
 $link->query( 'INSERT INTO wp_posts (ID, post_type, post_status) VALUES ' . implode( ',', $posts ) );
 update_option( 'mobo_core_storage_backfill_excluded_1', $xl );
-t_same( 41, $B::prune_gone_excluded(), '121 entries: the 40 deleted posts (spread over all of them) and the retargeted one are dropped' );
+$calls = array(); do { $n = $B::prune_gone_excluded(); $calls[] = $n; } while ( $n > 0 && count( $calls ) < 10 );
+t_same( array( 20, 20, 1, 0 ), $calls, '121 entries: the 40 deleted posts (spread over all of them) and the retargeted one are dropped, at most 20 per call' );
 $left = $B::excluded();
 t_check( 80 === count( $left ) && isset( $left[80001] ) && ! isset( $left[80003] ) && ! isset( $left[80120] ) && ! isset( $left[80200] ), '...the 80 live entries are kept' );
 t_check( in_array( 'storage_backfill_excluded|96120', $GLOBALS['resolved'], true ), '...an entry far beyond the first 50 resolves its problem' );
@@ -569,6 +583,96 @@ $bf5 = file_get_contents( $inc . 'class-mobo-core-storage-backfill.php' );
 t_check( false !== strpos( $bf5, 'SELECT ID, post_type FROM {$wpdb->posts} WHERE ID IN (' ) && false !== strpos( $bf5, 'array_chunk( array_values( array_unique( $ids ) ), self::PRUNE_CHUNK )' ), '...one chunked SELECT ID, post_type (no per-entry lookups)' );
 $mig = file_get_contents( $inc . 'class-mobo-core-migration.php' );
 t_check( 2 === substr_count( $mig, 'Mobo_Core_Storage_Backfill::heal_released_families();' ), 'the heal is wired beside the cleanup (activation and upgrade path)' );
+
+echo "\n[12] fail closed (a failed query never puts an unmirrored product back on sale)\n";
+$seed_excluded = static function ( $n, $first_map = 81000, $first_post = 97000 ) use ( $link ) {
+	$xl = array(); $posts = array();
+	for ( $i = 1; $i <= $n; $i++ ) {
+		$xl[ $first_map + $i ] = array( 'mapId' => $first_map + $i, 'postId' => $first_post + $i, 'guid' => 'x' . $i, 'kind' => 'product', 'reason' => 'x', 'excludedAt' => time() );
+		$posts[] = sprintf( "(%d, 'product', 'publish')", $first_post + $i );
+		Mobo_Core_Quarantine_Sale_Guard::$held[ $first_post + $i ] = true;
+	}
+	$link->query( 'INSERT INTO wp_posts (ID, post_type, post_status) VALUES ' . implode( ',', $posts ) );
+	update_option( 'mobo_core_storage_backfill_excluded_1', $xl );
+};
+$reset_all(); $GLOBALS['bound'] = array();
+$seed_excluded( 30 );
+$db->fail_like = array( 'SELECT ID, post_type FROM wp_posts WHERE ID IN' );
+$db->log = array();
+t_check( 0 === $B::prune_gone_excluded() && 30 === count( $B::excluded() ) && 30 === count( Mobo_Core_Quarantine_Sale_Guard::$held ), 'the chunk SELECT fails (wpdb returns array()): nothing dropped, every product stays off sale' );
+t_same( 0, count( preg_grep( '/SELECT post_type FROM wp_posts WHERE ID =/', $db->log ) ), '...it stops at the failed chunk (last_error), before any per-ID lookup' );
+$db->fail_like = array();
+$link->query( 'DELETE FROM wp_posts WHERE ID = 97005' );
+$db->fail_like = array( 'SELECT post_type FROM wp_posts WHERE ID =' );
+t_check( 0 === $B::prune_gone_excluded() && 30 === count( $B::excluded() ), 'a candidate whose per-ID confirmation fails is not dropped' );
+$db->fail_like = array();
+t_check( 1 === $B::prune_gone_excluded() && ! isset( $B::excluded()[81005] ) && 29 === count( $B::excluded() ), '...confirmed on the next call: only the really deleted product is dropped' );
+$link->query( 'DELETE FROM wp_posts WHERE ID BETWEEN 97006 AND 97030' );
+t_check( 20 === $B::prune_gone_excluded() && 9 === count( $B::excluded() ), 'at most 20 drops per call (25 gone)' );
+t_check( 5 === $B::prune_gone_excluded() && 4 === count( $B::excluded() ), '...the rest on the next call' );
+/* The retry: a failed variation page keeps the product off sale. */
+$reset_all(); $GLOBALS['bound'] = array();
+$seed_families( array( array( 'q1', 2 ), array( 'q2', 0 ) ) );
+Mobo_Core_Storage_Bridge::$bad_set = array( 'q1' => true );
+$drive( 50 );
+$B::exclude_blocked( 50001 );
+$drive( 50 );
+Mobo_Core_Storage_Bridge::$fixed = true;
+$db->fail_like = array( 'parent_remote_guid = ' );
+t_check( false === $B::retry_excluded( 50001 ) && isset( $B::excluded()[50001] ) && isset( Mobo_Core_Quarantine_Sale_Guard::$held[90001] ), 'retry whose variation lookup fails: not restored, still off sale' );
+$db->fail_like = array( 'SELECT post_type FROM wp_posts WHERE ID =' );
+t_check( false === $B::retry_excluded( 50001 ) || isset( $B::excluded()[50001] ) === false && ! isset( Mobo_Core_Quarantine_Sale_Guard::$held[90001] ) && 3 <= count( Mobo_Core_Storage_Bridge::$calls ), 'retry whose gone-check fails: never treated as gone (a normal retry instead)' );
+$db->fail_like = array();
+/* The backfill: a failed row query is not completion. */
+$reset_all(); $GLOBALS['bound'] = array();
+$seed_families( array( array( 'w1', 0 ), array( 'w2', 0 ) ) );
+$db->fail_like = array( 'ORDER BY id ASC' );
+$age( 700 );
+$r = $B::process_batch( 50 );
+$db->fail_like = array();
+$st = $state();
+t_check( 'db-error' === $r['status'] && ( null === $st || ! in_array( (string) $st['status'], array( 'completed', 'completed-gaps' ), true ) ), 'a failed row SELECT: status db-error, the backfill is NOT completed (no fence, no prune)' );
+/* The cleanup: a failed read stops it before anything is deleted or unmarked. */
+$reset_all(); $GLOBALS['bound'] = array();
+$seed_families( array( array( 'u1', 0 ), array( 'u2', 0 ) ) );
+$drive( 50 );
+update_option( 'mobo_core_sbq_1_u2', array( 'mapId' => 50002, 'postId' => 90002, 'connectionId' => 1 ) );
+$GLOBALS['marks'] = array( 90001 => array( 'w' => 'backfill' ) );
+$db->fail_like = array( 'option_value v FROM wp_options' );
+t_check( false === $B::cleanup_intermediate_builds() && null !== get_option( 'mobo_core_sbq_1_u2', null ) && isset( $GLOBALS['marks'][90001] ) && false === get_option( 'mobo_core_backfill_simple_cleanup_v1', false ), 'cleanup: the entry read fails -> nothing deleted, nothing unmarked, not marked done (retried)' );
+$db->fail_like = array( 'SELECT DISTINCT connection_id FROM wp_mobo_product_map' );
+t_check( false === $B::cleanup_intermediate_builds() && null !== get_option( 'mobo_core_sbq_1_u2', null ) && isset( $GLOBALS['marks'][90001] ), 'cleanup: the map read fails -> same' );
+$db->fail_like = array();
+t_check( true === $B::cleanup_intermediate_builds() && null === get_option( 'mobo_core_sbq_1_u2', null ), '...and runs once the reads work' );
+/* Item 4: a variation's own exclusion stays unless it was mirrored. */
+$reset_all(); $GLOBALS['bound'] = array();
+$seed_families( array( array( 'v1', 2 ), array( 'v2', 0 ) ) );
+Mobo_Core_Storage_Bridge::$bad_set = array( 'v1' => true );
+$drive( 50 );
+$B::exclude_blocked( 50001 );
+$drive( 50 );
+$link->query( "UPDATE wp_posts SET post_status = 'trash' WHERE ID = 90003" ); // residue: not mirrored by the retry
+$xl = $B::excluded(); $xl[50003] = array( 'mapId' => 50003, 'postId' => 90003, 'guid' => 'v1-v2', 'kind' => 'variation', 'reason' => 'x', 'excludedAt' => time() );
+update_option( 'mobo_core_storage_backfill_excluded_1', $xl );
+Mobo_Core_Quarantine_Sale_Guard::$held[90003] = true;
+$GLOBALS['problems']['storage_backfill_excluded|90003'] = array( 'object_id' => '90003', 'severity' => 'error' );
+Mobo_Core_Storage_Bridge::$fixed = true;
+t_check( true === $B::retry_excluded( 50001 ), 'parent v1 restored' );
+t_check( isset( $B::excluded()[50003] ) && isset( Mobo_Core_Quarantine_Sale_Guard::$held[90003] ) && isset( $GLOBALS['problems']['storage_backfill_excluded|90003'] ), 'a variation with its own exclusion that was NOT mirrored (no Custom row) keeps its entry, hold and problem' );
+t_check( ! isset( Mobo_Core_Quarantine_Sale_Guard::$held[90001] ) && ! isset( $B::excluded()[50001] ), '...the parent itself is back on sale' );
+/* Heal: every Connection's exclusions; deadline; done only when complete; failed read. */
+$reset_all(); $GLOBALS['bound'] = array( 90002 => true, 90003 => true, 90004 => true );
+$link->query( "INSERT INTO wp_posts (ID, post_type, post_status) VALUES (90002, 'product', 'publish'), (90003, 'product', 'publish'), (90004, 'product', 'publish')" );
+$GLOBALS['marks'] = array( 90002 => array( 'w' => 'backfill' ), 90003 => array( 'w' => 'backfill' ), 90004 => array( 'w' => 'backfill' ) );
+update_option( 'mobo_core_storage_backfill_excluded_2', array( 51111 => array( 'mapId' => 51111, 'postId' => 90003, 'kind' => 'product' ) ) ); // excluded in Connection 2
+$db->fail_like = array( 'SELECT option_value FROM wp_options WHERE option_name LIKE' );
+t_check( false === $B::heal_released_families() && 3 === count( $GLOBALS['marks'] ) && false === get_option( 'mobo_core_backfill_family_heal_v1', false ), 'heal: the exclusion read fails -> nothing unmarked, not done' );
+$db->fail_like = array();
+Mobo_Core_Request_Deadline::$ok = false;
+t_check( false === $B::heal_released_families() && 3 === count( $GLOBALS['marks'] ) && false === get_option( 'mobo_core_backfill_family_heal_v1', false ), 'heal: out of time -> stops, not marked done (continues on the next request)' );
+Mobo_Core_Request_Deadline::$ok = true;
+t_check( true === $B::heal_released_families() && false !== get_option( 'mobo_core_backfill_family_heal_v1', false ), 'heal: completes on the next request, then done' );
+t_check( ! isset( $GLOBALS['marks'][90002] ) && isset( $GLOBALS['marks'][90003] ) && ! isset( $GLOBALS['marks'][90004] ), '...a mark of a product excluded in ANOTHER Connection is kept; the others (bound, not excluded) are removed' );
 
 echo "\n" . $GLOBALS['checks'] . ' checks, ' . $GLOBALS['fails'] . ' failure(s) on PHP ' . PHP_VERSION . "\n";
 exit( $GLOBALS['fails'] > 0 ? 1 : 0 );

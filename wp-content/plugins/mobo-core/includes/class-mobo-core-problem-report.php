@@ -353,14 +353,16 @@ final class Mobo_Core_Problem_Report {
 
 	/**
 	 * Pure: origin of one product marker from its facts (unix times, 0 unknown):
-	 * legacyUpdated / legacyIncomplete (legacy Product Map row), customCreated /
-	 * customUpdated (Custom products row), postCreated (Woo product post).
+	 * legacyCreated / legacyUpdated / legacyIncomplete (legacy Product Map row),
+	 * customCreated / customUpdated (Custom products row), postCreated (Woo post).
 	 *  1. no upgrade recorded -> runtime; release residue repairs pending -> preexisting;
-	 *  2. the legacy row carries the incomplete marker and was last written
-	 *     before the gap -> preexisting; written after the gap -> runtime (a
-	 *     post-gap failure, dual-written);
-	 *  3. only without legacy facts, or when the legacy row was cleared after
-	 *     the gap: the Custom row was created after the gap (by the backfill)
+	 *  2. the legacy row carries the incomplete marker: last written before the
+	 *     gap -> preexisting; written after the gap -> runtime (a post-gap
+	 *     failure, dual-written) - unless that legacy row was itself created
+	 *     after the gap for a pre-gap product and not written since (seeded /
+	 *     mirrored by the migration): then rule 3 decides;
+	 *  3. no legacy incomplete marker (10.33.67 meta-only markers), or a seeded
+	 *     legacy row: the Custom row was created after the gap (by the backfill)
 	 *     for a product that existed before it and was not written again since
 	 *     -> preexisting (the mirrored legacy state);
 	 *  4. a Custom row last written before the gap -> preexisting;
@@ -381,12 +383,18 @@ final class Mobo_Core_Problem_Report {
 		$custom_created = absint( $f['customCreated'] ?? 0 );
 		$custom_updated = absint( $f['customUpdated'] ?? 0 );
 		$post_created   = absint( $f['postCreated'] ?? 0 );
-		$has_legacy     = array_key_exists( 'legacyUpdated', $f ) || array_key_exists( 'legacyIncomplete', $f );
+		$legacy_created = absint( $f['legacyCreated'] ?? 0 );
+		$pre_gap_post   = $post_created > 0 && $post_created < $gap;
+		$seeded_legacy  = $legacy_created >= $gap && $legacy_updated <= $legacy_created + self::MIRROR_TOUCH_SECONDS && $pre_gap_post;
 		if ( ! empty( $f['legacyIncomplete'] ) && $legacy_updated > 0 ) {
-			return $legacy_updated < $gap ? 'preexisting' : 'runtime';
+			if ( $legacy_updated < $gap ) {
+				return 'preexisting';
+			}
+			if ( ! $seeded_legacy ) {
+				return 'runtime';
+			}
 		}
-		$legacy_cleared_after_gap = $has_legacy && empty( $f['legacyIncomplete'] ) && $legacy_updated >= $gap;
-		if ( ( ! $has_legacy || $legacy_cleared_after_gap ) && $custom_created >= $gap && $post_created > 0 && $post_created < $gap && $custom_updated <= $custom_created + self::MIRROR_TOUCH_SECONDS ) {
+		if ( ( empty( $f['legacyIncomplete'] ) || $seeded_legacy ) && $custom_created >= $gap && $pre_gap_post && $custom_updated <= $custom_created + self::MIRROR_TOUCH_SECONDS ) {
 			return 'preexisting';
 		}
 		if ( $custom_updated > 0 && $custom_updated < $gap ) {
@@ -432,7 +440,7 @@ final class Mobo_Core_Problem_Report {
 				/* Index wp_post_id (connection_id, wp_post_id); the GUID is compared in
 				 * PHP (no cross-table collation in SQL). */
 				$cid_list = array_keys( $cids );
-				$sql      = 'SELECT wp_post_id id, remote_guid g, sync_incomplete i, updated_at ua FROM ' . Mobo_Core_Product_Map::table_name()
+				$sql      = 'SELECT wp_post_id id, remote_guid g, sync_incomplete i, created_at ca, updated_at ua FROM ' . Mobo_Core_Product_Map::table_name()
 					. ' WHERE connection_id IN (' . implode( ',', array_fill( 0, count( $cid_list ), '%d' ) ) . ") AND wp_post_id IN ({$in}) AND object_type = 'product'";
 				$prev   = $wpdb->suppress_errors( true );
 				$legacy = $wpdb->get_results( $wpdb->prepare( $sql, array_merge( $cid_list, $ids ) ), ARRAY_A );
@@ -442,6 +450,7 @@ final class Mobo_Core_Problem_Report {
 					if ( isset( $guids[ $id ] ) && '' !== $guids[ $id ] && (string) $row['g'] !== $guids[ $id ] ) {
 						continue; // A retargeted legacy row of another Source product.
 					}
+					$facts[ $id ]['legacyCreated']    = $time( $row['ca'] ?? '' );
 					$facts[ $id ]['legacyUpdated']    = $time( $row['ua'] );
 					$facts[ $id ]['legacyIncomplete'] = ! empty( $row['i'] );
 				}
