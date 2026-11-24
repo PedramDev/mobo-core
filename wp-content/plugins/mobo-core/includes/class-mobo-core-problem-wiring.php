@@ -482,6 +482,9 @@ final class Mobo_Core_Problem_Wiring {
 			if ( ! $order ) {
 				continue;
 			}
+			if ( 'yes' === (string) $order->get_meta( '_mobo_order_submitted', true ) || absint( $order->get_meta( '_mobo_order_id', true ) ) > 0 ) {
+				continue; // Bought: owner scope no longer applies (resolved below).
+			}
 			$since = absint( $order->get_meta( '_mobo_order_owner_pending_since', true ) );
 			if ( $since > 0 && ( time() - $since ) >= self::OWNER_PENDING_AFTER ) {
 				$open[ (string) absint( $order_id ) ] = true;
