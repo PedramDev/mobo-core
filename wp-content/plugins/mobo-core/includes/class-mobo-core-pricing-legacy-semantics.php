@@ -310,6 +310,85 @@ final class Mobo_Core_Pricing_Legacy_Semantics {
 		 * ready (tables/Connections do not exist yet at this point). */
 	}
 
+	/** One-time scan state of the legacy add-on values (own option: never the adoption marker). */
+	const ADDON_REPORT_OPTION = 'mobo_core_legacy_addon_report_v1';
+	const ADDON_PROBLEM_CODE  = 'legacy_additional_price_value';
+
+	/**
+	 * Once: find stored variation add-ons (mobo_additional_price) whose decimal reading
+	 * differs from the 10.33.67 absint() reading ("0.5", "-5", "1,500", "1500.5", text)
+	 * and that were not written by the variation UI after the update. They keep the
+	 * absint reading (prices unchanged); one problem report lists them so the
+	 * administrator can re-enter the intended value. Retried later on a read error.
+	 *
+	 * @param int $limit Rows examined.
+	 * @return array{status:string,count?:int}
+	 */
+	public static function maybe_report_legacy_add_ons( $limit = 1000 ) {
+		global $wpdb;
+		$done = get_option( self::ADDON_REPORT_OPTION, array() );
+		if ( is_array( $done ) && ! empty( $done['reportedAt'] ) ) {
+			return array( 'status' => 'done' );
+		}
+		if ( ! is_object( $wpdb ) || ! class_exists( 'Mobo_Core_Product_Pricing_Policy' ) || ! method_exists( 'Mobo_Core_Product_Pricing_Policy', 'additional_price_reading' ) ) {
+			return array( 'status' => 'unavailable' );
+		}
+		/* Same gate as maybe_queue_reprice(): never while the upgrade migration (entity
+		 * meta move included) is still running, or the scan could miss rows and finish. */
+		if ( ! defined( 'MOBO_CORE_VERSION' ) || MOBO_CORE_VERSION !== trim( (string) get_option( 'mobo_core_db_version', '' ) )
+			|| ! class_exists( 'Mobo_Core_Migration' ) || ! Mobo_Core_Migration::normal_runtime_ready() ) {
+			return array( 'status' => 'not-ready' );
+		}
+		$src = self::meta_source( Mobo_Core_Product_Pricing_Policy::META_ADDITIONAL_PRICE );
+		$wpdb->last_error = '';
+		/* Plain digit strings read the same both ways; only the rest can differ. */
+		$rows = $wpdb->get_results(
+			$wpdb->prepare(
+				"SELECT {$src['id']} AS object_id, meta_value FROM {$src['table']} WHERE meta_key = %s AND meta_value <> '' AND meta_value NOT REGEXP '^[0-9]+$' ORDER BY {$src['id']} ASC LIMIT %d",
+				Mobo_Core_Product_Pricing_Policy::META_ADDITIONAL_PRICE,
+				max( 1, min( 5000, absint( $limit ) ) )
+			),
+			ARRAY_A
+		);
+		if ( ! is_array( $rows ) || '' !== trim( (string) ( $wpdb->last_error ?? '' ) ) ) {
+			return array( 'status' => 'read-failed' );
+		}
+		$items = array();
+		foreach ( $rows as $row ) {
+			$object_id = absint( $row['object_id'] ?? 0 );
+			$raw       = (string) ( $row['meta_value'] ?? '' );
+			$reading   = Mobo_Core_Product_Pricing_Policy::additional_price_reading( $raw, get_post_meta( $object_id, Mobo_Core_Product_Pricing_Policy::META_ADDITIONAL_PRICE_AS_WRITTEN, true ) );
+			if ( $object_id > 0 && ! empty( $reading['legacy'] ) ) {
+				$items[] = array( 'id' => $object_id, 'stored' => sanitize_text_field( $raw ), 'applied' => null === $reading['value'] ? 0 : absint( $reading['value'] ) );
+			}
+		}
+		if ( ! empty( $items ) && class_exists( 'Mobo_Core_Problem_Report' ) ) {
+			$sample = array_slice( $items, 0, 50 );
+			Mobo_Core_Problem_Report::record(
+				self::ADDON_PROBLEM_CODE,
+				array(
+					'severity'    => 'warn',
+					'scope'       => 'config',
+					'object_type' => 'site',
+					'object_id'   => 'legacy_additional_price',
+					'title'       => sprintf( 'سود اختصاصی %d واریانت با مقداری غیر از عدد صحیح ذخیره شده است؛ برای ثابت ماندن قیمت‌ها مانند نسخه قبل (عدد صحیح) خوانده می‌شود. مقدار مورد نظر را در خود واریانت دوباره وارد کنید', count( $items ) ),
+					'detail'      => implode(
+						' | ',
+						array_map(
+							static function ( $item ) {
+								return '#' . $item['id'] . ': «' . $item['stored'] . '» → ' . ( $item['applied'] > 0 ? $item['applied'] : 'بدون سود اختصاصی' );
+							},
+							array_slice( $sample, 0, 15 )
+						)
+					),
+					'data'        => array( 'count' => count( $items ), 'items' => $sample ),
+				)
+			);
+		}
+		update_option( self::ADDON_REPORT_OPTION, array( 'reportedAt' => time(), 'count' => count( $items ) ), false );
+		return array( 'status' => 'reported', 'count' => count( $items ) );
+	}
+
 	/** Problem report while a legacy semantics with affected data is active. */
 	public static function report() {
 		if ( ! class_exists( 'Mobo_Core_Problem_Report' ) ) {

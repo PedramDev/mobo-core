@@ -244,16 +244,17 @@ $GLOBALS['t_meta'][11] = array();
 
 /* Decimals as written; precedence label follows the legacy flag. */
 check( 0.5 === Mobo_Core_Product_Pricing_Policy::positive_amount( '0.5' ) && 1500.5 === Mobo_Core_Product_Pricing_Policy::positive_amount( '1500.5' ) && null === Mobo_Core_Product_Pricing_Policy::positive_amount( '0' ) && null === Mobo_Core_Product_Pricing_Policy::positive_amount( 'x' ), 'a fixed add-on is read as written (0.5 and 1500.5 kept)' );
-$GLOBALS['t_meta'][40] = array( 'mobo_additional_price' => '0.5' );
+/* Entered in the variation UI (marker): a legacy stored "0.5" keeps the absint reading (products-list2). */
+$GLOBALS['t_meta'][40] = array( 'mobo_additional_price' => '0.5', 'mobo_additional_price_as_written' => '0.5' );
 $GLOBALS['t_rows'][40] = row( 40, 1, 'g40' );
-check( 'object-additional-price' === Mobo_Core_Product_Pricing_Policy::effective_policy_type( 40 ), 'a 0.5 add-on counts as an add-on (absint made it none)' );
+check( 'object-additional-price' === Mobo_Core_Product_Pricing_Policy::effective_policy_type( 40 ), 'a 0.5 add-on entered in the UI counts as an add-on' );
 $GLOBALS['t_meta'][40] += array( '_mobo_pricing_override_enabled' => '1', '_mobo_pricing_override_type' => 'percentage', '_mobo_pricing_override_value' => '12.5' );
 check( 'object-additional-price' === Mobo_Core_Product_Pricing_Policy::effective_policy_type( 40 ), 'new precedence: the add-on wins over the percentage' );
 $GLOBALS['t_options']['mobo_core_pricing_legacy_semantics_v1'] = array( 'from' => '10.33.67', 'markupPrecedence' => true );
 Mobo_Core_Pricing_Legacy_Semantics::reset_cache();
 check( Mobo_Core_Pricing_Legacy_Semantics::legacy_markup_precedence() && 'product-percentage-override' === Mobo_Core_Product_Pricing_Policy::effective_policy_type( 40 ), 'legacy precedence: the percentage wins, as in the calculator (no label flip-flop)' );
 $src_calc = (string) file_get_contents( $inc . 'class-mobo-core-price-calculator.php' );
-check( false !== strpos( $src_calc, 'Mobo_Core_Product_Pricing_Policy::positive_amount( get_post_meta( $object_id, \'mobo_additional_price\', true ) )' ), 'the calculator reads the add-on as written too' );
+check( false !== strpos( $src_calc, 'Mobo_Core_Product_Pricing_Policy::object_additional_price( $object_id )' ), 'the calculator reads the add-on with the same rule' );
 ob_start();
 $GLOBALS['_GET']['post_type'] = 'product';
 function wp_create_nonce( $a ) { return 'n'; }

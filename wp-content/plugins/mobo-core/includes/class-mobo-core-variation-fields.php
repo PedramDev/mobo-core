@@ -56,7 +56,18 @@ class Mobo_Core_Variation_Fields {
 		}
 
 		$value       = get_post_meta( $variation_id, 'mobo_additional_price', true );
-		$description = 'بالاترین اولویت قیمت‌گذاری این واریانت است: این مبلغ به قیمت منبع اضافه می‌شود و سود اختصاصی درصدی محصول/والد و قانون عمومی را برای همین واریانت کنار می‌زند. خالی یا ۰ یعنی بدون سود اختصاصی واریانت.';
+		$description = 'بالاترین اولویت قیمت‌گذاری این واریانت است: این مبلغ به قیمت منبع اضافه می‌شود و سود اختصاصی درصدی محصول/والد و قانون عمومی را برای همین واریانت کنار می‌زند. خالی یا ۰ یعنی بدون سود اختصاصی واریانت. اعشار با نقطه (حداکثر ۴ رقم) همان‌طور که وارد شود اعمال می‌شود.';
+		/* An older stored value read with the 10.33.67 integer semantics is shown as it is
+		 * applied, so saving the variation for another reason re-posts the same effective
+		 * value and never switches its price to the decimal reading silently. */
+		if ( class_exists( 'Mobo_Core_Product_Pricing_Policy' ) && method_exists( 'Mobo_Core_Product_Pricing_Policy', 'additional_price_reading' ) ) {
+			$reading = Mobo_Core_Product_Pricing_Policy::additional_price_reading( $value, get_post_meta( $variation_id, 'mobo_additional_price_as_written', true ) );
+			if ( ! empty( $reading['legacy'] ) ) {
+				$applied = null === $reading['value'] ? '' : (string) absint( $reading['value'] );
+				$description .= ' مقدار ذخیره‌شده‌ی «' . sanitize_text_field( (string) $value ) . '» مانند نسخه‌ی قبل ' . ( '' === $applied ? 'بدون سود اختصاصی' : 'به‌صورت ' . $applied ) . ' اعمال می‌شود؛ برای مقدار دیگر (مثلاً اعشاری) آن را وارد و ذخیره کنید.';
+				$value = $applied;
+			}
+		}
 
 		if ( ! empty( $context['connectionLabel'] ) ) {
 			$description .= ' اتصال مالک: ' . $context['connectionLabel'] . '.';
@@ -80,7 +91,7 @@ class Mobo_Core_Variation_Fields {
 				'type'              => 'number',
 				'custom_attributes' => array(
 					'min'  => '0',
-					'step' => '1',
+					'step' => 'any', /* decimals are applied as written (up to 4 digits) */
 				),
 				'wrapper_class'     => 'form-row form-row-full',
 			)
@@ -127,12 +138,12 @@ class Mobo_Core_Variation_Fields {
 
 		$posted = wp_unslash( $_POST['mobo_additional_price'][ $loop ] );
 		if ( ! is_scalar( $posted ) ) {
-			$this->add_admin_error( 'سود اختصاصی موبو باید یک عدد صحیح صفر یا بزرگ‌تر باشد.' );
+			$this->add_admin_error( 'سود اختصاصی موبو باید یک عدد صفر یا بزرگ‌تر باشد.' );
 			return;
 		}
 
 		$value = trim( sanitize_text_field( (string) $posted ) );
-		if ( '' === $value || '0' === $value ) {
+		if ( '' === $value || preg_match( '/^0+(?:\.0*)?$/', $value ) ) {
 			if ( ! $this->delete_override_verified( $variation_id ) ) {
 				$this->add_admin_error( 'حذف سود اختصاصی موبو قابل تأیید نبود؛ مقدار قبلی حفظ/بازبینی شود.' );
 				return;
@@ -142,25 +153,27 @@ class Mobo_Core_Variation_Fields {
 			return;
 		}
 
-		if ( ! preg_match( '/^[0-9]+$/', $value ) ) {
-			$this->add_admin_error( 'سود اختصاصی موبو باید عدد صحیح بدون علامت، اعشار یا جداکننده باشد. مقدار قبلی تغییر نکرد.' );
+		$normalized = self::normalize_additional_price( $value );
+		if ( null === $normalized ) {
+			$this->add_admin_error( 'سود اختصاصی موبو باید عددی بزرگ‌تر از صفر باشد (اعشار با نقطه و حداکثر ۴ رقم؛ بدون علامت یا جداکننده). مقدار قبلی تغییر نکرد.' );
 			return;
 		}
-		$normalized = filter_var( $value, FILTER_VALIDATE_INT, array( 'options' => array( 'min_range' => 1 ) ) );
-		if ( false === $normalized ) {
-			$this->add_admin_error( 'سود اختصاصی موبو خارج از محدوده عدد صحیح معتبر است. مقدار قبلی تغییر نکرد.' );
-			return;
-		}
-		$normalized = (int) $normalized;
 
 		$current = get_post_meta( $variation_id, 'mobo_additional_price', true );
-		if ( (string) $normalized === (string) $current ) {
+		$marker  = get_post_meta( $variation_id, 'mobo_additional_price_as_written', true );
+		if ( $normalized === (string) $current && $normalized === (string) $marker ) {
 			return;
 		}
 
+		/* The marker records that the UI wrote exactly this value after the update: a
+		 * decimal is then applied as written (an older stored value keeps its 10.33.67
+		 * integer reading; see Mobo_Core_Product_Pricing_Policy::additional_price_reading()).
+		 * It is written first, so a crash between the two writes never leaves a new value
+		 * read with the legacy semantics silently. */
+		update_post_meta( $variation_id, 'mobo_additional_price_as_written', $normalized );
 		update_post_meta( $variation_id, 'mobo_additional_price', $normalized );
 		clean_post_cache( $variation_id );
-		if ( (string) $normalized !== (string) get_post_meta( $variation_id, 'mobo_additional_price', true ) ) {
+		if ( $normalized !== (string) get_post_meta( $variation_id, 'mobo_additional_price', true ) || $normalized !== (string) get_post_meta( $variation_id, 'mobo_additional_price_as_written', true ) ) {
 			$this->add_admin_error( 'ذخیره سود اختصاصی موبو قابل تأیید نبود؛ قیمت‌گذاری بعدی نباید بر مقدار جدید تکیه کند.' );
 			return;
 		}
@@ -218,6 +231,32 @@ class Mobo_Core_Variation_Fields {
 		return '' !== $nonce && (bool) wp_verify_nonce( $nonce, 'woocommerce_save_data' );
 	}
 
+	/**
+	 * Pure: a posted add-on as stored, or null when invalid. Positive, '.' as decimal
+	 * separator, at most 4 decimals, no sign / grouping; trailing zeros dropped
+	 * ("1500.50" -> "1500.5", "7.0" -> "7").
+	 *
+	 * @param string $value Posted value (trimmed).
+	 * @return string|null
+	 */
+	public static function normalize_additional_price( $value ) {
+		$value = trim( (string) $value );
+		if ( ! preg_match( '/^(?:[0-9]+(?:\.[0-9]{1,4})?|\.[0-9]{1,4})$/D', $value ) ) {
+			return null;
+		}
+		if ( false !== strpos( $value, '.' ) ) {
+			$value = rtrim( rtrim( $value, '0' ), '.' );
+		}
+		$value = ltrim( $value, '0' );
+		if ( '' === $value || '.' === $value[0] ) {
+			$value = '0' . $value;
+		}
+		if ( '0' === $value || (float) $value <= 0 || (float) $value > 1000000000000 ) {
+			return null;
+		}
+		return $value;
+	}
+
 	/** @return bool */
 	private function delete_override_verified( $variation_id ) {
 		$current = get_post_meta( $variation_id, 'mobo_additional_price', true );
@@ -225,6 +264,7 @@ class Mobo_Core_Variation_Fields {
 			return true;
 		}
 		delete_post_meta( $variation_id, 'mobo_additional_price' );
+		delete_post_meta( $variation_id, 'mobo_additional_price_as_written' );
 		clean_post_cache( $variation_id );
 		if ( class_exists( 'Mobo_Core_Pricing_Legacy_Semantics' ) && method_exists( 'Mobo_Core_Pricing_Legacy_Semantics', 'note_precedence_input_changed' ) ) {
 			Mobo_Core_Pricing_Legacy_Semantics::note_precedence_input_changed();

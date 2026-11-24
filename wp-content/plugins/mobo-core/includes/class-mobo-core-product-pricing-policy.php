@@ -33,6 +33,9 @@ final class Mobo_Core_Product_Pricing_Policy {
 	/** Overdue retries applied inline by the plugin's own runner per sweep (bounded work). */
 	const RUNNER_DRIVE_PER_SWEEP = 2;
 	const DIAG_JOB = 'pricing_override';
+	/** Variation fixed add-on, and the exact value the variation UI wrote (read "as written"). */
+	const META_ADDITIONAL_PRICE = 'mobo_additional_price';
+	const META_ADDITIONAL_PRICE_AS_WRITTEN = 'mobo_additional_price_as_written';
 
 	public static function active_meta_keys() {
 		return array( self::META_ENABLED, self::META_TYPE, self::META_VALUE, self::META_UPDATED_AT );
@@ -105,7 +108,7 @@ final class Mobo_Core_Product_Pricing_Policy {
 			return 'product-percentage-override';
 		}
 
-		if ( $object_id > 0 && null !== self::positive_amount( get_post_meta( $object_id, 'mobo_additional_price', true ) ) ) {
+		if ( $object_id > 0 && null !== self::object_additional_price( $object_id ) ) {
 			return 'object-additional-price';
 		}
 
@@ -498,7 +501,7 @@ final class Mobo_Core_Product_Pricing_Policy {
 				self::schedule_retry( $product_id );
 			}
 
-			return array( 'success' => true, 'status' => 'applied', 'queued' => false, 'processed' => isset( $repriced['processed'] ) ? absint( $repriced['processed'] ) : 0, 'updated' => isset( $repriced['updated'] ) ? absint( $repriced['updated'] ) : 0 );
+			return array( 'success' => true, 'status' => 'applied', 'queued' => false, 'processed' => isset( $repriced['processed'] ) ? absint( $repriced['processed'] ) : 0, 'updated' => isset( $repriced['updated'] ) ? absint( $repriced['updated'] ) : 0, 'skipped' => absint( $repriced['skipped'] ?? 0 ) );
 		} finally {
 			Mobo_Core_Product_Concurrency::release_product_lock( $lock );
 		}
@@ -643,6 +646,49 @@ final class Mobo_Core_Product_Pricing_Policy {
 		if ( '' === $raw || ! is_numeric( $raw ) ) { return null; }
 		$number = (float) $raw;
 		return is_finite( $number ) && $number > 0 ? $number : null;
+	}
+
+	/**
+	 * The effective fixed add-on of an object (variation / simple product), or null.
+	 *
+	 * @param int $object_id Object.
+	 * @return float|null
+	 */
+	public static function object_additional_price( $object_id ) {
+		$object_id = absint( $object_id );
+		if ( $object_id <= 0 ) { return null; }
+		$reading = self::additional_price_reading(
+			get_post_meta( $object_id, self::META_ADDITIONAL_PRICE, true ),
+			get_post_meta( $object_id, self::META_ADDITIONAL_PRICE_AS_WRITTEN, true )
+		);
+		return $reading['value'];
+	}
+
+	/**
+	 * Pure: how a stored add-on is read. 10.33.67 read it with absint(): "0.5" was no
+	 * add-on, "-5" was 5, "1,500" was 1, "1500.5" was 1500. A forced update must not
+	 * change prices silently, so a stored value whose decimal reading differs from that
+	 * absint reading keeps the absint semantics ('legacy'), unless the variation UI
+	 * wrote exactly this value after the update ($as_written = the value it saved).
+	 *
+	 * @param mixed $raw        Stored mobo_additional_price.
+	 * @param mixed $as_written Stored mobo_additional_price_as_written marker.
+	 * @return array{value:float|null,legacy:bool,asWritten:bool}
+	 */
+	public static function additional_price_reading( $raw, $as_written = '' ) {
+		if ( null === $raw || is_array( $raw ) || is_object( $raw ) || is_bool( $raw ) || '' === trim( (string) $raw ) ) {
+			return array( 'value' => null, 'legacy' => false, 'asWritten' => false );
+		}
+		$absint  = absint( $raw );
+		$legacy  = $absint > 0 ? (float) $absint : null;
+		$decimal = self::positive_amount( $raw );
+		if ( $decimal === $legacy ) {
+			return array( 'value' => $decimal, 'legacy' => false, 'asWritten' => false );
+		}
+		if ( is_scalar( $as_written ) && '' !== (string) $as_written && (string) $as_written === (string) $raw ) {
+			return array( 'value' => $decimal, 'legacy' => false, 'asWritten' => true );
+		}
+		return array( 'value' => $legacy, 'legacy' => true, 'asWritten' => false );
 	}
 
 	/** The legacy markup-precedence state must re-evaluate (the fence fires no post-meta hooks). */
