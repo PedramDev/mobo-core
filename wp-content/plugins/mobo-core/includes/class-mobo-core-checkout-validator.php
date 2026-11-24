@@ -6112,8 +6112,8 @@ class Mobo_Core_Checkout_Validator {
 
 	/** Bought-status walker: throttle, id cursor, done after one full pass. */
 	const BOUGHT_HEAL_AT       = 'mobo_core_bought_status_heal_at';
-	const BOUGHT_HEAL_CURSOR   = 'mobo_core_bought_status_heal_after';
-	const BOUGHT_HEAL_DONE     = 'mobo_core_bought_status_scan_done_v3'; // v3: stores that ran the v2 scan re-scan once.
+	const BOUGHT_HEAL_CURSOR   = 'mobo_core_bought_status_heal_after_v4';
+	const BOUGHT_HEAL_DONE     = 'mobo_core_bought_status_scan_done_v4'; // v4: stores that ran a dev v3 build re-scan once.
 	const BOUGHT_HEAL_INTERVAL = 600;
 	const BOUGHT_HEAL_PAGE     = 200;
 
@@ -6132,6 +6132,11 @@ class Mobo_Core_Checkout_Validator {
 	public function heal_bought_statuses( $force = false ) {
 		if ( false !== get_option( self::BOUGHT_HEAL_DONE, false ) ) {
 			return 0;
+		}
+		foreach ( array( 'mobo_core_bought_status_heal_after', 'mobo_core_bought_status_heal_offset' ) as $old_cursor ) {
+			if ( false !== get_option( $old_cursor, false ) ) {
+				delete_option( $old_cursor ); // An older build's cursor never shortens this pass.
+			}
 		}
 		$last = absint( get_option( self::BOUGHT_HEAL_AT, 0 ) );
 		if ( ! $force && $last > 0 && time() - $last < self::BOUGHT_HEAL_INTERVAL ) {
@@ -6207,8 +6212,9 @@ class Mobo_Core_Checkout_Validator {
 				continue;
 			}
 			$other = function_exists( 'wc_get_order' ) ? wc_get_order( $id ) : null;
-			if ( ! $other instanceof WC_Order || ! $this->order_was_already_sent_to_mobo( $other ) || '' !== (string) $other->get_meta( '_mobo_order_bought_unproven', true ) ) {
-				continue;
+			if ( ! $other instanceof WC_Order || ! $this->order_was_already_sent_to_mobo( $other ) || '' !== (string) $other->get_meta( '_mobo_order_bought_unproven', true )
+				|| in_array( sanitize_key( (string) $other->get_status() ), array( 'trash', 'cancelled' ), true ) ) {
+				continue; // A trashed / cancelled other is not flagged itself (less noise).
 			}
 			$proof = $this->bought_proof( $other );
 			if ( 'proven' !== $proof && ! self::$proof_lookup_failed ) {
@@ -6229,10 +6235,17 @@ class Mobo_Core_Checkout_Validator {
 		if ( ! class_exists( 'Mobo_Core_Revenue_Ledger' ) || ! method_exists( $order, 'has_status' ) || ! $order->has_status( 'completed' ) ) {
 			return;
 		}
-		$record = $order->get_meta( '_mobo_revenue_ledger_v1', true );
-		if ( is_array( $record ) && ! empty( $record ) ) {
+		/* The ledger's own test: a record counts only when it names THIS order
+		 * (a copied record does not). */
+		if ( self::revenue_record_names( $order, absint( $order->get_id() ) ) ) {
 			return;
 		}
+		$last = absint( $order->get_meta( '_mobo_order_revenue_retry_at', true ) );
+		if ( $last > 0 && time() - $last < 21600 ) {
+			return; // Retried recently: no scope / snapshot work on every hook.
+		}
+		$order->update_meta_data( '_mobo_order_revenue_retry_at', time() );
+		$order->save_meta_data();
 		try {
 			( new Mobo_Core_Revenue_Ledger() )->record_order_if_eligible( $order );
 		} catch ( Throwable $e ) {
@@ -6889,7 +6902,7 @@ class Mobo_Core_Checkout_Validator {
 			return $this->copied_or_unproven( $order );
 		}
 		if ( $mobo_id > 0 && $this->ledger_mobo_order_id( $order_id, $order ) === $mobo_id ) {
-			return $this->bind_proven_purchase( $order );
+			return $this->bind_proven_purchase( $order, 'ledger' );
 		}
 		$time = $this->purchase_time_verdict( $order );
 		if ( 'copy' === $time ) {
@@ -6905,7 +6918,7 @@ class Mobo_Core_Checkout_Validator {
 			if ( null === $others ) {
 				return 'unproven'; // Lookup failed: no binding now (not flagged, see bought_order_locked()).
 			}
-			return $others > 0 ? 'unproven' : $this->bind_proven_purchase( $order );
+			return $others > 0 ? 'unproven' : $this->bind_proven_purchase( $order, 'original' === $time ? 'time' : 'record' );
 		}
 		return 'unproven';
 	}
@@ -6922,16 +6935,41 @@ class Mobo_Core_Checkout_Validator {
 		$order_id = absint( $order->get_id() );
 		$mobo_id  = absint( $order->get_meta( '_mobo_order_id', true ) );
 		if ( self::revenue_record_names( $order, $order_id ) && absint( $order->get_meta( self::META_BOUGHT_FOR, true ) ) <= 0 ) {
-			/* Its own record and NO other order (trashed included) carries the
-			 * Mobo order: proven whatever the dates say (a time-skewed genuine
-			 * 10.33.67 order); shared -> unproven. */
+			/* Its own record proves a "copy"-dated order only as a TIMEZONE skew:
+			 * the purchase at most 14 h (the largest UTC offset) before the order's
+			 * creation, NO other order of any status carries the Mobo order, and
+			 * the purchase ledger names no other local order for it. A 10.33.67-era
+			 * copy whose source was deleted carries a false own record (no proof
+			 * gate then) and a purchase days before it - it stays unproven. */
+			$skew = self::order_created_timestamp( $order ) - ( is_numeric( $order->get_meta( '_mobo_order_submitted_at', true ) ) ? absint( $order->get_meta( '_mobo_order_submitted_at', true ) ) : 0 );
+			if ( $skew > self::MAX_TIMEZONE_SKEW || $this->ledger_names_other_order( $order ) ) {
+				return 'unproven';
+			}
 			$others = $this->other_orders_with_same_mobo_id( $order );
-			return 0 === $others ? $this->bind_proven_purchase( $order ) : 'unproven';
+			return 0 === $others ? $this->bind_proven_purchase( $order, 'record_skew' ) : 'unproven';
 		}
 		if ( self::revenue_record_names( $order, $order_id ) || ( $mobo_id > 0 && $this->ledger_mobo_order_id( $order_id, $order ) === $mobo_id ) ) {
 			return 'unproven';
 		}
 		return null !== $this->local_copy_source( $order ) && ! self::created_by_import( $order ) ? 'copied' : 'unproven';
+	}
+
+	/** Largest timezone offset (UTC+14): the only skew an own record may explain. */
+	const MAX_TIMEZONE_SKEW = 50400;
+
+	/** @return bool The purchase ledger maps this order's Mobo order to a DIFFERENT local order. */
+	private function ledger_names_other_order( $order ) {
+		$mobo_id = absint( $order->get_meta( '_mobo_order_id', true ) );
+		if ( $mobo_id <= 0 ) {
+			return false;
+		}
+		$ledger = $this->read_submission_ledger();
+		foreach ( (array) ( $ledger['orders'] ?? array() ) as $key => $mapped ) {
+			if ( absint( $mapped ) === $mobo_id && absint( $key ) !== absint( $order->get_id() ) && function_exists( 'wc_get_order' ) && wc_get_order( absint( $key ) ) instanceof WC_Order ) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/** @return bool The order's revenue-ledger record names this order id. */
@@ -7043,10 +7081,41 @@ class Mobo_Core_Checkout_Validator {
 			return 0;
 		}
 		$ids = $this->order_ids_with_mobo_id( $mobo_id );
-		if ( null === $ids ) {
+		$raw = $this->order_ids_with_mobo_id_any_status( $mobo_id );
+		if ( null === $ids || null === $raw ) {
 			return null;
 		}
-		return count( array_diff( $ids, array( absint( $order->get_id() ) ) ) );
+		return count( array_diff( array_unique( array_merge( $ids, $raw ) ), array( absint( $order->get_id() ) ) ) );
+	}
+
+	/**
+	 * Shop orders carrying this Mobo order, read directly from order meta with
+	 * NO status filter (an unregistered status such as "shipped" left by a
+	 * deactivated plugin still counts). Fail closed.
+	 *
+	 * @param int $mobo_id Mobo order id.
+	 * @return int[]|null Null when the read failed.
+	 */
+	private function order_ids_with_mobo_id_any_status( $mobo_id ) {
+		global $wpdb;
+		if ( ! isset( $wpdb ) || ! is_object( $wpdb ) || ! method_exists( $wpdb, 'get_col' ) ) {
+			return array();
+		}
+		$hpos = class_exists( 'Mobo_Core_Revenue_Ledger' ) && method_exists( 'Mobo_Core_Revenue_Ledger', 'hpos_meta_table' ) ? (string) Mobo_Core_Revenue_Ledger::hpos_meta_table() : '';
+		if ( '' !== $hpos ) {
+			$store  = '\\Automattic\\WooCommerce\\Internal\\DataStores\\Orders\\OrdersTableDataStore';
+			$orders = class_exists( $store ) && method_exists( $store, 'get_orders_table_name' ) ? (string) call_user_func( array( $store, 'get_orders_table_name' ) ) : $wpdb->prefix . 'wc_orders';
+			$sql    = "SELECT DISTINCT m.order_id FROM {$hpos} m INNER JOIN {$orders} o ON o.id = m.order_id AND o.type = 'shop_order' WHERE m.meta_key = '_mobo_order_id' AND m.meta_value = %s LIMIT 5";
+		} else {
+			$sql = "SELECT DISTINCT m.post_id FROM {$wpdb->postmeta} m INNER JOIN {$wpdb->posts} p ON p.ID = m.post_id AND p.post_type = 'shop_order' WHERE m.meta_key = '_mobo_order_id' AND m.meta_value = %s LIMIT 5";
+		}
+		$wpdb->last_error = '';
+		$ids = $wpdb->get_col( $wpdb->prepare( $sql, (string) absint( $mobo_id ) ) );
+		if ( '' !== (string) $wpdb->last_error || ! is_array( $ids ) ) {
+			self::$proof_lookup_failed = true;
+			return null;
+		}
+		return array_values( array_filter( array_map( 'absint', $ids ) ) );
 	}
 
 	/** @return int[]|null Up to 3 order ids carrying this Mobo order id (ascending); null = lookup failed. */
@@ -7110,10 +7179,18 @@ class Mobo_Core_Checkout_Validator {
 		return $submitted_at + 60 >= $created_at ? 'original' : 'copy';
 	}
 
-	/** Write the binding of a proven unbound purchase; clear a false unproven flag. @return string 'proven' */
-	private function bind_proven_purchase( $order ) {
+	/**
+	 * Write the binding of a proven unbound purchase; clear a false unproven flag.
+	 *
+	 * @param WC_Order $order Order.
+	 * @param string   $basis ledger | record_skew (strong: the "previous note was
+	 *                        wrong" note) | time | record (the flag clears with a
+	 *                        neutral note: nothing else carries the Mobo order now).
+	 * @return string 'proven'
+	 */
+	private function bind_proven_purchase( $order, $basis = 'time' ) {
 		$order->update_meta_data( self::META_BOUGHT_FOR, absint( $order->get_id() ) );
-		$this->clear_false_unproven( $order, false );
+		$this->clear_false_unproven( $order, false, $basis );
 		$order->save_meta_data();
 		return 'proven';
 	}
@@ -7127,7 +7204,7 @@ class Mobo_Core_Checkout_Validator {
 	 * @param bool     $save  Save the meta now.
 	 * @return bool Cleared.
 	 */
-	private function clear_false_unproven( $order, $save = true ) {
+	private function clear_false_unproven( $order, $save = true, $basis = 'binding' ) {
 		if ( '' === (string) $order->get_meta( '_mobo_order_bought_unproven', true ) ) {
 			return false;
 		}
@@ -7155,7 +7232,11 @@ class Mobo_Core_Checkout_Validator {
 		if ( class_exists( 'Mobo_Core_Problem_Report' ) ) {
 			Mobo_Core_Problem_Report::resolve( 'order_purchase_meta_unproven', absint( $order->get_id() ) );
 		}
-		$order->add_order_note( sprintf( 'یادداشت قبلی درباره کپی‌شده/اثبات‌نشده بودن اطلاعات خرید این سفارش درست نبود: خرید آن (Mobo Order ID: %d) برای همین سفارش ثبت شده است.', absint( $order->get_meta( '_mobo_order_id', true ) ) ) );
+		if ( in_array( $basis, array( 'binding', 'ledger', 'record_skew' ), true ) ) {
+			$order->add_order_note( sprintf( 'یادداشت قبلی درباره کپی‌شده/اثبات‌نشده بودن اطلاعات خرید این سفارش درست نبود: خرید آن (Mobo Order ID: %d) برای همین سفارش ثبت شده است.', absint( $order->get_meta( '_mobo_order_id', true ) ) ) );
+		} else {
+			$order->add_order_note( sprintf( 'پرچم بررسی خرید این سفارش برداشته شد: اکنون هیچ سفارش دیگری در این فروشگاه سفارش موبو %d را ندارد و زمان یا رکورد خرید با همین سفارش جور است.', absint( $order->get_meta( '_mobo_order_id', true ) ) ) );
+		}
 		$this->append_order_log( $order, 'order_bought_unproven_cleared', array() );
 		return true;
 	}
@@ -7172,7 +7253,7 @@ class Mobo_Core_Checkout_Validator {
 
 	/** Review + one clear note for purchase meta that does not belong to this order. */
 	private function flag_unproven_bought( $order, $proof, $source = '' ) {
-		if ( in_array( sanitize_key( (string) $order->get_status() ), array( 'cancelled', 'refunded', 'failed' ), true ) ) {
+		if ( in_array( sanitize_key( (string) $order->get_status() ), array( 'cancelled', 'refunded', 'failed', 'trash' ), true ) ) {
 			return; // Nothing is to be bought: no flag.
 		}
 		$this->with_order_flag_lock(
@@ -7188,7 +7269,7 @@ class Mobo_Core_Checkout_Validator {
 				$fresh->save_meta_data();
 				$mobo_id = absint( $fresh->get_meta( '_mobo_order_id', true ) );
 				$src     = $this->shared_purchase_order( $fresh, $proof );
-				$fresh->add_order_note( $this->shared_purchase_note( $fresh, $proof ) );
+				$fresh->add_order_note( $this->shared_purchase_note( $fresh, $proof, $src ) );
 				$this->append_order_log( $fresh, 'order_bought_unproven', array( 'proof' => sanitize_key( (string) $proof ), 'source' => sanitize_key( (string) $source ), 'copySource' => $src ) );
 				$this->report_order_problem( $fresh, 'order_purchase_meta_unproven', 'warn', 'اطلاعات خرید موبو روی این سفارش ثابت نمی‌شود؛ سفارش موبو را در پنل بررسی کنید', 'Purchase meta on the order is copied (local source) or cannot be proven locally; never bought automatically.', array( 'proof' => sanitize_key( (string) $proof ), 'moboOrderId' => $mobo_id ) );
 			}
@@ -7236,9 +7317,9 @@ class Mobo_Core_Checkout_Validator {
 	 * @param string   $proof copied|unproven.
 	 * @return string
 	 */
-	private function shared_purchase_note( $order, $proof ) {
+	private function shared_purchase_note( $order, $proof, $other = null ) {
 		$mobo_id = absint( $order->get_meta( '_mobo_order_id', true ) );
-		$other   = $this->shared_purchase_order( $order, $proof );
+		$other   = null === $other ? $this->shared_purchase_order( $order, $proof ) : absint( $other );
 		$tail    = sprintf( ' سفارش موبو %d را در پنل موبو بررسی کنید و اگر این سفارش واقعاً جدا است، در صورت نیاز سفارش جدید ثبت کنید.', $mobo_id );
 		if ( $other <= 0 ) {
 			return sprintf( 'داده‌ی خرید این سفارش (سفارش موبو %d) از داده‌های این فروشگاه ثابت نمی‌شود و خودکار خریده نمی‌شود.', $mobo_id ) . $tail;
@@ -7249,7 +7330,11 @@ class Mobo_Core_Checkout_Validator {
 		if ( $other < absint( $order->get_id() ) && 'copy' === $this->purchase_time_verdict( $order ) ) {
 			return sprintf( 'داده‌ی خرید این سفارش (سفارش موبو %1$d) با سفارش #%2$d یکی است و به نظر می‌رسد این سفارش کپی #%2$d است (خرید پیش از ساخته شدن این سفارش ثبت شده)؛ خودکار خریده نمی‌شود.', $mobo_id, $other ) . $tail;
 		}
-		if ( $other > absint( $order->get_id() ) && 'copy' !== $this->purchase_time_verdict( $order ) ) {
+		$other_order = function_exists( 'wc_get_order' ) ? wc_get_order( $other ) : null;
+		if ( $other_order instanceof WC_Order && in_array( sanitize_key( (string) $other_order->get_status() ), array( 'trash', 'cancelled' ), true ) ) {
+			return sprintf( 'داده‌ی خرید این سفارش (سفارش موبو %1$d) با سفارش #%2$d (در سطل زباله یا لغوشده) یکی است و خودکار خریده نمی‌شود. حذف دائمی #%2$d یا بررسی سفارش موبو %1$d در پنل موبو این وضعیت را برطرف می‌کند.', $mobo_id, $other );
+		}
+		if ( $other > absint( $order->get_id() ) && 'original' === $this->purchase_time_verdict( $order ) && $this->owns_purchase_independently( $order ) ) {
 			return sprintf( 'داده‌ی خرید این سفارش (سفارش موبو %1$d) با سفارش #%2$d یکی است؛ این سفارش به احتمال زیاد سفارش اصلی است و #%2$d کپی آن. این سفارش خودکار دوباره خریده نمی‌شود.', $mobo_id, $other ) . $tail;
 		}
 		return sprintf( 'داده‌ی خرید این سفارش (سفارش موبو %1$d) با سفارش #%2$d یکی است و خودکار خریده نمی‌شود؛ معلوم نیست کدام‌یک سفارش اصلی است.', $mobo_id, $other ) . $tail;
@@ -9119,6 +9204,7 @@ class Mobo_Core_Checkout_Validator {
 			 * or failure meta: an order carrying purchase meta is never touched. */
 			$early = wc_get_order( $order_id );
 			if ( $early instanceof WC_Order && $this->order_was_already_sent_to_mobo( $early ) ) {
+				$this->clear_order_payment_guard( $order_id );
 				return new WP_Error( 'mobo_core_order_submission_superseded', 'این سفارش داده‌ی خرید موبو دارد؛ هیچ خرید یا تغییری انجام نشد.', array( 'reason' => 'already_sent' ) );
 			}
 			if ( ! class_exists( 'Mobo_Core_Money_Policy' ) ) {
