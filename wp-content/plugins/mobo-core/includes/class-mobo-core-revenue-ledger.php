@@ -260,9 +260,17 @@ class Mobo_Core_Revenue_Ledger {
 		}
 
 		$existing = $order->get_meta( self::META_LEDGER_RECORD, true );
-		if ( is_array( $existing ) && ! empty( $existing ) ) {
+		$proven = ! class_exists( 'Mobo_Core_Checkout_Validator' ) || ! method_exists( 'Mobo_Core_Checkout_Validator', 'purchase_proven' ) || Mobo_Core_Checkout_Validator::purchase_proven( $order );
+		if ( is_array( $existing ) && ! empty( $existing ) && absint( $existing['orderId'] ?? 0 ) === absint( $order->get_id() ) ) {
+			if ( ! $proven ) {
+				/* An "own" record an earlier build wrote on an order whose purchase is
+				 * not proven (a completed copy): not confirmed as a valid record. */
+				return new WP_Error( 'mobo_core_revenue_purchase_unproven', 'The revenue record on this order was written by an earlier build, but its Mobo purchase data is not proven to be its own.' );
+			}
 			return $existing;
 		}
+		/* A record copied from another order (duplication plugin) is not this
+		 * order's: it goes through the proof gate below like a missing one. */
 
 		if ( ! $order->has_status( 'completed' ) ) {
 			return new WP_Error( 'mobo_core_revenue_order_not_completed', 'Revenue ledger is created only for completed WooCommerce orders.' );
@@ -278,7 +286,7 @@ class Mobo_Core_Revenue_Ledger {
 		/* Only a purchase proven to be THIS order's gets a revenue record: a
 		 * completed copy carrying another order's purchase data must never get an
 		 * "own" record (it would later read as proof of a purchase it never had). */
-		if ( class_exists( 'Mobo_Core_Checkout_Validator' ) && method_exists( 'Mobo_Core_Checkout_Validator', 'purchase_proven' ) && ! Mobo_Core_Checkout_Validator::purchase_proven( $order ) ) {
+		if ( ! $proven ) {
 			return new WP_Error( 'mobo_core_revenue_purchase_unproven', 'The Mobo purchase data on this order is not proven to be its own (copied or unprovable); no revenue record.' );
 		}
 
@@ -298,7 +306,7 @@ class Mobo_Core_Revenue_Ledger {
 			}
 
 			$existing = $order->get_meta( self::META_LEDGER_RECORD, true );
-			if ( is_array( $existing ) && ! empty( $existing ) ) {
+			if ( is_array( $existing ) && ! empty( $existing ) && absint( $existing['orderId'] ?? 0 ) === $order_id ) {
 				return $existing;
 			}
 
