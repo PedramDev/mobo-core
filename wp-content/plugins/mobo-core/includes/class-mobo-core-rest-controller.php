@@ -128,6 +128,17 @@ class Mobo_Core_Rest_Controller {
 			)
 		);
 
+		/* 10.33.68: on-demand 10.34 upgrade readiness self-check (same X-SEC auth as /health). */
+		register_rest_route(
+			'mobo-core/v1',
+			'/upgrade/preflight',
+			array(
+				'methods'             => 'POST',
+				'callback'            => array( $this, 'run_upgrade_preflight' ),
+				'permission_callback' => array( $this, 'check_security' ),
+			)
+		);
+
 		register_rest_route(
 			'mobo-core/v1',
 			'/health/report-now',
@@ -827,6 +838,24 @@ class Mobo_Core_Rest_Controller {
 	public function apply_remote_upgrade( $request ) {
 		$result = Mobo_Core_Remote_Updater::apply( $request );
 		return is_wp_error( $result ) ? $result : rest_ensure_response( $result );
+	}
+
+	/**
+	 * Run the upgrade readiness self-check (throttled to once per 10 minutes) and
+	 * return the upgradeReadiness object; inside the window the cached object
+	 * comes back with throttled: true.
+	 *
+	 * @param WP_REST_Request $request Request.
+	 * @return WP_REST_Response|WP_Error
+	 */
+	public function run_upgrade_preflight( $request ) {
+		$result = Mobo_Core_Upgrade_Preflight::run_on_demand();
+		if ( is_wp_error( $result ) ) {
+			return $result;
+		}
+		$response = rest_ensure_response( $result );
+		$response->header( 'Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0' );
+		return $response;
 	}
 
 	/**

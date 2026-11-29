@@ -118,7 +118,7 @@ final class Mobo_Core_Health_Read_Cache {
 		}
 
 		$status   = isset( $snapshot['status'] ) ? absint( $snapshot['status'] ) : 200;
-		$response = new WP_REST_Response( $snapshot['body'], $status > 0 ? $status : 200 );
+		$response = new WP_REST_Response( self::with_upgrade_preflight_fields( $snapshot['body'] ), $status > 0 ? $status : 200 );
 
 		if ( ! empty( $snapshot['headers'] ) && is_array( $snapshot['headers'] ) ) {
 			foreach ( $snapshot['headers'] as $name => $value ) {
@@ -136,6 +136,28 @@ final class Mobo_Core_Health_Read_Cache {
 		$response->header( 'X-Mobo-Health-Snapshot-Stale', $stale ? '1' : '0' );
 
 		return $response;
+	}
+
+	/**
+	 * 10.33.68: a served snapshot always carries phpIntSize, capabilities and the
+	 * current cached upgradeReadiness (top level and inside data), also when the
+	 * snapshot was stored by an older build. Cache read only; never runs probes.
+	 *
+	 * @param array $body Snapshot body.
+	 * @return array
+	 */
+	private static function with_upgrade_preflight_fields( $body ) {
+		if ( ! is_array( $body ) || ! class_exists( 'Mobo_Core_Health_Reporter' ) || ! method_exists( 'Mobo_Core_Health_Reporter', 'upgrade_preflight_fields' ) ) {
+			return $body;
+		}
+		$fields = Mobo_Core_Health_Reporter::upgrade_preflight_fields();
+		foreach ( $fields as $key => $value ) {
+			$body[ $key ] = $value;
+			if ( isset( $body['data'] ) && is_array( $body['data'] ) ) {
+				$body['data'][ $key ] = $value;
+			}
+		}
+		return $body;
 	}
 
 	/**

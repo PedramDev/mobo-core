@@ -175,6 +175,28 @@ class Mobo_Core_Health_Reporter {
 			'lastError'             => $last_error,
 			'healthReportMode'      => $non_blocking ? 'non-blocking' : 'full',
 			'healthReportDurationMs'=> (int) round( ( microtime( true ) - $started_at ) * 1000 ),
+		) + self::upgrade_preflight_fields();
+	}
+
+	/**
+	 * 10.33.68 probe fields: phpIntSize, capabilities and the cached
+	 * upgradeReadiness (null when never run). Reads the cache only; the write
+	 * probes never run from a health read.
+	 *
+	 * @return array
+	 */
+	public static function upgrade_preflight_fields() {
+		if ( class_exists( 'Mobo_Core_Upgrade_Preflight' ) ) {
+			try {
+				return Mobo_Core_Upgrade_Preflight::health_fields();
+			} catch ( Throwable $e ) {
+				unset( $e );
+			}
+		}
+		return array(
+			'phpIntSize'       => PHP_INT_SIZE,
+			'capabilities'     => array( 'upgradePreflightV1' => true, 'safeSwapInstallV1' => true ),
+			'upgradeReadiness' => null,
 		);
 	}
 
@@ -207,7 +229,7 @@ class Mobo_Core_Health_Reporter {
 			'siteTime'      => gmdate( 'c' ),
 			'data'          => $this->build_report( true ),
 			'lastReport'    => $this->get_last_report_status(),
-		);
+		) + self::upgrade_preflight_fields();
 	}
 
 	/**

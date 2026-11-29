@@ -579,6 +579,24 @@ class Mobo_Core_Cron_Runner {
 			}
 		}
 
+		/*
+		 * 10.33.68: the upgrade readiness self-check (about 2 min after upgrade,
+		 * then daily, or when /health asked for it) also runs from leftover runner
+		 * budget. It is cheap when not due (option reads) and needs 10 s of budget.
+		 */
+		if ( ! $lock_lost && ! $upgrade_paused && class_exists( 'Mobo_Core_Upgrade_Preflight' ) ) {
+			if ( $this->renew_runner_lock( $lock_token, $config['lockTtlSeconds'], $lock_renewals ) ) {
+				try {
+					$aggregate['upgradePreflight'] = Mobo_Core_Upgrade_Preflight::run_due( 'real-cron', $deadline );
+				} catch ( Throwable $e ) {
+					$aggregate['upgradePreflight'] = $this->exception_result( 'upgrade-preflight-exception', $e );
+				}
+			} else {
+				$lock_lost   = true;
+				$stop_reason = 'lock-lost';
+			}
+		}
+
 		$elapsed_ms = max( 0, (int) round( ( microtime( true ) - $started_at ) * 1000 ) );
 
 		/*

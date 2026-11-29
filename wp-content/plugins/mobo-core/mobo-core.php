@@ -5,7 +5,7 @@ if ( defined( 'ABSPATH' ) ) { require_once __DIR__ . '/includes/class-mobo-core-
  * Plugin Name: Mobo Core
  * Plugin URI: https://github.com/PedramDev/mobo-core
  * Description: همگام‌سازی محصولات و ثبت سفارش ووکامرس برای فروشگاه‌های ایران متصل به MoboCore و منبع mobomobo.ir.
- * Version: 10.33.67
+ * Version: 10.33.68
  * Author: Pedram Karimi
  * Author URI: http://mobo.codeya.ir/
  * Requires at least: 5.8
@@ -22,7 +22,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'MOBO_CORE_VERSION', '10.33.67' );
+define( 'MOBO_CORE_VERSION', '10.33.68' );
 define( 'MOBO_CORE_PLUGIN_FILE', __FILE__ );
 define( 'MOBO_CORE_PLUGIN_DIR', plugin_dir_path( __FILE__ ) );
 define( 'MOBO_CORE_PLUGIN_URL', plugin_dir_url( __FILE__ ) );
@@ -102,6 +102,9 @@ Mobo_Core_Autoloader::register();
 
 /* Durable retry hook for per-product pricing overrides. The class stays lazy-loaded. */
 add_action( 'mobo_core_apply_product_pricing_override', array( 'Mobo_Core_Product_Pricing_Policy', 'handle_retry_action' ), 10, 1 );
+
+/* 10.33.68: single WP-Cron event for the upgrade readiness self-check (class stays lazy-loaded). */
+add_action( 'mobo_core_upgrade_preflight_event', array( 'Mobo_Core_Upgrade_Preflight', 'handle_cron_event' ) );
 
 /**
  * Detect a REST request early enough for plugins_loaded gating.
@@ -296,6 +299,13 @@ add_filter(
 function mobo_core_activate() {
 	Mobo_Core_Dependencies::enforce_activation_requirements();
 	Mobo_Core_Migration::activate();
+
+	/* 10.33.68: one readiness self-check about 2 minutes after activation. */
+	try {
+		Mobo_Core_Upgrade_Preflight::schedule_after_upgrade( true );
+	} catch ( Throwable $e ) {
+		unset( $e );
+	}
 }
 
 register_activation_hook( __FILE__, 'mobo_core_activate' );
@@ -320,6 +330,13 @@ add_action(
 		$current_db_version = (string) get_option( 'mobo_core_db_version', '' );
 		if ( MOBO_CORE_VERSION !== $current_db_version ) {
 			Mobo_Core_Migration::maybe_run();
+
+			/* 10.33.68: one readiness self-check about 2 minutes after an upgrade (once per version). */
+			try {
+				Mobo_Core_Upgrade_Preflight::schedule_after_upgrade();
+			} catch ( Throwable $e ) {
+				unset( $e );
+			}
 		}
 		if ( mobo_core_has_deferred_repair() ) {
 			add_action( 'init', array( 'Mobo_Core_Migration', 'run_deferred_repairs' ), 20 );

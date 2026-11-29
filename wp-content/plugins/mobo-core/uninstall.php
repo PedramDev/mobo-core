@@ -179,6 +179,16 @@ function mobo_core_uninstall_runtime_state() {
 	delete_option( 'mobo_core_enable_wp_cron' );
 
 	/*
+	 * 10.33.68 upgrade readiness self-check state and its single cron event.
+	 */
+	delete_option( 'mobo_core_upgrade_readiness' );
+	delete_option( 'mobo_core_upgrade_preflight_due_at' );
+	delete_option( 'mobo_core_upgrade_preflight_scheduled_for' );
+	if ( function_exists( 'wp_clear_scheduled_hook' ) ) {
+		wp_clear_scheduled_hook( 'mobo_core_upgrade_preflight_event' );
+	}
+
+	/*
 	 * Remove temporary seen-variant options.
 	 */
 	global $wpdb;

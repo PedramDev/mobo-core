@@ -7,7 +7,7 @@ Requires PHP: 7.4
 Requires Plugins: woocommerce, persian-woocommerce
 WC requires at least: 8.2
 WC tested up to: 10.9
-Stable tag: 10.33.67
+Stable tag: 10.33.68
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -144,6 +144,14 @@ Yes. Legacy installations should run one full Repair so product maps, image queu
 Mobo Core always clears WooCommerce product transients, WordPress post/object caches, and the changed product URL. The site administrator can configure deferred archive cache invalidation for product-category/tag archives, Shop, and Home from the Product settings tab. New installations default to a 15-minute batching window; archive invalidation can still be disabled explicitly. LiteSpeed Cache, WP Rocket, W3 Total Cache, and WP Super Cache are handled through their targeted APIs when available; custom integrations can opt in through the warmup filter. Mobo Core does not call wp_cache_flush(), rocket_clean_domain(), litespeed_purge_all, or another full-site purge. Since 10.33.16.2, after a successful targeted page-cache purge, only the current product permalink is queued for an anonymous GET warmup by the real Mobo cron. Category, tag, Shop, Home, and old permalinks are not preloaded by this warmup queue.
 
 == Changelog ==
+
+= 10.33.68 =
+* Probe release before 10.34: a read-only upgrade readiness self-check (PHP/WordPress/WooCommerce versions, 64-bit PHP, filesystem method/owner/writability, a scratch-directory rename probe, free disk space, database CREATE/ALTER/DROP privileges on a scratch table, utf8mb4, GET_LOCK, memory and time limits, disabled functions, cron progress, plugin file integrity and Mobo data size).
+* The result is cached in `mobo_core_upgrade_readiness` and reported in `/health` as `upgradeReadiness`, together with `phpIntSize` and `capabilities`. `/health` only reads the cache.
+* The check runs about 2 minutes after activation or upgrade, daily, and on demand through the authenticated `POST /wp-json/mobo-core/v1/upgrade/preflight` (at most once per 10 minutes).
+* `/upgrade/status` reports `filesystem { method, direct, fileOwnerMatch, pluginDirWritable }`.
+* Safer remote installer: the new version is unpacked next to the live plugin folder and swapped in by rename after a filesystem, disk and scandir preflight; the previous folder is renamed back on any failure.
+* No schema migration, no store behaviour change, Repair, reset, or manual SQL is required.
 
 = 10.33.67 =
 * Added a WooCommerce Products-list filter with three states: all products (default), Mobo products, and non-Mobo products.
