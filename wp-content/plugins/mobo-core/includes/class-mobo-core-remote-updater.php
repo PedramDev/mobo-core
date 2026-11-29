@@ -38,6 +38,8 @@ class Mobo_Core_Remote_Updater {
 			'completedAt'    => isset( $status['completedAt'] ) ? sanitize_text_field( (string) $status['completedAt'] ) : '',
 			'lastError'      => isset( $status['lastError'] ) ? sanitize_text_field( (string) $status['lastError'] ) : '',
 			'rollbackReady'  => is_dir( self::backup_plugin_dir() ),
+			/* 10.33.68: same shape as 10.34.78; the Backend skips hosts where an in-place swap is unsafe. */
+			'filesystem'     => self::filesystem_status(),
 			'upgradeBarrier' => class_exists( 'Mobo_Core_Upgrade_Coordinator' ) ? Mobo_Core_Upgrade_Coordinator::get_status() : array( 'active' => false, 'status' => 'unavailable' ),
 		);
 	}
@@ -125,6 +127,13 @@ class Mobo_Core_Remote_Updater {
 			}
 		}
 
+		/* 10.33.68 (ported from 10.34.78): copy_tree()/backup/rollback enumerate
+		 * directories with scandir(); fail closed before touching any file when the
+		 * host disabled it. */
+		if ( ! self::can( 'scandir' ) ) {
+			return new WP_Error( 'mobo_core_upgrade_host_unsupported', 'The host disabled scandir(); remote upgrade cannot run safely.', array( 'status' => 409, 'reason' => 'scandir_disabled' ) );
+		}
+
 		$lock = Mobo_Core_Lock::acquire( 'remote_plugin_upgrade', 900 );
 		if ( false === $lock ) {
 			return new WP_Error( 'mobo_core_upgrade_locked', 'Another plugin upgrade is already running.', array( 'status' => 423, 'retryAfter' => 60 ) );
@@ -140,6 +149,7 @@ class Mobo_Core_Remote_Updater {
 		$staging_dir = '';
 		$backup_created = false;
 		$destination_touched = false;
+		$swap = array();
 		$barrier_token = false;
 		$barrier_activated = false;
 		$barrier_result = 'not-started';
@@ -175,6 +185,14 @@ class Mobo_Core_Remote_Updater {
 				throw new RuntimeException( $validation->get_error_message() );
 			}
 			$staging_dir = isset( $validation['stagingDir'] ) ? (string) $validation['stagingDir'] : '';
+
+			/* 10.33.68 (ported from 10.34.78): prove the plugin directory can be
+			 * swapped and that there is disk room BEFORE pausing site workers; such a
+			 * host is refused untouched instead of failing half-way. */
+			$filesystem_preflight = self::filesystem_preflight();
+			if ( is_wp_error( $filesystem_preflight ) ) {
+				throw new RuntimeException( $filesystem_preflight->get_error_message() );
+			}
 
 			self::update_status_stage( 'draining' );
 			$barrier_token = class_exists( 'Mobo_Core_Upgrade_Coordinator' )
@@ -266,8 +284,9 @@ class Mobo_Core_Remote_Updater {
 			self::update_status_stage( 'installing' );
 			$barrier_result = 'installing';
 			Mobo_Core_Upgrade_Coordinator::mark_stage( $barrier_token, 'installing' );
-			$destination_touched = true;
-			$installed = self::install_package( $tmp_file );
+			/* 10.33.68: unpacked tree next to the live folder, swap by rename; the
+			 * previous folder stays aside until the new one is verified. */
+			$installed = self::swap_install_from_staging( $staging_dir, $target_version, $destination_touched, $swap );
 			if ( is_wp_error( $installed ) ) {
 				throw new RuntimeException( $installed->get_error_message() );
 			}
@@ -299,6 +318,8 @@ class Mobo_Core_Remote_Updater {
 			self::append_history( $completed );
 			$barrier_result = 'completed';
 			Mobo_Core_Upgrade_Coordinator::mark_stage( $barrier_token, 'completed' );
+			self::discard_swap_aside( $swap );
+			$swap = array();
 
 			return array(
 				'success'          => true,
@@ -312,8 +333,21 @@ class Mobo_Core_Remote_Updater {
 			);
 		} catch ( Throwable $e ) {
 			$rollback_error = '';
-			if ( $backup_created && $destination_touched ) {
-				$rollback = self::restore_backup();
+			if ( $destination_touched ) {
+				/* 10.33.68: put the untouched previous folder back by rename; the
+				 * copy-based backup is only the fallback. */
+				try {
+					$rollback = self::rollback_swap( $swap );
+				} catch ( Throwable $rollback_exception ) {
+					$rollback = new WP_Error( 'mobo_core_upgrade_rollback_exception', $rollback_exception->getMessage() );
+				}
+				if ( is_wp_error( $rollback ) && $backup_created ) {
+					try {
+						$rollback = self::restore_backup();
+					} catch ( Throwable $restore_exception ) {
+						$rollback = new WP_Error( 'mobo_core_upgrade_restore_exception', $restore_exception->getMessage() );
+					}
+				}
 				if ( is_wp_error( $rollback ) ) {
 					$rollback_error = ' Rollback failed: ' . $rollback->get_error_message();
 				}
@@ -639,7 +673,20 @@ class Mobo_Core_Remote_Updater {
 	}
 
 	private static function validate_manifest( $staging, $expected_version ) {
-		$plugin_root = trailingslashit( $staging ) . 'mobo-core';
+		return self::inspect_manifest_root( trailingslashit( $staging ) . 'mobo-core', $expected_version );
+	}
+
+	/**
+	 * Verify one plugin tree against its own manifest (version, every hash, no
+	 * symlinks, no untracked files). Same rules validate_package() has applied
+	 * since 10.33.67; also used on the copy staged next to the live plugin.
+	 *
+	 * @param string $plugin_root      Plugin root (contains mobo-core.php).
+	 * @param string $expected_version Expected version.
+	 * @return string|WP_Error Build fingerprint.
+	 */
+	private static function inspect_manifest_root( $plugin_root, $expected_version ) {
+		$plugin_root = untrailingslashit( (string) $plugin_root );
 		$manifest_file = trailingslashit( $plugin_root ) . 'mobo-core-manifest.json';
 		$raw = @file_get_contents( $manifest_file );
 		if ( ! is_string( $raw ) || '' === trim( $raw ) ) {
@@ -722,44 +769,293 @@ class Mobo_Core_Remote_Updater {
 		return self::build_fingerprint_from_files( $manifest['files'] );
 	}
 
-	private static function install_package( $zip_file ) {
-		require_once ABSPATH . 'wp-admin/includes/class-wp-upgrader.php';
-		require_once ABSPATH . 'wp-admin/includes/plugin.php';
+	/**
+	 * Whether a PHP function can be called (function_exists and not listed in
+	 * disable_functions / the Suhosin blacklist).
+	 *
+	 * @param string $function Function name.
+	 * @return bool
+	 */
+	private static function can( $function ) {
+		if ( class_exists( 'Mobo_Core_Upgrade_Preflight' ) ) {
+			return Mobo_Core_Upgrade_Preflight::can( $function );
+		}
+		$function = strtolower( (string) $function );
+		$disabled = function_exists( 'ini_get' ) ? array_map( 'trim', explode( ',', strtolower( (string) @ini_get( 'disable_functions' ) ) ) ) : array(); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+		return function_exists( $function ) && ! in_array( $function, $disabled, true );
+	}
 
-		$filesystem = self::initialize_direct_filesystem();
-		if ( is_wp_error( $filesystem ) ) {
-			return $filesystem;
+	/**
+	 * Hidden sibling directory of the live plugin tree (same parent, so rename()
+	 * stays on one filesystem; get_plugins() skips dot-directories). The name
+	 * matches the 10.34.78 stale-sibling cleanup pattern.
+	 *
+	 * @param string $purpose incoming|previous|restore|probe|new.
+	 * @return string
+	 */
+	private static function sibling_dir( $purpose ) {
+		$live = untrailingslashit( MOBO_CORE_PLUGIN_DIR );
+		return trailingslashit( dirname( $live ) ) . '.mobo-core-' . sanitize_key( (string) $purpose ) . '-' . gmdate( 'YmdHis' ) . '-' . substr( md5( uniqid( '', true ) ), 0, 8 );
+	}
+
+	/**
+	 * Before draining: the plugin directory and its parent are writable, PHP can
+	 * create and rename a directory next to the live plugin, and there is room
+	 * for the staged copy and the backup (free >= max(3 x plugin tree, 20 MB) in
+	 * wp-content/plugins and in the Mobo data directory). Ported from 10.34.78.
+	 *
+	 * @return true|WP_Error
+	 */
+	private static function filesystem_preflight() {
+		$live   = untrailingslashit( MOBO_CORE_PLUGIN_DIR );
+		$parent = dirname( $live );
+		if ( ! is_dir( $live ) || ! is_writable( $parent ) || ! is_writable( $live ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_is_writable
+			return new WP_Error( 'mobo_core_upgrade_filesystem_not_writable', 'The plugin directory is not writable by PHP; remote upgrade was refused before any change.' );
+		}
+		if ( ! self::can( 'rename' ) ) {
+			return new WP_Error( 'mobo_core_upgrade_filesystem_rename_failed', 'The host disabled rename(); remote upgrade was refused before any change.' );
+		}
+		$probe = self::sibling_dir( 'probe' );
+		$moved = $probe . '-renamed';
+		$ok    = @mkdir( $probe, 0755 ) && self::fs_rename( $probe, $moved ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_system_operations_mkdir
+		@rmdir( $probe ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_system_operations_rmdir
+		@rmdir( $moved ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_system_operations_rmdir
+		if ( ! $ok ) {
+			return new WP_Error( 'mobo_core_upgrade_filesystem_rename_failed', 'PHP cannot create/rename directories in wp-content/plugins; remote upgrade was refused before any change.' );
 		}
 
-		$skin = class_exists( 'Automatic_Upgrader_Skin' ) ? new Automatic_Upgrader_Skin() : new WP_Upgrader_Skin();
-		$upgrader = new Plugin_Upgrader( $skin );
-		$result = $upgrader->run(
-			array(
-				'package'           => $zip_file,
-				'destination'       => WP_PLUGIN_DIR,
-				'clear_destination' => true,
-				'clear_working'     => true,
-				'abort_if_destination_exists' => false,
-				'hook_extra'        => array(
-					'plugin' => plugin_basename( MOBO_CORE_PLUGIN_FILE ),
-					'type'   => 'plugin',
-					'action' => 'update',
-				),
-			)
-		);
-
-		if ( is_wp_error( $result ) ) {
-			return $result;
-		}
-		if ( false === $result ) {
-			$errors = method_exists( $skin, 'get_errors' ) ? $skin->get_errors() : null;
-			if ( is_wp_error( $errors ) && $errors->has_errors() ) {
-				return $errors;
+		$need = max( 3 * max( 1, self::tree_bytes( $live ) ), 20 * 1024 * 1024 );
+		foreach ( array( $parent, MOBO_CORE_DATA_DIR ) as $path ) {
+			$free = self::can( 'disk_free_space' ) && file_exists( $path ) ? @disk_free_space( $path ) : false; // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+			if ( false !== $free && (float) $free < (float) $need ) {
+				return new WP_Error( 'mobo_core_upgrade_low_disk', 'Not enough free disk space for the staged plugin copy and backup; remote upgrade was refused before any change.' );
 			}
-			return new WP_Error( 'mobo_core_upgrade_install_failed', 'WordPress upgrader returned failure.' );
+		}
+		return true;
+	}
+
+	/**
+	 * Filesystem facts for /upgrade/status (no paths). Same shape as 10.34.78.
+	 *
+	 * @return array
+	 */
+	public static function filesystem_status() {
+		$method = '';
+		if ( defined( 'ABSPATH' ) && is_readable( ABSPATH . 'wp-admin/includes/file.php' ) ) {
+			require_once ABSPATH . 'wp-admin/includes/file.php';
+			if ( function_exists( 'get_filesystem_method' ) ) {
+				$method = (string) get_filesystem_method( array(), WP_PLUGIN_DIR, true );
+			}
+		}
+		$owner_match = null;
+		if ( function_exists( 'fileowner' ) && defined( 'MOBO_CORE_PLUGIN_FILE' ) ) {
+			$owner = @fileowner( MOBO_CORE_PLUGIN_FILE ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+			$uid   = function_exists( 'posix_geteuid' ) ? posix_geteuid() : ( function_exists( 'getmyuid' ) ? getmyuid() : null );
+			if ( false !== $owner && null !== $uid && false !== $uid ) {
+				$owner_match = (int) $owner === (int) $uid;
+			}
+		}
+		$live = untrailingslashit( MOBO_CORE_PLUGIN_DIR );
+		return array(
+			'method'            => $method,
+			'direct'            => 'direct' === $method,
+			'fileOwnerMatch'    => $owner_match,
+			'pluginDirWritable' => is_dir( $live ) && is_writable( $live ) && is_writable( dirname( $live ) ), // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_is_writable
+		);
+	}
+
+	/**
+	 * Copy the validated package next to the live tree, verify the copy against
+	 * its manifest, then swap by rename. The previous tree is kept aside (see
+	 * $swap) until apply() verified the new one; rollback_swap() renames it back.
+	 *
+	 * @param string $staging_dir         validate_package() staging dir (contains mobo-core/).
+	 * @param string $target_version      Expected version.
+	 * @param bool   $destination_touched Set true only once the live tree was renamed.
+	 * @param array  $swap                Receives live/aside paths once the live tree moved.
+	 * @return true|WP_Error
+	 */
+	private static function swap_install_from_staging( $staging_dir, $target_version, &$destination_touched, &$swap ) {
+		$source = trailingslashit( (string) $staging_dir ) . 'mobo-core';
+		if ( '' === (string) $staging_dir || ! is_file( $source . '/mobo-core.php' ) ) {
+			return new WP_Error( 'mobo_core_upgrade_staging_missing', 'Validated package staging directory is missing.' );
+		}
+		$incoming = self::sibling_dir( 'incoming' );
+		self::fault( 'swap.before_copy' );
+		if ( ! self::copy_tree( $source, $incoming ) ) {
+			self::delete_tree( $incoming );
+			return new WP_Error( 'mobo_core_upgrade_install_failed', 'Could not stage the new plugin files next to the live plugin.' );
+		}
+		$check = self::inspect_manifest_root( $incoming, self::clean_version( $target_version ) );
+		if ( is_wp_error( $check ) ) {
+			self::delete_tree( $incoming );
+			return new WP_Error( 'mobo_core_upgrade_install_failed', 'Staged plugin files failed manifest verification: ' . sanitize_text_field( $check->get_error_message() ) );
 		}
 
+		self::preload_runtime_classes();
+		$live  = untrailingslashit( MOBO_CORE_PLUGIN_DIR );
+		$aside = self::sibling_dir( 'previous' );
+		self::fault( 'swap.before_aside' );
+		if ( ! self::fs_rename( $live, $aside ) ) {
+			self::delete_tree( $incoming );
+			return new WP_Error( 'mobo_core_upgrade_swap_failed', 'Could not move the current plugin directory aside; nothing was changed.' );
+		}
+		$destination_touched = true;
+		$swap = array( 'live' => $live, 'aside' => $aside );
+
+		self::fault( 'swap.before_incoming' );
+		if ( ! self::fs_rename( $incoming, $live ) ) {
+			if ( self::fs_rename( $aside, $live ) ) {
+				$destination_touched = false;
+				$swap = array();
+			}
+			self::delete_tree( $incoming );
+			return new WP_Error( 'mobo_core_upgrade_swap_failed', 'Could not move the new plugin directory into place; the previous directory was put back.' );
+		}
+		self::invalidate_opcache_tree( $live );
+		if ( function_exists( 'wp_clean_plugins_cache' ) ) {
+			wp_clean_plugins_cache( true );
+		}
 		return true;
+	}
+
+	/**
+	 * Undo a swap: move the new tree out and rename the untouched previous tree
+	 * back into place.
+	 *
+	 * @param array $swap live/aside paths from swap_install_from_staging().
+	 * @return true|WP_Error
+	 */
+	private static function rollback_swap( $swap ) {
+		$live  = is_array( $swap ) && ! empty( $swap['live'] ) ? (string) $swap['live'] : '';
+		$aside = is_array( $swap ) && ! empty( $swap['aside'] ) ? (string) $swap['aside'] : '';
+		if ( '' === $live || '' === $aside || ! is_file( $aside . '/mobo-core.php' ) ) {
+			return new WP_Error( 'mobo_core_upgrade_rollback_unavailable', 'The previous plugin directory is not available for a rename rollback.' );
+		}
+		$failed = '';
+		self::fault( 'rollback.before_failed_aside' );
+		if ( file_exists( $live ) ) {
+			$failed = self::sibling_dir( 'new' );
+			if ( ! self::fs_rename( $live, $failed ) ) {
+				return new WP_Error( 'mobo_core_upgrade_rollback_failed', 'Could not move the new plugin directory out of place.' );
+			}
+		}
+		self::fault( 'rollback.before_restore' );
+		if ( ! self::fs_rename( $aside, $live ) ) {
+			if ( '' !== $failed ) {
+				self::fs_rename( $failed, $live );
+			}
+			return new WP_Error( 'mobo_core_upgrade_rollback_failed', 'Could not rename the previous plugin directory back into place.' );
+		}
+		self::invalidate_opcache_tree( $live );
+		if ( function_exists( 'wp_clean_plugins_cache' ) ) {
+			wp_clean_plugins_cache( true );
+		}
+		if ( '' !== $failed ) {
+			self::delete_tree( $failed );
+		}
+		return true;
+	}
+
+	/**
+	 * After a verified install: remove the previous tree kept aside.
+	 *
+	 * @param array $swap live/aside paths.
+	 * @return void
+	 */
+	private static function discard_swap_aside( $swap ) {
+		$aside = is_array( $swap ) && ! empty( $swap['aside'] ) ? (string) $swap['aside'] : '';
+		if ( '' !== $aside && is_dir( $aside ) && 0 === strpos( basename( $aside ), '.mobo-core-previous-' ) ) {
+			try {
+				self::delete_tree( $aside );
+			} catch ( Throwable $e ) {
+				unset( $e ); // A leftover hidden sibling is harmless; 10.34.78 removes stale ones.
+			}
+		}
+	}
+
+	/**
+	 * Load the classes the rest of this request needs before the live tree is
+	 * swapped, so it keeps running consistent (old) code.
+	 *
+	 * @return void
+	 */
+	private static function preload_runtime_classes() {
+		foreach ( array( 'Mobo_Core_Upgrade_Coordinator', 'Mobo_Core_Lock', 'Mobo_Core_Settings', 'Mobo_Core_Self_Runner', 'Mobo_Core_Logger' ) as $class ) {
+			class_exists( $class );
+		}
+	}
+
+	/**
+	 * Drop stale bytecode of a swapped tree.
+	 *
+	 * @param string $root Root.
+	 * @return void
+	 */
+	private static function invalidate_opcache_tree( $root ) {
+		if ( ! function_exists( 'opcache_invalidate' ) ) {
+			return;
+		}
+		try {
+			$iterator = new RecursiveIteratorIterator( new RecursiveDirectoryIterator( $root, FilesystemIterator::SKIP_DOTS ) );
+			foreach ( $iterator as $file ) {
+				if ( $file->isFile() && 'php' === strtolower( pathinfo( $file->getFilename(), PATHINFO_EXTENSION ) ) ) {
+					@opcache_invalidate( $file->getPathname(), true ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+				}
+			}
+		} catch ( Exception $e ) {
+			unset( $e );
+		}
+	}
+
+	/**
+	 * Size of a directory tree in bytes (never throws).
+	 *
+	 * @param string $root Root.
+	 * @return int
+	 */
+	private static function tree_bytes( $root ) {
+		$bytes = 0;
+		try {
+			$iterator = new RecursiveIteratorIterator( new RecursiveDirectoryIterator( $root, FilesystemIterator::SKIP_DOTS ) );
+			foreach ( $iterator as $file ) {
+				if ( $file->isFile() ) {
+					$bytes += (int) $file->getSize();
+				}
+			}
+		} catch ( Exception $e ) {
+			unset( $e );
+		}
+		return $bytes;
+	}
+
+	/**
+	 * rename() with a test-only fault seam (inert unless MOBO_CORE_TEST_FAULTS).
+	 *
+	 * @param string $from Source.
+	 * @param string $to   Destination.
+	 * @return bool
+	 */
+	private static function fs_rename( $from, $to ) {
+		if ( defined( 'MOBO_CORE_TEST_FAULTS' ) && MOBO_CORE_TEST_FAULTS
+			&& isset( $GLOBALS['mobo_core_test_rename'] ) && is_callable( $GLOBALS['mobo_core_test_rename'] )
+			&& false === call_user_func( $GLOBALS['mobo_core_test_rename'], (string) $from, (string) $to ) ) {
+			return false;
+		}
+		return @rename( $from, $to ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.rename_rename
+	}
+
+	/**
+	 * Test-only fault injection (inert unless MOBO_CORE_TEST_FAULTS is defined).
+	 *
+	 * @param string $point Fault point.
+	 * @return void
+	 */
+	private static function fault( $point ) {
+		if ( defined( 'MOBO_CORE_TEST_FAULTS' ) && MOBO_CORE_TEST_FAULTS
+			&& isset( $GLOBALS['mobo_core_test_fault'] ) && is_callable( $GLOBALS['mobo_core_test_fault'] ) ) {
+			call_user_func( $GLOBALS['mobo_core_test_fault'], (string) $point );
+		}
 	}
 
 	private static function create_backup() {
@@ -779,6 +1075,13 @@ class Mobo_Core_Remote_Updater {
 		return true;
 	}
 
+	/**
+	 * Fallback rollback from the copy-based backup. 10.33.68: the backup is
+	 * copied next to the live tree first and swapped in by rename, so the live
+	 * tree is never deleted before a complete replacement exists.
+	 *
+	 * @return true|WP_Error
+	 */
 	private static function restore_backup() {
 		$backup = self::backup_plugin_dir();
 		$destination = untrailingslashit( MOBO_CORE_PLUGIN_DIR );
@@ -786,9 +1089,27 @@ class Mobo_Core_Remote_Updater {
 			return new WP_Error( 'mobo_core_upgrade_backup_missing', 'Local rollback backup is missing.' );
 		}
 
-		self::delete_tree( $destination );
-		if ( ! self::copy_tree( $backup, $destination ) ) {
+		$incoming = self::sibling_dir( 'restore' );
+		if ( ! self::copy_tree( $backup, $incoming ) || '' === self::read_header_version( $incoming . '/mobo-core.php' ) ) {
+			self::delete_tree( $incoming );
 			return new WP_Error( 'mobo_core_upgrade_restore_failed', 'Could not restore the previous plugin files.' );
+		}
+		$aside    = self::sibling_dir( 'new' );
+		$had_live = file_exists( $destination );
+		if ( $had_live && ! self::fs_rename( $destination, $aside ) ) {
+			self::delete_tree( $incoming );
+			return new WP_Error( 'mobo_core_upgrade_restore_failed', 'Could not move the failed plugin directory aside for restore.' );
+		}
+		if ( ! self::fs_rename( $incoming, $destination ) ) {
+			if ( $had_live ) {
+				self::fs_rename( $aside, $destination );
+			}
+			self::delete_tree( $incoming );
+			return new WP_Error( 'mobo_core_upgrade_restore_failed', 'Could not move the restored plugin directory into place.' );
+		}
+		self::invalidate_opcache_tree( $destination );
+		if ( $had_live ) {
+			self::delete_tree( $aside );
 		}
 		return true;
 	}
