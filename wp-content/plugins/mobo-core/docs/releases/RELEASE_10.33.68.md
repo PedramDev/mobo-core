@@ -15,13 +15,15 @@ Verdict: `blocked` when any check fails, `warning` when any check is `warn` or `
 
 Write probes:
 
-- a scratch directory `WP_PLUGIN_DIR/.mobo-preflight-<rand>`;
+- a scratch directory `WP_PLUGIN_DIR/.mobo-core-probe-<YmdHis>-<8 hex>` (same name shape as the updater's hidden siblings, so the stale-sibling cleanup removes any leftover);
 - a scratch table `{prefix}mobo_preflight_probe`.
 
 Both are always removed in a `finally` path. Real data and tables are never touched. A run:
 
-- holds the short runtime lock `upgrade_preflight`;
-- never starts while an upgrade barrier is active;
+- runs only in web PHP, the environment that later runs `/upgrade/apply`. From a CLI cron it only sends a non-blocking loopback `POST` to its own `/upgrade/preflight`, authenticated with the stored X-SEC code. The result records `sapi` and `runContext` (`rest`, `cron-web` or `loopback`);
+- holds the runtime lock `upgrade_preflight` (30 s lease, renewed before every check);
+- never starts while an upgrade barrier is active, and stops at the next check boundary once one becomes active;
+- backs off for 30 minutes after a run that started but never finished;
 - wraps every check in `try/catch (Throwable)`, so a check that throws reports `unknown`.
 
 When it runs:
@@ -56,6 +58,7 @@ The result is cached in the option `mobo_core_upgrade_readiness` (autoload no).
   1. The validated package is copied next to the live folder (`.mobo-core-incoming-*`) and verified against its manifest.
   2. The live folder is renamed aside (`.mobo-core-previous-*`) and the new folder is renamed into place.
   3. The previous folder is removed only after the installed version and fingerprint are verified.
+- `/upgrade/status` `filesystem.fileOwnerMatch` is `null` when `posix_geteuid()` is unavailable or disabled.
 - **Rollback:** any failure renames the previous folder back. The copy-based backup is only a fallback, and it is also restored by rename instead of delete-then-copy.
 
 ## Upgrade notes

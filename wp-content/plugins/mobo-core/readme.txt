@@ -148,6 +148,7 @@ Mobo Core always clears WooCommerce product transients, WordPress post/object ca
 = 10.33.68 =
 * Probe release before 10.34: a read-only upgrade readiness self-check (PHP/WordPress/WooCommerce versions, 64-bit PHP, filesystem method/owner/writability, a scratch-directory rename probe, free disk space, database CREATE/ALTER/DROP privileges on a scratch table, utf8mb4, GET_LOCK, memory and time limits, disabled functions, cron progress, plugin file integrity and Mobo data size).
 * The result is cached in `mobo_core_upgrade_readiness` and reported in `/health` as `upgradeReadiness`, together with `phpIntSize` and `capabilities`. `/health` only reads the cache.
+* Results are computed only in web PHP (recorded as `sapi` / `runContext`); a CLI cron triggers a non-blocking loopback instead. Runs hold a renewed 30 s lease, stop when an upgrade starts, and back off for 30 minutes after an unfinished run.
 * The check runs about 2 minutes after activation or upgrade, daily, and on demand through the authenticated `POST /wp-json/mobo-core/v1/upgrade/preflight` (at most once per 10 minutes).
 * `/upgrade/status` reports `filesystem { method, direct, fileOwnerMatch, pluginDirWritable }`.
 * Safer remote installer: the new version is unpacked next to the live plugin folder and swapped in by rename after a filesystem, disk and scandir preflight; the previous folder is renamed back on any failure.

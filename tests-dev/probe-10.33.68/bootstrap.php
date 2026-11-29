@@ -27,6 +27,8 @@ define( 'MOBO_CORE_PLUGIN_FILE', WP_PLUGIN_DIR . '/mobo-core/mobo-core.php' );
 define( 'MOBO_CORE_DATA_DIR', WP_CONTENT_DIR . '/uploads/mobo-core/' );
 define( 'MOBO_CORE_VERSION', '10.33.68' );
 define( 'MOBO_CORE_TEST_FAULTS', true );
+/* The tests run under CLI; pretend to be web PHP unless a test says otherwise. */
+$GLOBALS['mobo_core_test_sapi'] = 'fpm-fcgi';
 define( 'HOUR_IN_SECONDS', 3600 );
 define( 'DAY_IN_SECONDS', 86400 );
 define( 'MINUTE_IN_SECONDS', 60 );
@@ -147,11 +149,22 @@ function wp_remote_get( $url, $args = array() ) {
 	copy( $GLOBALS['mobo_test_http_file'], $args['filename'] );
 	return array( 'response' => array( 'code' => 200 ), 'headers' => array() );
 }
+$GLOBALS['mobo_test_posts'] = array();
+function wp_remote_post( $url, $args = array() ) {
+	$GLOBALS['mobo_test_posts'][] = array( 'url' => $url, 'args' => $args );
+	return array( 'response' => array( 'code' => 200 ), 'headers' => array() );
+}
+function rest_url( $path = '' ) { return 'http://example.test/wp-json/' . ltrim( $path, '/' ); }
+function wp_cache_delete( $k, $g = '' ) { return true; }
+function delete_transient( $k ) { return true; }
 function wp_remote_retrieve_response_code( $r ) { return is_array( $r ) ? $r['response']['code'] : 0; }
 function wp_remote_retrieve_header( $r, $h ) { return ''; }
 
-/* Runtime collaborators of the updater / preflight (in-memory). */
+/* Runtime collaborators of the updater / preflight (in-memory). A test that
+ * defines MOBO_TEST_REAL_LOCKS loads the real Lock / Upgrade_Coordinator. */
+if ( ! defined( 'MOBO_TEST_REAL_LOCKS' ) ) :
 class Mobo_Core_Lock {
+	public static $renewals = 0;
 	public static $held = array();
 	public static $deny = array();
 	public static function acquire( $name, $ttl = 30 ) {
@@ -159,7 +172,7 @@ class Mobo_Core_Lock {
 		self::$held[ $name ] = 'tok-' . $name;
 		return self::$held[ $name ];
 	}
-	public static function renew( $name, $token, $ttl = 30 ) { return isset( self::$held[ $name ] ) && self::$held[ $name ] === $token; }
+	public static function renew( $name, $token, $ttl = 30 ) { self::$renewals++; return isset( self::$held[ $name ] ) && self::$held[ $name ] === $token; }
 	public static function release( $name, $token ) { if ( isset( self::$held[ $name ] ) && self::$held[ $name ] === $token ) { unset( self::$held[ $name ] ); return true; } return false; }
 	public static function get_status( $name ) { return array( 'active' => isset( self::$held[ $name ] ) ); }
 }
@@ -178,8 +191,10 @@ class Mobo_Core_Upgrade_Coordinator {
 	public static function release( $t, $result = '', $d = array() ) { self::$active = false; }
 	public static function get_status() { return array( 'active' => self::$active ); }
 }
+endif;
 class Mobo_Core_Settings {
 	public static function normalize_security_code( $v ) { return trim( (string) $v ); }
+	public static function is_valid_security_code( $v ) { return '' !== $v && (bool) preg_match( '/^[\x21-\x7e]+$/', $v ); }
 	public static function get_int( $k, $d, $min, $max ) { return $d; }
 	public static function get( $k, $d = '' ) { return get_option( $k, $d ); }
 	public static function enabled( $k, $d = '0' ) { return '1' === (string) get_option( $k, $d ); }
@@ -211,8 +226,10 @@ class Mobo_Test_Wpdb {
 	public $get_lock   = '1';
 	public $utf8mb4    = true;
 	public $throw_has_cap = false;
+	public $server_info = '10.11.6-MariaDB';
 	private $suppress  = false;
 
+	public function db_server_info() { return $this->server_info; }
 	public function suppress_errors( $s = true ) { $old = $this->suppress; $this->suppress = (bool) $s; return $old; }
 	public function esc_like( $t ) { return addcslashes( (string) $t, '_%\\' ); }
 	public function has_cap( $cap ) {

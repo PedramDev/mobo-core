@@ -849,7 +849,10 @@ class Mobo_Core_Rest_Controller {
 	 * @return WP_REST_Response|WP_Error
 	 */
 	public function run_upgrade_preflight( $request ) {
-		$result = Mobo_Core_Upgrade_Preflight::run_on_demand();
+		/* runContext only: the plugin's own non-blocking kick from a CLI cron marks
+		 * itself; authentication is the same X-SEC check_security() for both. */
+		$context = '1' === trim( (string) $request->get_header( 'X-Mobo-Preflight-Loopback' ) ) ? 'loopback' : 'rest';
+		$result  = Mobo_Core_Upgrade_Preflight::run_on_demand( $context );
 		if ( is_wp_error( $result ) ) {
 			return $result;
 		}

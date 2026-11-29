@@ -815,8 +815,12 @@ class Mobo_Core_Remote_Updater {
 		if ( ! self::can( 'rename' ) ) {
 			return new WP_Error( 'mobo_core_upgrade_filesystem_rename_failed', 'The host disabled rename(); remote upgrade was refused before any change.' );
 		}
+		/* Both names match the stale-sibling cleanup pattern, so a leftover is removed. */
 		$probe = self::sibling_dir( 'probe' );
-		$moved = $probe . '-renamed';
+		$moved = self::sibling_dir( 'probe' );
+		while ( $moved === $probe ) {
+			$moved = self::sibling_dir( 'probe' );
+		}
 		$ok    = @mkdir( $probe, 0755 ) && self::fs_rename( $probe, $moved ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_system_operations_mkdir
 		@rmdir( $probe ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_system_operations_rmdir
 		@rmdir( $moved ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_system_operations_rmdir
@@ -847,12 +851,15 @@ class Mobo_Core_Remote_Updater {
 				$method = (string) get_filesystem_method( array(), WP_PLUGIN_DIR, true );
 			}
 		}
+		/* null = unknown: without a callable posix_geteuid() there is no meaningful
+		 * effective uid (the script-owner uid is not it), and a PHP 7.4 disabled
+		 * function can still pass function_exists() and warn into the JSON. */
 		$owner_match = null;
-		if ( function_exists( 'fileowner' ) && defined( 'MOBO_CORE_PLUGIN_FILE' ) ) {
+		if ( self::can( 'fileowner' ) && self::can( 'posix_geteuid' ) && defined( 'MOBO_CORE_PLUGIN_FILE' ) ) {
 			$owner = @fileowner( MOBO_CORE_PLUGIN_FILE ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
-			$uid   = function_exists( 'posix_geteuid' ) ? posix_geteuid() : ( function_exists( 'getmyuid' ) ? getmyuid() : null );
-			if ( false !== $owner && null !== $uid && false !== $uid ) {
-				$owner_match = (int) $owner === (int) $uid;
+			$uid   = @posix_geteuid(); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+			if ( false !== $owner && is_int( $uid ) ) {
+				$owner_match = (int) $owner === $uid;
 			}
 		}
 		$live = untrailingslashit( MOBO_CORE_PLUGIN_DIR );

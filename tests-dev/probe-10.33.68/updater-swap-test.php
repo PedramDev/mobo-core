@@ -254,4 +254,30 @@ $r = Mobo_Core_Remote_Updater::apply( make_request( $ZIP ) );
 mobo_assert( is_wp_error( $r ) && 'mobo_core_upgrade_locked' === $r->get_error_code() && 423 === $r->get_error_data()['status'], 'held lock => 423' );
 mobo_assert_same( $original, tree_print( $LIVE ), 'guards never touch files' );
 
+echo "L3: updater probe names, L2: fileOwnerMatch\n";
+$original = reset_site();
+$seen = array();
+$GLOBALS['mobo_core_test_rename'] = function ( $from, $to ) use ( &$seen ) { $seen[] = array( basename( $from ), basename( $to ) ); return true; };
+Mobo_Core_Remote_Updater::apply( make_request( $ZIP ) );
+$GLOBALS['mobo_core_test_rename'] = null;
+$cleanup_re = '/^\.mobo-core-(previous|incoming|restore|probe|new)-[0-9]{14}-[a-f0-9]{8}$/';
+$probe_pair = array();
+foreach ( $seen as $pair ) { if ( 0 === strpos( $pair[0], '.mobo-core-probe-' ) ) { $probe_pair = $pair; } }
+mobo_assert( 2 === count( $probe_pair ) && 1 === preg_match( $cleanup_re, $probe_pair[0] ) && 1 === preg_match( $cleanup_re, $probe_pair[1] ) && $probe_pair[0] !== $probe_pair[1], 'preflight probe dir and its rename target both match the cleanup pattern (' . implode( ' -> ', $probe_pair ) . ')' );
+$all_ok = true;
+foreach ( $seen as $pair ) {
+	foreach ( $pair as $name ) {
+		$all_ok = $all_ok && ( 'mobo-core' === $name || 1 === preg_match( $cleanup_re, $name ) );
+	}
+}
+mobo_assert( $all_ok, 'every hidden sibling the updater renames matches the cleanup pattern' );
+reset_site();
+if ( ! function_exists( 'posix_geteuid' ) ) {
+	mobo_assert_same( null, Mobo_Core_Remote_Updater::filesystem_status()['fileOwnerMatch'], 'no posix: fileOwnerMatch null (no getmyuid fallback)' );
+	function posix_geteuid() { return (int) fileowner( MOBO_CORE_PLUGIN_FILE ); }
+	mobo_assert_same( true, Mobo_Core_Remote_Updater::filesystem_status()['fileOwnerMatch'], 'posix available and owner matches: true' );
+}
+$src = file_get_contents( dirname( __DIR__, 2 ) . '/wp-content/plugins/mobo-core/includes/class-mobo-core-remote-updater.php' );
+mobo_assert( false === strpos( $src, 'getmyuid' ) && false !== strpos( $src, "self::can( 'posix_geteuid' )" ), 'filesystem_status gates posix_geteuid through can()' );
+
 mobo_test_finish();

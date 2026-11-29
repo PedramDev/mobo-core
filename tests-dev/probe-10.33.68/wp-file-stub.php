@@ -13,6 +13,8 @@ if ( ! function_exists( 'get_filesystem_method' ) ) {
 if ( ! class_exists( 'Mobo_Test_Filesystem' ) ) {
 	class Mobo_Test_Filesystem {
 		public function is_writable( $path ) { return is_writable( $path ); }
+		public function exists( $path ) { return file_exists( $path ); }
+		public function is_dir( $path ) { return is_dir( $path ); }
 		public function delete( $path, $recursive = false ) {
 			mobo_test_rmtree( $path );
 			return ! file_exists( $path );

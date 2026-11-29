@@ -30,8 +30,21 @@ final class Mobo_Core_Upgrade_Preflight {
 	const DUE_OPTION           = 'mobo_core_upgrade_preflight_due_at';
 	const SCHEDULED_FOR_OPTION = 'mobo_core_upgrade_preflight_scheduled_for';
 	const CRON_HOOK            = 'mobo_core_upgrade_preflight_event';
+	const ATTEMPT_OPTION       = 'mobo_core_upgrade_preflight_last_attempt_at';
+	const FINISH_OPTION        = 'mobo_core_upgrade_preflight_last_finish_at';
+	const LOOPBACK_OPTION      = 'mobo_core_upgrade_preflight_loopback_at';
 	const LOCK_NAME            = 'upgrade_preflight';
-	const LOCK_TTL             = 120;
+
+	/*
+	 * Short lease, renewed before every check. The longest check is the bounded
+	 * 20 s COUNT, so a live run keeps it; a dead run's lease is gone within 30 s,
+	 * below the smallest effective upgrade drain timeout (45 s), so a stale
+	 * preflight lock can never make the drain report blocked-site-busy. A live
+	 * run sees an active barrier at the next check boundary and stops.
+	 */
+	const LOCK_TTL             = 30;
+	const BACKOFF_SECONDS      = 1800; // A run that started but never finished: wait 30 min.
+	const COUNT_TIMEOUT_SECONDS = 20;
 
 	const SCHEMA        = 1;
 	const TARGET_SERIES = '10.34';
@@ -42,8 +55,10 @@ final class Mobo_Core_Upgrade_Preflight {
 	const AFTER_UPGRADE_DELAY  = 120;   // About 2 minutes after activation/upgrade.
 	const RUNNER_MIN_BUDGET    = 10.0;  // Seconds of runner budget a scheduled run needs.
 
-	const PROBE_TABLE    = 'mobo_preflight_probe';
-	const PROBE_DIR_PREFIX = '.mobo-preflight-';
+	const PROBE_TABLE      = 'mobo_preflight_probe';
+	/* Same shape as the updater's hidden siblings (.mobo-core-probe-<YmdHis>-<8 hex>),
+	 * so the stale-sibling cleanup of 10.33.68 and 10.34.78 also removes leftovers. */
+	const PROBE_DIR_PREFIX = '.mobo-core-probe-';
 
 	const DATA_ROWS_WARN = 2000000;
 
@@ -234,6 +249,9 @@ final class Mobo_Core_Upgrade_Preflight {
 	 */
 	public static function is_due( $now = null ) {
 		$now = null === $now ? time() : (int) $now;
+		if ( self::backoff_remaining( $now ) > 0 ) {
+			return false;
+		}
 		$due = absint( get_option( self::DUE_OPTION, 0 ) );
 		if ( $due > 0 ) {
 			return $now >= $due;
@@ -246,7 +264,7 @@ final class Mobo_Core_Upgrade_Preflight {
 	}
 
 	/**
-	 * Single WP-Cron event callback.
+	 * Single WP-Cron event callback (wp-cron.php may run over HTTP or CLI).
 	 *
 	 * @return void
 	 */
@@ -259,8 +277,60 @@ final class Mobo_Core_Upgrade_Preflight {
 	}
 
 	/**
+	 * PHP_SAPI, overridable only by the test harness.
+	 *
+	 * @return string
+	 */
+	public static function sapi() {
+		if ( defined( 'MOBO_CORE_TEST_FAULTS' ) && MOBO_CORE_TEST_FAULTS && isset( $GLOBALS['mobo_core_test_sapi'] ) ) {
+			return (string) $GLOBALS['mobo_core_test_sapi'];
+		}
+		return PHP_SAPI;
+	}
+
+	/**
+	 * Whether this request runs in the web PHP that also serves /upgrade/apply.
+	 * CLI crons (php mobo-cron.php, wp-cron.php from CLI, WP-CLI) use another
+	 * php.ini and often another OS user, so they must never produce a result.
+	 *
+	 * @param string|null $sapi SAPI name (null = current).
+	 * @return bool
+	 */
+	public static function is_web_sapi( $sapi = null ) {
+		$sapi = strtolower( null === $sapi ? self::sapi() : (string) $sapi );
+		return '' !== $sapi && ! in_array( $sapi, array( 'cli', 'phpdbg', 'embed' ), true ) && 0 !== strpos( $sapi, 'cli' );
+	}
+
+	/**
+	 * Seconds left of the 30-minute back-off after a run that started (lock held,
+	 * attempt recorded) but never stored a result: killed, timed out or stopped
+	 * by the upgrade barrier. 0 when no back-off applies.
+	 *
+	 * @param int|null $now Now.
+	 * @return int
+	 */
+	public static function backoff_remaining( $now = null ) {
+		$now     = null === $now ? time() : (int) $now;
+		$attempt = absint( get_option( self::ATTEMPT_OPTION, 0 ) );
+		if ( $attempt <= 0 ) {
+			return 0;
+		}
+		$finished = absint( get_option( self::FINISH_OPTION, 0 ) );
+		if ( $finished > 0 && $finished >= $attempt ) {
+			return 0; // The last attempt finished and stored its result.
+		}
+		$elapsed = $now - $attempt;
+		if ( $elapsed < -60 || $elapsed >= self::BACKOFF_SECONDS ) {
+			return 0;
+		}
+		return max( 1, self::BACKOFF_SECONDS - $elapsed );
+	}
+
+	/**
 	 * Run when due. Called from the Mobo real-cron runner with its deadline and
-	 * from the single WP-Cron event.
+	 * from the single WP-Cron event. In a web SAPI it runs here (runContext
+	 * cron-web); from CLI it only asks the web PHP to run it through a
+	 * non-blocking loopback and keeps the due marker for the next web chance.
 	 *
 	 * @param string $source   Source label.
 	 * @param float  $deadline Absolute microtime deadline, 0 for none.
@@ -270,11 +340,14 @@ final class Mobo_Core_Upgrade_Preflight {
 		if ( ! self::is_due() ) {
 			return array( 'status' => 'not-due' );
 		}
+		if ( ! self::is_web_sapi() ) {
+			return self::request_loopback();
+		}
 		$deadline = (float) $deadline;
 		if ( $deadline > 0 && microtime( true ) + self::RUNNER_MIN_BUDGET >= $deadline ) {
 			return array( 'status' => 'deferred-budget' );
 		}
-		$result = self::run( $source );
+		$result = self::run( 'cron-web' );
 		if ( false === $result ) {
 			return array( 'status' => 'busy' );
 		}
@@ -286,13 +359,62 @@ final class Mobo_Core_Upgrade_Preflight {
 	}
 
 	/**
-	 * POST /upgrade/preflight. At most one run per 10 minutes; inside the window
-	 * the cached object comes back with throttled: true.
+	 * From a non-web context: fire a non-blocking POST to this site's own
+	 * /upgrade/preflight with the stored X-SEC code (the same check_security
+	 * expects), at most once per 10 minutes. The secret is never logged or
+	 * returned. The due marker stays until a web-context run stores a result.
 	 *
+	 * @return array
+	 */
+	public static function request_loopback() {
+		$now  = time();
+		$last = absint( get_option( self::LOOPBACK_OPTION, 0 ) );
+		if ( $last > 0 && ( $now - $last ) >= -60 && ( $now - $last ) < self::THROTTLE_SECONDS ) {
+			return array( 'status' => 'loopback-throttled' );
+		}
+		$cached = self::get_cached();
+		if ( null !== $cached && self::cache_age( $cached, $now ) >= -60 && self::cache_age( $cached, $now ) < self::THROTTLE_SECONDS ) {
+			return array( 'status' => 'loopback-throttled' );
+		}
+		if ( ! function_exists( 'wp_remote_post' ) || ! function_exists( 'rest_url' ) ) {
+			return array( 'status' => 'loopback-unavailable' );
+		}
+		$security = class_exists( 'Mobo_Core_Settings' )
+			? Mobo_Core_Settings::normalize_security_code( get_option( 'mobo_core_security_code', '' ) )
+			: trim( (string) get_option( 'mobo_core_security_code', '' ) );
+		if ( '' === $security || ( class_exists( 'Mobo_Core_Settings' ) && method_exists( 'Mobo_Core_Settings', 'is_valid_security_code' ) && ! Mobo_Core_Settings::is_valid_security_code( $security ) ) ) {
+			return array( 'status' => 'loopback-no-credential' );
+		}
+		update_option( self::LOOPBACK_OPTION, $now, false );
+		$response = wp_remote_post(
+			rest_url( 'mobo-core/v1/upgrade/preflight' ),
+			array(
+				'timeout'     => 1,
+				'redirection' => 0,
+				'blocking'    => false,
+				'sslverify'   => (bool) apply_filters( 'mobo_core_http_sslverify', true, 'upgrade_preflight' ),
+				'headers'     => array(
+					'Accept'                    => 'application/json',
+					'X-SEC'                     => $security,
+					'X-Mobo-Preflight-Loopback' => '1',
+				),
+			)
+		);
+		unset( $security );
+		return array( 'status' => is_wp_error( $response ) ? 'loopback-failed' : 'loopback-requested' );
+	}
+
+	/**
+	 * POST /upgrade/preflight. At most one run per 10 minutes; inside the window
+	 * (or during the back-off after an unfinished run) the cached object comes
+	 * back with throttled: true.
+	 *
+	 * @param string $context rest (Backend) or loopback (own non-blocking kick).
 	 * @return array|WP_Error
 	 */
-	public static function run_on_demand() {
-		$cached = self::get_cached();
+	public static function run_on_demand( $context = 'rest' ) {
+		$context = 'loopback' === $context ? 'loopback' : 'rest';
+		$cached  = self::get_cached();
 		if ( null !== $cached ) {
 			$age = self::cache_age( $cached );
 			if ( $age >= -60 && $age < self::THROTTLE_SECONDS ) {
@@ -301,7 +423,8 @@ final class Mobo_Core_Upgrade_Preflight {
 			}
 		}
 
-		$result = self::run( 'rest' );
+		$backoff = self::backoff_remaining();
+		$result  = $backoff > 0 ? false : self::run( $context );
 		if ( false === $result ) {
 			if ( null !== $cached ) {
 				$cached['throttled'] = true;
@@ -309,8 +432,8 @@ final class Mobo_Core_Upgrade_Preflight {
 			}
 			return new WP_Error(
 				'mobo_core_upgrade_preflight_busy',
-				'Another readiness check or a plugin upgrade is running; retry later.',
-				array( 'status' => 423, 'retryAfter' => 60 )
+				$backoff > 0 ? 'The previous readiness check did not finish; retry later.' : 'Another readiness check or a plugin upgrade is running; retry later.',
+				array( 'status' => 423, 'retryAfter' => $backoff > 0 ? $backoff : 60 )
 			);
 		}
 		$result['throttled'] = false;
@@ -318,17 +441,18 @@ final class Mobo_Core_Upgrade_Preflight {
 	}
 
 	/**
-	 * One full run under the preflight lock. Returns false when another run or
-	 * an upgrade barrier is active.
+	 * One full run under the preflight lock. Returns false when not in a web
+	 * SAPI, when another run or an upgrade barrier is active, or when the run
+	 * stopped early (barrier became active, lease lost); nothing is stored then.
 	 *
-	 * @param string $source Source label.
+	 * @param string $context rest|cron-web|loopback.
 	 * @return array|false
 	 */
-	public static function run( $source = 'manual' ) {
-		if ( class_exists( 'Mobo_Core_Upgrade_Coordinator' ) && Mobo_Core_Upgrade_Coordinator::is_active() ) {
+	public static function run( $context = 'rest' ) {
+		if ( ! self::is_web_sapi() ) {
 			return false;
 		}
-		if ( ! class_exists( 'Mobo_Core_Lock' ) ) {
+		if ( self::barrier_active() || ! class_exists( 'Mobo_Core_Lock' ) ) {
 			return false;
 		}
 		$lock = Mobo_Core_Lock::acquire( self::LOCK_NAME, self::LOCK_TTL );
@@ -336,9 +460,15 @@ final class Mobo_Core_Upgrade_Preflight {
 			return false;
 		}
 
+		update_option( self::ATTEMPT_OPTION, time(), false );
+		delete_option( self::FINISH_OPTION );
 		try {
-			$result = self::run_checks();
+			$result = self::run_checks( $context, $lock );
+			if ( false === $result ) {
+				return false;
+			}
 			update_option( self::OPTION, $result, false );
+			update_option( self::FINISH_OPTION, time(), false );
 			delete_option( self::DUE_OPTION );
 			return $result;
 		} finally {
@@ -346,15 +476,31 @@ final class Mobo_Core_Upgrade_Preflight {
 		}
 	}
 
+	/** @return bool */
+	private static function barrier_active() {
+		return class_exists( 'Mobo_Core_Upgrade_Coordinator' ) && Mobo_Core_Upgrade_Coordinator::is_active();
+	}
+
 	/**
-	 * Execute every check, each isolated.
+	 * Execute every check, each isolated. With a lock token, the lease is renewed
+	 * and the upgrade barrier re-checked before every check; the run stops
+	 * (returns false) at the first check boundary after the barrier activates.
+	 * Every write probe cleans up inside its own check, so stopping leaves nothing.
 	 *
-	 * @return array Readiness object (contract section 1).
+	 * @param string      $context rest|cron-web|loopback.
+	 * @param string|null $lock    Lock token or null (no lease handling).
+	 * @return array|false Readiness object (contract section 1), false when stopped.
 	 */
-	public static function run_checks() {
+	public static function run_checks( $context = 'rest', $lock = null ) {
 		$started = microtime( true );
 		$checks  = array();
 		foreach ( self::check_ids() as $id ) {
+			self::fault( 'check.before.' . $id );
+			if ( null !== $lock ) {
+				if ( self::barrier_active() || ! Mobo_Core_Lock::renew( self::LOCK_NAME, $lock, self::LOCK_TTL ) ) {
+					return false;
+				}
+			}
 			$method = 'check_' . $id;
 			try {
 				$check = self::$method();
@@ -374,6 +520,8 @@ final class Mobo_Core_Upgrade_Preflight {
 			'targetSeries'  => self::TARGET_SERIES,
 			'checkedAt'     => gmdate( 'Y-m-d\TH:i:s\Z' ),
 			'durationMs'    => max( 0, (int) round( ( microtime( true ) - $started ) * 1000 ) ),
+			'sapi'          => self::short( self::sapi() ),
+			'runContext'    => in_array( $context, array( 'rest', 'cron-web', 'loopback' ), true ) ? $context : 'rest',
 			'verdict'       => self::compute_verdict( $checks ),
 			'checks'        => $checks,
 		);
@@ -562,15 +710,20 @@ final class Mobo_Core_Upgrade_Preflight {
 	}
 
 	/**
-	 * Create WP_PLUGIN_DIR/.mobo-preflight-<rand>, write a file, rename the dir,
-	 * delete it. Always cleans up both names, even when a step throws.
+	 * Create WP_PLUGIN_DIR/.mobo-core-probe-<YmdHis>-<8 hex>, write a file, rename
+	 * the dir to a second probe name, delete it. Always cleans up both names,
+	 * even when a step throws.
 	 *
 	 * @param string $plugins_dir Plugins root.
 	 * @return array ok(bool), step(string), error(string), leftover(bool)
 	 */
 	public static function probe_rename( $plugins_dir ) {
-		$base    = rtrim( (string) $plugins_dir, '/\\' ) . '/' . self::PROBE_DIR_PREFIX . self::random_suffix();
-		$renamed = $base . '-r';
+		$root    = rtrim( (string) $plugins_dir, '/\\' ) . '/';
+		$base    = $root . self::probe_dir_name();
+		$renamed = $root . self::probe_dir_name();
+		while ( $renamed === $base ) {
+			$renamed = $root . self::probe_dir_name();
+		}
 		$name    = 'probe.txt';
 		$result  = array( 'ok' => false, 'step' => 'mkdir', 'error' => '', 'leftover' => false );
 
@@ -629,7 +782,7 @@ final class Mobo_Core_Upgrade_Preflight {
 		}
 		$found = glob( rtrim( (string) $plugins_dir, '/\\' ) . '/' . self::PROBE_DIR_PREFIX . '*', GLOB_ONLYDIR );
 		foreach ( is_array( $found ) ? $found : array() as $dir ) {
-			if ( ! preg_match( '/^\.mobo-preflight-[a-f0-9]{16}(-r)?$/', basename( $dir ) ) ) {
+			if ( ! self::is_probe_dir_name( basename( $dir ) ) ) {
 				continue;
 			}
 			$mtime = @filemtime( $dir ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
@@ -1088,9 +1241,41 @@ final class Mobo_Core_Upgrade_Preflight {
 		}
 		$count = self::count_mobo_postmeta_rows( $wpdb );
 		if ( null === $count ) {
-			return self::check( 'mobo_data_size', 'unknown', '', '<= 2000000 rows', 'Mobo postmeta rows could not be counted' );
+			return self::check(
+				'mobo_data_size',
+				'unknown',
+				self::$count_timed_out ? 'timeout' : '',
+				'<= 2000000 rows',
+				self::$count_timed_out
+					? 'Counting Mobo postmeta rows exceeded ' . self::COUNT_TIMEOUT_SECONDS . ' s; the data set is very large'
+					: 'Mobo postmeta rows could not be counted' . ( '' !== self::$count_error ? ': ' . self::$count_error : '' )
+			);
 		}
 		return self::evaluate_mobo_data_size( $count );
+	}
+
+	/** @var bool Whether the last count hit the statement time limit. */
+	private static $count_timed_out = false;
+
+	/** @var string Last count error (short). */
+	private static $count_error = '';
+
+	/**
+	 * Whether the server is MariaDB (bounded with SET STATEMENT) or MySQL
+	 * (bounded with the MAX_EXECUTION_TIME optimizer hint).
+	 *
+	 * @param object $db wpdb.
+	 * @return bool
+	 */
+	public static function is_mariadb( $db ) {
+		$info = '';
+		if ( method_exists( $db, 'db_server_info' ) ) {
+			$info = (string) $db->db_server_info();
+		}
+		if ( '' === $info ) {
+			$info = (string) $db->get_var( 'SELECT VERSION()' );
+		}
+		return false !== stripos( $info, 'mariadb' );
 	}
 
 	/**
@@ -1100,34 +1285,50 @@ final class Mobo_Core_Upgrade_Preflight {
 	 * are excluded, like in the migration. The entity step's extra published_at
 	 * key (one row per Mobo product) is not counted; it is negligible.
 	 *
-	 * One indexed COUNT (meta_key index ranges + posts primary key). It is a
-	 * consistent non-locking read; MySQL stops it after 20 s (hint ignored by
-	 * MariaDB).
+	 * One indexed COUNT (meta_key index ranges + posts primary key), a consistent
+	 * non-locking read, bounded to 20 s: MariaDB "SET STATEMENT
+	 * max_statement_time=20 FOR SELECT", MySQL "MAX_EXECUTION_TIME(20000)" hint.
+	 * A timeout returns null (check unknown) with $count_timed_out set.
 	 *
 	 * @param object $db wpdb.
 	 * @return int|null
 	 */
 	public static function count_mobo_postmeta_rows( $db ) {
+		self::$count_timed_out = false;
+		self::$count_error     = '';
 		$keys         = array( 'product_guid', 'variant_guid', 'portal_product_id', 'PortalProductId', 'portal_variant_id', 'PortalVariantId' );
 		$placeholders = implode( ',', array_fill( 0, count( $keys ), '%s' ) );
-		$sql          = $db->prepare(
-			"SELECT /*+ MAX_EXECUTION_TIME(20000) */ COUNT(*) FROM {$db->postmeta} pm
-			INNER JOIN {$db->posts} p ON p.ID = pm.post_id
-			WHERE p.post_type IN ('product','product_variation')
-			AND ( pm.meta_key LIKE %s OR pm.meta_key LIKE %s OR pm.meta_key IN ({$placeholders}) )",
-			array_merge( array( $db->esc_like( '_mobo_' ) . '%', $db->esc_like( 'mobo_' ) . '%' ), $keys )
-		);
-		$suppress = method_exists( $db, 'suppress_errors' ) ? $db->suppress_errors( true ) : null;
+		$suppress     = method_exists( $db, 'suppress_errors' ) ? $db->suppress_errors( true ) : null;
+		$count        = null;
+		$error        = '';
 		try {
+			$prefix = self::is_mariadb( $db )
+				? 'SET STATEMENT max_statement_time=' . (int) self::COUNT_TIMEOUT_SECONDS . ' FOR SELECT'
+				: 'SELECT /*+ MAX_EXECUTION_TIME(' . ( 1000 * (int) self::COUNT_TIMEOUT_SECONDS ) . ') */';
+			$sql = $db->prepare(
+				"{$prefix} COUNT(*) FROM {$db->postmeta} pm
+				INNER JOIN {$db->posts} p ON p.ID = pm.post_id
+				WHERE p.post_type IN ('product','product_variation')
+				AND ( pm.meta_key LIKE %s OR pm.meta_key LIKE %s OR pm.meta_key IN ({$placeholders}) )",
+				array_merge( array( $db->esc_like( '_mobo_' ) . '%', $db->esc_like( 'mobo_' ) . '%' ), $keys )
+			);
 			$db->last_error = '';
-			$count = $db->get_var( $sql );
+			/* PHP 7.4 mysqlnd raises a warning when the server interrupts the statement;
+			 * keep it out of REST JSON. The error itself is read from last_error. */
+			$count = @$db->get_var( $sql ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
 			$error = (string) $db->last_error;
 		} finally {
 			if ( null !== $suppress && method_exists( $db, 'suppress_errors' ) ) {
 				$db->suppress_errors( $suppress );
 			}
 		}
-		if ( '' !== $error || null === $count || ! is_numeric( $count ) ) {
+		if ( '' !== $error ) {
+			/* MariaDB 1969 "max_statement_time exceeded", MySQL 3024 "maximum statement execution time exceeded". */
+			self::$count_timed_out = (bool) preg_match( '/max_statement_time|maximum statement execution time|execution was interrupted/i', $error );
+			self::$count_error     = substr( $error, 0, 120 );
+			return null;
+		}
+		if ( null === $count || ! is_numeric( $count ) ) {
 			return null;
 		}
 		return (int) $count;
@@ -1306,6 +1507,23 @@ final class Mobo_Core_Upgrade_Preflight {
 			unset( $e );
 		}
 		return $bytes;
+	}
+
+	/**
+	 * Hidden probe directory name matching the stale-sibling cleanup pattern.
+	 *
+	 * @return string
+	 */
+	public static function probe_dir_name() {
+		return self::PROBE_DIR_PREFIX . gmdate( 'YmdHis' ) . '-' . substr( self::random_suffix(), 0, 8 );
+	}
+
+	/**
+	 * @param string $name Directory name.
+	 * @return bool
+	 */
+	public static function is_probe_dir_name( $name ) {
+		return 1 === preg_match( '/^\.mobo-core-probe-[0-9]{14}-[a-f0-9]{8}$/', (string) $name );
 	}
 
 	/** @return string 16 hex chars. */

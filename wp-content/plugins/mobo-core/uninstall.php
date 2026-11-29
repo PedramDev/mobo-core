@@ -184,8 +184,16 @@ function mobo_core_uninstall_runtime_state() {
 	delete_option( 'mobo_core_upgrade_readiness' );
 	delete_option( 'mobo_core_upgrade_preflight_due_at' );
 	delete_option( 'mobo_core_upgrade_preflight_scheduled_for' );
+	delete_option( 'mobo_core_upgrade_preflight_last_attempt_at' );
+	delete_option( 'mobo_core_upgrade_preflight_last_finish_at' );
+	delete_option( 'mobo_core_upgrade_preflight_loopback_at' );
 	if ( function_exists( 'wp_clear_scheduled_hook' ) ) {
 		wp_clear_scheduled_hook( 'mobo_core_upgrade_preflight_event' );
+	}
+	global $wpdb;
+	if ( isset( $wpdb ) && is_object( $wpdb ) && isset( $wpdb->prefix ) ) {
+		/* The readiness probe's own scratch table, if a killed run left it behind. */
+		$wpdb->query( 'DROP TABLE IF EXISTS `' . esc_sql( $wpdb->prefix . 'mobo_preflight_probe' ) . '`' );
 	}
 
 	/*
