@@ -75,4 +75,57 @@ foreach ( array( 'Mobo_Core_Remote_Updater_10_33_67' => '10.33.67 validate_packa
 	}
 }
 
+/*
+ * End to end: the 10.33.68 build (extracted from the release ZIP) installs the
+ * real 10.34.78 release ZIP through /upgrade/apply with the rename swap.
+ */
+$target_zip = isset( $argv[3] ) ? $argv[3] : 'C:/MOBO-WORK/release/mobo-core-10.34.78.zip';
+if ( is_file( $target_zip ) ) {
+	echo "10.33.68 installs the 10.34.78 release ZIP\n";
+	$live = untrailingslashit( MOBO_CORE_PLUGIN_DIR );
+	mobo_test_rmtree( $live );
+	$z = new ZipArchive();
+	$z->open( $zip_file );
+	$z->extractTo( WP_PLUGIN_DIR );
+	$z->close();
+	mobo_assert( is_file( $live . '/includes/class-mobo-core-upgrade-preflight.php' ), 'live site runs the 10.33.68 build' );
+
+	$sec = 'TestSecurityCode-123';
+	$GLOBALS['mobo_test_options'] = array(
+		'mobo_core_security_code'               => $sec,
+		'mobo_core_token'                       => '12345678-1234-1234-1234-123456789abc',
+		'mobo_core_remote_update_allowed_hosts' => 'portal.test',
+	);
+	$GLOBALS['mobo_test_http_file'] = $target_zip;
+	$t = new ZipArchive();
+	$t->open( $target_zip );
+	$target_manifest = json_decode( (string) $t->getFromName( 'mobo-core/mobo-core-manifest.json' ), true );
+	$t->close();
+	$fp = new ReflectionMethod( 'Mobo_Core_Remote_Updater', 'build_fingerprint_from_files' );
+	$fp->setAccessible( true );
+	$target_fp = $fp->invoke( null, $target_manifest['files'] );
+	$p = array(
+		'deploymentId'           => 'dep-e2e-103478',
+		'targetVersion'          => '10.34.78',
+		'expectedCurrentVersion' => '10.33.68',
+		'targetBuildFingerprint' => $target_fp,
+		'packageUrl'             => 'http://portal.test/api/plugin-packages/mobo-core-10.34.78.zip',
+		'packageSha256'          => hash_file( 'sha256', $target_zip ),
+		'signatureVersion'       => 2,
+		'downloadToken'          => str_repeat( 'b', 48 ),
+		'issuedAt'               => time(),
+	);
+	$p['requestSignature'] = hash_hmac( 'sha256', implode( "\n", array( $p['deploymentId'], $p['expectedCurrentVersion'], $p['targetVersion'], $p['targetBuildFingerprint'], $p['packageUrl'], $p['packageSha256'], $p['downloadToken'], (string) $p['issuedAt'] ) ), $sec );
+	$result = Mobo_Core_Remote_Updater::apply( new WP_REST_Request( 'POST', '/mobo-core/v1/upgrade/apply', $p ) );
+	mobo_assert( is_array( $result ) && 'completed' === $result['status'], 'signed v2 deployment completes' . ( is_wp_error( $result ) ? ' (' . $result->get_error_message() . ')' : '' ) );
+	mobo_assert_same( $target_fp, is_array( $result ) ? $result['buildFingerprint'] : '', 'installed fingerprint = 10.34.78 manifest fingerprint' );
+	$ok = true;
+	foreach ( $target_manifest['files'] as $rel => $hash ) {
+		$ok = $ok && is_file( $live . '/' . $rel ) && hash_equals( $hash, hash_file( 'sha256', $live . '/' . $rel ) );
+	}
+	mobo_assert( $ok, 'every live file matches the 10.34.78 manifest (' . count( $target_manifest['files'] ) . ' files)' );
+	mobo_assert_same( array(), mobo_test_hidden_siblings(), 'no hidden sibling left after the swap' );
+	mobo_assert( is_file( MOBO_CORE_DATA_DIR . 'upgrade-backups/latest/mobo-core/includes/class-mobo-core-upgrade-preflight.php' ), '10.33.68 copy backup kept' );
+}
+
 mobo_test_finish();
