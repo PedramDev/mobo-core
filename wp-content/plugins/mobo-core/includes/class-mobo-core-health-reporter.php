@@ -152,6 +152,9 @@ class Mobo_Core_Health_Reporter {
 			/* 10.34.79: variations off sale because an authoritative delivery dropped
 			 * them and their removal waits; warning when a hold is older than 6 h. */
 			'variantAbsenceHold'    => class_exists( 'Mobo_Core_Variant_Absence_Hold' ) ? Mobo_Core_Variant_Absence_Hold::health_payload() : array( 'status' => 'unavailable' ),
+			/* 10.34.79: read-only checkout validation switches, so the owner can see per
+			 * site whether the order-time Source cart check is ON. */
+			'checkoutValidation'    => self::checkout_validation_payload(),
 			/* Support access: what the customer must fix before support can help.
 			 * Never contains passwords, tokens or the hosting username. */
 			'supportAccess'         => $support['supportAccess'],
@@ -1854,6 +1857,31 @@ class Mobo_Core_Health_Reporter {
 	 * @param int $timestamp Timestamp.
 	 * @return string|null
 	 */
+	/**
+	 * 10.34.79: read-only view of the checkout validation switches (no writes).
+	 * sourceCartValidationEffective mirrors
+	 * Mobo_Core_Checkout_Validator::is_mobo_cart_validation_effective(): master
+	 * switch AND Source cart validation AND not a suspected clone.
+	 *
+	 * @return array
+	 */
+	public static function checkout_validation_payload() {
+		if ( ! class_exists( 'Mobo_Core_Settings' ) ) {
+			return array( 'status' => 'unavailable' );
+		}
+		$master = Mobo_Core_Settings::enabled( 'mobo_core_checkout_validation_enabled', '0' );
+		$cart   = Mobo_Core_Settings::enabled( 'mobo_core_checkout_mobo_cart_validation_enabled', '0' );
+		$clone  = class_exists( 'Mobo_Core_Clone_Guard' ) && Mobo_Core_Clone_Guard::is_purchase_blocked();
+		return array(
+			'masterEnabled'                 => $master,
+			'sourceCartValidationEnabled'   => $cart,
+			'sourceCartValidationEffective' => $master && $cart && ! $clone,
+			'localStockCheckEnabled'        => $master && Mobo_Core_Settings::enabled( 'mobo_core_checkout_local_stock_check_enabled', '0' ),
+			'externalValidationEnabled'     => $master && Mobo_Core_Settings::enabled( 'mobo_core_checkout_external_validation_enabled', '0' ),
+			'cloneGuardBlocksPurchase'      => $clone,
+		);
+	}
+
 	private function format_timestamp( $timestamp ) {
 		$timestamp = absint( $timestamp );
 

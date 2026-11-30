@@ -42,6 +42,16 @@ final class Mobo_Core_Revision_Recovery {
 	 * G4: one hour, from a separate delivery: the plugin's own snapshot request is
 	 * answered within minutes and must not confirm its own trigger. */
 	const ABSENCE_CONFIRM_AFTER = 3600;
+
+	/**
+	 * 10.34.79 (owner decision): the Variable -> Simple conversion confirmation.
+	 * The Source's switch arrives as an empty attribute set on a Variable product
+	 * with live variations (absence kind "attributes"); it still needs a separate,
+	 * later delivery, but only 15 minutes later. The other kinds (empty variant
+	 * list, simple variant, variants_partial) keep ABSENCE_CONFIRM_AFTER: dropped
+	 * variations wait on the absence sale hold, off sale with their data kept.
+	 */
+	const CONVERSION_CONFIRM_AFTER = 900;
 	/** G4: more than this share of a product's live variations missing in one read is held. */
 	const PARTIAL_REMOVAL_RATIO = 0.30;
 	/** G4: at most this many variations retired per product per day (cumulative). */
@@ -691,6 +701,7 @@ final class Mobo_Core_Revision_Recovery {
 		if ( '' === $guid ) {
 			return false;
 		}
+		$wait      = self::confirm_after( $kind );
 		$key       = sanitize_key( (string) $kind ) . ':' . $guid;
 		$delivery  = sanitize_text_field( (string) $delivery );
 		$signature = sanitize_text_field( (string) $signature );
@@ -698,10 +709,10 @@ final class Mobo_Core_Revision_Recovery {
 		$decision  = 'first';
 		self::mutate_option(
 			self::ABSENCE_OPTION,
-			function ( $rows ) use ( $key, $delivery, $signature, &$confirmed, &$decision ) {
+			function ( $rows ) use ( $key, $delivery, $signature, $wait, &$confirmed, &$decision ) {
 				$now      = time();
 				$row      = isset( $rows[ $key ] ) ? $rows[ $key ] : null;
-				$decision = self::absence_decision( $row, $now, $delivery, $signature );
+				$decision = self::absence_decision( $row, $now, $delivery, $signature, $wait );
 				if ( 'confirmed' === $decision ) {
 					$confirmed = true;
 					return $rows;
@@ -735,7 +746,7 @@ final class Mobo_Core_Revision_Recovery {
 	 * @param int        $now Now.
 	 * @return string
 	 */
-	public static function absence_decision( $row, $now, $delivery = '', $signature = '' ) {
+	public static function absence_decision( $row, $now, $delivery = '', $signature = '', $wait = self::ABSENCE_CONFIRM_AFTER ) {
 		if ( ! is_array( $row ) || empty( $row['first'] ) ) {
 			return 'first';
 		}
@@ -749,7 +760,7 @@ final class Mobo_Core_Revision_Recovery {
 		if ( '' !== (string) $signature && $stored_sig !== (string) $signature ) {
 			return 'first';
 		}
-		if ( ( $now - $first ) < self::ABSENCE_CONFIRM_AFTER ) {
+		if ( ( $now - $first ) < max( 1, absint( $wait ) ) ) {
 			return 'waiting';
 		}
 		/* G4: the confirming read must be a separate delivery. */
@@ -758,6 +769,16 @@ final class Mobo_Core_Revision_Recovery {
 			return 'waiting';
 		}
 		return 'confirmed';
+	}
+
+	/**
+	 * Pure: the confirmation wait of one absence kind (seconds).
+	 *
+	 * @param string $kind Absence kind.
+	 * @return int
+	 */
+	public static function confirm_after( $kind ) {
+		return 'attributes' === sanitize_key( (string) $kind ) ? self::CONVERSION_CONFIRM_AFTER : self::ABSENCE_CONFIRM_AFTER;
 	}
 
 	/**

@@ -150,6 +150,8 @@ Mobo Core always clears WooCommerce product transients, WordPress post/object ca
 * One shared rule: while a product is Simple, its own variant GUID and (portal product, portal variant) pair outrank every child variation. The identity proof, re-probe, backfill, repositories and runtime sync all use it. When the Source converts the product back to Variable, variations bind exactly as before.
 * A one-time, resumable repair moves such leftovers into the same quarantine state the normal Variable-to-Simple conversion uses (Trash, identity snapshot kept, nothing deleted) and removes only the wrong binding. The Simple product's identity, price and stock are never changed.
 * A leftover variation of a Simple product is never purchasable, and an order line for one never resolves a Source variant (held for review).
+* The Source's switch of a product from Variable to Simple is applied after a separate delivery at least 15 minutes later (was 1 hour); other absence checks keep 1 hour.
+* The health report shows the checkout validation switches (read-only).
 * Fixed: variations dropped by an authoritative variant delivery stayed purchasable for up to an hour while their removal waited for confirmation. They are now off sale at once (price and stock unchanged), come back as soon as the Source lists them again, and are retired after confirmation as before.
 
 = 10.34.78 =

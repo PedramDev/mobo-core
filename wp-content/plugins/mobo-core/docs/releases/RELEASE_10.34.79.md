@@ -79,3 +79,20 @@ bought a variant the Source no longer sold.
 - Only an authoritative complete snapshot can hold anything; partial, paged or
   delta deliveries never do. The delivered variations, and so the product, stay on
   sale. The Variable -> Simple conversion is unchanged.
+
+## Shorter Variable -> Simple window (owner decision)
+
+When the Source switches a product from Variable to Simple, the switch (an empty
+attribute set on a Variable product with live variations) is now applied after a
+separate, later delivery at least 15 minutes after the first one
+(`Mobo_Core_Revision_Recovery::CONVERSION_CONFIRM_AFTER = 900`), instead of 1 hour.
+The same delivery replayed never confirms itself. Every other absence check keeps
+1 hour (`ABSENCE_CONFIRM_AFTER`), including the removal of more than 30 % of the
+variations, whose variations wait off sale on the absence sale hold.
+
+## Checkout validation in the health report
+
+The health report now carries `checkoutValidation` (read-only): the checkout master
+switch, Source cart validation (raw and effective) and the related switches, so the
+owner can see per site whether the order-time Source cart check is on. Nothing is
+changed.

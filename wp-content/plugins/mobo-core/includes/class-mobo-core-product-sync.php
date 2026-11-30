@@ -4780,8 +4780,10 @@ class Mobo_Core_Product_Sync {
 
 		/* G4: same hold as ProductUpdated (A2-11). An explicit empty attribute set
 		 * on a variable product with live variations would orphan them. Hold it
-		 * until a separate delivery at least 1 hour later confirms; meanwhile only
-		 * variation data is applied (no topology change). */
+		 * until a separate delivery (another syncId) at least
+		 * Mobo_Core_Revision_Recovery::CONVERSION_CONFIRM_AFTER (15 min, owner
+		 * decision 10.34.79) later confirms; meanwhile only variation data is
+		 * applied (no topology change). This is the Variable -> Simple switch. */
 		if ( $topology_authoritative && array() === $desired_attributes && ! empty( $variants ) && $product instanceof WC_Product && $product->is_type( 'variable' )
 			&& array() !== $this->get_live_variation_children( $product_id ) && class_exists( 'Mobo_Core_Revision_Recovery' )
 			&& ! Mobo_Core_Revision_Recovery::absence_confirmed( $product_guid, 'attributes', $sync_id ) ) {
@@ -7224,7 +7226,7 @@ class Mobo_Core_Product_Sync {
 		 * confirming read at least 10 minutes later; the product is marked behind. */
 		if ( ! $is_new_product && $attribute_state_dirty && is_array( $desired_attribute_payload ) && array() === $desired_attribute_payload
 			&& $product->is_type( 'variable' ) && array() !== $this->get_live_variation_children( $product->get_id() )
-			&& class_exists( 'Mobo_Core_Revision_Recovery' ) && ! Mobo_Core_Revision_Recovery::absence_confirmed( $product_guid, 'attributes' ) ) {
+			&& class_exists( 'Mobo_Core_Revision_Recovery' ) && ! Mobo_Core_Revision_Recovery::absence_confirmed( $product_guid, 'attributes', sanitize_text_field( (string) $this->get_value( $data, 'syncId', '' ) ) ) ) {
 			Mobo_Core_Revision_Recovery::request_full_snapshot( $product_guid, $product->get_id(), 'empty_attributes_unconfirmed' );
 			$attribute_state_dirty    = false;
 			$default_attributes_dirty = false;
