@@ -702,6 +702,8 @@ final class Mobo_Core_Revision_Recovery {
 			return false;
 		}
 		$wait      = self::confirm_after( $kind );
+		/* 10.34.79: the Variable -> Simple switch needs two IDENTIFIED deliveries. */
+		$strict    = 'attributes' === sanitize_key( (string) $kind );
 		$key       = sanitize_key( (string) $kind ) . ':' . $guid;
 		$delivery  = sanitize_text_field( (string) $delivery );
 		$signature = sanitize_text_field( (string) $signature );
@@ -709,10 +711,10 @@ final class Mobo_Core_Revision_Recovery {
 		$decision  = 'first';
 		self::mutate_option(
 			self::ABSENCE_OPTION,
-			function ( $rows ) use ( $key, $delivery, $signature, $wait, &$confirmed, &$decision ) {
+			function ( $rows ) use ( $key, $delivery, $signature, $wait, $strict, &$confirmed, &$decision ) {
 				$now      = time();
 				$row      = isset( $rows[ $key ] ) ? $rows[ $key ] : null;
-				$decision = self::absence_decision( $row, $now, $delivery, $signature, $wait );
+				$decision = self::absence_decision( $row, $now, $delivery, $signature, $wait, $strict );
 				if ( 'confirmed' === $decision ) {
 					$confirmed = true;
 					return $rows;
@@ -746,7 +748,7 @@ final class Mobo_Core_Revision_Recovery {
 	 * @param int        $now Now.
 	 * @return string
 	 */
-	public static function absence_decision( $row, $now, $delivery = '', $signature = '', $wait = self::ABSENCE_CONFIRM_AFTER ) {
+	public static function absence_decision( $row, $now, $delivery = '', $signature = '', $wait = self::ABSENCE_CONFIRM_AFTER, $strict = false ) {
 		if ( ! is_array( $row ) || empty( $row['first'] ) ) {
 			return 'first';
 		}
@@ -759,6 +761,18 @@ final class Mobo_Core_Revision_Recovery {
 		$stored_sig = isset( $row['sig'] ) ? (string) $row['sig'] : '';
 		if ( '' !== (string) $signature && $stored_sig !== (string) $signature ) {
 			return 'first';
+		}
+		/* Strict (the Variable -> Simple switch): a delivery without an id may start
+		 * the wait but never confirms; a wait started without an id restarts with
+		 * the first identified delivery, so two distinct identified deliveries at
+		 * least $wait apart are always required. */
+		if ( $strict ) {
+			if ( '' === (string) $delivery ) {
+				return 'waiting';
+			}
+			if ( '' === ( isset( $row['delivery'] ) ? (string) $row['delivery'] : '' ) ) {
+				return 'first';
+			}
 		}
 		if ( ( $now - $first ) < max( 1, absint( $wait ) ) ) {
 			return 'waiting';

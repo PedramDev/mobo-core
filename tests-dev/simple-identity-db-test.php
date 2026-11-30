@@ -130,6 +130,22 @@ function delete_post_meta( $id, $key, $value = '' ) {
 }
 
 function update_meta_cache( $t, $ids ) { return true; }
+function metadata_exists( $type, $id, $key ) { $check = Mobo_Core_Storage_Identity_Meta_Retirement::filter_read( null, $id, $key, true ); if ( null !== $check ) { return (bool) $check; } return ! empty( t_meta_values( $id, $key ) ); }
+function sanitize_title( $t ) { return strtolower( preg_replace( '/[^A-Za-z0-9_\-]+/', '-', trim( (string) $t ) ) ); }
+function wp_strip_all_tags( $t ) { return trim( strip_tags( (string) $t ) ); }
+function wp_kses_post( $t ) { return (string) $t; }
+function esc_url_raw( $u ) { return (string) $u; }
+function get_term_by() { return false; }
+function taxonomy_exists( $t ) { return false; }
+function wp_set_object_terms() { return array(); }
+function get_the_terms() { return array(); }
+function is_admin() { return false; }
+function wp_doing_cron() { return true; }
+function current_action() { return ''; }
+function do_action() { return null; }
+function did_action_stub() { return 0; }
+function wp_generate_uuid4() { return bin2hex( random_bytes( 16 ) ); }
+function clean_post_cache_stub() { return true; }
 function wc_delete_product_transients( $id = 0 ) { return true; }
 /* get_posts() subset used by Product Sync: children of one parent by status, ids only, optional meta EXISTS. */
 function get_posts( $args ) {
@@ -207,10 +223,41 @@ final class Mobo_Core_Product_Concurrency {
 		return array( 'type' => 'test', 'name' => $guid );
 	}
 	public static function release_product_lock( $lock ) {}
+	public static function get_canonical_product_id( $guid, $preferred = 0 ) { return absint( $GLOBALS['wpdb']->get_var( $GLOBALS['wpdb']->prepare( 'SELECT woo_product_id FROM wp_mobo_products WHERE connection_id=%d AND product_guid=%s LIMIT 1', Mobo_Core_Connection_Context::$id, $guid ) ) ); }
+	public static function is_product_lock_busy( $guid ) { return false; }
 }
 /* Authoritative seen-set of the current delivery (Mobo_Core_Seen_Variants_Store). */
-abstract class WC_Product_Stub { private $id; public function __construct( $id ) { $this->id = $id; } public function get_id() { return $this->id; } }
+abstract class WC_Product_Stub {
+	protected $id; public $props = array(); public $calls = array();
+	public function __construct( $id = 0 ) { $this->id = is_object( $id ) ? $id->get_id() : absint( $id ); }
+	public function get_id() { return $this->id; }
+	public function get_type() { return 'simple'; }
+	public function is_type( $t ) { return in_array( $this->get_type(), (array) $t, true ); }
+	public function get_attributes( $c = 'view' ) { return array_key_exists( 'attributes', $this->props ) ? $this->props['attributes'] : ( $GLOBALS['t_wc_attrs'][ $this->id ] ?? array() ); }
+	public function set_attributes( $a ) { $this->props['attributes'] = $a; $GLOBALS['t_wc_calls'][] = array( $this->id, 'set_attributes', $a ); }
+	public function get_default_attributes( $c = 'view' ) { return array(); }
+	public function get_children() { return array_map( 'intval', $GLOBALS['wpdb']->get_col( "SELECT ID FROM wp_posts WHERE post_parent=" . (int) $this->id . " AND post_type='product_variation' AND post_status='publish'" ) ); }
+	public function get_parent_id( $c = 'view' ) { return wp_get_post_parent_id( $this->id ); }
+	public function get_meta( $k, $single = true, $c = 'view' ) { return get_post_meta( $this->id, $k, true ); }
+	public function update_meta_data( $k, $v ) { update_post_meta( $this->id, $k, $v ); }
+	public function delete_meta_data( $k ) { delete_post_meta( $this->id, $k ); }
+	public function get_name( $c = 'view' ) { return 'p' . $this->id; }
+	public function get_status( $c = 'view' ) { return (string) get_post_status( $this->id ); }
+	public function get_catalog_visibility( $c = 'view' ) { return 'visible'; }
+	public function get_category_ids( $c = 'view' ) { return array(); }
+	public function get_tag_ids( $c = 'view' ) { return array(); }
+	public function get_image_id( $c = 'view' ) { return 0; }
+	public function get_gallery_image_ids( $c = 'view' ) { return array(); }
+	public function get_changes() { return array(); }
+	public function save() { if ( array_key_exists( 'attributes', $this->props ) ) { $GLOBALS['t_wc_attrs'][ $this->id ] = $this->props['attributes']; } $GLOBALS['t_wc_calls'][] = array( $this->id, 'save' ); return $this->id; }
+	public function __call( $m, $a ) { if ( 0 === strpos( $m, 'set_' ) ) { $this->props[ substr( $m, 4 ) ] = $a[0] ?? null; return null; } return $this->props[ substr( $m, 4 ) ] ?? null; }
+}
 class WC_Product extends WC_Product_Stub {}
+class WC_Product_Attribute { public function get_options() { return array( 'Red', 'Blue' ); } public function get_name() { return 'Color'; } public function get_position() { return 0; } public function get_visible() { return true; } public function get_variation() { return true; } }
+class WC_Product_Simple extends WC_Product {}
+class WC_Product_Variable extends WC_Product { public function get_type() { return 'variable'; } }
+function wc_get_product( $id ) { $id = absint( $id ); if ( 'product' !== get_post_type( $id ) ) { return false; } return 'variable' === Mobo_Core_Simple_Identity_Rule::raw_product_type( $id ) ? new WC_Product_Variable( $id ) : new WC_Product_Simple( $id ); }
+$GLOBALS['t_wc_attrs'] = array(); $GLOBALS['t_wc_calls'] = array();
 $GLOBALS['t_seen'] = array();
 final class Mobo_Core_Seen_Variants_Store { public static function is_available() { return true; } public static function load_set( $guid, $sync ) { return $GLOBALS['t_seen']; } }
 final class Mobo_Core_Settings { public static function get( $k, $d = null ) { return get_option( $k, $d ); } public static function update( $k, $v, $a = null ) { return update_option( $k, $v ); } }
@@ -224,6 +271,9 @@ final class Mobo_Core_Product_Map {
 	public function snapshot_variation_rows_by_post_id( $post_id ) { global $wpdb; return $wpdb->get_results( $wpdb->prepare( "SELECT * FROM wp_mobo_product_map WHERE connection_id=%d AND wp_post_id=%d AND object_type='variation'", Mobo_Core_Connection_Context::$id, $post_id ), ARRAY_A ); }
 	public function delete_variation_by_post_id_verified( $post_id ) { global $wpdb; $wpdb->query( $wpdb->prepare( "DELETE FROM wp_mobo_product_map WHERE connection_id=%d AND wp_post_id=%d AND object_type='variation'", Mobo_Core_Connection_Context::$id, $post_id ) ); return '' === $wpdb->last_error && array() === $this->snapshot_variation_rows_by_post_id( $post_id ); }
 	public function restore_variation_rows_snapshot( $post_id, $rows ) { return true; }
+	public function get_product_id( $guid ) { global $wpdb; return absint( $wpdb->get_var( $wpdb->prepare( "SELECT wp_post_id FROM wp_mobo_product_map WHERE connection_id=%d AND remote_guid=%s AND object_type='product' LIMIT 1", Mobo_Core_Connection_Context::$id, $guid ) ) ); }
+	public function upsert_product( $guid, $post_id, $hash = '', $incomplete = false ) { global $wpdb; $wpdb->query( $wpdb->prepare( "INSERT INTO wp_mobo_product_map (connection_id,remote_guid,wp_post_id,object_type,last_hash,sync_incomplete,created_at,updated_at) VALUES (%d,%s,%d,'product',%s,%d,NOW(),NOW()) ON DUPLICATE KEY UPDATE wp_post_id=VALUES(wp_post_id), last_hash=VALUES(last_hash), sync_incomplete=VALUES(sync_incomplete)", Mobo_Core_Connection_Context::$id, $guid, $post_id, (string) $hash, $incomplete ? 1 : 0 ) ); return '' === $wpdb->last_error; }
+	public function __call( $m, $a ) { return true; }
 }
 /* Storage bridge: the real repositories, fed from legacy postmeta (same calls as the real bridge). */
 final class Mobo_Core_Storage_Bridge {
@@ -799,6 +849,89 @@ foreach ( $children as $c ) { $conv_ok = $conv_ok && true === Mobo_Core_Variatio
 t_check( $conv_ok && 0 === (int) t_var( "SELECT COUNT(*) FROM wp_posts WHERE post_parent={$W} AND post_status='publish'" ), 'variable->simple: every old variation (held or not) is quarantined and off sale as before' );
 /* G4 restore of a retired variation never leaves it on hold. */
 t_check( in_array( '_mobo_absence_sale_hold', (function () { $m = new ReflectionMethod( 'Mobo_Core_Variation_Lifecycle_Policy', 'marker_keys' ); $m->setAccessible( true ); return $m->invoke( null ); })(), true ), 'restore_retired() drops the hold marker with the other quarantine markers' );
+
+/* ================================================================== [9] ProductUpdated attribute gate */
+echo "[9] Variable -> Simple via the real ProductUpdated path: envelope syncId, 15 min, separate delivery\n";
+t_reset_world(); t_fence(); update_option( 'mobo_core_db_version', MOBO_CORE_VERSION );
+$K = 3000; $KG = 'abababab-0000-4000-8000-000000003000';
+t_post( $K, 'product' ); t_set_type( $K, 'variable' );
+$wpdb->query( "INSERT INTO wp_mobo_products (connection_id,product_guid,woo_product_id,portal_product_id,created_at,updated_at) VALUES (1,'{$KG}',{$K},93000,NOW(),NOW())" );
+foreach ( array( 3001, 3002 ) as $n ) {
+	t_post( $n, 'product_variation', 'publish', $K ); t_raw_meta( $n, array( '_price' => '10' ) );
+	$wpdb->query( "INSERT INTO wp_mobo_variants (connection_id,variant_guid,product_guid,woo_variation_id,woo_product_id,created_at,updated_at) VALUES (1,'abababab-0000-4000-8000-00000000{$n}','{$KG}',{$n},{$K},NOW(),NOW())" );
+}
+$GLOBALS['link']->query( "INSERT INTO wp_mobo_product_map (connection_id,remote_guid,wp_post_id,object_type,created_at,updated_at) VALUES (1,'{$KG}',{$K},'product',NOW(),NOW())" );
+$GLOBALS['t_wc_attrs'][ $K ] = array( 'color' => new WC_Product_Attribute() );
+t_flush();
+/* The real ProductUpdated path touches many plugin classes: load the real ones on demand. */
+spl_autoload_register( static function ( $class ) use ( $inc ) {
+	if ( 0 === strpos( $class, 'Mobo_Core_' ) ) {
+		$file = $inc . 'class-mobo-core-' . strtolower( str_replace( '_', '-', substr( $class, 10 ) ) ) . '.php';
+		if ( is_readable( $file ) ) { require_once $file; }
+	}
+} );
+final class T_Any { public $ret; public function __construct( $ret = false ) { $this->ret = $ret; } public function __call( $m, $a ) { return $this->ret; } }
+$ps9 = ( new ReflectionClass( 'Mobo_Core_Product_Sync' ) )->newInstanceWithoutConstructor();
+foreach ( array( 'rules' => new T_Any( false ), 'price_calculator' => new T_Any( array() ), 'image_sync' => new T_Any( array() ), 'category_sync' => new T_Any( array() ), 'product_map' => new Mobo_Core_Product_Map() ) as $prop => $val ) {
+	$rp = new ReflectionProperty( 'Mobo_Core_Product_Sync', $prop ); $rp->setAccessible( true ); $rp->setValue( $ps9, $val );
+}
+$pu = new ReflectionMethod( 'Mobo_Core_Product_Sync', 'process_product_updated_payload_unlocked' ); $pu->setAccessible( true );
+/* The Source's switch: the product item now carries no attributes; syncId is on the envelope only. */
+$deliver = static function ( $sync_id ) use ( $pu, $ps9, $KG ) {
+	$payload = array( 'event' => 'ProductUpdated', 'data' => array( array( 'id' => $KG, 'productId' => $KG, 'name' => 'K', 'title' => 'K', 'attributes' => array(), 'sourceStatus' => 'published' ) ) );
+	if ( null !== $sync_id ) { $payload['syncId'] = $sync_id; }
+	$GLOBALS['t_wc_calls'] = array();
+	/* The parent write (and the attribute gate) completes first; the follow-up Source
+	 * variant fetch has no network here and stops the call afterwards. */
+	try {
+		$result = $pu->invokeArgs( $ps9, array( &$payload ) );
+	} catch ( Throwable $e ) {
+		$result = array( 'stoppedAfterParent' => get_class( $e ) . ': ' . $e->getMessage() );
+	}
+	t_flush();
+	return $result;
+};
+$stripped = static function () use ( $K ) { foreach ( $GLOBALS['t_wc_calls'] as $c ) { if ( $K === $c[0] && 'set_attributes' === $c[1] && array() === $c[2] ) { return true; } } return false; };
+$saved = static function () use ( $K ) { foreach ( $GLOBALS['t_wc_calls'] as $c ) { if ( $K === $c[0] && 'save' === $c[1] ) { return true; } } return false; };
+$age = static function ( $seconds ) use ( $KG ) { $rows = get_option( Mobo_Core_Revision_Recovery::ABSENCE_OPTION, array() ); if ( isset( $rows[ 'attributes:' . $KG ] ) ) { $rows[ 'attributes:' . $KG ]['first'] -= $seconds; $rows[ 'attributes:' . $KG ]['last'] -= $seconds; update_option( Mobo_Core_Revision_Recovery::ABSENCE_OPTION, $rows ); } };
+$row = static function () use ( $KG ) { $rows = get_option( Mobo_Core_Revision_Recovery::ABSENCE_OPTION, array() ); return $rows[ 'attributes:' . $KG ] ?? null; };
+
+$r = $deliver( 'sync-E1' );
+t_check( is_array( $r ) && ! $stripped(), 'delivery 1 (envelope syncId E1): the switch is held, attributes kept' );
+t_same( 'sync-E1', (string) ( $row()['delivery'] ?? '' ), 'the envelope syncId (not the product item) is what the gate records' );
+$age( 16 * 60 );
+$deliver( 'sync-E1' );
+t_check( $saved() && ! $stripped(), 'the SAME envelope replayed 16 min later does not convert (parent written past the gate, attributes kept)' );
+$deliver( null );
+t_check( $saved() && ! $stripped(), 'an envelope without syncId 16 min later does not convert' );
+$deliver( 'sync-E2' );
+t_check( $stripped(), 'a different envelope syncId 16 min later converts (attributes cleared)' );
+
+/* An envelope without syncId can start the wait but never confirm, and never disables the check. */
+Mobo_Core_Revision_Recovery::clear_absence( $KG, 'attributes' ); $GLOBALS['t_wc_attrs'][ $K ] = array( 'color' => new WC_Product_Attribute() ); t_flush();
+$deliver( null );
+t_check( ! $stripped() && is_array( $row() ) && '' === (string) $row()['delivery'], 'no-syncId delivery: wait started (unknown delivery)' );
+$age( 60 * 60 );
+$deliver( null );
+t_check( $saved() && ! $stripped(), 'no-syncId deliveries never confirm, even an hour apart' );
+$deliver( 'sync-F1' );
+t_check( ! $stripped() && 'sync-F1' === (string) $row()['delivery'], 'the first identified delivery restarts the wait with its real id (an unknown first delivery never counts as distinct)' );
+$age( 16 * 60 );
+$deliver( 'sync-F1' );
+t_check( $saved() && ! $stripped(), '...the same id 16 min later still does not convert' );
+$deliver( 'sync-F2' );
+t_check( $stripped(), '...a different id 16 min later converts' );
+
+/* The UpdateVariant gate shares the row: a ProductUpdated-started wait still needs a distinct UpdateVariant syncId. */
+Mobo_Core_Revision_Recovery::clear_absence( $KG, 'attributes' ); $GLOBALS['t_wc_attrs'][ $K ] = array( 'color' => new WC_Product_Attribute() ); t_flush();
+$deliver( 'sync-G1' );
+$age( 16 * 60 );
+t_same( false, Mobo_Core_Revision_Recovery::absence_confirmed( $KG, 'attributes', 'sync-G1' ), 'UpdateVariant gate: same syncId as the ProductUpdated that started the wait does not confirm' );
+t_same( true, Mobo_Core_Revision_Recovery::absence_confirmed( $KG, 'attributes', 'sync-G2' ), 'UpdateVariant gate: a distinct syncId 16 min later confirms (path unchanged)' );
+Mobo_Core_Revision_Recovery::clear_absence( $KG, 'attributes' );
+$deliver( null );
+$age( 16 * 60 );
+t_same( false, Mobo_Core_Revision_Recovery::absence_confirmed( $KG, 'attributes', 'sync-H1' ), 'UpdateVariant gate after a no-syncId ProductUpdated: restarts with its own id, does not confirm at once' );
 
 echo "\n" . ( $GLOBALS['fails'] ? "FAILED: {$GLOBALS['fails']} of {$GLOBALS['checks']}" : "ALL PASS ({$GLOBALS['checks']} checks)" ) . ' (PHP ' . PHP_VERSION . ")\n";
 exit( $GLOBALS['fails'] ? 1 : 0 );

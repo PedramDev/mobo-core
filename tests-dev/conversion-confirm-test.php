@@ -60,10 +60,19 @@ $now = 1800000000;
 ok( 'waiting' === $R::absence_decision( array( 'first' => $now - 1000, 'last' => $now - 10, 'delivery' => 'a' ), $now, 'b' ), 'pure: default wait stays 1 h (existing callers unchanged)' );
 ok( 'confirmed' === $R::absence_decision( array( 'first' => $now - 1000, 'last' => $now - 10, 'delivery' => 'a' ), $now, 'b', '', 900 ), 'pure: 15 min wait confirms after 1000 s' );
 
+$row = array( 'first' => $now - 1000, 'last' => $now - 10, 'delivery' => 'a' );
+ok( 'waiting' === $R::absence_decision( $row, $now, '', '', 900, true ), 'strict: a delivery without id never confirms' );
+ok( 'first' === $R::absence_decision( array( 'first' => $now - 5000, 'last' => $now - 10, 'delivery' => '' ), $now, 'b', '', 900, true ), 'strict: a wait started without id restarts with the first identified delivery' );
+ok( 'confirmed' === $R::absence_decision( array( 'first' => $now - 5000, 'last' => $now - 10, 'delivery' => '' ), $now, 'b', '', 900, false ), 'non-strict kinds keep their behaviour' );
+$G2 = 'aaaaaaaa-0000-4000-8000-000000000003';
+ok( false === $R::absence_confirmed( $G2, 'attributes', '' ), 'attributes: no-id delivery starts the wait' );
+age_row( 'attributes:' . $G2, 2 * 3600 );
+ok( false === $R::absence_confirmed( $G2, 'attributes', '' ) && false === $R::absence_confirmed( $G2, 'attributes', 'sync-Z' ), 'attributes: no-id never confirms; the first id restarts the wait' );
+
 echo "[2] product sync gates\n";
 $ps = (string) file_get_contents( $inc . 'class-mobo-core-product-sync.php' );
 ok( false !== strpos( $ps, "&& ! Mobo_Core_Revision_Recovery::absence_confirmed( \$product_guid, 'attributes', \$sync_id ) ) {" ), 'UpdateVariant topology gate (the type switch) passes the delivery syncId' );
-ok( false !== strpos( $ps, "Mobo_Core_Revision_Recovery::absence_confirmed( \$product_guid, 'attributes', sanitize_text_field( (string) \$this->get_value( \$data, 'syncId', '' ) ) )" ), 'ProductUpdated attribute gate passes the delivery syncId too' );
+ok( false !== strpos( $ps, "Mobo_Core_Revision_Recovery::absence_confirmed( \$product_guid, 'attributes', \$this->attribute_gate_delivery )" ) && false !== strpos( $ps, "\$this->attribute_gate_delivery = sanitize_text_field( (string) \$this->get_value( \$payload, 'syncId', '' ) );" ), 'ProductUpdated attribute gate gets the ENVELOPE syncId (behaviour: simple-identity-db-test [9])' );
 ok( false !== strpos( $ps, "Mobo_Core_Revision_Recovery::absence_confirmed( \$product_guid, 'variants_partial', \$sync_id, md5( implode( ',', \$missing_guids ) ) )" ), 'partial removal keeps its own (1 h) kind' );
 
 echo "[3] checkout validation in the health report (read-only)\n";

@@ -279,6 +279,15 @@ class Mobo_Core_Product_Sync {
 	/** @var array Request-local variation attribute-signature index by parent product ID. */
 	private $variation_signature_index = array();
 
+	/**
+	 * 10.34.79: delivery id (envelope syncId) of the ProductUpdated / manual-sync
+	 * page whose parent is being written, for the attribute (Variable -> Simple)
+	 * confirmation gate. Product items carry no syncId; only the envelope does.
+	 *
+	 * @var string
+	 */
+	private $attribute_gate_delivery = '';
+
 	/** PERF02: winner-only reverse index (parent => variation ID => signature). */
 	private $variation_signature_reverse = array();
 
@@ -2147,7 +2156,12 @@ class Mobo_Core_Product_Sync {
 				 * children only after the replacement set is proven complete.
 				 */
 				$watermark_before = $existing_product_id > 0 ? absint( get_post_meta( $existing_product_id, '_mobo_product_seen_revision', true ) ) : 0;
-				$product_id = $this->upsert_parent_product( $product_data, true );
+				$this->attribute_gate_delivery = sanitize_text_field( (string) $state['syncId'] );
+				try {
+					$product_id = $this->upsert_parent_product( $product_data, true );
+				} finally {
+					$this->attribute_gate_delivery = '';
+				}
 				$product_source_version  = $this->extract_source_version( $product_data, $product_data );
 				$product_source_revision = $this->extract_source_revision( $product_data, $product_data );
 				$product_source_hash     = '' !== $product_guid ? $this->build_product_source_hash( $product_data, $product_guid ) : '';
@@ -4145,7 +4159,12 @@ class Mobo_Core_Product_Sync {
 		 * snapshot is available. ProductUpdated alone is not proof that all variant
 		 * data has arrived, so deleting children here can make a product unsellable
 		 * when the follow-up variant event is delayed or lost. */
-		$product_id = $this->upsert_parent_product( $product_data, true );
+		$this->attribute_gate_delivery = sanitize_text_field( (string) $this->get_value( $payload, 'syncId', '' ) );
+		try {
+			$product_id = $this->upsert_parent_product( $product_data, true );
+		} finally {
+			$this->attribute_gate_delivery = '';
+		}
 		if ( $product_id > 0 && ( '' !== $source_version || $source_revision > 0 ) && ! $this->persist_ordering_watermarks( $product_id, 'product', $source_version, $source_revision, true ) ) {
 			$this->persist_post_meta_verified( $product_id, 'mobo_sync_incomplete', '1' );
 			$this->upsert_product_map( $product_guid, $product_id, true );
@@ -7226,7 +7245,7 @@ class Mobo_Core_Product_Sync {
 		 * confirming read at least 10 minutes later; the product is marked behind. */
 		if ( ! $is_new_product && $attribute_state_dirty && is_array( $desired_attribute_payload ) && array() === $desired_attribute_payload
 			&& $product->is_type( 'variable' ) && array() !== $this->get_live_variation_children( $product->get_id() )
-			&& class_exists( 'Mobo_Core_Revision_Recovery' ) && ! Mobo_Core_Revision_Recovery::absence_confirmed( $product_guid, 'attributes', sanitize_text_field( (string) $this->get_value( $data, 'syncId', '' ) ) ) ) {
+			&& class_exists( 'Mobo_Core_Revision_Recovery' ) && ! Mobo_Core_Revision_Recovery::absence_confirmed( $product_guid, 'attributes', $this->attribute_gate_delivery ) ) {
 			Mobo_Core_Revision_Recovery::request_full_snapshot( $product_guid, $product->get_id(), 'empty_attributes_unconfirmed' );
 			$attribute_state_dirty    = false;
 			$default_attributes_dirty = false;

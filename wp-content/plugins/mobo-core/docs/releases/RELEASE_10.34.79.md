@@ -86,7 +86,7 @@ When the Source switches a product from Variable to Simple, the switch (an empty
 attribute set on a Variable product with live variations) is now applied after a
 separate, later delivery at least 15 minutes after the first one
 (`Mobo_Core_Revision_Recovery::CONVERSION_CONFIRM_AFTER = 900`), instead of 1 hour.
-The same delivery replayed never confirms itself. Every other absence check keeps
+The delivery id is the envelope `syncId` (product items carry none). The same delivery replayed never confirms itself, a delivery without a `syncId` can start the wait but never confirms it, and a wait started without one restarts with the first identified delivery. Every other absence check keeps
 1 hour (`ABSENCE_CONFIRM_AFTER`), including the removal of more than 30 % of the
 variations, whose variations wait off sale on the absence sale hold.
 
