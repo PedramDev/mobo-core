@@ -1,7 +1,7 @@
 {
   "version": "10.34.79",
   "algorithm": "sha256",
-  "generatedAt": "2026-11-30T13:56:31Z",
+  "generatedAt": "2026-11-30T14:18:04Z",
   "files": {
     "assets/admin/css/mobo-admin-components.css": "0a0589e2a37a5eee4e54e2008c41409ea4f9e5d44b6a614fc0409e8e8da360ed",
     "assets/admin/css/mobo-admin-core.css": "da27e853a70f179326d3a054d2ea2948afe5922abb79cc01c79910c431af263b",
@@ -231,7 +231,7 @@
     "docs/releases/RELEASE_10.34.72.md": "f1971141d7a11a2f8da72c0dfcf8021af98bac5a2fba9750ffd4a0d205f5f39a",
     "docs/releases/RELEASE_10.34.77_REL21.md": "f78cd36a47a72900f41896b62c3009dd3fea12ae181ec71d57b9eb1c73f0ee5b",
     "docs/releases/RELEASE_10.34.77_REL26.md": "f652650cf92bdc23ad3de13f84d5b84cf3401c9def31271b73ce8acccc056c33",
-    "docs/releases/RELEASE_10.34.79.md": "fb7d9d77fb3e0a8d6e7e0c185789c3067d77e6042ccd5905933e168f1b9fbe9c",
+    "docs/releases/RELEASE_10.34.79.md": "cf7aaec5501bdd435d73201e4a24b08f9c546cf4a351704b7bf3947003ee09a1",
     "FUNCTIONS.MD": "dda84d52cd9f318da221feff73ec9dbbb1b9642a21ff43e48f3d2d43bbfb4e66",
     "includes/class-mobo-core-adaptive-budget.php": "036ddd1742744b4194e9670e1d4517d093e878bd103ebfcf4fffcb3f73e92537",
     "includes/class-mobo-core-adaptive-tuner.php": "f972b01cf5dc33a4ec2d02267c0b9149e786a399c36b63f2946a28f6b41ed8d8",
@@ -375,8 +375,8 @@
     "includes/class-mobo-core-shipping-diagnostics.php": "fd9296098ad4775363e9fa22f102f5fc9a879cb2d3496b907ec6d70e2b6e57e9",
     "includes/class-mobo-core-shipping-wizard.php": "fab9090d4432b1be7a5b1097d501615d8fda856a3c5be6d43b7f32f281f7def1",
     "includes/class-mobo-core-shutdown-guard.php": "15ee6e72f3f2a582029f5478dd1788550c57afe9c90a517c724708ab67f75e9b",
-    "includes/class-mobo-core-simple-identity-repair.php": "b25a8d8e349180e9997ee1ad36e533bba69fcd7a06d8f519a9af3a131d870561",
-    "includes/class-mobo-core-simple-identity-rule.php": "019c8eba23fe8eaa1a39a42f81a70620726a986b27b047b1362ef84cf4a3880b",
+    "includes/class-mobo-core-simple-identity-repair.php": "110ba679a958949678ed06e1419e703224d994edef07da059ff37f099d9e1162",
+    "includes/class-mobo-core-simple-identity-rule.php": "68f6f2f96f823288d8191b3a674a1f7df9fa841a2067ca513283509d211d4e08",
     "includes/class-mobo-core-sms-notifications.php": "a739efc9d0daea512a62c39e7b98cd4dcfdd3e989be40f6d843a4dcd7c813f9d",
     "includes/class-mobo-core-source-hash-policy.php": "34ec21d239132b6a4dd64f573d3c2183cdd42a049eee2583ebf1e34c4590c260",
     "includes/class-mobo-core-source-registry.php": "05f08ab3cd8f7bcfb55354151aedaaf632df04eb55b5c627fb15272dc3159808",
