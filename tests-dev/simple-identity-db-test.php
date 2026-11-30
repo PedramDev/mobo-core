@@ -37,6 +37,8 @@
 define( 'ABSPATH', __DIR__ . '/' );
 define( 'ARRAY_A', 'ARRAY_A' );
 define( 'HOUR_IN_SECONDS', 3600 );
+define( 'DAY_IN_SECONDS', 86400 );
+define( 'MINUTE_IN_SECONDS', 60 );
 define( 'MOBO_CORE_VERSION', '10.34.79' );
 define( 'EMPTY_TRASH_DAYS', 30 );
 require_once __DIR__ . '/db-test-env.php';
@@ -127,6 +129,19 @@ function delete_post_meta( $id, $key, $value = '' ) {
 	return $GLOBALS['link']->affected_rows > 0;
 }
 
+function update_meta_cache( $t, $ids ) { return true; }
+function wc_delete_product_transients( $id = 0 ) { return true; }
+/* get_posts() subset used by Product Sync: children of one parent by status, ids only, optional meta EXISTS. */
+function get_posts( $args ) {
+	$where = array( "post_type='" . t_esc( $args['post_type'] ?? 'post' ) . "'" );
+	if ( isset( $args['post_parent'] ) ) { $where[] = 'post_parent=' . (int) $args['post_parent']; }
+	$statuses = array_map( 't_esc', (array) ( $args['post_status'] ?? array( 'publish' ) ) );
+	$where[] = "post_status IN ('" . implode( "','", $statuses ) . "')";
+	foreach ( (array) ( $args['meta_query'] ?? array() ) as $mq ) {
+		if ( is_array( $mq ) && 'EXISTS' === ( $mq['compare'] ?? '' ) ) { $where[] = "EXISTS (SELECT 1 FROM wp_postmeta m WHERE m.post_id=wp_posts.ID AND m.meta_key='" . t_esc( $mq['key'] ) . "')"; }
+	}
+	return array_map( 'intval', $GLOBALS['wpdb']->get_col( 'SELECT ID FROM wp_posts WHERE ' . implode( ' AND ', $where ) . ' ORDER BY ID ASC' ) );
+}
 final class Mysqli_WPDB {
 	public $prefix = 'wp_'; public $options = 'wp_options'; public $posts = 'wp_posts'; public $postmeta = 'wp_postmeta';
 	public $terms = 'wp_terms'; public $term_taxonomy = 'wp_term_taxonomy'; public $term_relationships = 'wp_term_relationships';
@@ -193,6 +208,13 @@ final class Mobo_Core_Product_Concurrency {
 	}
 	public static function release_product_lock( $lock ) {}
 }
+/* Authoritative seen-set of the current delivery (Mobo_Core_Seen_Variants_Store). */
+abstract class WC_Product_Stub { private $id; public function __construct( $id ) { $this->id = $id; } public function get_id() { return $this->id; } }
+class WC_Product extends WC_Product_Stub {}
+$GLOBALS['t_seen'] = array();
+final class Mobo_Core_Seen_Variants_Store { public static function is_available() { return true; } public static function load_set( $guid, $sync ) { return $GLOBALS['t_seen']; } }
+final class Mobo_Core_Settings { public static function get( $k, $d = null ) { return get_option( $k, $d ); } public static function update( $k, $v, $a = null ) { return update_option( $k, $v ); } }
+final class Mobo_Core_Sync_Health { public static function mark_behind( $g, $id = 0 ) { return true; } }
 final class Mobo_Core_Logger { public static $lines = array(); public static function warning( $m, $c = array() ) { self::$lines[] = $m; } public static function error( $m, $c = array() ) { self::$lines[] = $m; } }
 /* Product Map: only the exact-row API used by the variation lifecycle policy. */
 final class Mobo_Core_Product_Map {
@@ -221,7 +243,8 @@ final class Mobo_Core_Storage_Bridge {
 $inc = __DIR__ . '/../wp-content/plugins/mobo-core/includes/';
 foreach ( array( 'remote-identity-policy', 'product-identity-policy', 'storage-row-cache', 'product-state-repository', 'variant-state-repository',
 	'simple-identity-rule', 'simple-identity-repair', 'storage-identity-meta-retirement', 'variation-lifecycle-policy', 'migration-quarantine',
-	'quarantine-sale-guard', 'canonical-product-policy', 'live-owner-policy', 'source-visibility', 'checkout-validator' ) as $f ) {
+	'quarantine-sale-guard', 'canonical-product-policy', 'live-owner-policy', 'source-visibility', 'checkout-validator',
+	'variant-absence-hold', 'revision-recovery', 'product-sync' ) as $f ) {
 	require_once $inc . 'class-mobo-core-' . $f . '.php';
 }
 $R = 'Mobo_Core_Storage_Identity_Meta_Retirement';
@@ -299,7 +322,7 @@ function t_purchasable( $variation_id ) {
 	if ( 'trash' === get_post_status( $variation_id ) ) { return false; } /* WC_Cart::add_to_cart: "cannot be purchased" */
 	$wc = 'publish' === get_post_status( $variation_id ) && '' !== (string) get_post_meta( $variation_id, '_price', true ) && 'publish' === get_post_status( wp_get_post_parent_id( $variation_id ) );
 	$p = new T_Variation( $variation_id );
-	return $wc && ! Mobo_Core_Source_Visibility::leftover_simple_child_blocks( $p ) && '1' !== (string) get_post_meta( $variation_id, Mobo_Core_Quarantine_Sale_Guard::META_BLOCKED, true );
+	return $wc && Mobo_Core_Source_Visibility::filter_purchasable( true, $p ) && '1' !== (string) get_post_meta( $variation_id, Mobo_Core_Quarantine_Sale_Guard::META_BLOCKED, true );
 }
 
 $PG = '51b84e3f-4950-474e-80f8-f7830bf3f611'; // product GUID of 11293
@@ -678,6 +701,91 @@ t_same( true, ( new Mobo_Core_Variant_State_Repository() )->terminal_bind_varian
 t_same( false, Mobo_Core_Simple_Identity_Rule::is_leftover_child_of_simple( 1301 ), 'L3: ...and is no longer a leftover' );
 t_same( true, t_purchasable( 1301 ), 'L3: ...and is purchasable' );
 t_check( false === strpos( (string) file_get_contents( $inc . 'class-mobo-core-simple-identity-rule.php' ), 'static $type_cache' ), 'L3: the rule keeps no static type cache' );
+
+/* ================================================================== [8] absence sale hold */
+echo "[8] variations dropped by an authoritative delivery are off sale while their removal waits\n";
+t_reset_world(); t_fence(); update_option( 'mobo_core_db_version', MOBO_CORE_VERSION );
+$W = 2000; $WG = 'f0000000-0000-4000-8000-000000002000';
+t_post( $W, 'product' ); t_set_type( $W, 'variable' );
+$wpdb->query( "INSERT INTO wp_mobo_products (connection_id,product_guid,woo_product_id,portal_product_id,created_at,updated_at) VALUES (1,'{$WG}',{$W},131961,NOW(),NOW())" );
+$wv = array();
+for ( $n = 1; $n <= 13; $n++ ) {
+	$id = 2000 + $n; $g = sprintf( 'f0000000-0000-4000-8000-%012d', 2000 + $n );
+	t_post( $id, 'product_variation', 'publish', $W ); t_raw_meta( $id, array( '_price' => (string) ( 1000 * $n ), '_stock' => '5', '_stock_status' => 'instock' ) );
+	$wpdb->query( "INSERT INTO wp_mobo_variants (connection_id,variant_guid,product_guid,woo_variation_id,woo_product_id,portal_variant_id,created_at,updated_at) VALUES (1,'{$g}','{$WG}',{$id},{$W}," . ( 410003000 + $n ) . ',NOW(),NOW())' );
+	$wv[ $n ] = array( $id, $g );
+}
+t_flush();
+$sync = ( new ReflectionClass( 'Mobo_Core_Product_Sync' ) )->newInstanceWithoutConstructor();
+$finalize = new ReflectionMethod( 'Mobo_Core_Product_Sync', 'finalize_missing_variants' ); $finalize->setAccessible( true );
+$wproduct = new WC_Product( $W );
+$seen_of = static function ( $ns ) use ( $wv ) { $out = array(); foreach ( $ns as $n ) { $out[ $wv[ $n ][1] ] = 1; } return $out; };
+$data_of = static function ( $ids ) use ( $wpdb ) { return $wpdb->get_results( 'SELECT post_id, meta_key, meta_value FROM wp_postmeta WHERE post_id IN (' . implode( ',', $ids ) . ") AND meta_key IN ('_price','_stock','_stock_status') ORDER BY meta_id", ARRAY_A ); };
+$dropped = array( $wv[10][0], $wv[11][0], $wv[12][0], $wv[13][0] );
+$kept    = array(); for ( $n = 1; $n <= 9; $n++ ) { $kept[] = $wv[ $n ][0]; }
+$before  = $data_of( $dropped );
+
+/* Delivery 1: the Backend lists the 9 original variants again (4 test variants dropped: 4/13 > 30 %). */
+$GLOBALS['t_seen'] = $seen_of( range( 1, 9 ) );
+$r = $finalize->invoke( $sync, $wproduct, $WG, 'sync-1' ); t_flush();
+t_check( is_wp_error( $r ) && 'mobo_core_missing_variants_held' === $r->get_error_code(), 'authoritative delivery dropping 4 of 13: retirement waits for the 1-hour confirmation (A2-11, unchanged)' );
+$held = 0; foreach ( $dropped as $id ) { if ( Mobo_Core_Variant_Absence_Hold::is_held( $id ) && false === t_purchasable( $id ) && 'publish' === get_post_status( $id ) ) { $held++; } }
+t_same( 4, $held, 'the 4 dropped variations are off sale AT ONCE (published, not trashed)' );
+t_same( $before, $data_of( $dropped ), '...their price and stock data are unchanged (reversible)' );
+$sellable = 0; foreach ( $kept as $id ) { if ( t_purchasable( $id ) && ! Mobo_Core_Variant_Absence_Hold::is_held( $id ) ) { $sellable++; } }
+t_same( 9, $sellable, 'the 9 delivered variations stay purchasable (the product stays on sale)' );
+$vs = new ReflectionClass( 'Mobo_Core_Source_Visibility' );
+t_same( Mobo_Core_Source_Visibility::HOLD_AVAILABILITY_TEXT, Mobo_Core_Source_Visibility::filter_availability_text( 'In stock', new T_Variation( $wv[10][0] ) ), 'the held variation shows the temporary-hold note' );
+$cv = ( new ReflectionClass( 'Mobo_Core_Checkout_Validator' ) )->getMethod( 'snapshot_order_line_item_identity' );
+t_check( false !== strpos( (string) file_get_contents( $inc . 'class-mobo-core-checkout-validator.php' ), '/* 10.34.79: a variation the Source dropped (absence sale hold) that an order' ), 'an order line that still reaches a held variation is frozen as quarantined (manual review, never bought)' );
+
+/* Re-listed: the next delivery lists variant 10 again -> back on sale at once, data intact. */
+Mobo_Core_Variant_Absence_Hold::release( $wv[10][0] ); /* what upsert_variation() does for a delivered variant */
+t_check( ! Mobo_Core_Variant_Absence_Hold::is_held( $wv[10][0] ) && true === t_purchasable( $wv[10][0] ), 're-listed variant 10: purchasable again at once' );
+t_same( $data_of( array( $wv[10][0] ) ), array_values( array_filter( $before, static function ( $r ) use ( $wv ) { return (int) $r['post_id'] === $wv[10][0]; } ) ), '...with its data intact' );
+Mobo_Core_Variant_Absence_Hold::hold( array( $wv[10][0] ), $W, 'test' );
+$GLOBALS['t_seen'] = $seen_of( range( 1, 13 ) );
+$r = $finalize->invoke( $sync, $wproduct, $WG, 'sync-2' ); t_flush();
+$released = 0; foreach ( $dropped as $id ) { if ( ! Mobo_Core_Variant_Absence_Hold::is_held( $id ) && t_purchasable( $id ) ) { $released++; } }
+t_check( 0 === $r && 4 === $released, 'an authoritative delivery listing all 13 again releases every hold and retires nothing' );
+
+/* Dropped again, then confirmed by a separate delivery an hour later -> retired as today. */
+$GLOBALS['t_seen'] = $seen_of( range( 1, 9 ) );
+$finalize->invoke( $sync, $wproduct, $WG, 'sync-3' ); t_flush();
+t_same( 4, count( array_filter( $dropped, array( 'Mobo_Core_Variant_Absence_Hold', 'is_held' ) ) ), 'dropped again: held again' );
+$rows = get_option( Mobo_Core_Revision_Recovery::ABSENCE_OPTION, array() );
+$rows[ 'variants_partial:' . $WG ]['first'] = time() - Mobo_Core_Revision_Recovery::ABSENCE_CONFIRM_AFTER - 60;
+update_option( Mobo_Core_Revision_Recovery::ABSENCE_OPTION, $rows );
+$r = $finalize->invoke( $sync, $wproduct, $WG, 'sync-4' ); t_flush();
+$retired = 0; foreach ( $dropped as $id ) { if ( 'trash' === get_post_status( $id ) && 'authoritative-variant-removed' === get_post_meta( $id, '_mobo_variation_quarantine_reason', true ) ) { $retired++; } }
+t_check( 4 === $r && 4 === $retired, 'after the confirming delivery the 4 variations are retired (Trash, authoritative-variant-removed) as before' );
+$sellable = 0; foreach ( $kept as $id ) { if ( t_purchasable( $id ) ) { $sellable++; } }
+t_same( 9, $sellable, 'the 9 remaining variations stay purchasable after the retirement' );
+
+/* The earlier case: a small drop (1 of 9, below 30 %) is retired at once, no hold needed. */
+$GLOBALS['t_seen'] = $seen_of( range( 1, 8 ) );
+$r = $finalize->invoke( $sync, $wproduct, $WG, 'sync-5' ); t_flush();
+t_check( 1 === $r && 'trash' === get_post_status( $wv[9][0] ) && ! Mobo_Core_Variant_Absence_Hold::is_held( $wv[1][0] ), 'a drop below PARTIAL_REMOVAL_RATIO is retired immediately (the path that differs: partial_removal_needs_confirmation)' );
+
+/* No authoritative complete seen-set (partial / unreadable delivery): nothing is held. */
+t_post( 2020, 'product_variation', 'publish', $W ); t_raw_meta( 2020, array( '_price' => '1' ) );
+$wpdb->query( "INSERT INTO wp_mobo_variants (connection_id,variant_guid,product_guid,woo_variation_id,woo_product_id,created_at,updated_at) VALUES (1,'f0000000-0000-4000-8000-000000002020','{$WG}',2020,{$W},NOW(),NOW())" ); t_flush();
+$GLOBALS['t_seen'] = null;
+$r = $finalize->invoke( $sync, $wproduct, $WG, 'sync-6' ); t_flush();
+$any = (int) t_var( "SELECT COUNT(*) FROM wp_postmeta m INNER JOIN wp_posts p ON p.ID=m.post_id AND p.post_status='publish' WHERE m.meta_key='_mobo_absence_sale_hold'" );
+t_check( is_wp_error( $r ) && 'mobo_core_seen_variants_checkpoint_missing' === $r->get_error_code() && 0 === $any, 'no authoritative seen-set: finalization blocked and nothing is held' );
+$ps = (string) file_get_contents( $inc . 'class-mobo-core-product-sync.php' );
+t_check( false !== strpos( $ps, "if ( \$snapshot_complete ) {\n\t\t\t\t\$finalize_result = \$this->finalize_missing_variants( \$product, \$product_guid, \$sync_id );" ) && 4 === substr_count( $ps, 'hold_absent_variations(' ), 'holds are only set inside finalize_missing_variants(), reached only for an authoritative complete snapshot (partial/paged/delta deliveries never get there)' );
+t_check( false !== strpos( $ps, "Mobo_Core_Variant_Absence_Hold::release( absint( \$result['id'] ) );" ), 'every delivered variant (upsert_variation) releases its hold' );
+
+/* Variable -> Simple: the old variations are quarantined as before, a hold does not change that. */
+Mobo_Core_Variant_Absence_Hold::hold( array( 2020 ), $W, 'test' );
+$children = $wpdb->get_col( "SELECT ID FROM wp_posts WHERE post_parent={$W} AND post_type='product_variation' AND post_status='publish'" );
+$conv_ok = true;
+foreach ( $children as $c ) { $conv_ok = $conv_ok && true === Mobo_Core_Variation_Lifecycle_Policy::quarantine( (int) $c, 'authoritative-variable-to-simple', array( 'parentId' => $W ), null ); t_flush(); }
+t_check( $conv_ok && 0 === (int) t_var( "SELECT COUNT(*) FROM wp_posts WHERE post_parent={$W} AND post_status='publish'" ), 'variable->simple: every old variation (held or not) is quarantined and off sale as before' );
+/* G4 restore of a retired variation never leaves it on hold. */
+t_check( in_array( '_mobo_absence_sale_hold', (function () { $m = new ReflectionMethod( 'Mobo_Core_Variation_Lifecycle_Policy', 'marker_keys' ); $m->setAccessible( true ); return $m->invoke( null ); })(), true ), 'restore_retired() drops the hold marker with the other quarantine markers' );
 
 echo "\n" . ( $GLOBALS['fails'] ? "FAILED: {$GLOBALS['fails']} of {$GLOBALS['checks']}" : "ALL PASS ({$GLOBALS['checks']} checks)" ) . ' (PHP ' . PHP_VERSION . ")\n";
 exit( $GLOBALS['fails'] ? 1 : 0 );

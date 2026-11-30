@@ -57,3 +57,21 @@ locked budgeted migration slice, in bounded, resumable batches:
   (unsellable) and reported in `mobo_core_103479_simple_identity_repair_result`.
 
 No manual step is needed.
+
+## Dropped variations are off sale while their removal waits
+
+When an authoritative, complete variant delivery drops more than 30 % of a
+product's live variations, retirement waits for a separate confirming delivery
+at least one hour later (A2-11 / G4). A smaller drop is retired at once. Until
+now the dropped variations stayed purchasable during that hour; a staging order
+bought a variant the Source no longer sold.
+
+- While the removal waits (the 1-hour confirmation, the daily or per-run cap, or a
+  failed retirement), the dropped variations are not purchasable at once
+  (`Mobo_Core_Variant_Absence_Hold`). They are not trashed and their price and stock
+  are not changed. An order line that still reaches one goes to manual review.
+- A delivery that lists the variant again puts it back on sale immediately.
+- After confirmation they are retired exactly as before.
+- Only an authoritative complete snapshot can hold anything; partial, paged or
+  delta deliveries never do. The delivered variations, and so the product, stay on
+  sale. The Variable -> Simple conversion is unchanged.

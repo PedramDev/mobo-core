@@ -7371,6 +7371,10 @@ class Mobo_Core_Product_Sync {
 		$result = $this->upsert_variation_core( $parent, $data, $authoritative_product_guid );
 		if ( is_array( $result ) && ! empty( $result['id'] ) ) {
 			Mobo_Core_Source_Visibility::apply_inactive_flag( absint( $result['id'] ), Mobo_Core_Source_Visibility::payload_variant_purchasable( $data ) );
+			/* 10.34.79: listed again by the Source -> an absence sale hold ends at once. */
+			if ( class_exists( 'Mobo_Core_Variant_Absence_Hold' ) ) {
+				Mobo_Core_Variant_Absence_Hold::release( absint( $result['id'] ) );
+			}
 		}
 		return $result;
 	}
@@ -12275,6 +12279,21 @@ class Mobo_Core_Product_Sync {
 		return $result;
 	}
 
+	/**
+	 * 10.34.79: sale hold for variations an authoritative, complete delivery no
+	 * longer lists while their retirement is postponed (see Mobo_Core_Variant_Absence_Hold).
+	 *
+	 * @param int[]  $variation_ids Missing variations.
+	 * @param int    $parent_id     Parent product.
+	 * @param string $reason        Why retirement waits.
+	 * @return void
+	 */
+	private static function hold_absent_variations( $variation_ids, $parent_id, $reason ) {
+		if ( class_exists( 'Mobo_Core_Variant_Absence_Hold' ) ) {
+			Mobo_Core_Variant_Absence_Hold::hold( $variation_ids, $parent_id, $reason );
+		}
+	}
+
 	private function finalize_missing_variants( $product, $product_guid, $sync_id ) {
 		if ( ! $product instanceof WC_Product ) {
 			return new WP_Error( 'mobo_core_missing_variants_product_invalid', 'Product could not be loaded while finalizing missing variations.' );
@@ -12331,6 +12350,10 @@ class Mobo_Core_Product_Sync {
 			}
 			$variant_guid = sanitize_text_field( (string) $identity['variantGuid'] );
 			if ( '' !== $variant_guid && isset( $seen[ $variant_guid ] ) ) {
+				/* Delivered by this authoritative snapshot: never held. */
+				if ( class_exists( 'Mobo_Core_Variant_Absence_Hold' ) ) {
+					Mobo_Core_Variant_Absence_Hold::release( $variation_id );
+				}
 				continue;
 			}
 			$missing_ids[]   = $variation_id;
@@ -12340,20 +12363,27 @@ class Mobo_Core_Product_Sync {
 			sort( $missing_guids );
 			if ( Mobo_Core_Revision_Recovery::partial_removal_needs_confirmation( $live_owned, count( $missing_ids ) )
 				&& ! Mobo_Core_Revision_Recovery::absence_confirmed( $product_guid, 'variants_partial', $sync_id, md5( implode( ',', $missing_guids ) ) ) ) {
+				/* 10.34.79: this delivery is authoritative and complete (we only get here
+				 * then), so the missing variations are off sale while the removal waits
+				 * for its confirming delivery. Nothing is retired or rewritten. */
+				self::hold_absent_variations( $missing_ids, $parent_id, 'partial_removal_unconfirmed' );
 				Mobo_Core_Revision_Recovery::request_full_snapshot( $product_guid, $parent_id, 'variant_partial_removal_unconfirmed' );
 				return new WP_Error( 'mobo_core_missing_variants_held', sprintf( '%d of %d variations missing from one read; retirement held until a separate delivery at least 1 hour later confirms it.', count( $missing_ids ), $live_owned ), array( 'held' => true, 'missing' => count( $missing_ids ), 'live' => $live_owned ) );
 			}
 			$budget = Mobo_Core_Revision_Recovery::retire_budget( $parent_id );
 			if ( $budget <= 0 ) {
+				self::hold_absent_variations( $missing_ids, $parent_id, 'daily_retire_cap' );
 				Mobo_Core_Revision_Recovery::request_full_snapshot( $product_guid, $parent_id, 'variant_retire_daily_cap' );
 				return new WP_Error( 'mobo_core_missing_variants_daily_capped', 'Daily variation-retirement cap reached for this product; the rest is retired on a later delivery.', array( 'held' => true, 'remaining' => count( $missing_ids ) ) );
 			}
 			$cap = min( $cap, $budget );
 		}
 
+		$postponed = array();
 		foreach ( $missing_ids as $variation_id ) {
 			if ( $quarantined >= $cap ) {
 				$remaining++;
+				$postponed[] = $variation_id;
 				continue;
 			}
 
@@ -12364,9 +12394,15 @@ class Mobo_Core_Product_Sync {
 			);
 			if ( is_wp_error( $result ) ) {
 				$failed[ $variation_id ] = $result->get_error_message();
+				$postponed[] = $variation_id;
 			} else {
 				$quarantined++;
 			}
+		}
+		/* Missing from an authoritative delivery but not retired in this run (per-run
+		 * cap, failed retirement): off sale until the retry retires them. */
+		if ( ! empty( $postponed ) ) {
+			self::hold_absent_variations( $postponed, $parent_id, ! empty( $failed ) ? 'retirement_failed' : 'per_run_cap' );
 		}
 
 		if ( $quarantined > 0 && class_exists( 'Mobo_Core_Revision_Recovery' ) ) {

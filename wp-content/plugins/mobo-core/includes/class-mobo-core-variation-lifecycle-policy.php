@@ -23,6 +23,7 @@ final class Mobo_Core_Variation_Lifecycle_Policy {
 			'_mobo_repair_previous_identity',
 			'_mobo_repair_post_sync_id',
 			'_mobo_repair_post_sync_reason',
+			'_mobo_absence_sale_hold', /* 10.34.79: a restored variation is never left on hold */
 		);
 	}
 

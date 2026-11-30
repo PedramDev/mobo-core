@@ -565,6 +565,11 @@ class Mobo_Core_Checkout_Validator {
 		} elseif ( ! $is_mobo && $this->item_has_mobo_identity_hint( $parent_id, $variation_id ) ) {
 			$item->update_meta_data( self::ITEM_META_OWNER_PENDING, 'yes' );
 		}
+		/* 10.34.79: a variation the Source dropped (absence sale hold) that an order
+		 * still reached (REST / admin orders skip is_purchasable) goes to manual review. */
+		if ( $variation_id > 0 && class_exists( 'Mobo_Core_Variant_Absence_Hold' ) && Mobo_Core_Variant_Absence_Hold::is_held( $variation_id ) ) {
+			$item->update_meta_data( self::ITEM_META_QUARANTINED, 'yes' );
+		}
 	}
 
 	/**
@@ -8760,7 +8765,9 @@ class Mobo_Core_Checkout_Validator {
 
 			/* Quarantined / backfill-excluded first: an excluded object can still be
 			 * Mobo-owned (ownership row) but must never be bought automatically. */
-			if ( 'yes' === (string) $line_item->get_meta( self::ITEM_META_QUARANTINED, true ) || $this->is_backfill_excluded_object( absint( $line_item->get_product_id() ), absint( $line_item->get_variation_id() ) ) ) {
+			/* 10.34.79: a variation the Source dropped (absence hold) is never bought either. */
+			$absence_held = absint( $line_item->get_variation_id() ) > 0 && class_exists( 'Mobo_Core_Variant_Absence_Hold' ) && Mobo_Core_Variant_Absence_Hold::is_held( absint( $line_item->get_variation_id() ) );
+			if ( $absence_held || 'yes' === (string) $line_item->get_meta( self::ITEM_META_QUARANTINED, true ) || $this->is_backfill_excluded_object( absint( $line_item->get_product_id() ), absint( $line_item->get_variation_id() ) ) ) {
 				$scope['quarantined']++;
 				$scope['nonMoboNames'][] = '' !== $name ? $name : 'محصول موبو در قرنطینه';
 				continue;
