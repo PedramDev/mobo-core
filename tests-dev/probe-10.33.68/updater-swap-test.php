@@ -280,4 +280,69 @@ if ( ! function_exists( 'posix_geteuid' ) ) {
 $src = file_get_contents( dirname( __DIR__, 2 ) . '/wp-content/plugins/mobo-core/includes/class-mobo-core-remote-updater.php' );
 mobo_assert( false === strpos( $src, 'getmyuid' ) && false !== strpos( $src, "self::can( 'posix_geteuid' )" ), 'filesystem_status gates posix_geteuid through can()' );
 
+echo "B3: no incoming copy left after a failure past the aside rename\n";
+foreach ( array( 'swap.before_incoming', 'swap.before_aside' ) as $point ) {
+	$original = reset_site();
+	$GLOBALS['mobo_core_test_fault'] = function ( $p ) use ( $point ) { if ( $point === $p ) { throw new RuntimeException( 'killed at ' . $p ); } };
+	assert_untouched( "throw at {$point}", $original, Mobo_Core_Remote_Updater::apply( make_request( $ZIP ) ) );
+}
+
+$original = reset_site();
+$GLOBALS['mobo_core_test_fault']  = function ( $p ) { if ( 'swap.before_incoming' === $p ) { throw new RuntimeException( 'killed' ); } };
+$GLOBALS['mobo_core_test_rename'] = function ( $from, $to ) use ( $LIVE ) { return ! ( false !== strpos( $from, '.mobo-core-previous-' ) && $to === $LIVE ); };
+$r = Mobo_Core_Remote_Updater::apply( make_request( $ZIP ) );
+$GLOBALS['mobo_core_test_fault'] = $GLOBALS['mobo_core_test_rename'] = null;
+mobo_assert_same( '10.33.68', live_version(), 'rename-back fails: previous version restored from the backup' );
+mobo_assert_same( $original, tree_print( $LIVE ), 'restored folder byte-identical' );
+$left = mobo_test_hidden_siblings();
+$incoming = array_values( array_filter( $left, function ( $s ) { return 0 === strpos( $s, '.mobo-core-incoming-' ); } ) );
+$previous = array_values( array_filter( $left, function ( $s ) { return 0 === strpos( $s, '.mobo-core-previous-' ); } ) );
+mobo_assert( 1 === count( $incoming ), 'previous tree not confirmed back by rename: incoming copy is not deleted' );
+mobo_assert( 1 === count( $previous ) && $original === tree_print( WP_PLUGIN_DIR . '/' . $previous[0] ), 'untouched previous copy kept' );
+
+echo "B3: stale incoming cleanup\n";
+mobo_assert_same( 0, Mobo_Core_Remote_Updater::cleanup_stale_siblings(), 'fresh (< 1 h) incoming copy is left alone' );
+$inc_dir  = WP_PLUGIN_DIR . '/' . $incoming[0];
+$prev_dir = WP_PLUGIN_DIR . '/' . $previous[0];
+touch( $inc_dir, time() - 7200 );
+touch( $prev_dir, time() - 7200 );
+$odd = WP_PLUGIN_DIR . '/.mobo-core-incoming-not-ours';
+mkdir( $odd );
+touch( $odd, time() - 7200 );
+Mobo_Core_Lock::$held['remote_plugin_upgrade'] = 'other-request';
+mobo_assert_same( 0, Mobo_Core_Remote_Updater::cleanup_stale_siblings(), 'another request holds the upgrade lock: nothing removed' );
+unset( Mobo_Core_Lock::$held['remote_plugin_upgrade'] );
+Mobo_Core_Upgrade_Coordinator::$active = true;
+mobo_assert_same( 0, Mobo_Core_Remote_Updater::cleanup_stale_siblings(), 'upgrade barrier active: nothing removed' );
+Mobo_Core_Upgrade_Coordinator::$active = false;
+$moved_live = WP_PLUGIN_DIR . '/live-away';
+rename( $LIVE, $moved_live );
+mobo_assert_same( 0, Mobo_Core_Remote_Updater::cleanup_stale_siblings(), 'live folder missing: nothing removed' );
+mobo_assert( is_dir( $inc_dir ) && is_dir( $prev_dir ), 'live folder missing: incoming and previous both kept' );
+rename( $moved_live, $LIVE );
+mobo_assert_same( 1, Mobo_Core_Remote_Updater::cleanup_stale_siblings(), 'old incoming copy removed' );
+mobo_assert( ! is_dir( $inc_dir ), 'incoming copy gone' );
+mobo_assert( is_dir( $prev_dir ) && $original === tree_print( $prev_dir ), '.mobo-core-previous-* is never touched' );
+mobo_assert( is_dir( $odd ), 'a non-matching name is never touched' );
+mobo_assert_same( $original, tree_print( $LIVE ), 'live folder untouched by the cleanup' );
+mobo_test_rmtree( $odd );
+
+echo "B3: apply() and the preflight run the cleanup\n";
+$original = reset_site();
+$stale = WP_PLUGIN_DIR . '/.mobo-core-incoming-20260101000000-0badc0de';
+mkdir( $stale . '/includes', 0777, true );
+file_put_contents( $stale . '/mobo-core.php', 'x' );
+touch( $stale, time() - 7200 );
+$r = Mobo_Core_Remote_Updater::apply( make_request( $ZIP ) );
+mobo_assert( is_array( $r ) && ! is_dir( $stale ), 'apply() removes an old incoming copy before installing' );
+mobo_assert_same( array(), mobo_test_hidden_siblings(), 'nothing left after the install' );
+$original = reset_site();
+mkdir( $stale );
+touch( $stale, time() - 7200 );
+$GLOBALS['wpdb'] = new Mobo_Test_Wpdb();
+$GLOBALS['mobo_core_test_sapi'] = 'fpm-fcgi';
+Mobo_Core_Upgrade_Preflight::run( 'rest' );
+mobo_assert( ! is_dir( $stale ), 'the readiness run removes an old incoming copy' );
+mobo_assert_same( $original, tree_print( $LIVE ), 'readiness run leaves the live folder alone' );
+
 mobo_test_finish();

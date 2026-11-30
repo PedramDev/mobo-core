@@ -139,6 +139,14 @@ class Mobo_Core_Remote_Updater {
 			return new WP_Error( 'mobo_core_upgrade_locked', 'Another plugin upgrade is already running.', array( 'status' => 423, 'retryAfter' => 60 ) );
 		}
 
+		/* Remove >1 h old .mobo-core-incoming-* copies a killed run left behind
+		 * (frees disk before the preflight disk check). Best effort. */
+		try {
+			self::cleanup_stale_siblings( true );
+		} catch ( Throwable $cleanup_error ) {
+			unset( $cleanup_error );
+		}
+
 		ignore_user_abort( true );
 		if ( function_exists( 'set_time_limit' ) ) {
 			// phpcs:ignore Squiz.PHP.DiscouragedFunctions.Discouraged -- remote deployment must survive hosts with a short default execution limit.
@@ -351,6 +359,9 @@ class Mobo_Core_Remote_Updater {
 				if ( is_wp_error( $rollback ) ) {
 					$rollback_error = ' Rollback failed: ' . $rollback->get_error_message();
 				}
+			} else {
+				/* The live tree was never moved; drop a staged copy if one exists. */
+				self::discard_swap_incoming( $swap );
 			}
 
 			$message = sanitize_text_field( $e->getMessage() . $rollback_error );
@@ -888,6 +899,7 @@ class Mobo_Core_Remote_Updater {
 			return new WP_Error( 'mobo_core_upgrade_staging_missing', 'Validated package staging directory is missing.' );
 		}
 		$incoming = self::sibling_dir( 'incoming' );
+		$swap     = array( 'incoming' => $incoming );
 		self::fault( 'swap.before_copy' );
 		if ( ! self::copy_tree( $source, $incoming ) ) {
 			self::delete_tree( $incoming );
@@ -908,15 +920,17 @@ class Mobo_Core_Remote_Updater {
 			return new WP_Error( 'mobo_core_upgrade_swap_failed', 'Could not move the current plugin directory aside; nothing was changed.' );
 		}
 		$destination_touched = true;
-		$swap = array( 'live' => $live, 'aside' => $aside );
+		$swap = array( 'live' => $live, 'aside' => $aside, 'incoming' => $incoming );
 
 		self::fault( 'swap.before_incoming' );
 		if ( ! self::fs_rename( $incoming, $live ) ) {
 			if ( self::fs_rename( $aside, $live ) ) {
 				$destination_touched = false;
-				$swap = array();
+				$swap = array( 'incoming' => $incoming );
+				self::delete_tree( $incoming );
 			}
-			self::delete_tree( $incoming );
+			/* Otherwise keep the incoming copy until rollback_swap() has confirmed the
+			 * previous tree is live again; it deletes it then. */
 			return new WP_Error( 'mobo_core_upgrade_swap_failed', 'Could not move the new plugin directory into place; the previous directory was put back.' );
 		}
 		self::invalidate_opcache_tree( $live );
@@ -961,7 +975,103 @@ class Mobo_Core_Remote_Updater {
 		if ( '' !== $failed ) {
 			self::delete_tree( $failed );
 		}
+		if ( self::previous_tree_is_live( $live, $aside ) ) {
+			self::discard_swap_incoming( $swap );
+		}
 		return true;
+	}
+
+	/**
+	 * Whether the untouched previous tree is back in place as the live plugin:
+	 * the aside path is gone and the live header reports the running version.
+	 *
+	 * @param string $live  Live plugin directory.
+	 * @param string $aside Path the previous tree was kept at.
+	 * @return bool
+	 */
+	private static function previous_tree_is_live( $live, $aside ) {
+		clearstatcache();
+		$running = defined( 'MOBO_CORE_VERSION' ) ? self::clean_version( MOBO_CORE_VERSION ) : '';
+		return '' !== $running
+			&& ! file_exists( $aside )
+			&& is_file( $live . '/mobo-core.php' )
+			&& $running === self::read_header_version( $live . '/mobo-core.php' );
+	}
+
+	/**
+	 * Delete the staged .mobo-core-incoming-* copy recorded in $swap (never any
+	 * other path, never the live tree).
+	 *
+	 * @param array $swap Swap state.
+	 * @return void
+	 */
+	private static function discard_swap_incoming( $swap ) {
+		$incoming = is_array( $swap ) && ! empty( $swap['incoming'] ) ? (string) $swap['incoming'] : '';
+		if ( '' === $incoming || ! self::is_sibling_name( basename( $incoming ), 'incoming' )
+			|| untrailingslashit( $incoming ) === untrailingslashit( MOBO_CORE_PLUGIN_DIR ) || ! file_exists( $incoming ) ) {
+			return;
+		}
+		try {
+			self::delete_tree( $incoming );
+		} catch ( Throwable $e ) {
+			unset( $e ); // cleanup_stale_siblings() removes it after an hour.
+		}
+	}
+
+	/**
+	 * @param string $name    Directory name.
+	 * @param string $purpose incoming|previous|restore|probe|new.
+	 * @return bool
+	 */
+	public static function is_sibling_name( $name, $purpose ) {
+		return 1 === preg_match( '/^\.mobo-core-' . preg_quote( (string) $purpose, '/' ) . '-[0-9]{14}-[a-f0-9]{8}$/', (string) $name );
+	}
+
+	/**
+	 * Remove .mobo-core-incoming-* copies older than one hour that a killed run
+	 * left next to the live plugin. Never touches the live tree or any
+	 * .mobo-core-previous-* copy, and does nothing while the live tree is missing
+	 * or another request holds the upgrade lock / barrier.
+	 *
+	 * @param bool     $own_upgrade_lock The caller holds remote_plugin_upgrade.
+	 * @param int|null $now              Now.
+	 * @return int Directories removed.
+	 */
+	public static function cleanup_stale_siblings( $own_upgrade_lock = false, $now = null ) {
+		$now  = null === $now ? time() : (int) $now;
+		$live = untrailingslashit( MOBO_CORE_PLUGIN_DIR );
+		if ( ! is_file( $live . '/mobo-core.php' ) || ! function_exists( 'glob' ) ) {
+			return 0;
+		}
+		if ( ! $own_upgrade_lock ) {
+			if ( class_exists( 'Mobo_Core_Upgrade_Coordinator' ) && Mobo_Core_Upgrade_Coordinator::is_active() ) {
+				return 0;
+			}
+			if ( class_exists( 'Mobo_Core_Lock' ) ) {
+				$upgrade = Mobo_Core_Lock::get_status( 'remote_plugin_upgrade' );
+				if ( ! empty( $upgrade['active'] ) ) {
+					return 0;
+				}
+			}
+		}
+		$removed = 0;
+		$found   = glob( dirname( $live ) . '/.mobo-core-incoming-*', GLOB_ONLYDIR );
+		foreach ( is_array( $found ) ? $found : array() as $dir ) {
+			$dir = untrailingslashit( str_replace( '\\', '/', $dir ) );
+			if ( $dir === $live || ! self::is_sibling_name( basename( $dir ), 'incoming' ) ) {
+				continue;
+			}
+			$mtime = @filemtime( $dir ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+			if ( false === $mtime || ( $now - (int) $mtime ) < HOUR_IN_SECONDS ) {
+				continue;
+			}
+			self::delete_tree( $dir );
+			clearstatcache();
+			if ( ! file_exists( $dir ) ) {
+				$removed++;
+			}
+		}
+		return $removed;
 	}
 
 	/**

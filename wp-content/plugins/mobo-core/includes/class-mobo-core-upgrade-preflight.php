@@ -685,6 +685,13 @@ final class Mobo_Core_Upgrade_Preflight {
 			return self::check( 'fs_rename_probe', 'unknown', '', 'ok', 'WP_PLUGIN_DIR is not defined' );
 		}
 		self::cleanup_stale_probe_dirs( WP_PLUGIN_DIR );
+		if ( class_exists( 'Mobo_Core_Remote_Updater' ) && method_exists( 'Mobo_Core_Remote_Updater', 'cleanup_stale_siblings' ) ) {
+			try {
+				Mobo_Core_Remote_Updater::cleanup_stale_siblings( false );
+			} catch ( Throwable $e ) {
+				unset( $e );
+			}
+		}
 		$probe = self::probe_rename( WP_PLUGIN_DIR );
 		return self::evaluate_fs_rename_probe( $probe );
 	}
