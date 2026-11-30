@@ -494,6 +494,15 @@ final class Mobo_Core_Storage_Operational_Meta_Retirement {
 					}
 				}else{$proof_noops++;}
 			} else {
+				/* 10.34.79 shared rule: a leftover child of a Simple product whose map row
+				 * names the Simple's own identity is marked against the Simple parent
+				 * (same reason as the identity proof), never mirrored. */
+				$simple_owner=class_exists('Mobo_Core_Simple_Identity_Rule')?Mobo_Core_Simple_Identity_Rule::simple_owner_of_child($post_id,$guid,0,0,0,true):0;
+				if(null===$simple_owner){self::record_state_error($state,'simple_owner_read_'.$row_id,'proof-error');return array('complete'=>false);}
+				if($simple_owner>0){
+					if(class_exists('Mobo_Core_Migration_Quarantine')&&Mobo_Core_Migration_Quarantine::mark($post_id,'operational','identity_owned_by_other_object','#'.$simple_owner)){$proof_marked++;$cursor=$row_id;continue;}
+					self::record_state_error($state,'simple_owner_mark_'.$row_id,'proof-blocked');return array('complete'=>false);
+				}
 				$parent=sanitize_text_field((string)($row['parent_remote_guid']??''));
 				$snapshot=Mobo_Core_Storage_Bridge::legacy_variant_snapshot($guid,$post_id,$parent,$incomplete);
 				if(!is_array($snapshot)){$failure='variant_proof_failed_'.$row_id;}

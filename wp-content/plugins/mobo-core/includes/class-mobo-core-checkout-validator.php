@@ -3394,6 +3394,13 @@ class Mobo_Core_Checkout_Validator {
 		$keys = array( 'portal_variant_id', 'mobo_portal_variant_id', '_mobo_portal_variant_id' );
 		$ids  = array( absint( $variation_id ), absint( $product_id ) );
 
+		/* 10.34.79 shared rule: a leftover variation of a Simple Mobo product never
+		 * resolves a Source variant (neither its own nor the parent's): the line keeps
+		 * an incomplete identity and the paid order is held for review, never bought. */
+		if ( absint( $variation_id ) > 0 && class_exists( 'Mobo_Core_Simple_Identity_Rule' ) && Mobo_Core_Simple_Identity_Rule::is_leftover_child_of_simple( absint( $variation_id ) ) ) {
+			return 0;
+		}
+
 		foreach ( $ids as $id ) {
 			if ( $id <= 0 ) {
 				continue;

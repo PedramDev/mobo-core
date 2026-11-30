@@ -187,14 +187,17 @@ final class Mobo_Core_Variation_Lifecycle_Policy {
 	 *
 	 * @param int                        $variation_id Variation ID.
 	 * @param Mobo_Core_Product_Map|null $product_map Product map.
+	 * @param array|null                 $identity Pre-captured identity (10.34.79 repair only: a
+	 *                                             leftover child whose identity lives in retained
+	 *                                             legacy rows the terminal read filter hides).
 	 * @return array|WP_Error
 	 */
-	public static function preflight_quarantine( $variation_id, $product_map = null ) {
+	public static function preflight_quarantine( $variation_id, $product_map = null, $identity = null ) {
 		$variation_id = absint( $variation_id );
 		if ( $variation_id <= 0 || 'product_variation' !== get_post_type( $variation_id ) ) {
 			return new WP_Error( 'mobo_core_variation_quarantine_invalid', 'Variation quarantine request is invalid.' );
 		}
-		$identity = self::inspect_identity( $variation_id );
+		$identity = is_array( $identity ) && isset( $identity['snapshot'] ) && is_array( $identity['snapshot'] ) ? $identity : self::inspect_identity( $variation_id );
 		if ( is_wp_error( $identity ) ) {
 			return $identity;
 		}
@@ -245,16 +248,17 @@ final class Mobo_Core_Variation_Lifecycle_Policy {
 	 * @param string                     $reason Stable reason key.
 	 * @param array                      $context Diagnostic context.
 	 * @param Mobo_Core_Product_Map|null $product_map Product map.
+	 * @param array|null                 $identity Pre-captured identity (see preflight_quarantine()).
 	 * @return true|WP_Error
 	 */
-	public static function quarantine( $variation_id, $reason, $context = array(), $product_map = null ) {
+	public static function quarantine( $variation_id, $reason, $context = array(), $product_map = null, $identity = null ) {
 		$variation_id = absint( $variation_id );
 		$reason       = sanitize_key( (string) $reason );
 		if ( $variation_id <= 0 || '' === $reason || 'product_variation' !== get_post_type( $variation_id ) ) {
 			return new WP_Error( 'mobo_core_variation_quarantine_invalid', 'Variation quarantine request is invalid.' );
 		}
 		$already_trashed = 'trash' === get_post_status( $variation_id );
-		$preflight       = self::preflight_quarantine( $variation_id, $product_map );
+		$preflight       = self::preflight_quarantine( $variation_id, $product_map, $identity );
 		if ( is_wp_error( $preflight ) ) {
 			return $preflight;
 		}

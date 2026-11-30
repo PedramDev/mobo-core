@@ -1,0 +1,603 @@
+<?php
+/**
+ * 10.34.79: leftover variations of a Simple product never own the Simple's identity.
+ *
+ * Found on a customer copy (staging 8082): Simple product 11293 kept 12 live
+ * variation posts from an old Variable -> Simple conversion done by an older
+ * plugin. They carried the Simple's variant GUID; a production Product Map row
+ * named one of them. 10.34.78 bound ghost 98775 as a wp_mobo_variants row owning
+ * that GUID, marked the other 11 as copies of it, and the re-probe handed the GUID
+ * to the next ghost on every cycle.
+ *
+ * REAL classes: Mobo_Core_Simple_Identity_Rule, Mobo_Core_Simple_Identity_Repair,
+ * Mobo_Core_Storage_Identity_Meta_Retirement (proof, re-probe, meta filters),
+ * Product/Variant State repositories, Variation Lifecycle Policy (the normal
+ * variable->simple quarantine), Migration Quarantine, Quarantine Sale Guard,
+ * Canonical Product Policy, Source Visibility and Checkout Validator guards.
+ * The real plugin DDL of products / variants / runtime / product_map is used.
+ *
+ *  [1] the shared rule: GUID / (portal product, portal variant) pair, Variable
+ *      parents unaffected, repository refusals, read errors fail closed;
+ *  [2] bazhirca shape on a fresh 10.33.x proof: nothing bound to a ghost, all 12
+ *      ghosts marked against the Simple parent, re-probe does not churn;
+ *  [3] the 10.34.79 repair after that fresh proof;
+ *  [4] the repair on an already-migrated 10.34.78 state, run twice (idempotent),
+ *      the Simple product's identity, price and stock untouched;
+ *  [5] ghosts are not purchasable before (rule guard) and after (Trash) the
+ *      repair, and a hand-crafted line resolves no Source variant;
+ *  [6] the full conversion cycle Variable -> Simple -> Variable -> Simple with a
+ *      price/stock sync and checkout identity resolution at every stage.
+ *
+ * REAL MySQL/MariaDB scratch database (created and dropped); skipped without
+ * MOBO_TEST_MYSQL_* or tests-dev/.db-test.env - see tests-dev/README-db-tests.md.
+ *
+ * Run: php tests-dev/simple-identity-db-test.php   (PHP 7.4 and 8.x)
+ */
+
+define( 'ABSPATH', __DIR__ . '/' );
+define( 'ARRAY_A', 'ARRAY_A' );
+define( 'HOUR_IN_SECONDS', 3600 );
+define( 'MOBO_CORE_VERSION', '10.34.79' );
+define( 'EMPTY_TRASH_DAYS', 30 );
+require_once __DIR__ . '/db-test-env.php';
+$host = getenv( 'MOBO_TEST_MYSQL_HOST' );
+$pass = getenv( 'MOBO_TEST_MYSQL_PASS' );
+if ( false === $host || false === $pass || ! class_exists( 'mysqli' ) ) {
+	echo "skipped: no test database configured (MOBO_TEST_MYSQL_*)\n";
+	exit( 0 );
+}
+mysqli_report( MYSQLI_REPORT_OFF );
+$link = new mysqli( $host, (string) ( getenv( 'MOBO_TEST_MYSQL_USER' ) ?: 'root' ), $pass, '', (int) ( getenv( 'MOBO_TEST_MYSQL_PORT' ) ?: 3306 ) );
+if ( $link->connect_error ) { echo "skipped: test database unreachable\n"; exit( 0 ); }
+$link->set_charset( 'utf8mb4' );
+$dbname = 'mobo_simple_identity_test_' . getmypid();
+$link->query( "CREATE DATABASE `{$dbname}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci" );
+$link->select_db( $dbname );
+register_shutdown_function( static function () use ( $link, $dbname ) { $link->query( "DROP DATABASE IF EXISTS `{$dbname}`" ); } );
+$GLOBALS['link'] = $link;
+
+$GLOBALS['checks'] = 0; $GLOBALS['fails'] = 0;
+function t_check( $c, $l ) { $GLOBALS['checks']++; if ( $c ) { echo "  ok   - {$l}\n"; return; } $GLOBALS['fails']++; echo "  FAIL - {$l}\n"; }
+function t_same( $e, $a, $l ) { t_check( $e === $a, $l . ( $e === $a ? '' : ' (expected ' . var_export( $e, true ) . ', got ' . var_export( $a, true ) . ')' ) ); }
+
+/* ------------------------------------------------------------------ WordPress */
+final class WP_Error { private $c; private $m; public function __construct( $c = '', $m = '', $d = null ) { $this->c = $c; $this->m = $m; } public function get_error_code() { return $this->c; } public function get_error_message() { return $this->m; } }
+function is_wp_error( $v ) { return $v instanceof WP_Error; }
+function absint( $v ) { return abs( (int) $v ); }
+function sanitize_key( $k ) { return preg_replace( '/[^a-z0-9_\-]/', '', strtolower( (string) $k ) ); }
+function sanitize_text_field( $t ) { return trim( (string) $t ); }
+function current_time( $t, $gmt = 0 ) { return gmdate( 'Y-m-d H:i:s' ); }
+function wp_json_encode( $v ) { return json_encode( $v ); }
+function maybe_serialize( $v ) { return is_array( $v ) || is_object( $v ) ? serialize( $v ) : $v; }
+function maybe_unserialize( $v ) { if ( is_string( $v ) && ( 'b:0;' === $v || false !== @unserialize( $v ) ) ) { return unserialize( $v ); } return $v; }
+function apply_filters( $tag, $value ) { return $value; }
+function add_filter() { return true; }
+function add_action() { return true; }
+function did_action( $a ) { return 1; }
+function function_exists_stub() { return true; }
+function wp_cache_get( $k, $g = '' ) { return false; }
+function wp_cache_set( $k, $v, $g = '' ) { return true; }
+function wp_cache_delete( $k, $g = '' ) { return true; }
+function wp_cache_flush() { return true; }
+function clean_post_cache( $id ) { return true; }
+function current_user_can( $c ) { return false; }
+function esc_sql( $v ) { return $GLOBALS['link']->real_escape_string( (string) $v ); }
+function t_esc( $v ) { return $GLOBALS['link']->real_escape_string( (string) $v ); }
+function get_option( $n, $d = false ) { $v = $GLOBALS['wpdb']->get_var( "SELECT option_value FROM wp_options WHERE option_name = '" . t_esc( $n ) . "'" ); return null === $v ? $d : maybe_unserialize( $v ); }
+function update_option( $n, $v, $a = null ) { $l = $GLOBALS['link']; $l->query( "INSERT INTO wp_options (option_name, option_value, autoload) VALUES ('" . t_esc( $n ) . "', '" . t_esc( is_scalar( $v ) ? (string) $v : serialize( $v ) ) . "', 'no') ON DUPLICATE KEY UPDATE option_value = VALUES(option_value)" ); return true; }
+function delete_option( $n ) { $GLOBALS['link']->query( "DELETE FROM wp_options WHERE option_name = '" . t_esc( $n ) . "'" ); return true; }
+function get_post_type( $id ) { return $GLOBALS['wpdb']->get_var( 'SELECT post_type FROM wp_posts WHERE ID = ' . (int) $id ) ?: false; }
+function get_post_status( $id ) { return $GLOBALS['wpdb']->get_var( 'SELECT post_status FROM wp_posts WHERE ID = ' . (int) $id ) ?: false; }
+function wp_get_post_parent_id( $id ) { return (int) $GLOBALS['wpdb']->get_var( 'SELECT post_parent FROM wp_posts WHERE ID = ' . (int) $id ); }
+function get_post( $id ) { $r = $GLOBALS['wpdb']->get_row( 'SELECT * FROM wp_posts WHERE ID = ' . (int) $id ); return $r ? (object) $r : null; }
+function wp_trash_post( $id ) {
+	$status = get_post_status( $id );
+	if ( ! $status || 'trash' === $status ) { return false; }
+	if ( ! empty( $GLOBALS['t_trash_fail'] ) ) { return false; }
+	add_post_meta( $id, '_wp_trash_meta_status', $status );
+	$GLOBALS['link']->query( "UPDATE wp_posts SET post_status='trash' WHERE ID=" . (int) $id );
+	return get_post( $id );
+}
+/* WordPress metadata API semantics: the Mobo terminal identity filters (priority 1) first. */
+function t_meta_values( $id, $key ) { return array_map( 'maybe_unserialize', $GLOBALS['wpdb']->get_col( "SELECT meta_value FROM wp_postmeta WHERE post_id=" . (int) $id . " AND meta_key='" . t_esc( $key ) . "' ORDER BY meta_id ASC" ) ); }
+function get_post_meta( $id, $key = '', $single = false ) {
+	$check = Mobo_Core_Storage_Identity_Meta_Retirement::filter_read( null, $id, $key, $single );
+	if ( null !== $check ) { return ( $single && is_array( $check ) ) ? ( $check[0] ?? '' ) : $check; }
+	$values = t_meta_values( $id, $key );
+	return $single ? ( empty( $values ) ? '' : $values[0] ) : $values;
+}
+function add_post_meta( $id, $key, $value, $unique = false ) {
+	$check = Mobo_Core_Storage_Identity_Meta_Retirement::filter_add( null, $id, $key, $value, $unique );
+	if ( null !== $check ) { return (bool) $check; }
+	if ( $unique && ! empty( t_meta_values( $id, $key ) ) ) { return false; }
+	$GLOBALS['link']->query( "INSERT INTO wp_postmeta (post_id, meta_key, meta_value) VALUES (" . (int) $id . ", '" . t_esc( $key ) . "', '" . t_esc( maybe_serialize( $value ) ) . "')" );
+	return true;
+}
+function update_post_meta( $id, $key, $value, $prev = '' ) {
+	$check = Mobo_Core_Storage_Identity_Meta_Retirement::filter_update( null, $id, $key, $value, $prev );
+	if ( null !== $check ) { return (bool) $check; }
+	if ( empty( t_meta_values( $id, $key ) ) ) { return add_post_meta( $id, $key, $value ); }
+	$GLOBALS['link']->query( "UPDATE wp_postmeta SET meta_value='" . t_esc( maybe_serialize( $value ) ) . "' WHERE post_id=" . (int) $id . " AND meta_key='" . t_esc( $key ) . "'" );
+	return true;
+}
+function delete_post_meta( $id, $key, $value = '' ) {
+	$check = Mobo_Core_Storage_Identity_Meta_Retirement::filter_delete( null, $id, $key, $value, false );
+	if ( null !== $check ) { return (bool) $check; }
+	$GLOBALS['link']->query( "DELETE FROM wp_postmeta WHERE post_id=" . (int) $id . " AND meta_key='" . t_esc( $key ) . "'" . ( '' !== (string) $value ? " AND meta_value='" . t_esc( $value ) . "'" : '' ) );
+	return $GLOBALS['link']->affected_rows > 0;
+}
+
+final class Mysqli_WPDB {
+	public $prefix = 'wp_'; public $options = 'wp_options'; public $posts = 'wp_posts'; public $postmeta = 'wp_postmeta';
+	public $terms = 'wp_terms'; public $term_taxonomy = 'wp_term_taxonomy'; public $term_relationships = 'wp_term_relationships';
+	public $last_error = ''; public $num_queries = 0; private $l;
+	public $fail_like = array();
+	public function __construct( $l ) { $this->l = $l; }
+	public function esc_like( $t ) { return addcslashes( $t, '_%\\' ); }
+	public function prepare( $q, ...$a ) {
+		if ( 1 === count( $a ) && is_array( $a[0] ) ) { $a = $a[0]; }
+		$i = 0; $l = $this->l;
+		return preg_replace_callback( '/%[dsf]/', static function ( $m ) use ( &$i, $a, $l ) { $v = $a[ $i++ ] ?? ''; if ( null === $v ) { return 'NULL'; } return '%d' === $m[0] ? (string) (int) $v : ( '%f' === $m[0] ? (string) (float) $v : "'" . $l->real_escape_string( (string) $v ) . "'" ); }, $q );
+	}
+	private function run( $q ) {
+		$this->num_queries++;
+		foreach ( (array) $this->fail_like as $needle ) {
+			if ( '' !== $needle && false !== stripos( $q, $needle ) ) { $this->last_error = 'simulated failure'; return false; }
+		}
+		$r = $this->l->query( $q ); $this->last_error = $r ? '' : (string) $this->l->error;
+		if ( ! $r && getenv( 'MOBO_TEST_SQL_DEBUG' ) ) { fwrite( STDERR, "SQL ERROR: {$this->last_error}\n{$q}\n" ); }
+		return $r;
+	}
+	public function query( $q ) { $r = $this->run( $q ); if ( false === $r ) { return false; } return true === $r ? $this->l->affected_rows : $r->num_rows; }
+	public function get_results( $q, $o = null ) { $r = $this->run( $q ); if ( ! $r || true === $r ) { return array(); } $out = array(); while ( $row = $r->fetch_assoc() ) { $out[] = $row; } return $out; }
+	public function get_row( $q, $o = null ) { $r = $this->run( $q ); if ( ! $r || true === $r ) { return null; } $row = $r->fetch_assoc(); return $row ? $row : null; }
+	public function get_col( $q ) { $r = $this->run( $q ); if ( ! $r || true === $r ) { return array(); } $out = array(); while ( $row = $r->fetch_row() ) { $out[] = $row[0]; } return $out; }
+	public function get_var( $q ) { $r = $this->run( $q ); if ( ! $r || true === $r ) { return null; } $row = $r->fetch_row(); return $row ? $row[0] : null; }
+	public function delete( $table, $where, $formats = null ) {
+		$parts = array();
+		foreach ( $where as $k => $v ) { $parts[] = "`{$k}`='" . $this->l->real_escape_string( (string) $v ) . "'"; }
+		return $this->query( "DELETE FROM {$table} WHERE " . implode( ' AND ', $parts ) );
+	}
+}
+$wpdb = new Mysqli_WPDB( $link );
+$GLOBALS['wpdb'] = $wpdb;
+
+/* ------------------------------------------------------------- Mobo collaborators */
+final class Mobo_Core_Storage_Schema { public static function is_ready() { return true; } public static function table_name( $k ) { return 'wp_mobo_' . $k; } }
+final class Mobo_Core_Connection_Context {
+	public static $id = 1;
+	public static function get_effective_connection_id() { return self::$id; }
+	public static function get_current_connection_id() { return self::$id; }
+	public static function run( $id, $cb ) { $o = self::$id; self::$id = $id; try { return $cb(); } finally { self::$id = $o; } }
+}
+final class Mobo_Core_Connection_Repository {
+	public static function table_exists() { return true; }
+	public static function get_default() { return array( 'id' => 1, 'is_default' => 1, 'is_enabled' => 1 ); }
+	public static function get_default_any() { return self::get_default(); }
+	public static function get_by_id( $id ) { return array( 'id' => $id, 'is_enabled' => 1, 'is_default' => 1 ); }
+	public static function count_enabled() { return 1; }
+	public static function list_all() { return array( self::get_default() ); }
+	public static function legacy_terminal_retirement_topology_safe() { return true; }
+	public static function connection_ownership_ready() { return true; }
+}
+final class Mobo_Core_Logger { public static $lines = array(); public static function warning( $m, $c = array() ) { self::$lines[] = $m; } public static function error( $m, $c = array() ) { self::$lines[] = $m; } }
+/* Product Map: only the exact-row API used by the variation lifecycle policy. */
+final class Mobo_Core_Product_Map {
+	const TYPE_PRODUCT = 'product'; const TYPE_VARIATION = 'variation';
+	public static function table_name() { return 'wp_mobo_product_map'; }
+	public static function table_exists() { return true; }
+	public function snapshot_variation_rows_by_post_id( $post_id ) { global $wpdb; return $wpdb->get_results( $wpdb->prepare( "SELECT * FROM wp_mobo_product_map WHERE connection_id=%d AND wp_post_id=%d AND object_type='variation'", Mobo_Core_Connection_Context::$id, $post_id ), ARRAY_A ); }
+	public function delete_variation_by_post_id_verified( $post_id ) { global $wpdb; $wpdb->query( $wpdb->prepare( "DELETE FROM wp_mobo_product_map WHERE connection_id=%d AND wp_post_id=%d AND object_type='variation'", Mobo_Core_Connection_Context::$id, $post_id ) ); return '' === $wpdb->last_error && array() === $this->snapshot_variation_rows_by_post_id( $post_id ); }
+	public function restore_variation_rows_snapshot( $post_id, $rows ) { return true; }
+}
+/* Storage bridge: the real repositories, fed from legacy postmeta (same calls as the real bridge). */
+final class Mobo_Core_Storage_Bridge {
+	private static function raw( $id, $keys ) { foreach ( $keys as $k ) { $v = t_meta_values( $id, $k ); if ( ! empty( $v ) && '' !== trim( (string) $v[0] ) ) { return trim( (string) $v[0] ); } } return ''; }
+	public static function mirror_product_legacy_state( $guid, $id, $incomplete = false ) {
+		$repo = new Mobo_Core_Product_State_Repository();
+		$ok = $repo->mirror_legacy_state( $guid, $id, absint( self::raw( $id, Mobo_Core_Simple_Identity_Rule::portal_product_id_keys() ) ), 0, 0, '', false, 0, 0, 0, 0, array(), false );
+		$sg = self::raw( $id, Mobo_Core_Simple_Identity_Rule::variant_guid_keys() ); $sp = absint( self::raw( $id, Mobo_Core_Simple_Identity_Rule::portal_variant_id_keys() ) );
+		if ( $ok && ( '' !== $sg || $sp > 0 ) ) { $ok = $repo->terminal_set_simple_identity( $id, '' !== $sg ? $sg : null, $sp > 0 ? $sp : null ); }
+		return $ok;
+	}
+	public static function mirror_variant_legacy_state( $guid, $id, $product_guid, $incomplete = false ) {
+		return ( new Mobo_Core_Variant_State_Repository() )->mirror_legacy_state( $guid, $product_guid, $id, wp_get_post_parent_id( $id ), absint( self::raw( $id, Mobo_Core_Simple_Identity_Rule::portal_variant_id_keys() ) ), 0, 0, '', false, 0, 0, array(), false );
+	}
+}
+
+$inc = __DIR__ . '/../wp-content/plugins/mobo-core/includes/';
+foreach ( array( 'remote-identity-policy', 'product-identity-policy', 'storage-row-cache', 'product-state-repository', 'variant-state-repository',
+	'simple-identity-rule', 'simple-identity-repair', 'storage-identity-meta-retirement', 'variation-lifecycle-policy', 'migration-quarantine',
+	'quarantine-sale-guard', 'canonical-product-policy', 'live-owner-policy', 'source-visibility', 'checkout-validator' ) as $f ) {
+	require_once $inc . 'class-mobo-core-' . $f . '.php';
+}
+$R = 'Mobo_Core_Storage_Identity_Meta_Retirement';
+
+/* ------------------------------------------------------------------ schema */
+function t_ddl( $file, $marker ) {
+	$src = file_get_contents( $file );
+	$start = strpos( $src, $marker );
+	$end = strpos( $src, '{$charset_collate};', $start );
+	$sql = substr( $src, $start, $end - $start );
+	$sql = preg_replace( '/^.*?CREATE TABLE \{[^}]+\}/s', 'CREATE TABLE __T__', $sql );
+	return $sql . ' ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci';
+}
+$schema = $inc . 'class-mobo-core-storage-schema.php';
+$link->query( str_replace( '__T__', 'wp_mobo_products', t_ddl( $schema, "CREATE TABLE {\$t['products']}" ) ) ) or die( 'products DDL: ' . $link->error );
+$link->query( str_replace( '__T__', 'wp_mobo_variants', t_ddl( $schema, "CREATE TABLE {\$t['variants']}" ) ) ) or die( 'variants DDL: ' . $link->error );
+$link->query( str_replace( '__T__', 'wp_mobo_runtime', t_ddl( $schema, "CREATE TABLE {\$t['runtime']}" ) ) ) or die( 'runtime DDL: ' . $link->error );
+$link->query( str_replace( '__T__', 'wp_mobo_product_map', t_ddl( $inc . 'class-mobo-core-product-map.php', 'CREATE TABLE {$table}' ) ) ) or die( 'map DDL: ' . $link->error );
+$link->query( 'CREATE TABLE wp_options (option_id bigint unsigned NOT NULL AUTO_INCREMENT PRIMARY KEY, option_name varchar(191) NOT NULL UNIQUE, option_value longtext NOT NULL, autoload varchar(20) NOT NULL DEFAULT \'yes\') DEFAULT CHARSET=utf8mb4' );
+$link->query( 'CREATE TABLE wp_posts (ID bigint unsigned NOT NULL PRIMARY KEY, post_type varchar(20) NOT NULL, post_status varchar(20) NOT NULL, post_parent bigint unsigned NOT NULL DEFAULT 0, post_title text, KEY post_parent (post_parent)) DEFAULT CHARSET=utf8mb4' );
+$link->query( 'CREATE TABLE wp_postmeta (meta_id bigint unsigned NOT NULL AUTO_INCREMENT PRIMARY KEY, post_id bigint unsigned NOT NULL, meta_key varchar(255), meta_value longtext, KEY post_id (post_id), KEY meta_key (meta_key(191))) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_520_ci' );
+$link->query( 'CREATE TABLE wp_terms (term_id bigint unsigned NOT NULL AUTO_INCREMENT PRIMARY KEY, name varchar(200), slug varchar(200)) DEFAULT CHARSET=utf8mb4' );
+$link->query( 'CREATE TABLE wp_term_taxonomy (term_taxonomy_id bigint unsigned NOT NULL AUTO_INCREMENT PRIMARY KEY, term_id bigint unsigned, taxonomy varchar(32)) DEFAULT CHARSET=utf8mb4' );
+$link->query( 'CREATE TABLE wp_term_relationships (object_id bigint unsigned NOT NULL, term_taxonomy_id bigint unsigned NOT NULL, PRIMARY KEY (object_id, term_taxonomy_id)) DEFAULT CHARSET=utf8mb4' );
+$link->query( "INSERT INTO wp_terms (term_id,name,slug) VALUES (1,'simple','simple'),(2,'variable','variable')" );
+$link->query( "INSERT INTO wp_term_taxonomy (term_taxonomy_id,term_id,taxonomy) VALUES (1,1,'product_type'),(2,2,'product_type')" );
+
+/* ------------------------------------------------------------------ helpers */
+function t_reset_world() {
+	foreach ( array( 'wp_posts', 'wp_postmeta', 'wp_term_relationships', 'wp_mobo_products', 'wp_mobo_variants', 'wp_mobo_runtime', 'wp_mobo_product_map', 'wp_options' ) as $t ) { $GLOBALS['link']->query( "DELETE FROM {$t}" ); }
+	Mobo_Core_Storage_Row_Cache::flush_all();
+	Mobo_Core_Storage_Identity_Meta_Retirement::reset_request_cache();
+	Mobo_Core_Migration_Quarantine::reset_request_cache();
+	Mobo_Core_Simple_Identity_Rule::reset_request_cache();
+	update_option( 'mobo_core_db_version', '10.33.67' );
+}
+function t_post( $id, $type, $status = 'publish', $parent = 0 ) { $GLOBALS['link']->query( sprintf( "INSERT INTO wp_posts (ID,post_type,post_status,post_parent,post_title) VALUES (%d,'%s','%s',%d,'p%d')", $id, $type, $status, $parent, $id ) ); }
+function t_set_type( $id, $type ) { $GLOBALS['link']->query( 'DELETE FROM wp_term_relationships WHERE object_id=' . (int) $id ); $GLOBALS['link']->query( sprintf( 'INSERT INTO wp_term_relationships (object_id,term_taxonomy_id) VALUES (%d,%d)', $id, 'variable' === $type ? 2 : 1 ) ); Mobo_Core_Simple_Identity_Rule::reset_request_cache(); }
+function t_raw_meta( $id, $kv ) { foreach ( $kv as $k => $v ) { $GLOBALS['link']->query( "INSERT INTO wp_postmeta (post_id,meta_key,meta_value) VALUES (" . (int) $id . ", '" . t_esc( $k ) . "', '" . t_esc( $v ) . "')" ); } }
+function t_map( $guid, $post_id, $type, $parent_guid = '', $id = 0 ) { $GLOBALS['link']->query( sprintf( "INSERT INTO wp_mobo_product_map (%sconnection_id,remote_guid,wp_post_id,object_type,parent_remote_guid,created_at,updated_at) VALUES (%s1,'%s',%d,'%s','%s',NOW(),NOW())", $id ? 'id,' : '', $id ? (int) $id . ',' : '', t_esc( $guid ), $post_id, $type, t_esc( $parent_guid ) ) ); }
+function t_var( $sql ) { return $GLOBALS['wpdb']->get_var( $sql ); }
+function t_vrow( $id ) { return $GLOBALS['wpdb']->get_row( 'SELECT * FROM wp_mobo_variants WHERE woo_variation_id=' . (int) $id ); }
+function t_prow( $id ) { return $GLOBALS['wpdb']->get_row( 'SELECT * FROM wp_mobo_products WHERE woo_product_id=' . (int) $id ); }
+function t_fence() { update_option( Mobo_Core_Storage_Identity_Meta_Retirement::FENCE_OPTION, Mobo_Core_Storage_Identity_Meta_Retirement::FENCE_VERSION ); Mobo_Core_Storage_Identity_Meta_Retirement::reset_request_cache(); }
+function t_unfence() { delete_option( Mobo_Core_Storage_Identity_Meta_Retirement::FENCE_OPTION ); Mobo_Core_Storage_Identity_Meta_Retirement::reset_request_cache(); }
+function t_flush() { Mobo_Core_Storage_Row_Cache::flush_all(); Mobo_Core_Migration_Quarantine::reset_request_cache(); }
+function t_priv( $name, ...$args ) { $m = new ReflectionMethod( 'Mobo_Core_Storage_Identity_Meta_Retirement', $name ); $m->setAccessible( true ); return $m->invokeArgs( null, $args ); }
+/* The identity proof walk (real advance_exact_proof), until it reports complete. */
+function t_run_proof() {
+	for ( $i = 0; $i < 50; $i++ ) {
+		$st = new ReflectionMethod( 'Mobo_Core_Storage_Identity_Meta_Retirement', 'load_state' ); $st->setAccessible( true );
+		$r = t_priv( 'advance_exact_proof', $st->invoke( null ) );
+		t_flush();
+		if ( ! empty( $r['complete'] ) ) { return true; }
+	}
+	return false;
+}
+/* Physical cleanup after the fence: legacy identity rows of objects not marked. */
+function t_cleanup_unmarked() {
+	$keys = "'" . implode( "','", array_keys( Mobo_Core_Storage_Identity_Meta_Retirement::managed_keys() ) ) . "'";
+	$marked = Mobo_Core_Migration_Quarantine::ids();
+	$GLOBALS['link']->query( "DELETE FROM wp_postmeta WHERE meta_key IN ({$keys})" . ( empty( $marked ) ? '' : ' AND post_id NOT IN (' . implode( ',', $marked ) . ')' ) );
+}
+/* Checkout identity: the real Checkout Validator resolver (private). */
+function t_portal_variant_id( $variation_id, $product_id ) {
+	static $v = null; static $m = null;
+	if ( null === $v ) { $v = ( new ReflectionClass( 'Mobo_Core_Checkout_Validator' ) )->newInstanceWithoutConstructor(); $m = new ReflectionMethod( 'Mobo_Core_Checkout_Validator', 'get_portal_variant_id' ); $m->setAccessible( true ); }
+	t_flush();
+	return $m->invoke( $v, $variation_id, $product_id );
+}
+/* WooCommerce purchasability model of a variation (WC_Product_Variation::is_purchasable +
+ * WC_Cart::add_to_cart trash check) with the real Mobo purchasable filter applied. */
+final class T_Variation { public $id; public $parent; public function __construct( $id ) { $this->id = $id; $this->parent = wp_get_post_parent_id( $id ); } public function get_id() { return $this->id; } public function get_parent_id( $c = 'view' ) { return $this->parent; } public function get_meta( $k, $s = true, $c = 'view' ) { return get_post_meta( $this->id, $k, true ); } }
+function t_purchasable( $variation_id ) {
+	t_flush(); Mobo_Core_Simple_Identity_Rule::reset_request_cache();
+	if ( 'trash' === get_post_status( $variation_id ) ) { return false; } /* WC_Cart::add_to_cart: "cannot be purchased" */
+	$wc = 'publish' === get_post_status( $variation_id ) && '' !== (string) get_post_meta( $variation_id, '_price', true ) && 'publish' === get_post_status( wp_get_post_parent_id( $variation_id ) );
+	$p = new T_Variation( $variation_id );
+	return $wc && ! Mobo_Core_Source_Visibility::leftover_simple_child_blocks( $p ) && '1' !== (string) get_post_meta( $variation_id, Mobo_Core_Quarantine_Sale_Guard::META_BLOCKED, true );
+}
+
+$PG = '51b84e3f-4950-474e-80f8-f7830bf3f611'; // product GUID of 11293
+$VG = '8a306312-0b6e-4d2b-9c51-6f2a3e1d7c40'; // the Simple's own variant GUID
+$P  = 11293; $PPID = 169942304; $PVID = 111914739;
+$GHOSTS = array( 98770, 98771, 98772, 98773, 98774, 98775, 98776, 98777, 98778, 98779, 98780, 98781 );
+
+function t_build_bazhirca_legacy() {
+	global $PG, $VG, $P, $PPID, $PVID, $GHOSTS;
+	t_post( $P, 'product' ); t_set_type( $P, 'simple' );
+	t_raw_meta( $P, array( 'product_guid' => $PG, 'variant_guid' => $VG, 'portal_product_id' => (string) $PPID, 'portal_variant_id' => (string) $PVID, '_price' => '1250000', '_stock' => '7', '_stock_status' => 'instock' ) );
+	foreach ( $GHOSTS as $i => $g ) {
+		t_post( $g, 'product_variation', 'publish', $P );
+		$meta = array( 'variant_guid' => $VG, '_price' => '990000', '_stock' => '3', '_stock_status' => 'instock' );
+		if ( 0 === $i % 2 ) { $meta['portal_variant_id'] = (string) $PVID; }
+		if ( 0 === $i % 3 ) { $meta['product_guid'] = $PG; }
+		t_raw_meta( $g, $meta );
+	}
+	t_map( $PG, $P, 'product' );
+	t_map( $VG, 98775, 'variation', $PG, 29922 );
+}
+
+/* ================================================================== [1] rule */
+echo "[1] the shared rule\n";
+t_reset_world();
+t_build_bazhirca_legacy();
+$Q = 500; $QG = 'aaaaaaaa-0000-4000-8000-000000000500';
+t_post( $Q, 'product' ); t_set_type( $Q, 'variable' ); t_raw_meta( $Q, array( 'product_guid' => $QG, 'portal_product_id' => '7000' ) );
+t_post( 501, 'product_variation', 'publish', $Q ); t_raw_meta( 501, array( 'variant_guid' => 'aaaaaaaa-0000-4000-8000-000000000501', 'portal_variant_id' => '7001', 'product_guid' => $QG ) );
+t_post( 502, 'product_variation', 'publish', $Q ); t_raw_meta( 502, array( 'variant_guid' => 'aaaaaaaa-0000-4000-8000-000000000502', 'portal_variant_id' => '7002', 'product_guid' => $QG ) );
+$Rl = 'Mobo_Core_Simple_Identity_Rule';
+t_same( $P, $Rl::simple_owner_of_child( 98775, $VG, 0, 0, 0, true ), 'pre-fence (Custom row absent): the legacy parent identity claims the GUID -> Simple parent' );
+t_same( $P, $Rl::simple_owner_of_child( 98775, strtoupper( $VG ), 0, 0, 0, true ), 'GUIDs compare case-insensitively' );
+t_same( $P, $Rl::simple_owner_of_child( 98775, '', $PVID, 0, 0, true ), 'the (parent portal product, portal variant) pair claims it' );
+t_same( $P, $Rl::simple_owner_of_child( 98775, '', $PVID, $PPID, 0, true ), 'the explicit pair claims it' );
+t_same( 0, $Rl::simple_owner_of_child( 98775, '', $PVID, 4242, 0, true ), 'the same portal variant id under ANOTHER portal product is not the pair (a variant id alone is not unique)' );
+t_same( 0, $Rl::simple_owner_of_child( 98775, 'bbbbbbbb-0000-4000-8000-000000000001', 0, 0, 0, true ), 'a different GUID is not claimed' );
+t_same( 0, $Rl::simple_owner_of_child( 501, 'aaaaaaaa-0000-4000-8000-000000000501', 7001, 0, 0, true ), 'a variation of a Variable product: rule does not apply' );
+t_same( 0, $Rl::simple_owner_of_child( 98775, $VG, 0, 0, 0, false ), 'Custom-only read with no Custom row: nothing claims' );
+$wpdb->fail_like = array( 'wp_term_relationships' );
+t_same( null, $Rl::simple_owner_of_child( 98775, $VG, 0, 0, 0, true ), 'read error on the parent type: null (callers fail closed)' );
+$wpdb->fail_like = array();
+$t = $Rl::identity_claims( array( 'guids' => array( strtolower( $VG ) ), 'portal_product_ids' => array(), 'portal_variant_ids' => array( $PVID ) ), '', $PVID, 0 );
+t_same( false, $t, 'pure: a portal variant id without a known parent portal product never forms the pair' );
+
+/* Repository refusals (pre-fence, real repositories). */
+$vrepo = new Mobo_Core_Variant_State_Repository(); $prepo = new Mobo_Core_Product_State_Repository();
+t_check( $prepo->terminal_bind_product( $P, $PG ) && $prepo->terminal_set_simple_identity( $P, $VG, $PVID ) && $prepo->terminal_set_portal_product_id( $P, $PPID ), 'the Simple product binds its own identity' );
+t_same( false, $vrepo->terminal_bind_variant( 98775, $P, $VG, $PG ), 'terminal_bind_variant refuses a ghost child binding the Simple GUID' );
+t_same( false, $vrepo->upsert_identity( $VG, $PG, 98775, $P, 0 ), 'upsert_identity refuses it' );
+t_same( false, $vrepo->mirror_legacy_state( $VG, $PG, 98775, $P, $PVID, 0, 0, '', false, 0, 0, array(), false ), 'mirror_legacy_state (backfill / proof mirror) refuses it' );
+t_same( null, t_vrow( 98775 ), 'no variants row was written for the ghost' );
+t_check( $prepo->terminal_bind_product( $Q, $QG ) && $vrepo->terminal_bind_variant( 501, $Q, 'aaaaaaaa-0000-4000-8000-000000000501', $QG ) && $vrepo->terminal_set_portal_variant_id( 501, 7001 ), 'a Variable product\'s variation binds normally' );
+t_same( false, $vrepo->terminal_bind_variant( 98776, $P, 'bbbbbbbb-0000-4000-8000-000000000776', $PG ) && $vrepo->terminal_set_portal_variant_id( 98776, $PVID ), 'a ghost with its own GUID may bind, but never the Simple\'s (portal product, portal variant) pair' );
+t_check( null === t_vrow( 98776 ) || 0 === absint( t_vrow( 98776 )['portal_variant_id'] ?? 0 ), 'the Simple pair was not written on that child' );
+$wpdb->query( 'DELETE FROM wp_mobo_variants WHERE woo_variation_id=98776' ); t_flush();
+
+/* ================================================================== [2] proof */
+echo "[2] bazhirca shape: fresh 10.33.x identity proof\n";
+t_reset_world();
+t_build_bazhirca_legacy();
+t_post( $Q, 'product' ); t_set_type( $Q, 'variable' ); t_raw_meta( $Q, array( 'product_guid' => $QG, 'portal_product_id' => '7000' ) );
+t_post( 501, 'product_variation', 'publish', $Q ); t_raw_meta( 501, array( 'variant_guid' => 'aaaaaaaa-0000-4000-8000-000000000501', 'portal_variant_id' => '7001', 'product_guid' => $QG ) );
+t_post( 502, 'product_variation', 'publish', $Q ); t_raw_meta( 502, array( 'variant_guid' => 'aaaaaaaa-0000-4000-8000-000000000502', 'portal_variant_id' => '7002', 'product_guid' => $QG ) );
+t_map( $QG, $Q, 'product' );
+/* A ghost whose post id is lower than its parent's: the walk order must not matter. */
+t_post( 11000, 'product_variation', 'publish', $P ); t_raw_meta( 11000, array( 'variant_guid' => $VG, '_price' => '990000' ) );
+$parent_meta_before = $wpdb->get_results( "SELECT meta_key, meta_value FROM wp_postmeta WHERE post_id={$P} AND meta_key IN ('_price','_stock','_stock_status') ORDER BY meta_key", ARRAY_A );
+t_check( t_run_proof(), 'the identity proof walk completes' );
+t_same( 0, (int) t_var( "SELECT COUNT(*) FROM wp_mobo_variants WHERE LOWER(variant_guid)=LOWER('{$VG}')" ), 'no variants row owns the Simple GUID' );
+$prow = t_prow( $P );
+t_check( is_array( $prow ) && $VG === $prow['simple_variant_guid'] && $PVID === absint( $prow['simple_portal_variant_id'] ) && $PPID === absint( $prow['portal_product_id'] ), 'the Simple product owns its simple identity in Custom Storage' );
+$marks = Mobo_Core_Migration_Quarantine::all();
+$all_ghosts = array_merge( array( 11000 ), $GHOSTS );
+$against_parent = 0;
+foreach ( $all_ghosts as $g ) { if ( isset( $marks[ $g ] ) && 'identity_owned_by_other_object' === $marks[ $g ]['r'] && '#' . $P === $marks[ $g ]['d'] ) { $against_parent++; } }
+t_same( 13, $against_parent, 'all 13 ghosts (12 + the low-id one) are marked identity_owned_by_other_object against the Simple parent #11293' );
+t_check( ! isset( $marks[ $P ] ) && ! isset( $marks[ $Q ] ) && ! isset( $marks[501] ) && ! isset( $marks[502] ), 'the Simple product and the Variable control family are not marked' );
+t_check( is_array( t_vrow( 501 ) ) && is_array( t_vrow( 502 ) ) && 7001 === absint( t_vrow( 501 )['portal_variant_id'] ), 'the Variable control product\'s variations are bound by GUID and portal id as before' );
+t_same( 'block', Mobo_Core_Quarantine_Sale_Guard::decide( $marks[98775], 'publish', false, true ), 'the sale guard takes a live ghost off sale (copy reason)' );
+t_same( false, Mobo_Core_Canonical_Product_Policy::takes_over( 98775, $P ), 'a ghost never outranks its Simple parent' );
+
+/* Fence + physical cleanup of proven objects, then re-probe cycles: no churn. */
+t_fence(); update_option( 'mobo_core_db_version', MOBO_CORE_VERSION );
+t_cleanup_unmarked(); t_flush();
+$outcomes = array();
+for ( $cycle = 0; $cycle < 3; $cycle++ ) {
+	foreach ( $all_ghosts as $g ) { $outcomes[] = $R::reprobe_quarantined_object( $g ); t_flush(); }
+}
+t_same( array( 'keep' ), array_values( array_unique( $outcomes ) ), 're-probe keeps every ghost on every cycle' );
+t_same( 0, (int) t_var( "SELECT COUNT(*) FROM wp_mobo_variants WHERE woo_product_id={$P} OR LOWER(variant_guid)=LOWER('{$VG}')" ), 'no re-probe cycle bound the GUID to any ghost (no churn)' );
+t_same( 13, Mobo_Core_Migration_Quarantine::count(), 'the marks are stable' );
+t_same( $VG, get_post_meta( $P, 'variant_guid', true ), 'post-fence the Simple product reads its own variant GUID' );
+t_same( '', get_post_meta( 98775, 'variant_guid', true ), 'post-fence a ghost reads no variant GUID' );
+t_same( false, update_post_meta( 98775, 'variant_guid', $VG ), 'post-fence a runtime write of the Simple GUID onto a ghost is refused' );
+t_same( null, t_vrow( 98775 ), '...and wrote nothing' );
+
+/* ================================================================== [3] repair after the fresh proof */
+echo "[3] 10.34.79 repair after a fresh 10.33.x upgrade\n";
+$prow_before = t_prow( $P );
+Mobo_Core_Simple_Identity_Repair::schedule( '10.33.68' );
+t_check( Mobo_Core_Simple_Identity_Repair::due(), 'a 10.33.68 -> 10.34.79 upgrade arms the repair' );
+update_option( 'mobo_core_db_version', '10.33.68' );
+$early = Mobo_Core_Simple_Identity_Repair::run_batch( 50 ); t_flush();
+t_check( 'waiting' === $early['status'] && 0 === $early['examined'] && 'publish' === get_post_status( 98775 ), 'before the stamp the repair waits and touches nothing' );
+update_option( 'mobo_core_db_version', MOBO_CORE_VERSION );
+for ( $i = 0; $i < 20 && Mobo_Core_Simple_Identity_Repair::due(); $i++ ) { Mobo_Core_Simple_Identity_Repair::run_batch( 5 ); t_flush(); }
+t_check( ! Mobo_Core_Simple_Identity_Repair::due(), 'the repair completes in bounded batches' );
+$res = get_option( Mobo_Core_Simple_Identity_Repair::RESULT_OPTION, array() );
+t_same( 13, (int) ( $res['repaired'] ?? 0 ), 'all 13 ghosts repaired' );
+$trashed = 0; $snap_ok = 0;
+foreach ( $all_ghosts as $g ) {
+	if ( 'trash' === get_post_status( $g ) && 'authoritative-variable-to-simple' === get_post_meta( $g, '_mobo_variation_quarantine_reason', true ) ) { $trashed++; }
+	$snap = json_decode( (string) get_post_meta( $g, '_mobo_variation_previous_identity', true ), true );
+	if ( is_array( $snap ) && in_array( $VG, (array) ( $snap['variant_guid'] ?? array() ), true ) ) { $snap_ok++; }
+}
+t_same( 13, $trashed, 'every ghost is in the variable->simple quarantine state (Trash + authoritative-variable-to-simple)' );
+t_same( 13, $snap_ok, 'every ghost keeps its identity snapshot (the Simple GUID) in the quarantine marker' );
+t_same( 0, Mobo_Core_Migration_Quarantine::count(), 'the migration-quarantine marks are released' );
+t_same( 0, (int) t_var( "SELECT COUNT(*) FROM wp_mobo_product_map WHERE object_type='variation' AND wp_post_id={$GHOSTS[5]}" ), 'the Product Map row naming a ghost (29922) is removed' );
+t_same( 0, (int) t_var( 'SELECT COUNT(*) FROM wp_postmeta WHERE post_id IN (' . implode( ',', $all_ghosts ) . ") AND meta_key IN ('variant_guid','portal_variant_id','product_guid')" ), 'no legacy identity rows remain on the ghosts' );
+t_same( $prow_before, t_prow( $P ), 'the Simple product\'s Custom row (identity) is unchanged' );
+t_same( $parent_meta_before, $wpdb->get_results( "SELECT meta_key, meta_value FROM wp_postmeta WHERE post_id={$P} AND meta_key IN ('_price','_stock','_stock_status') ORDER BY meta_key", ARRAY_A ), 'the Simple product\'s price and stock are unchanged' );
+t_same( 'publish', get_post_status( $P ), 'the Simple product stays published' );
+t_same( 0, $R::physical_residue_count(), 'no physical identity residue is left (the late-residue pass has nothing to redo)' );
+
+/* ================================================================== [4] repair on a 10.34.78 state, twice */
+echo "[4] repair on an already-migrated 10.34.78 state (run twice)\n";
+t_reset_world();
+t_post( $P, 'product' ); t_set_type( $P, 'simple' );
+t_raw_meta( $P, array( '_price' => '1250000', '_stock' => '7', '_stock_status' => 'instock' ) );
+foreach ( $GHOSTS as $g ) { t_post( $g, 'product_variation', 'publish', $P ); t_raw_meta( $g, array( '_price' => '990000', '_stock' => '3', '_stock_status' => 'instock' ) ); }
+t_map( $PG, $P, 'product' );
+t_map( $VG, 98777, 'variation', $PG, 29922 ); /* the map row names a ghost that is NOT the bound one */
+$wpdb->query( "INSERT INTO wp_mobo_products (connection_id,product_guid,woo_product_id,portal_product_id,simple_variant_guid,simple_portal_variant_id,created_at,updated_at) VALUES (1,'{$PG}',{$P},{$PPID},'{$VG}',{$PVID},NOW(),NOW())" );
+/* 10.34.78 bound ghost 98775 (portal id copied from its legacy rows makes the sale edge real). */
+$wpdb->query( "INSERT INTO wp_mobo_variants (connection_id,variant_guid,product_guid,woo_variation_id,woo_product_id,portal_variant_id,created_at,updated_at) VALUES (1,'{$VG}','{$PG}',98775,{$P},{$PVID},NOW(),NOW())" );
+foreach ( $GHOSTS as $g ) {
+	if ( 98775 === $g ) { continue; }
+	t_raw_meta( $g, array( 'variant_guid' => $VG, 'portal_variant_id' => (string) $PVID ) ); /* marked objects keep their legacy rows */
+	Mobo_Core_Migration_Quarantine::mark( $g, 'identity', 'identity_owned_by_other_object', '#98775' );
+}
+/* An unrelated mark (another object, another reason) must survive the repair. */
+t_post( 900, 'product', 'publish' ); Mobo_Core_Migration_Quarantine::mark( 900, 'identity', 'malformed_identity', '' );
+update_option( Mobo_Core_Migration_Quarantine::REPROBE_OPTION, time() + 3600 );
+t_fence(); update_option( 'mobo_core_db_version', '10.34.78' ); t_flush();
+$prow_before = t_prow( $P );
+$parent_meta_before = $wpdb->get_results( "SELECT meta_key, meta_value FROM wp_postmeta WHERE post_id={$P} ORDER BY meta_key", ARRAY_A );
+
+echo "[5] ghosts are never sold\n";
+t_same( $PVID, absint( t_vrow( 98775 )['portal_variant_id'] ), '10.34.78 state: the bound ghost carries the Simple\'s portal variant id' );
+t_same( false, t_purchasable( 98775 ), 'before the repair: the bound ghost (published, in stock, old price) is not purchasable (shared rule guard)' );
+t_same( false, t_purchasable( 98776 ), 'before the repair: an unbound ghost is not purchasable either' );
+t_same( 0, t_portal_variant_id( 98775, 98775 ), 'a hand-crafted ghost line resolves no Source variant (held for review, never bought)' );
+t_same( 0, t_portal_variant_id( 98775, $P ), '...not even through the parent fallback' );
+t_same( $PVID, t_portal_variant_id( 0, $P ), 'the Simple product\'s own line still resolves its portal variant' );
+
+update_option( 'mobo_core_db_version', MOBO_CORE_VERSION );
+Mobo_Core_Simple_Identity_Repair::schedule( '10.34.78' );
+t_check( Mobo_Core_Simple_Identity_Repair::due(), 'a 10.34.78 -> 10.34.79 upgrade arms the repair' );
+for ( $i = 0; $i < 20 && Mobo_Core_Simple_Identity_Repair::due(); $i++ ) { Mobo_Core_Simple_Identity_Repair::run_batch( 4 ); t_flush(); }
+$res = get_option( Mobo_Core_Simple_Identity_Repair::RESULT_OPTION, array() );
+t_same( 12, (int) ( $res['repaired'] ?? 0 ), 'run 1: all 12 ghosts repaired' );
+t_same( 0, (int) ( $res["held"] ?? 0 ), "run 1: nothing held" );
+t_same( null, t_vrow( 98775 ), 'the wrong binding (variants row of ghost 98775) is removed' );
+t_same( 0, (int) t_var( "SELECT COUNT(*) FROM wp_mobo_product_map WHERE object_type='variation'" ), 'the Product Map row 29922 naming a ghost is removed' );
+t_same( 1, (int) t_var( "SELECT COUNT(*) FROM wp_mobo_product_map WHERE object_type='product' AND wp_post_id={$P}" ), 'the Simple product\'s own map row stays' );
+$trashed = 0; foreach ( $GHOSTS as $g ) { if ( 'trash' === get_post_status( $g ) && 'authoritative-variable-to-simple' === get_post_meta( $g, '_mobo_variation_quarantine_reason', true ) ) { $trashed++; } }
+t_same( 12, $trashed, 'all 12 ghosts are in the variable->simple quarantine state' );
+$ctx = json_decode( (string) get_post_meta( 98775, '_mobo_variation_quarantine_context', true ), true );
+t_check( is_array( $ctx ) && $P === absint( $ctx['parentId'] ?? 0 ) && in_array( 'variants_row', (array) ( $ctx['claims'] ?? array() ), true ), 'the quarantine context records the parent and the evidence' );
+$snap = json_decode( (string) get_post_meta( 98775, '_mobo_variation_previous_identity', true ), true );
+t_check( is_array( $snap ) && in_array( $VG, (array) $snap['variant_guid'], true ) && in_array( (string) $PVID, array_map( 'strval', (array) $snap['portal_variant_id'] ), true ), 'the bound ghost\'s snapshot keeps its Custom identity (GUID + portal id)' );
+t_same( array( 900 ), Mobo_Core_Migration_Quarantine::ids(), 'the 11 ghost marks are released; the unrelated mark stays' );
+t_same( 0, absint( get_option( Mobo_Core_Migration_Quarantine::REPROBE_OPTION, -1 ) ), 'a re-probe of the remaining marks is requested' );
+t_same( $prow_before, t_prow( $P ), 'the Simple product\'s simple identity is untouched' );
+t_same( $parent_meta_before, $wpdb->get_results( "SELECT meta_key, meta_value FROM wp_postmeta WHERE post_id={$P} ORDER BY meta_key", ARRAY_A ), 'the Simple product\'s price, stock and meta are untouched' );
+t_same( false, t_purchasable( 98775 ), 'after the repair: the ghost is in Trash, not purchasable' );
+t_same( 0, t_portal_variant_id( 98775, 98775 ), 'after the repair: a stale cart line of the ghost resolves no Source variant' );
+t_same( $PVID, t_portal_variant_id( 0, $P ), 'after the repair: the Simple product still sells with its own identity' );
+/* Run 2: re-armed from scratch; nothing to do, nothing changes. */
+$fingerprint = static function () use ( $wpdb ) { return md5( json_encode( array( $wpdb->get_results( 'SELECT * FROM wp_posts ORDER BY ID', ARRAY_A ), $wpdb->get_results( "SELECT post_id, meta_key, meta_value FROM wp_postmeta WHERE meta_key NOT IN ('_mobo_variation_quarantined_at','_mobo_quarantine_released') ORDER BY meta_id", ARRAY_A ), $wpdb->get_results( 'SELECT * FROM wp_mobo_variants ORDER BY id', ARRAY_A ), $wpdb->get_results( 'SELECT * FROM wp_mobo_product_map ORDER BY id', ARRAY_A ) ) ) ); };
+$before2 = $fingerprint();
+Mobo_Core_Simple_Identity_Repair::schedule( '10.34.78' );
+for ( $i = 0; $i < 20 && Mobo_Core_Simple_Identity_Repair::due(); $i++ ) { Mobo_Core_Simple_Identity_Repair::run_batch( 4 ); t_flush(); }
+$res2 = get_option( Mobo_Core_Simple_Identity_Repair::RESULT_OPTION, array() );
+t_same( 0, (int) ( $res2['repaired'] ?? 0 ), 'run 2: nothing to repair' );
+t_same( $before2, $fingerprint(), 'run 2: posts, meta, variants and map unchanged (idempotent)' );
+/* Resume after a kill between the quarantine and the mark release. */
+t_post( 98790, 'product_variation', 'publish', $P ); t_raw_meta( 98790, array( 'variant_guid' => $VG, '_price' => '1' ) );
+Mobo_Core_Migration_Quarantine::mark( 98790, 'identity', 'identity_owned_by_other_object', '#' . $P );
+$GLOBALS['wpdb']->fail_like = array( "DELETE FROM wp_postmeta WHERE post_id=98790 AND meta_key IN" );
+Mobo_Core_Simple_Identity_Repair::schedule( '10.34.78' );
+Mobo_Core_Simple_Identity_Repair::run_batch( 50 ); t_flush();
+t_same( 'trash', get_post_status( 98790 ), 'kill simulation: the ghost already went to Trash (off sale first)' );
+t_check( Mobo_Core_Migration_Quarantine::is_marked( 98790 ), 'kill simulation: the legacy cleanup failed, the mark is kept (held, reported)' );
+$st = get_option( Mobo_Core_Simple_Identity_Repair::STATE_OPTION, array() );
+t_same( 1, (int) ( $st['held'] ?? 0 ), 'kill simulation: the child is reported as held' );
+for ( $i = 0; $i < 20 && Mobo_Core_Simple_Identity_Repair::due(); $i++ ) { Mobo_Core_Simple_Identity_Repair::run_batch( 50 ); t_flush(); }
+$res4 = get_option( Mobo_Core_Simple_Identity_Repair::RESULT_OPTION, array() );
+t_same( 1, (int) ( $res4['held'] ?? 0 ), 'a persistent failure stays held after the bounded retry passes (no loop)' );
+t_same( 3, (int) ( $res4['pass'] ?? 0 ), '...after exactly MAX_PASSES passes' );
+t_same( false, t_purchasable( 98790 ), 'the held child is not purchasable' );
+$GLOBALS['wpdb']->fail_like = array();
+Mobo_Core_Simple_Identity_Repair::schedule( '10.34.78' );
+for ( $i = 0; $i < 20 && Mobo_Core_Simple_Identity_Repair::due(); $i++ ) { Mobo_Core_Simple_Identity_Repair::run_batch( 50 ); t_flush(); }
+t_check( ! Mobo_Core_Migration_Quarantine::is_marked( 98790 ) && 0 === (int) t_var( "SELECT COUNT(*) FROM wp_postmeta WHERE post_id=98790 AND meta_key='variant_guid'" ), 'once the failure clears, the next pass resumes its own repair: legacy rows removed, mark released' );
+$res5 = get_option( Mobo_Core_Simple_Identity_Repair::RESULT_OPTION, array() );
+t_same( 0, (int) ( $res5['held'] ?? 0 ), '...nothing held any more' );
+
+/* ================================================================== [6] conversion cycle */
+echo "[6] conversion cycle Variable -> Simple -> Variable -> Simple\n";
+t_reset_world(); t_fence(); update_option( 'mobo_core_db_version', MOBO_CORE_VERSION );
+$X = 700; $XG = 'cccccccc-0000-4000-8000-000000000700'; $XPP = 9100;
+$VA = 'cccccccc-0000-4000-8000-0000000007a0'; $VB = 'cccccccc-0000-4000-8000-0000000007b0'; $VS = 'cccccccc-0000-4000-8000-0000000007f0'; $VC = 'cccccccc-0000-4000-8000-0000000007c0';
+$map = new Mobo_Core_Product_Map();
+t_post( $X, 'product' ); t_set_type( $X, 'variable' );
+t_check( $prepo->terminal_bind_product( $X, $XG ) && $prepo->terminal_set_portal_product_id( $X, $XPP ), 'stage 0: product identity bound' );
+/* Sync simulator: the same identity calls the plugin's sync path makes (update_post_meta
+ * through the terminal filters; Variable->Simple = force_product_simple_if_needed: owned
+ * children quarantined first via the shared lifecycle policy, then the type, then the
+ * simple identity; Simple->Variable = ensure_product_type_for_variants: to_variable first,
+ * then clear_simple_variant_mapping_from_parent, then the variations). */
+$next_post = 710;
+$sync_variable = static function ( $variants ) use ( $X, $XG, &$next_post, $map ) {
+	t_set_type( $X, 'variable' ); /* Mobo_Core_Product_Type_Policy::to_variable() */
+	foreach ( array( 'portal_variant_id', 'mobo_portal_variant_id', '_mobo_portal_variant_id', 'variant_guid', 'mobo_variant_guid', '_mobo_variant_guid' ) as $k ) { delete_post_meta( $X, $k ); }
+	t_flush();
+	$ids = array();
+	foreach ( $variants as $guid => $v ) {
+		$id = 0;
+		$found = $GLOBALS['wpdb']->get_var( $GLOBALS['wpdb']->prepare( "SELECT p.ID FROM wp_posts p INNER JOIN wp_mobo_variants c ON c.woo_variation_id=p.ID WHERE c.connection_id=1 AND p.post_status IN ('publish','private','draft') AND c.variant_guid=%s LIMIT 1", $guid ) );
+		if ( $found ) { $id = (int) $found; } else { $id = $next_post++; t_post( $id, 'product_variation', 'publish', $X ); }
+		$ok = update_post_meta( $id, 'variant_guid', $guid ) && update_post_meta( $id, 'portal_variant_id', $v[0] );
+		update_post_meta( $id, '_price', $v[1] ); update_post_meta( $id, '_stock', $v[2] );
+		$GLOBALS['link']->query( sprintf( "INSERT INTO wp_mobo_product_map (connection_id,remote_guid,wp_post_id,object_type,parent_remote_guid,created_at,updated_at) VALUES (1,'%s',%d,'variation','%s',NOW(),NOW()) ON DUPLICATE KEY UPDATE wp_post_id=VALUES(wp_post_id)", $guid, $id, $XG ) );
+		$ids[ $guid ] = array( $id, $ok );
+		t_flush();
+	}
+	return $ids;
+};
+$sync_simple = static function ( $guid, $pvid, $price, $stock ) use ( $X, $map ) {
+	$children = $GLOBALS['wpdb']->get_col( "SELECT ID FROM wp_posts WHERE post_parent={$X} AND post_type='product_variation' AND post_status IN ('publish','private','draft','pending') ORDER BY ID" );
+	foreach ( $children as $c ) {
+		$identity = Mobo_Core_Variation_Lifecycle_Policy::inspect_identity( (int) $c );
+		if ( is_wp_error( $identity ) ) { return $identity; }
+		if ( empty( $identity['owned'] ) ) { continue; }
+		$r = Mobo_Core_Variation_Lifecycle_Policy::quarantine( (int) $c, 'authoritative-variable-to-simple', array( 'parentId' => $X ), $map );
+		if ( is_wp_error( $r ) ) { return $r; }
+		t_flush();
+	}
+	t_set_type( $X, 'simple' ); /* Mobo_Core_Product_Type_Policy::to_simple_preserving_variations() */
+	$ok = update_post_meta( $X, 'variant_guid', $guid ) && update_post_meta( $X, 'portal_variant_id', $pvid );
+	update_post_meta( $X, '_price', $price ); update_post_meta( $X, '_stock', $stock );
+	t_flush();
+	return $ok;
+};
+/* Price/stock sync event for one Source variant GUID: the plugin's resolution order
+ * (variants table -> variation; else the Simple product's simple_variant_guid). */
+$resolve = static function ( $guid ) {
+	$v = $GLOBALS['wpdb']->get_var( $GLOBALS['wpdb']->prepare( "SELECT p.ID FROM wp_posts p INNER JOIN wp_mobo_variants c ON c.woo_variation_id=p.ID WHERE c.connection_id=1 AND p.post_type='product_variation' AND p.post_status IN ('publish','private','draft','trash') AND c.variant_guid=%s ORDER BY p.ID ASC LIMIT 1", $guid ) );
+	if ( $v ) { return (int) $v; }
+	return (int) $GLOBALS['wpdb']->get_var( $GLOBALS['wpdb']->prepare( 'SELECT woo_product_id FROM wp_mobo_products WHERE connection_id=1 AND simple_variant_guid=%s LIMIT 1', $guid ) );
+};
+
+/* Stage 1: Variable with A, B. */
+$s1 = $sync_variable( array( $VA => array( 501, '100', '5' ), $VB => array( 502, '200', '6' ) ) );
+$a1 = $s1[ $VA ][0]; $b1 = $s1[ $VB ][0];
+t_check( $s1[ $VA ][1] && $s1[ $VB ][1], 'stage 1 (Variable): variations bind by GUID and portal id' );
+t_same( $a1, $resolve( $VA ), 'stage 1: a price/stock event for A targets variation A' );
+t_check( '100' === (string) get_post_meta( $a1, '_price', true ) && '6' === (string) get_post_meta( $b1, '_stock', true ), 'stage 1: price and stock synced on the variations' );
+t_same( 501, t_portal_variant_id( $a1, $a1 ), 'stage 1: checkout line of A resolves portal variant 501' );
+t_same( true, t_purchasable( $a1 ), 'stage 1: variations of a Variable product stay purchasable' );
+
+/* Stage 2: Simple with its own variant S. */
+t_same( true, $sync_simple( $VS, 600, '300', '9' ), 'stage 2 (Simple): owned children quarantined, simple identity written' );
+t_check( 'trash' === get_post_status( $a1 ) && 'trash' === get_post_status( $b1 ) && null === t_vrow( $a1 ) && null === t_vrow( $b1 ), 'stage 2: old variations in the variable->simple quarantine (Trash, no binding)' );
+t_same( 0, (int) t_var( "SELECT COUNT(*) FROM wp_mobo_product_map WHERE object_type='variation'" ), 'stage 2: their map rows are removed' );
+t_same( $X, $resolve( $VS ), 'stage 2: a price/stock event for S targets the Simple product' );
+t_check( '300' === (string) get_post_meta( $X, '_price', true ) && '9' === (string) get_post_meta( $X, '_stock', true ), 'stage 2: price and stock synced on the Simple product' );
+t_same( 600, t_portal_variant_id( 0, $X ), 'stage 2: checkout line of the Simple product resolves portal variant 600' );
+t_same( 0, t_portal_variant_id( $a1, $a1 ), 'stage 2: a stale cart line of old variation A resolves nothing' );
+t_same( false, t_purchasable( $a1 ), 'stage 2: old variation A is not purchasable' );
+t_same( false, update_post_meta( $a1, 'variant_guid', $VS ), 'stage 2: a leftover child can never take the Simple GUID' );
+
+/* Stage 3: Variable again; the Source reuses S as a variation GUID and adds C. */
+$s3 = $sync_variable( array( $VA => array( 501, '110', '4' ), $VS => array( 600, '310', '8' ), $VC => array( 503, '410', '2' ) ) );
+t_check( $s3[ $VA ][1] && $s3[ $VS ][1] && $s3[ $VC ][1], 'stage 3 (Variable again): new variations bind A, S (the former Simple variant) and C' );
+t_same( '', (string) ( t_prow( $X )['simple_variant_guid'] ?? '' ), 'stage 3: the parent\'s simple identity is cleared by the normal path' );
+$s_var = $s3[ $VS ][0];
+t_same( $s_var, $resolve( $VS ), 'stage 3: a price/stock event for S now targets the S variation' );
+t_check( '310' === (string) get_post_meta( $s_var, '_price', true ) && '8' === (string) get_post_meta( $s_var, '_stock', true ), 'stage 3: price and stock synced on the variation' );
+t_same( 600, t_portal_variant_id( $s_var, $s_var ), 'stage 3: checkout line of variation S resolves portal variant 600' );
+t_same( 503, t_portal_variant_id( $s3[ $VC ][0], $s3[ $VC ][0] ), 'stage 3: checkout line of variation C resolves portal variant 503' );
+t_same( true, t_purchasable( $s_var ), 'stage 3: the new variations are purchasable' );
+t_check( 'trash' === get_post_status( $a1 ) && $a1 !== $s3[ $VA ][0], 'stage 3: the stage-1 quarantined post stays in Trash (A got a fresh variation, as today)' );
+
+/* Stage 4: Simple again with S. */
+t_same( true, $sync_simple( $VS, 600, '320', '1' ), 'stage 4 (Simple again): children quarantined, simple identity S written' );
+t_same( 0, (int) t_var( "SELECT COUNT(*) FROM wp_mobo_variants WHERE woo_product_id={$X}" ), 'stage 4: no variation binding left' );
+t_same( $X, $resolve( $VS ), 'stage 4: a price/stock event for S targets the Simple product again' );
+t_check( '320' === (string) get_post_meta( $X, '_price', true ) && '1' === (string) get_post_meta( $X, '_stock', true ), 'stage 4: price and stock synced on the Simple product' );
+t_same( 600, t_portal_variant_id( 0, $X ), 'stage 4: checkout line of the Simple product resolves portal variant 600' );
+t_same( 0, t_portal_variant_id( $s_var, $s_var ), 'stage 4: a stale cart line of the S variation resolves nothing' );
+t_same( false, t_purchasable( $s_var ), 'stage 4: the S variation is not purchasable' );
+/* The repair finds nothing to do on a correctly converted product. */
+Mobo_Core_Simple_Identity_Repair::schedule( '10.34.78' );
+for ( $i = 0; $i < 10 && Mobo_Core_Simple_Identity_Repair::due(); $i++ ) { Mobo_Core_Simple_Identity_Repair::run_batch( 10 ); t_flush(); }
+$res = get_option( Mobo_Core_Simple_Identity_Repair::RESULT_OPTION, array() );
+t_same( 0, (int) ( $res['repaired'] ?? 0 ), 'the repair leaves a normally converted product alone' );
+
+echo "\n" . ( $GLOBALS['fails'] ? "FAILED: {$GLOBALS['fails']} of {$GLOBALS['checks']}" : "ALL PASS ({$GLOBALS['checks']} checks)" ) . ' (PHP ' . PHP_VERSION . ")\n";
+exit( $GLOBALS['fails'] ? 1 : 0 );

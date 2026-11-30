@@ -208,6 +208,7 @@ class Mobo_Core_Migration {
 		self::apply_103466_custom_variant_authority_residue_finalization_schedule( $previous_version );
 		self::apply_103467_variant_checkpoint_order_residue_finalization_schedule( $previous_version );
 		self::apply_103473_post_upgrade_convergence_recovery_schedule( $previous_version );
+		self::apply_103479_simple_identity_repair_schedule( $previous_version );
 		self::maybe_mark_legacy_repair_required( '' );
 		self::seed_product_map_from_legacy_meta();
 		$operational_meta_ready = self::migrate_103394_operational_postmeta_retirement();
@@ -359,6 +360,7 @@ class Mobo_Core_Migration {
 		self::apply_103466_custom_variant_authority_residue_finalization_schedule( $current );
 		self::apply_103467_variant_checkpoint_order_residue_finalization_schedule( $current );
 		self::apply_103473_post_upgrade_convergence_recovery_schedule( $current );
+		self::apply_103479_simple_identity_repair_schedule( $current );
 		self::maybe_mark_legacy_repair_required( $current );
 		if ( self::pass_deadline_reached() ) { return; }
 		self::seed_product_map_from_legacy_meta();
@@ -832,6 +834,7 @@ class Mobo_Core_Migration {
 		return '1' === (string) get_option( 'mobo_core_103353_convergence_residue_selfheal_pending', '0' )
 			|| '1' === (string) get_option( 'mobo_core_103454_singleton_meta_dedupe_pending', '0' )
 			|| self::revenue_ledger_backfill_due()
+			|| ( class_exists( 'Mobo_Core_Simple_Identity_Repair' ) && Mobo_Core_Simple_Identity_Repair::due() )
 			|| ( class_exists( 'Mobo_Core_Post_Upgrade_Catchup' ) && Mobo_Core_Post_Upgrade_Catchup::due() )
 			|| ( class_exists( 'Mobo_Core_Stuck_Variable_Detector' ) && method_exists( 'Mobo_Core_Stuck_Variable_Detector', 'auto_requeue_due' ) && Mobo_Core_Stuck_Variable_Detector::auto_requeue_due() )
 			|| ( class_exists( 'Mobo_Core_Revision_Intake' ) && method_exists( 'Mobo_Core_Revision_Intake', 'placeholder_cleanup_due' ) && Mobo_Core_Revision_Intake::placeholder_cleanup_due() )
@@ -906,6 +909,12 @@ class Mobo_Core_Migration {
 			return true;
 		}
 		if ( self::run_103477_revenue_ledger_backfill_step() ) {
+			return true;
+		}
+		/* 10.34.79: leftover variations of Simple products holding the Simple's own
+		 * identity -> the normal variable->simple quarantine state (bounded, resumable). */
+		if ( class_exists( 'Mobo_Core_Simple_Identity_Repair' ) && Mobo_Core_Simple_Identity_Repair::due() ) {
+			self::run_103479_simple_identity_repair();
 			return true;
 		}
 		/* Batch G2: one-time catch-up for orders that reached processing during the
@@ -1363,6 +1372,8 @@ class Mobo_Core_Migration {
 			'singletonPending' => '1' === (string) get_option( 'mobo_core_103454_singleton_meta_dedupe_pending', '0' ),
 			'singletonRemaining' => absint( $singleton_result['remaining'] ?? 0 ),
 			'singletonCursor' => absint( get_option( 'mobo_core_103454_singleton_meta_dedupe_cursor', 0 ) ),
+			'simpleIdentityPending' => '1' === (string) get_option( 'mobo_core_103479_simple_identity_repair_pending', '0' ),
+			'simpleIdentityState' => get_option( 'mobo_core_103479_simple_identity_repair_state', array() ),
 			'marked' => class_exists( 'Mobo_Core_Migration_Quarantine' ) ? Mobo_Core_Migration_Quarantine::count() : 0,
 		) );
 		if ( class_exists( 'Mobo_Core_Storage_Backfill' ) && method_exists( 'Mobo_Core_Storage_Backfill', 'progress_state' ) ) {
@@ -5834,6 +5845,49 @@ class Mobo_Core_Migration {
 		}
 		update_option( 'mobo_core_103473_post_upgrade_convergence_pending', '1', false );
 		update_option( 'mobo_core_103473_post_upgrade_convergence_scheduled_at', time(), false );
+	}
+
+	/**
+	 * 10.34.79: arm the Simple-identity repair (Mobo_Core_Simple_Identity_Repair) for
+	 * every upgrade from an older build (10.34.78 as well as 10.33.x). It runs after
+	 * the stamp, from the locked budgeted slice, in the Default Connection.
+	 *
+	 * @param string $previous_version Previously stored plugin DB version.
+	 * @return void
+	 */
+	private static function apply_103479_simple_identity_repair_schedule( $previous_version ) {
+		if ( class_exists( 'Mobo_Core_Simple_Identity_Repair' ) ) {
+			Mobo_Core_Simple_Identity_Repair::schedule( $previous_version );
+		}
+	}
+
+	/**
+	 * One bounded Simple-identity repair pass (Default Connection, locked slice only).
+	 *
+	 * @return bool True when a pass ran.
+	 */
+	private static function run_103479_simple_identity_repair() {
+		if ( '' === self::$budgeted_slice_lock_token || ! class_exists( 'Mobo_Core_Connection_Repository' ) || ! class_exists( 'Mobo_Core_Connection_Context' ) ) {
+			return false;
+		}
+		$default    = Mobo_Core_Connection_Repository::get_default();
+		$default_id = is_array( $default ) ? absint( $default['id'] ?? 0 ) : 0;
+		if ( $default_id <= 0 ) {
+			return false;
+		}
+		$runner = static function () {
+			$result = Mobo_Core_Simple_Identity_Repair::run_batch( Mobo_Core_Simple_Identity_Repair::BATCH );
+			update_option( 'mobo_core_103479_simple_identity_repair_last', $result, false );
+			return true;
+		};
+		$current_id = absint( Mobo_Core_Connection_Context::get_current_connection_id() );
+		if ( $current_id === $default_id ) {
+			return (bool) $runner();
+		}
+		if ( $current_id > 0 ) {
+			return false;
+		}
+		return (bool) Mobo_Core_Connection_Context::run( $default_id, $runner );
 	}
 
 	private static function run_103353_convergence_residue_selfheal() {

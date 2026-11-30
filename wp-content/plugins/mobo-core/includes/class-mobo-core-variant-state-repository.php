@@ -21,6 +21,21 @@ final class Mobo_Core_Variant_State_Repository {
 		return null !== $owner && absint( $owner ) !== $connection_id;
 	}
 
+	/**
+	 * 10.34.79 shared rule (Mobo_Core_Simple_Identity_Rule): while the parent is a
+	 * Simple product, its own simple identity outranks any child variation. A
+	 * child of a Simple product never binds that GUID or (portal product, portal
+	 * variant) pair. A read error refuses too (fail closed).
+	 *
+	 * @return bool True when the bind must be refused.
+	 */
+	private function simple_parent_refuses( $woo_variation_id, $woo_product_id, $variant_guid, $portal_variant_id = 0 ) {
+		$woo_variation_id = absint( $woo_variation_id );
+		if ( $woo_variation_id <= 0 || ! class_exists( 'Mobo_Core_Simple_Identity_Rule' ) ) { return false; }
+		$owner = Mobo_Core_Simple_Identity_Rule::simple_owner_of_child( $woo_variation_id, (string) $variant_guid, absint( $portal_variant_id ), 0, absint( $woo_product_id ) );
+		return 0 !== $owner;
+	}
+
 	/** @return string */
 	public static function table_name() {
 		return Mobo_Core_Storage_Schema::table_name( 'variants' );
@@ -77,6 +92,7 @@ final class Mobo_Core_Variant_State_Repository {
 		$woo_product_id    = absint( $woo_product_id );
 		$portal_variant_id = absint( $portal_variant_id );
 		if ( $this->woo_owner_conflicts( $woo_variation_id, $connection_id ) ) { return false; }
+		if ( $this->simple_parent_refuses( $woo_variation_id, $woo_product_id, $variant_guid, $portal_variant_id ) ) { return false; }
 		$sql               = "INSERT INTO {$table}
 			(connection_id, variant_guid, product_guid, woo_variation_id, woo_product_id, portal_variant_id, created_at, updated_at)
 			VALUES (%d, %s, %s, NULLIF(%d,0), NULLIF(%d,0), NULLIF(%d,0), %s, %s)
@@ -201,6 +217,7 @@ final class Mobo_Core_Variant_State_Repository {
 		$woo_product_id    = absint( $woo_product_id );
 		$portal_variant_id = absint( $portal_variant_id );
 		if ( $this->woo_owner_conflicts( $woo_variation_id, $connection_id ) ) { return false; }
+		if ( $this->simple_parent_refuses( $woo_variation_id, $woo_product_id, $variant_guid, $portal_variant_id ) ) { return false; }
 		$desired_revision  = max( 0, (int) $desired_revision );
 		$applied_revision  = max( 0, (int) $applied_revision );
 		$desired_revision  = max( $desired_revision, $applied_revision );
@@ -308,6 +325,9 @@ final class Mobo_Core_Variant_State_Repository {
 		$product_guid = sanitize_text_field( (string) $product_guid );
 		if ( $connection_id <= 0 || $woo_variation_id <= 0 || $woo_product_id <= 0 || ! Mobo_Core_Remote_Identity_Policy::is_valid( $variant_guid ) || ! Mobo_Core_Remote_Identity_Policy::is_valid( $product_guid ) || ! Mobo_Core_Storage_Schema::is_ready() ) { return false; }
 		if ( $this->woo_owner_conflicts( $woo_variation_id, $connection_id ) ) { return false; }
+		/* 10.34.79: uniqueness is not only per table: a child of a Simple product
+		 * never takes the Simple's own identity (see simple_parent_refuses()). */
+		if ( $this->simple_parent_refuses( $woo_variation_id, $woo_product_id, $variant_guid, 0 ) ) { return false; }
 		$table = self::table_name();
 		$row = $this->get_by_woo_variation_id( $woo_variation_id );
 		if ( is_array( $row ) ) {
@@ -332,6 +352,8 @@ final class Mobo_Core_Variant_State_Repository {
 		$connection_id = $this->connection_id();
 		$woo_variation_id = absint( $woo_variation_id ); $portal_variant_id = absint( $portal_variant_id );
 		if ( $connection_id <= 0 || $woo_variation_id <= 0 || $portal_variant_id <= 0 || ! Mobo_Core_Storage_Schema::is_ready() ) { return false; }
+		/* The (parent portal product, portal variant) pair of a Simple parent is its own. */
+		if ( $this->simple_parent_refuses( $woo_variation_id, 0, '', $portal_variant_id ) ) { return false; }
 		$table = self::table_name();
 		$result = $wpdb->query( $wpdb->prepare( "UPDATE {$table} SET portal_variant_id=%d,updated_at=%s WHERE connection_id=%d AND woo_variation_id=%d", $portal_variant_id, current_time( 'mysql', true ), $connection_id, $woo_variation_id ) );
 		if ( false === $result ) { return false; }

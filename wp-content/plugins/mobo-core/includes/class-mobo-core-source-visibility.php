@@ -670,6 +670,25 @@ final class Mobo_Core_Source_Visibility {
 			|| '1' === (string) get_post_meta( $parent_id, self::META_QUARANTINE_BLOCKED, true ) );
 	}
 
+	/**
+	 * 10.34.79 shared rule (Mobo_Core_Simple_Identity_Rule): a variation whose parent
+	 * is a Simple Mobo product with its own simple identity is a leftover of an older
+	 * Variable shape (for example a hand-crafted add-to-cart of a ghost variation at
+	 * its frozen price). It is not purchasable. A Variable parent is never affected.
+	 *
+	 * @param mixed $product Product.
+	 * @return bool
+	 */
+	public static function leftover_simple_child_blocks( $product ) {
+		if ( ! is_object( $product ) || ! method_exists( $product, 'get_id' ) || ! method_exists( $product, 'get_parent_id' ) || ! class_exists( 'Mobo_Core_Simple_Identity_Rule' ) ) {
+			return false;
+		}
+		if ( absint( $product->get_parent_id() ) <= 0 ) {
+			return false;
+		}
+		return Mobo_Core_Simple_Identity_Rule::is_leftover_child_of_simple( absint( $product->get_id() ) );
+	}
+
 	/** Customer-facing note for a temporary sales hold (stock is not changed). */
 	const HOLD_AVAILABILITY_TEXT = 'موقتاً قابل سفارش نیست';
 
@@ -677,6 +696,9 @@ final class Mobo_Core_Source_Visibility {
 	public static function filter_purchasable( $purchasable, $product = null ) {
 		if ( $purchasable && self::temporary_hold_blocks( $product ) ) {
 			return false; /* G9 apply-stuck, G3 price hold, attribute hold */
+		}
+		if ( $purchasable && self::leftover_simple_child_blocks( $product ) ) {
+			return false; /* 10.34.79: a leftover variation of a Simple Mobo product is never sold */
 		}
 		return ( $purchasable && self::is_blocked( $product ) ) ? false : $purchasable;
 	}

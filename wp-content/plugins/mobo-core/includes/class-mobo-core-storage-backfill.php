@@ -401,7 +401,19 @@ final class Mobo_Core_Storage_Backfill {
 					$result['skipped']++;
 					continue;
 				}
-				$mirrored = Mobo_Core_Storage_Bridge::mirror_variant_legacy_state( $guid, $post_id, $parent_guid, $incomplete );
+				/* 10.34.79 shared rule: a leftover child of a Simple product whose map row
+				 * names the Simple's own identity is never mirrored (the Simple parent owns
+				 * it). Not a backfill failure: it is skipped here, marked by the identity
+				 * proof and quarantined by the 10.34.79 repair. A read error retries. */
+				$simple_owner = class_exists( 'Mobo_Core_Simple_Identity_Rule' ) ? Mobo_Core_Simple_Identity_Rule::simple_owner_of_child( $post_id, $guid, 0, 0, 0, true ) : 0;
+				if ( null !== $simple_owner && $simple_owner > 0 ) {
+					$cursor = $row_id;
+					$result['processed']++;
+					$result['skipped']++;
+					$result['simpleOwned'] = absint( $result['simpleOwned'] ?? 0 ) + 1;
+					continue;
+				}
+				$mirrored = null === $simple_owner ? false : Mobo_Core_Storage_Bridge::mirror_variant_legacy_state( $guid, $post_id, $parent_guid, $incomplete );
 			}
 
 			if ( ! $mirrored ) {

@@ -568,6 +568,15 @@ final class Mobo_Core_Storage_Identity_Meta_Retirement {
 		global $wpdb;
 		$post_id = absint( $post_id ); $guid = sanitize_text_field( (string) $guid );
 		if ( ! Mobo_Core_Remote_Identity_Policy::is_valid( $guid ) ) { return 0; }
+		if ( 'product' !== $kind ) {
+			/* 10.34.79 shared rule: while the parent is Simple, its own identity (GUID or
+			 * the (portal product, portal variant) pair) outranks this child variation.
+			 * The Simple parent is reported as the owner, so leftover children of an old
+			 * Variable shape are marked against it and never bound (no churn). */
+			$simple_owner = self::simple_parent_owner( $post_id, $guid );
+			if ( null === $simple_owner ) { return null; }
+			if ( $simple_owner > 0 ) { return $simple_owner; }
+		}
 		$wpdb->last_error = '';
 		if ( 'product' === $kind ) {
 			$row = ( new Mobo_Core_Product_State_Repository() )->get_by_guid( $guid );
@@ -595,6 +604,44 @@ final class Mobo_Core_Storage_Identity_Meta_Retirement {
 		if ( $mapped > 0 && $mapped !== $post_id && in_array( get_post_type( $mapped ), array( 'product', 'product_variation' ), true )
 			&& ! ( $yields && Mobo_Core_Canonical_Product_Policy::takes_over( $post_id, $mapped ) ) ) { return $mapped; }
 		return 0;
+	}
+
+	/**
+	 * 10.34.79: the Simple parent that owns this child variation's identity claim
+	 * (Mobo_Core_Simple_Identity_Rule), using the child's resolved GUID and its own
+	 * legacy (portal product, portal variant) pair. Legacy parent postmeta counts
+	 * too: the proof may meet a child before its parent's Custom row is complete.
+	 *
+	 * @param int    $post_id Child variation id.
+	 * @param string $guid    Resolved variant GUID.
+	 * @return int|null Parent id, 0 when the rule does not apply, null on a read error.
+	 */
+	private static function simple_parent_owner( $post_id, $guid ) {
+		if ( ! class_exists( 'Mobo_Core_Simple_Identity_Rule' ) ) { return 0; }
+		$post_id = absint( $post_id );
+		if ( $post_id <= 0 || 'product_variation' !== get_post_type( $post_id ) ) { return 0; }
+		$portal_variant_id = self::family_int( $post_id, array( 'portal_variant_id', 'mobo_portal_variant_id', '_mobo_portal_variant_id', 'PortalVariantId' ) );
+		$portal_product_id = self::family_int( $post_id, array( 'portal_product_id', 'mobo_portal_product_id', '_mobo_portal_product_id', 'PortalProductId' ) );
+		if ( $portal_variant_id <= 0 ) {
+			$vrow = self::proof_variant_state_row( $post_id );
+			$portal_variant_id = is_array( $vrow ) ? absint( $vrow['portal_variant_id'] ?? 0 ) : 0;
+		}
+		return Mobo_Core_Simple_Identity_Rule::simple_owner_of_child( $post_id, (string) $guid, $portal_variant_id, $portal_product_id, 0, true );
+	}
+
+	/**
+	 * 10.34.79 repair support: remove the physical legacy identity rows of a child
+	 * variation that is already in the variable->simple quarantine state (Trash +
+	 * quarantine marker with its identity snapshot). Anything else is refused.
+	 *
+	 * @param int $post_id Variation id.
+	 * @return bool
+	 */
+	public static function delete_quarantined_child_identity_rows( $post_id ) {
+		$post_id = absint( $post_id );
+		if ( $post_id <= 0 || 'product_variation' !== get_post_type( $post_id ) || 'trash' !== sanitize_key( (string) get_post_status( $post_id ) ) ) { return false; }
+		if ( '' === trim( (string) get_post_meta( $post_id, '_mobo_variation_quarantine_reason', true ) ) ) { return false; }
+		return self::delete_legacy_identity_rows( $post_id );
 	}
 
 	/**
@@ -670,6 +717,8 @@ final class Mobo_Core_Storage_Identity_Meta_Retirement {
 				$vid   = absint( $child['ID'] );
 				$vguid = sanitize_text_field( (string) $child['vguid'] );
 				if ( $vid <= 0 || ! Mobo_Core_Remote_Identity_Policy::is_valid( $vguid ) ) { continue; }
+				/* 10.34.79: a leftover child of a Simple canonical never takes the Simple's identity. */
+				if ( class_exists( 'Mobo_Core_Simple_Identity_Rule' ) && 0 !== Mobo_Core_Simple_Identity_Rule::simple_owner_of_child( $vid, $vguid, 0, 0, $canonical, true ) ) { continue; }
 				$v_owner = absint( $wpdb->get_var( $wpdb->prepare( "SELECT woo_variation_id FROM {$cv} WHERE connection_id=%d AND variant_guid=%s LIMIT 1", $cid, $vguid ) ) );
 				$v_owner_parent = $v_owner > 0 ? absint( wp_get_post_parent_id( $v_owner ) ) : 0;
 				$v_bound = $wpdb->get_var( $wpdb->prepare( "SELECT 1 FROM {$cv} WHERE woo_variation_id=%d AND NOT (connection_id=%d AND variant_guid=%s) LIMIT 1", $vid, $cid, $vguid ) );
