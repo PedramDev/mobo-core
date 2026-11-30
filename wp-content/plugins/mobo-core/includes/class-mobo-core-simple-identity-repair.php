@@ -17,7 +17,9 @@
  * proof marked those children against their Simple parent):
  *
  *  - candidates: every child variation (any status) of a product whose Custom
- *    row carries a simple identity, scanned by child id with a durable cursor;
+ *    row carries a simple identity, in every enabled Connection, scanned by child
+ *    id with a durable cursor per Connection; each child is repaired under the
+ *    shared per-product lock after the parent type is read again (still Simple);
  *  - a child is repaired only when its variants row, its Product Map variation
  *    row or its retained legacy identity rows name the Simple parent's own GUID
  *    or (portal product, portal variant) pair, and the parent is Simple now;
@@ -33,7 +35,7 @@
  *    shared rule) and reported; the pass never blocks.
  *
  * Runs only from the locked budgeted migration slice after the database version
- * is stamped (every terminal fence active), in the Default Connection.
+ * is stamped (every terminal fence active), one Connection at a time.
  *
  * PHP 7.4 compatible.
  */
@@ -53,6 +55,7 @@ final class Mobo_Core_Simple_Identity_Repair {
 	const HELD_SAMPLE    = 50;
 	const MAX_ERRORS     = 5;
 	const MAX_PASSES     = 3;
+	const MAX_BUSY       = 30;
 
 	/** @return bool */
 	public static function due() {
@@ -74,12 +77,12 @@ final class Mobo_Core_Simple_Identity_Repair {
 			return;
 		}
 		update_option( self::PENDING_OPTION, '1', false );
-		update_option( self::STATE_OPTION, array( 'cursor' => 0, 'scheduledAt' => time(), 'from' => sanitize_text_field( $previous_version ) ), false );
+		update_option( self::STATE_OPTION, array( 'cursors' => array(), 'done' => array(), 'scheduledAt' => time(), 'from' => sanitize_text_field( $previous_version ) ), false );
 	}
 
 	/**
-	 * One bounded pass. The caller holds the migration lock and runs in the
-	 * Default Connection.
+	 * One bounded pass over the next unfinished Connection. The caller holds the
+	 * migration lock.
 	 *
 	 * @param int $limit Max children examined.
 	 * @return array{status:string,examined:int,repaired:int,held:int}
@@ -101,13 +104,84 @@ final class Mobo_Core_Simple_Identity_Repair {
 			|| ! class_exists( 'Mobo_Core_Simple_Identity_Rule' ) || ! class_exists( 'Mobo_Core_Variation_Lifecycle_Policy' ) ) {
 			return $out;
 		}
-		$connection_id = class_exists( 'Mobo_Core_Connection_Context' ) ? absint( Mobo_Core_Connection_Context::get_effective_connection_id() ) : 0;
-		if ( $connection_id <= 0 ) {
+		$connections = self::connection_ids();
+		if ( empty( $connections ) ) {
 			return $out;
 		}
 		$state  = self::state();
-		$cursor = absint( $state['cursor'] ?? 0 );
+		$done   = isset( $state['done'] ) && is_array( $state['done'] ) ? array_map( 'absint', $state['done'] ) : array();
 		$limit  = max( 1, min( 200, absint( $limit ) ) );
+		$target = 0;
+		foreach ( $connections as $cid ) {
+			if ( ! in_array( $cid, $done, true ) ) {
+				$target = $cid;
+				break;
+			}
+		}
+		if ( $target <= 0 ) {
+			/* Every enabled Connection scanned. A held child gets up to MAX_PASSES full
+			 * passes (a transient failure heals itself); then it stays held (unsellable)
+			 * and reported, never a loop. */
+			$pass = max( 1, absint( $state['pass'] ?? 1 ) );
+			if ( absint( $state['held'] ?? 0 ) > 0 && $pass < self::MAX_PASSES ) {
+				$state['pass']        = $pass + 1;
+				$state['cursors']     = array();
+				$state['done']        = array();
+				$state['held']        = 0;
+				$state['heldSamples'] = array();
+				update_option( self::STATE_OPTION, $state, false );
+				$out['status'] = 'retry-pass';
+				return $out;
+			}
+			self::complete( $state );
+			$out['status'] = 'complete';
+			return $out;
+		}
+		$runner = static function () use ( $target, $limit, &$state ) {
+			return self::scan_connection( $target, $limit, $state );
+		};
+		$current = class_exists( 'Mobo_Core_Connection_Context' ) ? absint( Mobo_Core_Connection_Context::get_effective_connection_id() ) : 0;
+		$result  = ( $current === $target || ! class_exists( 'Mobo_Core_Connection_Context' ) || ! method_exists( 'Mobo_Core_Connection_Context', 'run' ) )
+			? $runner()
+			: Mobo_Core_Connection_Context::run( $target, $runner );
+		$state['lastRunAt'] = time();
+		update_option( self::STATE_OPTION, $state, false );
+		return is_array( $result ) ? $result : $out;
+	}
+
+	/** @return int[] Enabled Connections (Default first); the effective one when unknown. */
+	private static function connection_ids() {
+		$ids = array();
+		if ( class_exists( 'Mobo_Core_Connection_Repository' ) && method_exists( 'Mobo_Core_Connection_Repository', 'list_enabled' ) ) {
+			foreach ( (array) Mobo_Core_Connection_Repository::list_enabled() as $row ) {
+				$id = is_array( $row ) ? absint( $row['id'] ?? 0 ) : 0;
+				if ( $id > 0 && ! in_array( $id, $ids, true ) ) {
+					$ids[] = $id;
+				}
+			}
+		}
+		if ( empty( $ids ) && class_exists( 'Mobo_Core_Connection_Context' ) ) {
+			$id = absint( Mobo_Core_Connection_Context::get_effective_connection_id() );
+			if ( $id > 0 ) {
+				$ids[] = $id;
+			}
+		}
+		return $ids;
+	}
+
+	/**
+	 * One bounded page of one Connection (runs inside that Connection's context).
+	 *
+	 * @param int   $connection_id Connection.
+	 * @param int   $limit         Max children examined.
+	 * @param array $state         Repair state (updated in place).
+	 * @return array
+	 */
+	private static function scan_connection( $connection_id, $limit, array &$state ) {
+		global $wpdb;
+		$out     = array( 'status' => 'progressed', 'connection' => $connection_id, 'examined' => 0, 'repaired' => 0, 'held' => 0 );
+		$cursors = isset( $state['cursors'] ) && is_array( $state['cursors'] ) ? $state['cursors'] : array();
+		$cursor  = absint( $cursors[ $connection_id ] ?? 0 );
 
 		$products = Mobo_Core_Storage_Schema::table_name( 'products' );
 		$wpdb->last_error = '';
@@ -127,20 +201,9 @@ final class Mobo_Core_Simple_Identity_Repair {
 			return $out;
 		}
 		if ( empty( $rows ) ) {
-			/* A held child gets up to MAX_PASSES full passes (a transient failure heals
-			 * itself); after that it stays held (unsellable) and reported, never a loop. */
-			$pass = max( 1, absint( $state['pass'] ?? 1 ) );
-			if ( absint( $state['held'] ?? 0 ) > 0 && $pass < self::MAX_PASSES ) {
-				$state['pass']        = $pass + 1;
-				$state['cursor']      = 0;
-				$state['held']        = 0;
-				$state['heldSamples'] = array();
-				update_option( self::STATE_OPTION, $state, false );
-				$out['status'] = 'retry-pass';
-				return $out;
-			}
-			self::complete( $state );
-			$out['status'] = 'complete';
+			$state['done']   = isset( $state['done'] ) && is_array( $state['done'] ) ? $state['done'] : array();
+			$state['done'][] = $connection_id;
+			$out['status']   = 'connection-done';
 			return $out;
 		}
 		foreach ( $rows as $row ) {
@@ -151,6 +214,19 @@ final class Mobo_Core_Simple_Identity_Repair {
 			$parent = absint( $row['parent_id'] ?? 0 );
 			$out['examined']++;
 			$outcome = self::repair_child( $child, $parent, $connection_id );
+			if ( 'busy' === $outcome ) {
+				/* A product writer holds the lock: defer this child to the next batch
+				 * (cursor not advanced). Only a lock that stays busy for MAX_BUSY
+				 * batches turns into a held (unsellable, reported) child. */
+				$busy = absint( $state['busyChild'] ?? 0 ) === $child ? absint( $state['busyCount'] ?? 0 ) + 1 : 1;
+				$state['busyChild'] = $child;
+				$state['busyCount'] = $busy;
+				if ( $busy < self::MAX_BUSY ) {
+					$out['status'] = 'deferred-busy';
+					break;
+				}
+				$outcome = self::held( $child, $parent, 'product_lock_busy', '' );
+			}
 			if ( 'error' === $outcome ) {
 				/* A read error: stop here and retry this child on the next pass; after
 				 * MAX_ERRORS passes it is held and reported instead (never a loop). */
@@ -163,14 +239,14 @@ final class Mobo_Core_Simple_Identity_Repair {
 				}
 				$outcome = self::held( $child, $parent, 'read_error', '' );
 			}
-			unset( $state['errorChild'], $state['errorCount'] );
+			unset( $state['errorChild'], $state['errorCount'], $state['busyChild'], $state['busyCount'] );
 			$cursor = max( $cursor, $child );
 			$state['examined'] = absint( $state['examined'] ?? 0 ) + 1;
 			if ( is_array( $outcome ) ) {
 				$state['held'] = absint( $state['held'] ?? 0 ) + 1;
 				$samples = isset( $state['heldSamples'] ) && is_array( $state['heldSamples'] ) ? $state['heldSamples'] : array();
 				if ( count( $samples ) < self::HELD_SAMPLE ) {
-					$samples[] = $outcome;
+					$samples[] = $outcome + array( 'connection' => $connection_id );
 				}
 				$state['heldSamples'] = $samples;
 				$out['held']++;
@@ -181,12 +257,8 @@ final class Mobo_Core_Simple_Identity_Repair {
 				$state['otherLeftovers'] = absint( $state['otherLeftovers'] ?? 0 ) + 1;
 			}
 		}
-		$state['cursor'] = $cursor;
-		$state['lastRunAt'] = time();
-		update_option( self::STATE_OPTION, $state, false );
-		if ( 'read-error' !== $out['status'] ) {
-			$out['status'] = 'progressed';
-		}
+		$cursors[ $connection_id ] = $cursor;
+		$state['cursors'] = $cursors;
 		return $out;
 	}
 
@@ -195,16 +267,49 @@ final class Mobo_Core_Simple_Identity_Repair {
 	 *
 	 * @param int $child         Child variation id.
 	 * @param int $parent        Parent product id.
-	 * @param int $connection_id Current (Default) Connection.
-	 * @return string|array 'repaired'|'done'|'other'|'skip'|'error', or a held record.
+	 * @param int $connection_id Current Connection (the parent's owner).
+	 * @return string|array 'repaired'|'done'|'other'|'skip'|'busy'|'error', or a held record.
 	 */
 	public static function repair_child( $child, $parent, $connection_id ) {
-		global $wpdb;
 		$child  = absint( $child );
 		$parent = absint( $parent );
 		if ( $child <= 0 || $parent <= 0 || 'product_variation' !== get_post_type( $child ) || absint( wp_get_post_parent_id( $child ) ) !== $parent ) {
 			return 'skip';
 		}
+		/* Cheap pre-check without the product lock: most children are not ours. */
+		$pre = self::examine( $child, $parent, $connection_id );
+		if ( ! is_array( $pre ) ) {
+			return $pre;
+		}
+		/* Serialize with the normal product writers (e.g. a Simple -> Variable sync of
+		 * the same product) through the shared per-product lock, as Repair Integrity
+		 * does. A busy lock is not a failure: the child waits for the next batch. */
+		$prow = ( new Mobo_Core_Product_State_Repository() )->get_by_woo_product_id( $parent );
+		$product_guid = is_array( $prow ) ? sanitize_text_field( (string) ( $prow['product_guid'] ?? '' ) ) : '';
+		if ( '' === $product_guid || ! class_exists( 'Mobo_Core_Product_Concurrency' ) ) {
+			return self::held( $child, $parent, 'product_lock_unavailable', '' );
+		}
+		$lock = Mobo_Core_Product_Concurrency::acquire_product_lock( $product_guid, 0, 120 );
+		if ( false === $lock || is_wp_error( $lock ) ) {
+			return 'busy';
+		}
+		try {
+			/* Everything is read again under the lock: the parent's raw type (never
+			 * cached) and the child's evidence. A parent that is no longer Simple is
+			 * left completely untouched. */
+			$now = self::examine( $child, $parent, $connection_id );
+			return is_array( $now ) ? self::apply_repair( $child, $parent, $connection_id, $now ) : $now;
+		} finally {
+			Mobo_Core_Product_Concurrency::release_product_lock( $lock );
+		}
+	}
+
+	/**
+	 * Read-only examination of one child.
+	 *
+	 * @return string|array 'done'|'other'|'skip'|'error', or the facts for apply_repair().
+	 */
+	private static function examine( $child, $parent, $connection_id ) {
 		$evidence = self::evidence( $child, $parent, $connection_id );
 		if ( null === $evidence ) {
 			return 'error';
@@ -218,7 +323,7 @@ final class Mobo_Core_Simple_Identity_Repair {
 			 * conversion of the next authoritative sync), or already repaired. */
 			return $quarantined ? 'done' : 'other';
 		}
-		$is_simple = Mobo_Core_Simple_Identity_Rule::is_simple_product( $parent, false );
+		$is_simple = Mobo_Core_Simple_Identity_Rule::is_simple_product( $parent );
 		if ( null === $is_simple ) {
 			return 'error';
 		}
@@ -226,6 +331,19 @@ final class Mobo_Core_Simple_Identity_Repair {
 			/* The Source made it Variable again: normal variation binding applies. */
 			return 'skip';
 		}
+		return array( 'evidence' => $evidence, 'quarantined' => $quarantined, 'marked' => $marked );
+	}
+
+	/**
+	 * Steps 1-4 for one examined child (the caller holds the product lock).
+	 *
+	 * @return string|array 'repaired' or a held record.
+	 */
+	private static function apply_repair( $child, $parent, $connection_id, $facts ) {
+		global $wpdb;
+		$evidence    = $facts['evidence'];
+		$quarantined = ! empty( $facts['quarantined'] );
+		$marked      = ! empty( $facts['marked'] );
 		$product_map = class_exists( 'Mobo_Core_Product_Map' ) ? new Mobo_Core_Product_Map() : null;
 
 		/* 1. The variable->simple quarantine state (off sale first: Trash). */

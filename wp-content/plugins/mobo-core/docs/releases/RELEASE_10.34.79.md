@@ -24,7 +24,10 @@ outranks every child variation post. Portal ids are compared only as that pair.
   parent; canonicalization never repoints it.
 - The variant repository refuses the bind (`upsert_identity`, `mirror_legacy_state`,
   `terminal_bind_variant`, `terminal_set_portal_variant_id`).
-- Storefront and checkout: a leftover variation of a Simple Mobo product is not
+- The parent's type is never cached, so a Simple -> Variable conversion in the same
+  process takes effect at once.
+- Storefront and checkout (the parent read from its owning Connection): a leftover
+  variation of a Simple Mobo product is not
   purchasable, and its order line resolves no Source variant (the order is held for
   review, nothing is bought).
 
@@ -39,8 +42,12 @@ Armed for every upgrade from a build older than 10.34.79 (10.34.78 and 10.33.x).
 runs after the database version is stamped, as a deferred release repair of the
 locked budgeted migration slice, in bounded, resumable batches:
 
-- finds children of Simple products whose variants row, Product Map row or retained
-  legacy identity names the Simple product's own identity;
+- finds, in every enabled Connection (a cursor per Connection), children of Simple
+  products whose variants row, Product Map row or retained legacy identity names the
+  Simple product's own identity;
+- works on each child under the shared per-product lock and reads the parent's type
+  again under it: a parent that became Variable meanwhile is left untouched, and a
+  busy lock only defers the child to the next batch;
 - moves them into the same state the normal Variable-to-Simple conversion produces
   (`authoritative-variable-to-simple`: Trash, identity snapshot kept, nothing deleted);
 - removes only the wrong binding (that child's variants row and map row), its retained

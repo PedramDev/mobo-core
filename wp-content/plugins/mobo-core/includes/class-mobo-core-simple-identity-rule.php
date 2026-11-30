@@ -35,9 +35,6 @@ if ( ! defined( 'ABSPATH' ) ) {
 // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 final class Mobo_Core_Simple_Identity_Rule {
 
-	/** @var array<int,string> Storefront-only request cache of raw product types. */
-	private static $type_cache = array();
-
 	/** @return string[] */
 	public static function variant_guid_keys() {
 		return array( 'variant_guid', 'mobo_variant_guid', '_mobo_variant_guid' );
@@ -53,26 +50,21 @@ final class Mobo_Core_Simple_Identity_Rule {
 		return array( 'portal_product_id', 'mobo_portal_product_id', '_mobo_portal_product_id', 'PortalProductId' );
 	}
 
-	/** @return void */
-	public static function reset_request_cache() {
-		self::$type_cache = array();
-	}
-
 	/**
-	 * Raw WooCommerce product type from the product_type term (no object cache).
+	 * Raw WooCommerce product type from the product_type term. Never cached: a
+	 * Simple -> Variable conversion in the same (long-lived) process must be seen
+	 * at once. The read is one indexed query and runs only for a parent whose own
+	 * simple identity claims the child (in practice: leftovers), never for an
+	 * ordinary Variable product.
 	 *
-	 * @param int  $product_id Product id.
-	 * @param bool $cached     Storefront callers may reuse the answer within the request.
+	 * @param int $product_id Product id.
 	 * @return string|null 'variable', another slug, '' (no term: WooCommerce Simple), null on a read error.
 	 */
-	public static function raw_product_type( $product_id, $cached = false ) {
+	public static function raw_product_type( $product_id ) {
 		global $wpdb;
 		$product_id = absint( $product_id );
 		if ( $product_id <= 0 || ! isset( $wpdb ) || ! is_object( $wpdb ) ) {
 			return null;
-		}
-		if ( $cached && isset( self::$type_cache[ $product_id ] ) ) {
-			return self::$type_cache[ $product_id ];
 		}
 		$relationships = isset( $wpdb->term_relationships ) ? $wpdb->term_relationships : $wpdb->prefix . 'term_relationships';
 		$taxonomy      = isset( $wpdb->term_taxonomy ) ? $wpdb->term_taxonomy : $wpdb->prefix . 'term_taxonomy';
@@ -86,26 +78,21 @@ final class Mobo_Core_Simple_Identity_Rule {
 			return null;
 		}
 		$slugs = array_values( array_filter( array_map( 'sanitize_key', array_map( 'strval', $slugs ) ) ) );
-		$type  = in_array( 'variable', $slugs, true ) ? 'variable' : ( empty( $slugs ) ? '' : (string) $slugs[0] );
-		if ( $cached ) {
-			self::$type_cache[ $product_id ] = $type;
-		}
-		return $type;
+		return in_array( 'variable', $slugs, true ) ? 'variable' : ( empty( $slugs ) ? '' : (string) $slugs[0] );
 	}
 
 	/**
 	 * Whether a product post is currently Simple (not Variable) in WooCommerce.
 	 *
-	 * @param int  $product_id Product id.
-	 * @param bool $cached     Storefront request cache.
+	 * @param int $product_id Product id.
 	 * @return bool|null Null on a read error.
 	 */
-	public static function is_simple_product( $product_id, $cached = false ) {
+	public static function is_simple_product( $product_id ) {
 		$product_id = absint( $product_id );
 		if ( $product_id <= 0 || 'product' !== get_post_type( $product_id ) ) {
 			return false;
 		}
-		$type = self::raw_product_type( $product_id, $cached );
+		$type = self::raw_product_type( $product_id );
 		if ( null === $type ) {
 			return null;
 		}
@@ -223,9 +210,9 @@ final class Mobo_Core_Simple_Identity_Rule {
 		if ( ! self::identity_claims( $simple, $variant_guid, $portal_variant_id, $portal_product_id ) ) {
 			return 0;
 		}
-		/* Only now ask for the (uncached) raw type: Variable parents never get here
-		 * in normal operation because their simple identity is cleared. */
-		$is_simple = self::is_simple_product( $parent_id, false );
+		/* Only now ask for the raw type: Variable parents never get here in normal
+		 * operation because their simple identity is cleared. */
+		$is_simple = self::is_simple_product( $parent_id );
 		if ( null === $is_simple ) {
 			return null;
 		}
@@ -236,7 +223,9 @@ final class Mobo_Core_Simple_Identity_Rule {
 	 * Storefront / checkout: a variation whose parent is a Simple Mobo product with
 	 * its own simple identity (a leftover of an older Variable shape). Such a child
 	 * is never sold: not purchasable, and its order line resolves no Source variant.
-	 * A read error answers false (the ordinary checkout identity checks still hold).
+	 * The parent row is read from its OWNING Connection (any Connection, not only
+	 * the effective one), so a leftover under another Source's Simple product is
+	 * covered too. A read error answers false (the checkout identity checks hold).
 	 *
 	 * @param int $variation_id Variation id.
 	 * @return bool
@@ -252,7 +241,7 @@ final class Mobo_Core_Simple_Identity_Rule {
 			return false;
 		}
 		$wpdb->last_error = '';
-		$row = ( new Mobo_Core_Product_State_Repository() )->get_by_woo_product_id( $parent_id );
+		$row = ( new Mobo_Core_Product_State_Repository() )->get_owner_by_woo_product_id( $parent_id );
 		if ( '' !== (string) $wpdb->last_error || ! is_array( $row ) ) {
 			return false;
 		}
@@ -260,7 +249,7 @@ final class Mobo_Core_Simple_Identity_Rule {
 		if ( ! $has_simple ) {
 			return false;
 		}
-		return true === self::is_simple_product( $parent_id, true );
+		return true === self::is_simple_product( $parent_id );
 	}
 
 	/**

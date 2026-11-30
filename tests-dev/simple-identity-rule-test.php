@@ -62,7 +62,7 @@ function post( $id, $type, $parent = 0, $product_type = '' ) {
 	if ( '' !== $product_type ) { $GLOBALS['wpdb']->pdo->exec( sprintf( 'INSERT INTO wp_term_relationships VALUES (%d, %d)', $id, array( 'simple' => 1, 'variable' => 2, 'grouped' => 3 )[ $product_type ] ) ); }
 }
 function meta( $id, $kv ) { foreach ( $kv as $k => $v ) { $GLOBALS['wpdb']->pdo->exec( sprintf( "INSERT INTO wp_postmeta (post_id, meta_key, meta_value) VALUES (%d, '%s', '%s')", $id, $k, $v ) ); } }
-function flush_cache() { Mobo_Core_Storage_Row_Cache::flush_all(); Mobo_Core_Simple_Identity_Rule::reset_request_cache(); }
+function flush_cache() { Mobo_Core_Storage_Row_Cache::flush_all(); }
 
 $VG = '8a306312-0b6e-4d2b-9c51-6f2a3e1d7c40'; $PG = '51b84e3f-4950-474e-80f8-f7830bf3f611';
 
@@ -156,6 +156,10 @@ $mg = $src( 'class-mobo-core-migration.php' );
 ok( 2 === substr_count( $mg, 'self::apply_103479_simple_identity_repair_schedule( $' ), 'migration arms the repair on activate() and maybe_run()' );
 ok( false !== strpos( $mg, "|| ( class_exists( 'Mobo_Core_Simple_Identity_Repair' ) && Mobo_Core_Simple_Identity_Repair::due() )" ) && false !== strpos( $mg, 'self::run_103479_simple_identity_repair();' ), 'the repair is a deferred release repair of the locked slice' );
 $rp = $src( 'class-mobo-core-simple-identity-repair.php' );
+ok( false !== strpos( $rp, 'Mobo_Core_Product_Concurrency::acquire_product_lock( $product_guid, 0, 120 )' ) && false !== strpos( $rp, "return 'busy';" ) && false !== strpos( $rp, '$now = self::examine( $child, $parent, $connection_id );' ), 'L1: repair takes the product lock, defers on busy, re-examines under the lock' );
+ok( false !== strpos( $rp, 'Mobo_Core_Connection_Repository::list_enabled()' ) && false !== strpos( $rp, "\$cursors[ \$connection_id ] = \$cursor;" ), 'L2: repair scans every enabled Connection with a cursor each' );
+$rl = $src( 'class-mobo-core-simple-identity-rule.php' );
+ok( false !== strpos( $rl, '->get_owner_by_woo_product_id( $parent_id )' ) && false === strpos( $rl, '$type_cache' ), 'L2/L3: storefront guard reads the owning Connection; no type cache' );
 ok( false !== strpos( $rp, "version_compare( \$previous_version, '10.34.79', '>=' )" ) && false !== strpos( $rp, "const REASON         = 'authoritative-variable-to-simple';" ), 'repair: armed below 10.34.79, same quarantine reason as the conversion' );
 $main = (string) file_get_contents( __DIR__ . '/../wp-content/plugins/mobo-core/mobo-core.php' );
 $readme = (string) file_get_contents( __DIR__ . '/../wp-content/plugins/mobo-core/readme.txt' );

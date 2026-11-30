@@ -176,9 +176,22 @@ final class Mobo_Core_Connection_Repository {
 	public static function get_default_any() { return self::get_default(); }
 	public static function get_by_id( $id ) { return array( 'id' => $id, 'is_enabled' => 1, 'is_default' => 1 ); }
 	public static function count_enabled() { return 1; }
-	public static function list_all() { return array( self::get_default() ); }
+	public static function list_all() { return self::list_enabled(); }
+	public static function list_enabled() { $out = array(); foreach ( $GLOBALS['t_connections'] as $id ) { $out[] = array( 'id' => $id, 'is_default' => 1 === $id ? 1 : 0, 'is_enabled' => 1 ); } return $out; }
 	public static function legacy_terminal_retirement_topology_safe() { return true; }
 	public static function connection_ownership_ready() { return true; }
+}
+$GLOBALS['t_connections'] = array( 1 );
+/* Shared per-product lock: busy on demand; a hook lets a test run a concurrent writer first. */
+final class Mobo_Core_Product_Concurrency {
+	public static $busy = false; public static $on_acquire = null; public static $acquired = array();
+	public static function acquire_product_lock( $guid, $wait = 5, $ttl = 180 ) {
+		if ( self::$on_acquire ) { $cb = self::$on_acquire; self::$on_acquire = null; $cb(); }
+		if ( self::$busy ) { return false; }
+		self::$acquired[] = Mobo_Core_Connection_Context::$id . ':' . $guid;
+		return array( 'type' => 'test', 'name' => $guid );
+	}
+	public static function release_product_lock( $lock ) {}
 }
 final class Mobo_Core_Logger { public static $lines = array(); public static function warning( $m, $c = array() ) { self::$lines[] = $m; } public static function error( $m, $c = array() ) { self::$lines[] = $m; } }
 /* Product Map: only the exact-row API used by the variation lifecycle policy. */
@@ -242,11 +255,10 @@ function t_reset_world() {
 	Mobo_Core_Storage_Row_Cache::flush_all();
 	Mobo_Core_Storage_Identity_Meta_Retirement::reset_request_cache();
 	Mobo_Core_Migration_Quarantine::reset_request_cache();
-	Mobo_Core_Simple_Identity_Rule::reset_request_cache();
 	update_option( 'mobo_core_db_version', '10.33.67' );
 }
 function t_post( $id, $type, $status = 'publish', $parent = 0 ) { $GLOBALS['link']->query( sprintf( "INSERT INTO wp_posts (ID,post_type,post_status,post_parent,post_title) VALUES (%d,'%s','%s',%d,'p%d')", $id, $type, $status, $parent, $id ) ); }
-function t_set_type( $id, $type ) { $GLOBALS['link']->query( 'DELETE FROM wp_term_relationships WHERE object_id=' . (int) $id ); $GLOBALS['link']->query( sprintf( 'INSERT INTO wp_term_relationships (object_id,term_taxonomy_id) VALUES (%d,%d)', $id, 'variable' === $type ? 2 : 1 ) ); Mobo_Core_Simple_Identity_Rule::reset_request_cache(); }
+function t_set_type( $id, $type ) { $GLOBALS['link']->query( 'DELETE FROM wp_term_relationships WHERE object_id=' . (int) $id ); $GLOBALS['link']->query( sprintf( 'INSERT INTO wp_term_relationships (object_id,term_taxonomy_id) VALUES (%d,%d)', $id, 'variable' === $type ? 2 : 1 ) ); }
 function t_raw_meta( $id, $kv ) { foreach ( $kv as $k => $v ) { $GLOBALS['link']->query( "INSERT INTO wp_postmeta (post_id,meta_key,meta_value) VALUES (" . (int) $id . ", '" . t_esc( $k ) . "', '" . t_esc( $v ) . "')" ); } }
 function t_map( $guid, $post_id, $type, $parent_guid = '', $id = 0 ) { $GLOBALS['link']->query( sprintf( "INSERT INTO wp_mobo_product_map (%sconnection_id,remote_guid,wp_post_id,object_type,parent_remote_guid,created_at,updated_at) VALUES (%s1,'%s',%d,'%s','%s',NOW(),NOW())", $id ? 'id,' : '', $id ? (int) $id . ',' : '', t_esc( $guid ), $post_id, $type, t_esc( $parent_guid ) ) ); }
 function t_var( $sql ) { return $GLOBALS['wpdb']->get_var( $sql ); }
@@ -283,7 +295,7 @@ function t_portal_variant_id( $variation_id, $product_id ) {
  * WC_Cart::add_to_cart trash check) with the real Mobo purchasable filter applied. */
 final class T_Variation { public $id; public $parent; public function __construct( $id ) { $this->id = $id; $this->parent = wp_get_post_parent_id( $id ); } public function get_id() { return $this->id; } public function get_parent_id( $c = 'view' ) { return $this->parent; } public function get_meta( $k, $s = true, $c = 'view' ) { return get_post_meta( $this->id, $k, true ); } }
 function t_purchasable( $variation_id ) {
-	t_flush(); Mobo_Core_Simple_Identity_Rule::reset_request_cache();
+	t_flush();
 	if ( 'trash' === get_post_status( $variation_id ) ) { return false; } /* WC_Cart::add_to_cart: "cannot be purchased" */
 	$wc = 'publish' === get_post_status( $variation_id ) && '' !== (string) get_post_meta( $variation_id, '_price', true ) && 'publish' === get_post_status( wp_get_post_parent_id( $variation_id ) );
 	$p = new T_Variation( $variation_id );
@@ -598,6 +610,74 @@ Mobo_Core_Simple_Identity_Repair::schedule( '10.34.78' );
 for ( $i = 0; $i < 10 && Mobo_Core_Simple_Identity_Repair::due(); $i++ ) { Mobo_Core_Simple_Identity_Repair::run_batch( 10 ); t_flush(); }
 $res = get_option( Mobo_Core_Simple_Identity_Repair::RESULT_OPTION, array() );
 t_same( 0, (int) ( $res['repaired'] ?? 0 ), 'the repair leaves a normally converted product alone' );
+
+/* ================================================================== [7] review L1-L3 */
+echo "[7] review fixes: product lock (L1), other Connections (L2), no type cache (L3)\n";
+/* L1: the repair holds the shared product lock and re-reads the type under it. */
+t_reset_world(); t_fence(); update_option( 'mobo_core_db_version', MOBO_CORE_VERSION );
+t_post( $P, 'product' ); t_set_type( $P, 'simple' );
+$wpdb->query( "INSERT INTO wp_mobo_products (connection_id,product_guid,woo_product_id,portal_product_id,simple_variant_guid,simple_portal_variant_id,created_at,updated_at) VALUES (1,'{$PG}',{$P},{$PPID},'{$VG}',{$PVID},NOW(),NOW())" );
+t_post( 98775, 'product_variation', 'publish', $P ); t_raw_meta( 98775, array( '_price' => '990000' ) );
+$wpdb->query( "INSERT INTO wp_mobo_variants (connection_id,variant_guid,product_guid,woo_variation_id,woo_product_id,created_at,updated_at) VALUES (1,'{$VG}','{$PG}',98775,{$P},NOW(),NOW())" );
+t_map( $VG, 98775, 'variation', $PG ); t_flush();
+Mobo_Core_Product_Concurrency::$busy = true;
+Mobo_Core_Simple_Identity_Repair::schedule( '10.34.78' );
+$r1 = Mobo_Core_Simple_Identity_Repair::run_batch( 10 ); t_flush();
+$st = get_option( Mobo_Core_Simple_Identity_Repair::STATE_OPTION, array() );
+t_check( 'deferred-busy' === $r1['status'] && 0 === (int) ( $st['held'] ?? 0 ) && 0 === absint( $st['cursors'][1] ?? 0 ), 'L1: a busy product lock defers the child (not a failure, cursor not advanced)' );
+t_check( 'publish' === get_post_status( 98775 ) && is_array( t_vrow( 98775 ) ), 'L1: while deferred nothing is touched' );
+Mobo_Core_Product_Concurrency::$busy = false;
+Mobo_Core_Product_Concurrency::$acquired = array();
+for ( $i = 0; $i < 10 && Mobo_Core_Simple_Identity_Repair::due(); $i++ ) { Mobo_Core_Simple_Identity_Repair::run_batch( 10 ); t_flush(); }
+t_check( 'trash' === get_post_status( 98775 ) && null === t_vrow( 98775 ), 'L1: once the lock is free the child is repaired' );
+t_same( array( '1:' . $PG ), Mobo_Core_Product_Concurrency::$acquired, 'L1: the repair took the parent\'s product lock (Connection 1, product GUID)' );
+/* A Simple -> Variable sync that wins the lock first: the repair sees Variable and touches nothing. */
+t_post( 98776, 'product_variation', 'publish', $P ); t_raw_meta( 98776, array( '_price' => '990000' ) );
+$wpdb->query( "INSERT INTO wp_mobo_variants (connection_id,variant_guid,product_guid,woo_variation_id,woo_product_id,created_at,updated_at) VALUES (1,'{$VG}','{$PG}',98776,{$P},NOW(),NOW())" );
+t_flush();
+Mobo_Core_Product_Concurrency::$on_acquire = static function () use ( $P ) { t_set_type( $P, 'variable' ); };
+Mobo_Core_Simple_Identity_Repair::schedule( '10.34.78' );
+for ( $i = 0; $i < 10 && Mobo_Core_Simple_Identity_Repair::due(); $i++ ) { Mobo_Core_Simple_Identity_Repair::run_batch( 10 ); t_flush(); }
+t_check( 'publish' === get_post_status( 98776 ) && is_array( t_vrow( 98776 ) ) && '' === (string) get_post_meta( 98776, '_mobo_variation_quarantine_reason', true ), 'L1: the parent turned Variable before the repair got the lock: the child is left untouched' );
+$res = get_option( Mobo_Core_Simple_Identity_Repair::RESULT_OPTION, array() );
+t_same( 0, (int) ( $res['repaired'] ?? 0 ), 'L1: ...and nothing is counted as repaired' );
+
+/* L2: a ghost under a Simple product owned by Connection 2. */
+t_reset_world(); t_fence(); update_option( 'mobo_core_db_version', MOBO_CORE_VERSION );
+$GLOBALS['t_connections'] = array( 1, 2 );
+$P2 = 1200; $PG2 = 'dddddddd-0000-4000-8000-000000001200'; $VG2 = 'dddddddd-0000-4000-8000-0000000012f0';
+t_post( $P2, 'product' ); t_set_type( $P2, 'simple' ); t_raw_meta( $P2, array( '_price' => '5000' ) );
+$wpdb->query( "INSERT INTO wp_mobo_products (connection_id,product_guid,woo_product_id,portal_product_id,simple_variant_guid,simple_portal_variant_id,created_at,updated_at) VALUES (2,'{$PG2}',{$P2},8800,'{$VG2}',8801,NOW(),NOW())" );
+t_post( 1201, 'product_variation', 'publish', $P2 ); t_raw_meta( 1201, array( '_price' => '4000' ) );
+$wpdb->query( "INSERT INTO wp_mobo_variants (connection_id,variant_guid,product_guid,woo_variation_id,woo_product_id,portal_variant_id,created_at,updated_at) VALUES (2,'{$VG2}','{$PG2}',1201,{$P2},8801,NOW(),NOW())" );
+$GLOBALS['link']->query( "INSERT INTO wp_mobo_product_map (connection_id,remote_guid,wp_post_id,object_type,parent_remote_guid,created_at,updated_at) VALUES (2,'{$VG2}',1201,'variation','{$PG2}',NOW(),NOW())" );
+t_flush();
+t_same( 1, Mobo_Core_Connection_Context::$id, 'L2: the storefront runs in the Default Connection' );
+t_same( false, t_purchasable( 1201 ), 'L2: a ghost under a Connection-2 Simple product is not purchasable' );
+t_same( 0, t_portal_variant_id( 1201, 1201 ), 'L2: its hand-crafted line resolves no Source variant' );
+Mobo_Core_Simple_Identity_Repair::schedule( '10.34.78' );
+for ( $i = 0; $i < 20 && Mobo_Core_Simple_Identity_Repair::due(); $i++ ) { Mobo_Core_Simple_Identity_Repair::run_batch( 10 ); t_flush(); }
+$res = get_option( Mobo_Core_Simple_Identity_Repair::RESULT_OPTION, array() );
+t_same( 1, (int) ( $res['repaired'] ?? 0 ), 'L2: the repair scans every enabled Connection and repairs the Connection-2 ghost' );
+t_check( 'trash' === get_post_status( 1201 ) && null === t_vrow( 1201 ) && 0 === (int) t_var( 'SELECT COUNT(*) FROM wp_mobo_product_map WHERE wp_post_id=1201' ), 'L2: Trash, its Connection-2 binding and map row removed' );
+t_check( array( 1, 2 ) === array_map( 'intval', (array) ( $res['done'] ?? array() ) ) && isset( $res['cursors'][2] ), 'L2: a cursor per Connection, both Connections completed' );
+t_check( is_array( t_prow( $P2 ) ) && $VG2 === t_prow( $P2 )['simple_variant_guid'], 'L2: the Connection-2 Simple product is untouched' );
+$GLOBALS['t_connections'] = array( 1 );
+
+/* L3: no cached product type: a Simple -> Variable conversion in the same process. */
+t_reset_world(); t_fence(); update_option( 'mobo_core_db_version', MOBO_CORE_VERSION );
+$P3 = 1300; $PG3 = 'eeeeeeee-0000-4000-8000-000000001300'; $VG3 = 'eeeeeeee-0000-4000-8000-0000000013f0';
+t_post( $P3, 'product' ); t_set_type( $P3, 'simple' );
+$wpdb->query( "INSERT INTO wp_mobo_products (connection_id,product_guid,woo_product_id,portal_product_id,simple_variant_guid,simple_portal_variant_id,created_at,updated_at) VALUES (1,'{$PG3}',{$P3},9900,'{$VG3}',9901,NOW(),NOW())" );
+t_post( 1301, 'product_variation', 'publish', $P3 ); t_raw_meta( 1301, array( '_price' => '7000' ) );
+t_flush();
+t_same( true, Mobo_Core_Simple_Identity_Rule::is_leftover_child_of_simple( 1301 ), 'L3: while Simple the child is a leftover (storefront read)' );
+t_same( false, ( new Mobo_Core_Variant_State_Repository() )->terminal_bind_variant( 1301, $P3, $VG3, $PG3 ), 'L3: while Simple the bind is refused' );
+$GLOBALS['link']->query( 'UPDATE wp_term_relationships SET term_taxonomy_id=2 WHERE object_id=' . $P3 ); /* to_variable writes the term; no cache reset anywhere */
+t_same( true, ( new Mobo_Core_Variant_State_Repository() )->terminal_bind_variant( 1301, $P3, $VG3, $PG3 ), 'L3: same process, after the conversion: the variation binds (current type read)' );
+t_same( false, Mobo_Core_Simple_Identity_Rule::is_leftover_child_of_simple( 1301 ), 'L3: ...and is no longer a leftover' );
+t_same( true, t_purchasable( 1301 ), 'L3: ...and is purchasable' );
+t_check( false === strpos( (string) file_get_contents( $inc . 'class-mobo-core-simple-identity-rule.php' ), 'static $type_cache' ), 'L3: the rule keeps no static type cache' );
 
 echo "\n" . ( $GLOBALS['fails'] ? "FAILED: {$GLOBALS['fails']} of {$GLOBALS['checks']}" : "ALL PASS ({$GLOBALS['checks']} checks)" ) . ' (PHP ' . PHP_VERSION . ")\n";
 exit( $GLOBALS['fails'] ? 1 : 0 );
