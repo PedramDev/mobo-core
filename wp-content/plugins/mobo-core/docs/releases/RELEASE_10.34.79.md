@@ -1,0 +1,52 @@
+# Mobo Core 10.34.79
+
+Focused fix release on top of 10.34.78.
+
+## Leftover variations of a Simple product
+
+Found on a customer copy: a Simple product kept a dozen live variation posts left
+over from an old Variable-to-Simple conversion made by an older plugin. They still
+carried the Simple product's variant GUID, and a Product Map row named one of them.
+The 10.34.78 migration bound one leftover as a `wp_mobo_variants` row owning the
+Simple product's GUID and quarantined the others as copies of it. The re-probe then
+handed the GUID to the next leftover on every cycle, so the quarantine churned, and
+the bound leftover stayed on sale at its frozen price.
+
+### One shared rule (`Mobo_Core_Simple_Identity_Rule`)
+
+While a product is Simple (its WooCommerce `product_type` is not `variable`), its own
+identity (the simple variant GUID and the (portal product, portal variant) pair)
+outranks every child variation post. Portal ids are compared only as that pair.
+
+- Identity proof and re-probe: `guid_owned_by_other_object('variation')` reports the
+  Simple parent as the owner, so leftovers are marked against the parent, never bound.
+- Backfill skips such a Product Map row; the operational proof marks it against the
+  parent; canonicalization never repoints it.
+- The variant repository refuses the bind (`upsert_identity`, `mirror_legacy_state`,
+  `terminal_bind_variant`, `terminal_set_portal_variant_id`).
+- Storefront and checkout: a leftover variation of a Simple Mobo product is not
+  purchasable, and its order line resolves no Source variant (the order is held for
+  review, nothing is bought).
+
+The Source may switch a product Variable <-> Simple any number of times. The normal
+sync path is unchanged: Variable -> Simple quarantines the owned children first;
+Simple -> Variable switches the WooCommerce type first and clears the simple identity,
+after which variations bind by GUID and portal ids exactly as before.
+
+### One-time repair (`Mobo_Core_Simple_Identity_Repair`)
+
+Armed for every upgrade from a build older than 10.34.79 (10.34.78 and 10.33.x). It
+runs after the database version is stamped, as a deferred release repair of the
+locked budgeted migration slice, in bounded, resumable batches:
+
+- finds children of Simple products whose variants row, Product Map row or retained
+  legacy identity names the Simple product's own identity;
+- moves them into the same state the normal Variable-to-Simple conversion produces
+  (`authoritative-variable-to-simple`: Trash, identity snapshot kept, nothing deleted);
+- removes only the wrong binding (that child's variants row and map row), its retained
+  legacy identity rows, and its migration-quarantine mark, then requests a re-probe;
+- never writes the Simple product (identity, price and stock unchanged);
+- a child that cannot be repaired is retried for up to three passes, then held
+  (unsellable) and reported in `mobo_core_103479_simple_identity_repair_result`.
+
+No manual step is needed.

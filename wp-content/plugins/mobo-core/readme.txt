@@ -7,7 +7,7 @@ Requires PHP: 7.4
 Requires Plugins: woocommerce
 WC requires at least: 8.2
 WC tested up to: 10.9
-Stable tag: 10.34.78
+Stable tag: 10.34.79
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -144,6 +144,12 @@ Yes. Legacy installations should run one full Repair so product maps, image queu
 Mobo Core always clears WooCommerce product transients, WordPress post/object caches, and the changed product URL. The site administrator can configure deferred archive cache invalidation for product-category/tag archives, Shop, and Home from the Product settings tab. New installations default to a 15-minute batching window; archive invalidation can still be disabled explicitly. LiteSpeed Cache, WP Rocket, W3 Total Cache, and WP Super Cache are handled through their targeted APIs when available; custom integrations can opt in through the warmup filter. Mobo Core does not call wp_cache_flush(), rocket_clean_domain(), litespeed_purge_all, or another full-site purge. Since 10.33.16.2, after a successful targeted page-cache purge, only the current product permalink is queued for an anonymous GET warmup by the real Mobo cron. Category, tag, Shop, Home, and old permalinks are not preloaded by this warmup queue.
 
 == Changelog ==
+
+= 10.34.79 =
+* Fixed: a leftover variation of a Simple product (from an old Variable-to-Simple conversion) could take the Simple product's own variant identity during the 10.34.78 migration, and the migration re-probe then moved that identity between the leftovers on every cycle.
+* One shared rule: while a product is Simple, its own variant GUID and (portal product, portal variant) pair outrank every child variation. The identity proof, re-probe, backfill, repositories and runtime sync all use it. When the Source converts the product back to Variable, variations bind exactly as before.
+* A one-time, resumable repair moves such leftovers into the same quarantine state the normal Variable-to-Simple conversion uses (Trash, identity snapshot kept, nothing deleted) and removes only the wrong binding. The Simple product's identity, price and stock are never changed.
+* A leftover variation of a Simple product is never purchasable, and an order line for one never resolves a Source variant (held for review).
 
 = 10.34.78 =
 * Forced update with multi-provider Connections, signed provisioning, clone guard (copied or staging sites never buy from the Source), data health scanner and repair, disk-full and low-memory resilience, per-host image rate limit, block checkout support, and many sync safety fixes.
