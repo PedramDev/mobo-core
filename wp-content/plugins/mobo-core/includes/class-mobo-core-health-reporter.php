@@ -149,6 +149,9 @@ class Mobo_Core_Health_Reporter {
 			 * terminal retirement, so the Backend can see partial/blocked sites. Options
 			 * only; no catalog scan. */
 			'databaseMigration'     => class_exists( 'Mobo_Core_Migration_Quarantine' ) ? Mobo_Core_Migration_Quarantine::health_payload() : array( 'status' => 'unavailable' ),
+			/* 10.34.79: variations off sale because an authoritative delivery dropped
+			 * them and their removal waits; warning when a hold is older than 6 h. */
+			'variantAbsenceHold'    => class_exists( 'Mobo_Core_Variant_Absence_Hold' ) ? Mobo_Core_Variant_Absence_Hold::health_payload() : array( 'status' => 'unavailable' ),
 			/* Support access: what the customer must fix before support can help.
 			 * Never contains passwords, tokens or the hosting username. */
 			'supportAccess'         => $support['supportAccess'],

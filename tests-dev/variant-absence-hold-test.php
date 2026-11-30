@@ -48,11 +48,41 @@ ok( true === $H::release( 102 ) && ! $H::is_held( 102 ) && true === Mobo_Core_So
 ok( false === $H::release( 101 ), 'release of a variation that was never held is a no-op' );
 ok( $before[102] === $GLOBALS['meta'][102], 'after the release its meta equals the original exactly' );
 
-echo "[2] wiring\n";
+echo "[2] delta release, trashed objects, health\n";
+$H::hold( array( 101, 102, 103 ), 100, 'partial_removal_unconfirmed' );
+ok( true === $H::release_if_listed( 101, null ) && ! $H::is_held( 101 ), 'a delta that lists the variant (no status stated) releases it' );
+ok( true === $H::release_if_listed( 102, true ) && true === Mobo_Core_Source_Visibility::filter_purchasable( true, new T_V( 102 ) ), 'a delta that lists it as purchasable releases it: purchasable again' );
+ok( false === $H::release_if_listed( 103, false ) && $H::is_held( 103 ), 'a delta that marks it inactive keeps the hold' );
+$GLOBALS['posts'][103]['status'] = 'trash';
+ok( ! $H::is_held( 103 ), 'a trashed variation is never reported as held' );
+$GLOBALS['posts'][103]['status'] = 'publish';
+final class T_WPDB { public $postmeta = 'wp_postmeta'; public $posts = 'wp_posts'; public $last_error = ''; public $rows = array(); public $fail = false; public $sql = '';
+	public function prepare( $q, ...$a ) { return vsprintf( str_replace( array( '%s', '%d' ), array( "'%s'", '%d' ), $q ), $a ); }
+	public function get_results( $q, $o = null ) { $this->sql = $q; if ( $this->fail ) { $this->last_error = 'x'; return array(); } $this->last_error = ''; return $this->rows; } }
+$GLOBALS['wpdb'] = new T_WPDB();
+define( 'ARRAY_A', 'ARRAY_A' );
+$now = 1800000000;
+$GLOBALS['wpdb']->rows = array( array( 'id' => 103, 'v' => 'partial_removal_unconfirmed@' . ( $now - 600 ) ), array( 'id' => 104, 'v' => 'per_run_cap@' . ( $now - 7 * 3600 ) ) );
+$hp = $H::health_payload( $now );
+ok( 2 === $hp['held'] && 1 === $hp['stale'] && 'warning' === $hp['status'] && 7 * 3600 === $hp['oldestAgeSeconds'] && $now - 7 * 3600 === $hp['oldestAt'], 'health: held count, oldest age, and a warning for a hold older than 6 h' );
+ok( false !== strpos( $GLOBALS['wpdb']->sql, "post_type='product_variation' AND p.post_status<>'trash'" ), 'health: trashed variations are not counted' );
+$GLOBALS['wpdb']->rows = array( array( 'id' => 103, 'v' => 'x@' . ( $now - 60 ) ) );
+ok( 'held' === $H::health_payload( $now )['status'], 'health: a fresh hold is "held", not a warning' );
+$GLOBALS['wpdb']->rows = array();
+ok( 'ok' === $H::health_payload( $now )['status'] && 0 === $H::health_payload( $now )['held'], 'health: nothing held -> ok' );
+$GLOBALS['wpdb']->fail = true;
+ok( 'unavailable' === $H::health_payload( $now )['status'], 'health: a read error -> unavailable (never a false "ok")' );
+ok( 1700000000 === $H::held_at( 'daily_retire_cap@1700000000' ) && 0 === $H::held_at( 'garbage' ), 'held_at parses the stamp' );
+
+echo "[3] wiring\n";
 $ps = (string) file_get_contents( $inc . 'class-mobo-core-product-sync.php' );
 ok( false !== strpos( $ps, "self::hold_absent_variations( \$missing_ids, \$parent_id, 'partial_removal_unconfirmed' );\n\t\t\t\tMobo_Core_Revision_Recovery::request_full_snapshot( \$product_guid, \$parent_id, 'variant_partial_removal_unconfirmed' );" ), 'held for the 1-hour confirmation (variants_partial) -> off sale' );
 ok( false !== strpos( $ps, "self::hold_absent_variations( \$missing_ids, \$parent_id, 'daily_retire_cap' );" ), 'held by the daily retirement cap -> off sale' );
-ok( false !== strpos( $ps, "self::hold_absent_variations( \$postponed, \$parent_id, ! empty( \$failed ) ? 'retirement_failed' : 'per_run_cap' );" ), 'postponed by the per-run cap or a failed retirement -> off sale' );
+ok( false !== strpos( $ps, "self::hold_absent_variations( \$postponed, \$parent_id, 'per_run_cap' );" ) && false !== strpos( $ps, "self::hold_absent_variations( \$not_retired, \$parent_id, 'retirement_failed' );" ), 'postponed by the per-run cap -> off sale (per_run_cap); a failed retirement -> off sale (retirement_failed), separate reasons' );
+ok( false !== strpos( $ps, "\$absence_releases[ \$target_id ] = array_key_exists( \$target_id, \$flag_updates ) ? \$flag_updates[ \$target_id ] : null;" ) && false !== strpos( $ps, 'Mobo_Core_Variant_Absence_Hold::release_if_listed( $released_id, $listed_purchasable );' ), 'the delta path releases every variant it delivers (unless marked inactive), after the delta is written' );
+$hr = (string) file_get_contents( $inc . 'class-mobo-core-health-reporter.php' );
+$db = (string) file_get_contents( $inc . 'class-mobo-core-diagnostics-bundle.php' );
+ok( false !== strpos( $hr, "'variantAbsenceHold'    => class_exists( 'Mobo_Core_Variant_Absence_Hold' ) ? Mobo_Core_Variant_Absence_Hold::health_payload()" ) && false !== strpos( $db, "'variantAbsenceHold' => class_exists( 'Mobo_Core_Variant_Absence_Hold' ) ? Mobo_Core_Variant_Absence_Hold::health_payload()" ), 'health report and diagnostics bundle carry the held count' );
 ok( false !== strpos( $ps, "/* Delivered by this authoritative snapshot: never held. */\n\t\t\t\tif ( class_exists( 'Mobo_Core_Variant_Absence_Hold' ) ) {\n\t\t\t\t\tMobo_Core_Variant_Absence_Hold::release( \$variation_id );" ), 'finalization releases every delivered variation' );
 ok( false !== strpos( $ps, "Mobo_Core_Variant_Absence_Hold::release( absint( \$result['id'] ) );" ), 'every delivered variant (upsert_variation, any delivery) releases its hold' );
 ok( false !== strpos( $ps, "if ( \$snapshot_complete ) {\n\t\t\t\t\$finalize_result = \$this->finalize_missing_variants(" ) && false !== strpos( $ps, "if ( \$topology_authoritative ) {\n\t\t\t\$expected_variant_total" ), 'holds are only set from finalization, which runs only for an authoritative complete snapshot' );

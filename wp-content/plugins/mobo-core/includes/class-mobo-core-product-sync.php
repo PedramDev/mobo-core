@@ -3129,6 +3129,7 @@ class Mobo_Core_Product_Sync {
 			}
 			$applied_variants = 0;
 			$stale_variants   = 0;
+			$absence_releases = array();
 			foreach ( $pre['targets'] as $target ) {
 				$target_id = absint( $target['id'] );
 				$vlogical  = Mobo_Core_Product_Delta::logical_fields( $target['fields'], Mobo_Core_Product_Delta::variant_field_aliases() );
@@ -3165,6 +3166,9 @@ class Mobo_Core_Product_Sync {
 				if ( array_key_exists( 'purchasable', $vfields ) || array_key_exists( 'sourceStatus', $vfields ) ) {
 					$flag_updates[ $target_id ] = Mobo_Core_Source_Visibility::payload_variant_purchasable( $vfields );
 				}
+				/* 10.34.79: the Source lists this variant in the delta; unless it is marked
+				 * inactive, its absence sale hold ends once the delta is written. */
+				$absence_releases[ $target_id ] = array_key_exists( $target_id, $flag_updates ) ? $flag_updates[ $target_id ] : null;
 				$watermarks[ $target_id ] = absint( $target['revision'] );
 				$applied_variants++;
 			}
@@ -3205,6 +3209,11 @@ class Mobo_Core_Product_Sync {
 			}
 			foreach ( $flag_updates as $flag_object_id => $purchasable ) {
 				Mobo_Core_Source_Visibility::apply_inactive_flag( $flag_object_id, $purchasable );
+			}
+			if ( class_exists( 'Mobo_Core_Variant_Absence_Hold' ) ) {
+				foreach ( $absence_releases as $released_id => $listed_purchasable ) {
+					Mobo_Core_Variant_Absence_Hold::release_if_listed( $released_id, $listed_purchasable );
+				}
 			}
 			$visibility = Mobo_Core_Source_Visibility::payload_visibility( $fields );
 			if ( Mobo_Core_Source_Visibility::UNKNOWN !== $visibility ) {
@@ -12380,6 +12389,7 @@ class Mobo_Core_Product_Sync {
 		}
 
 		$postponed = array();
+		$not_retired = array();
 		foreach ( $missing_ids as $variation_id ) {
 			if ( $quarantined >= $cap ) {
 				$remaining++;
@@ -12394,7 +12404,7 @@ class Mobo_Core_Product_Sync {
 			);
 			if ( is_wp_error( $result ) ) {
 				$failed[ $variation_id ] = $result->get_error_message();
-				$postponed[] = $variation_id;
+				$not_retired[] = $variation_id;
 			} else {
 				$quarantined++;
 			}
@@ -12402,7 +12412,10 @@ class Mobo_Core_Product_Sync {
 		/* Missing from an authoritative delivery but not retired in this run (per-run
 		 * cap, failed retirement): off sale until the retry retires them. */
 		if ( ! empty( $postponed ) ) {
-			self::hold_absent_variations( $postponed, $parent_id, ! empty( $failed ) ? 'retirement_failed' : 'per_run_cap' );
+			self::hold_absent_variations( $postponed, $parent_id, 'per_run_cap' );
+		}
+		if ( ! empty( $not_retired ) ) {
+			self::hold_absent_variations( $not_retired, $parent_id, 'retirement_failed' );
 		}
 
 		if ( $quarantined > 0 && class_exists( 'Mobo_Core_Revision_Recovery' ) ) {

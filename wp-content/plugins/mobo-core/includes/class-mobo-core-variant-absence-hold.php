@@ -27,6 +27,12 @@ final class Mobo_Core_Variant_Absence_Hold {
 
 	const META = '_mobo_absence_sale_hold';
 
+	/** A hold older than this is reported as a warning (a stale flag, e.g. after a DB restore). */
+	const STALE_AFTER = 21600;
+
+	/** Max rows read for the health count. */
+	const HEALTH_SCAN = 500;
+
 	/**
 	 * Hold the live variations among $variation_ids (idempotent).
 	 *
@@ -72,10 +78,83 @@ final class Mobo_Core_Variant_Absence_Hold {
 		return true;
 	}
 
-	/** @return bool */
+	/**
+	 * A delta delivered this variant: release unless the delta marks it inactive.
+	 *
+	 * @param int       $variation_id Variation.
+	 * @param bool|null $purchasable  The delta's purchasable/sourceStatus verdict (null: not stated).
+	 * @return bool Whether a hold was released.
+	 */
+	public static function release_if_listed( $variation_id, $purchasable ) {
+		return false === $purchasable ? false : self::release( $variation_id );
+	}
+
+	/** @return bool A live (not trashed) variation carrying the hold. */
 	public static function is_held( $variation_id ) {
 		$variation_id = absint( $variation_id );
-		return $variation_id > 0 && '' !== trim( (string) get_post_meta( $variation_id, self::META, true ) );
+		return $variation_id > 0
+			&& 'trash' !== (string) get_post_status( $variation_id )
+			&& '' !== trim( (string) get_post_meta( $variation_id, self::META, true ) );
+	}
+
+	/**
+	 * Health / diagnostics: held variations (not trashed), the oldest hold and the
+	 * stale ones (older than STALE_AFTER: warning). Reads the hold rows from the
+	 * Custom entity-meta store (after the entity fence) and from legacy postmeta.
+	 *
+	 * @param int|null $now Unix time (tests).
+	 * @return array
+	 */
+	public static function health_payload( $now = null ) {
+		global $wpdb;
+		$now  = null === $now ? time() : absint( $now );
+		$rows = array();
+		$sources = array( "SELECT pm.post_id AS id, pm.meta_value AS v FROM {$wpdb->postmeta} pm INNER JOIN {$wpdb->posts} p ON p.ID=pm.post_id WHERE pm.meta_key=%s AND p.post_type='product_variation' AND p.post_status<>'trash' LIMIT %d" );
+		if ( class_exists( 'Mobo_Core_Storage_Schema' ) && Mobo_Core_Storage_Schema::is_ready() ) {
+			$entity = Mobo_Core_Storage_Schema::table_name( 'entity_meta' );
+			$sources[] = "SELECT em.woo_object_id AS id, em.meta_value AS v FROM {$entity} em INNER JOIN {$wpdb->posts} p ON p.ID=em.woo_object_id WHERE em.meta_key=%s AND p.post_type='product_variation' AND p.post_status<>'trash' LIMIT %d";
+		}
+		foreach ( $sources as $sql ) {
+			$wpdb->last_error = '';
+			$found = $wpdb->get_results( $wpdb->prepare( $sql, self::META, self::HEALTH_SCAN ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- internal table names.
+			if ( '' !== (string) $wpdb->last_error || ! is_array( $found ) ) {
+				return array( 'status' => 'unavailable', 'held' => 0 );
+			}
+			foreach ( $found as $row ) {
+				$id = absint( $row['id'] ?? 0 );
+				if ( $id > 0 && '' !== trim( (string) ( $row['v'] ?? '' ) ) ) {
+					$rows[ $id ] = (string) $row['v'];
+				}
+			}
+		}
+		$oldest = 0; $stale = 0;
+		foreach ( $rows as $value ) {
+			$at = self::held_at( $value );
+			if ( $at > 0 && ( 0 === $oldest || $at < $oldest ) ) {
+				$oldest = $at;
+			}
+			if ( $at <= 0 || $now - $at > self::STALE_AFTER ) {
+				$stale++;
+			}
+		}
+		$held = count( $rows );
+		return array(
+			'status'           => 0 === $held ? 'ok' : ( $stale > 0 ? 'warning' : 'held' ),
+			'held'             => $held,
+			'capped'           => $held >= self::HEALTH_SCAN,
+			'stale'            => $stale,
+			'staleAfterSeconds'=> self::STALE_AFTER,
+			'oldestAt'         => $oldest,
+			'oldestAgeSeconds' => $oldest > 0 ? max( 0, $now - $oldest ) : 0,
+			'sample'           => array_slice( array_keys( $rows ), 0, 20 ),
+		);
+	}
+
+	/** Pure: the hold time stamped in a value ("reason@unix"); 0 when unknown. @return int */
+	public static function held_at( $value ) {
+		$value = (string) $value;
+		$at    = strrpos( $value, '@' );
+		return false === $at ? 0 : absint( substr( $value, $at + 1 ) );
 	}
 
 	/** @return void */

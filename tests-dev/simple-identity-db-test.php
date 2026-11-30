@@ -262,6 +262,7 @@ $schema = $inc . 'class-mobo-core-storage-schema.php';
 $link->query( str_replace( '__T__', 'wp_mobo_products', t_ddl( $schema, "CREATE TABLE {\$t['products']}" ) ) ) or die( 'products DDL: ' . $link->error );
 $link->query( str_replace( '__T__', 'wp_mobo_variants', t_ddl( $schema, "CREATE TABLE {\$t['variants']}" ) ) ) or die( 'variants DDL: ' . $link->error );
 $link->query( str_replace( '__T__', 'wp_mobo_runtime', t_ddl( $schema, "CREATE TABLE {\$t['runtime']}" ) ) ) or die( 'runtime DDL: ' . $link->error );
+$link->query( str_replace( '__T__', 'wp_mobo_entity_meta', t_ddl( $schema, "CREATE TABLE {\$t['entity_meta']}" ) ) ) or die( 'entity_meta DDL: ' . $link->error );
 $link->query( str_replace( '__T__', 'wp_mobo_product_map', t_ddl( $inc . 'class-mobo-core-product-map.php', 'CREATE TABLE {$table}' ) ) ) or die( 'map DDL: ' . $link->error );
 $link->query( 'CREATE TABLE wp_options (option_id bigint unsigned NOT NULL AUTO_INCREMENT PRIMARY KEY, option_name varchar(191) NOT NULL UNIQUE, option_value longtext NOT NULL, autoload varchar(20) NOT NULL DEFAULT \'yes\') DEFAULT CHARSET=utf8mb4' );
 $link->query( 'CREATE TABLE wp_posts (ID bigint unsigned NOT NULL PRIMARY KEY, post_type varchar(20) NOT NULL, post_status varchar(20) NOT NULL, post_parent bigint unsigned NOT NULL DEFAULT 0, post_title text, KEY post_parent (post_parent)) DEFAULT CHARSET=utf8mb4' );
@@ -274,7 +275,7 @@ $link->query( "INSERT INTO wp_term_taxonomy (term_taxonomy_id,term_id,taxonomy) 
 
 /* ------------------------------------------------------------------ helpers */
 function t_reset_world() {
-	foreach ( array( 'wp_posts', 'wp_postmeta', 'wp_term_relationships', 'wp_mobo_products', 'wp_mobo_variants', 'wp_mobo_runtime', 'wp_mobo_product_map', 'wp_options' ) as $t ) { $GLOBALS['link']->query( "DELETE FROM {$t}" ); }
+	foreach ( array( 'wp_posts', 'wp_postmeta', 'wp_term_relationships', 'wp_mobo_products', 'wp_mobo_variants', 'wp_mobo_runtime', 'wp_mobo_product_map', 'wp_options', 'wp_mobo_entity_meta' ) as $t ) { $GLOBALS['link']->query( "DELETE FROM {$t}" ); }
 	Mobo_Core_Storage_Row_Cache::flush_all();
 	Mobo_Core_Storage_Identity_Meta_Retirement::reset_request_cache();
 	Mobo_Core_Migration_Quarantine::reset_request_cache();
@@ -734,6 +735,18 @@ t_same( 4, $held, 'the 4 dropped variations are off sale AT ONCE (published, not
 t_same( $before, $data_of( $dropped ), '...their price and stock data are unchanged (reversible)' );
 $sellable = 0; foreach ( $kept as $id ) { if ( t_purchasable( $id ) && ! Mobo_Core_Variant_Absence_Hold::is_held( $id ) ) { $sellable++; } }
 t_same( 9, $sellable, 'the 9 delivered variations stay purchasable (the product stays on sale)' );
+$hp = Mobo_Core_Variant_Absence_Hold::health_payload();
+t_check( 4 === $hp['held'] && 'held' === $hp['status'] && 0 === $hp['stale'], 'health report: 4 variations held, no stale hold' );
+/* A hold kept in the Custom entity-meta store (after the entity fence) is counted too, a stale one warns. */
+t_post( 2099, 'product_variation', 'publish', $W );
+$wpdb->query( "INSERT INTO wp_mobo_entity_meta (woo_object_id,object_type,meta_key,meta_value,created_at,updated_at) VALUES (2099,'product_variation','_mobo_absence_sale_hold','partial_removal_unconfirmed@" . ( time() - 7 * 3600 ) . "',NOW(),NOW())" );
+$hp = Mobo_Core_Variant_Absence_Hold::health_payload();
+t_check( 5 === $hp['held'] && 1 === $hp['stale'] && 'warning' === $hp['status'] && $hp['oldestAgeSeconds'] >= 7 * 3600, 'health report: entity-meta hold counted; a hold older than 6 h is a warning with its age' );
+$wpdb->query( 'DELETE FROM wp_mobo_entity_meta' ); $wpdb->query( 'DELETE FROM wp_posts WHERE ID=2099' );
+/* A delta update for a held variant releases it (the delta path calls release_if_listed). */
+t_check( true === Mobo_Core_Variant_Absence_Hold::release_if_listed( $wv[11][0], null ) && true === t_purchasable( $wv[11][0] ), 'a delta that delivers held variant 11 makes it purchasable again' );
+t_check( false === Mobo_Core_Variant_Absence_Hold::release_if_listed( $wv[12][0], false ) && false === t_purchasable( $wv[12][0] ), 'a delta that marks variant 12 inactive keeps it off sale' );
+Mobo_Core_Variant_Absence_Hold::hold( array( $wv[11][0] ), $W, 'test' );
 $vs = new ReflectionClass( 'Mobo_Core_Source_Visibility' );
 t_same( Mobo_Core_Source_Visibility::HOLD_AVAILABILITY_TEXT, Mobo_Core_Source_Visibility::filter_availability_text( 'In stock', new T_Variation( $wv[10][0] ) ), 'the held variation shows the temporary-hold note' );
 $cv = ( new ReflectionClass( 'Mobo_Core_Checkout_Validator' ) )->getMethod( 'snapshot_order_line_item_identity' );
@@ -775,7 +788,7 @@ $r = $finalize->invoke( $sync, $wproduct, $WG, 'sync-6' ); t_flush();
 $any = (int) t_var( "SELECT COUNT(*) FROM wp_postmeta m INNER JOIN wp_posts p ON p.ID=m.post_id AND p.post_status='publish' WHERE m.meta_key='_mobo_absence_sale_hold'" );
 t_check( is_wp_error( $r ) && 'mobo_core_seen_variants_checkpoint_missing' === $r->get_error_code() && 0 === $any, 'no authoritative seen-set: finalization blocked and nothing is held' );
 $ps = (string) file_get_contents( $inc . 'class-mobo-core-product-sync.php' );
-t_check( false !== strpos( $ps, "if ( \$snapshot_complete ) {\n\t\t\t\t\$finalize_result = \$this->finalize_missing_variants( \$product, \$product_guid, \$sync_id );" ) && 4 === substr_count( $ps, 'hold_absent_variations(' ), 'holds are only set inside finalize_missing_variants(), reached only for an authoritative complete snapshot (partial/paged/delta deliveries never get there)' );
+t_check( false !== strpos( $ps, "if ( \$snapshot_complete ) {\n\t\t\t\t\$finalize_result = \$this->finalize_missing_variants( \$product, \$product_guid, \$sync_id );" ) && 5 === substr_count( $ps, 'hold_absent_variations(' ), 'holds are only set inside finalize_missing_variants(), reached only for an authoritative complete snapshot (partial/paged/delta deliveries never get there)' );
 t_check( false !== strpos( $ps, "Mobo_Core_Variant_Absence_Hold::release( absint( \$result['id'] ) );" ), 'every delivered variant (upsert_variation) releases its hold' );
 
 /* Variable -> Simple: the old variations are quarantined as before, a hold does not change that. */

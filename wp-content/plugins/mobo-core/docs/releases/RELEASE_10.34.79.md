@@ -70,7 +70,11 @@ bought a variant the Source no longer sold.
   failed retirement), the dropped variations are not purchasable at once
   (`Mobo_Core_Variant_Absence_Hold`). They are not trashed and their price and stock
   are not changed. An order line that still reaches one goes to manual review.
-- A delivery that lists the variant again puts it back on sale immediately.
+- A delivery that lists the variant again (full snapshot or delta, unless the delta
+  marks it inactive) puts it back on sale immediately.
+- The health report and the diagnostics bundle show `variantAbsenceHold`: the number
+  of held (not trashed) variations and the oldest hold. A hold older than 6 hours is
+  a warning, so a stale flag never stays silent.
 - After confirmation they are retired exactly as before.
 - Only an authoritative complete snapshot can hold anything; partial, paged or
   delta deliveries never do. The delivered variations, and so the product, stay on
