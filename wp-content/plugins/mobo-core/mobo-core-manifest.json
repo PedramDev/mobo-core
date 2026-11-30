@@ -1,7 +1,7 @@
 {
   "version": "10.33.68",
   "algorithm": "sha256",
-  "generatedAt": "2026-11-29T21:08:33Z",
+  "generatedAt": "2026-11-30T10:00:13Z",
   "files": {
     "assets/js/woocommerce-mobo.js": "0818fe7b42ddbf6a8e2fdab493b31c9f61c611b0092bf88b5a58c6561876cad1",
     "DIAGRAMS.MD": "9f30c04e7eaf5a02fcad45ac2c39a7d7d47beefbb41fc63dd65c26bff02da567",
@@ -208,7 +208,7 @@
     "includes/class-mobo-core-remote-control.php": "dbe83b84c05d6c02a95195a809ae22a58bcf7fc8a8aecc9e8f2865081a62673b",
     "includes/class-mobo-core-remote-identity-policy.php": "76dafac0a8290fb7e01795ac0b40499e75e901a34a0428d43d105079a8b8eba1",
     "includes/class-mobo-core-remote-shipping-methods.php": "f94669e9da5289047ce324bca03f4ab4ef5f3d7d27b2954328d3a57d4e13b8ac",
-    "includes/class-mobo-core-remote-updater.php": "11aa413112c8a6d5f30264556e5335311e88464fff7ba6fa5445b7a0037beae0",
+    "includes/class-mobo-core-remote-updater.php": "28676733c1c8b98deae05820c5aa9a082cdbdd0a21e7ac37ecb4845e96375348",
     "includes/class-mobo-core-repair-integrity.php": "4b42bb8d8a45428aae44dced8cfb83438e6601fb71e68a849c8c090d446c9589",
     "includes/class-mobo-core-reprice-queue.php": "0d7aed3b6023f2bfb33c6e21dfa9d3835d02a64a0c1984ac85cbf77c9ca41944",
     "includes/class-mobo-core-rest-controller.php": "470b40a4ed2708ddc08604fb8305c837023e218f6c455d07953871cb78bca358",
@@ -224,7 +224,7 @@
     "includes/class-mobo-core-sync-health.php": "86b34b6467003abee215a4825f8c400540ef7cec4eb74d41a60c3115870c9dc1",
     "includes/class-mobo-core-sync-settings-guard.php": "a1ece7c5eb5bc9dfdabec0fca8906a8d49db78f493c75c34a70fc32c66603bb0",
     "includes/class-mobo-core-upgrade-coordinator.php": "f1b45314044138e7fdb76dc069ba68ab0d9f766065a120fb2d1d2b743b2be6b6",
-    "includes/class-mobo-core-upgrade-preflight.php": "06fec5baadde79699deb619b9d0c99b384667f0106f31fe56f5dc6d6a6f2d071",
+    "includes/class-mobo-core-upgrade-preflight.php": "123642f1ee8b9a8ac15c55d916f896d53a29304cd46d6de3314c5d2fb5ce6898",
     "includes/class-mobo-core-variation-fields.php": "557c8552778fc04d8013e7563f9b4e084de6dbed691d4ca93b1aa4cb25d28a36",
     "includes/class-mobo-core-variation-identity-policy.php": "8c8415d57b99cb76df4238174a7ce3033d77abadaeeee84fa7f71f9f79780d78",
     "includes/class-mobo-core-variation-lifecycle-policy.php": "687c7ba88a45a8e162ec5f1db04632cf2af71032fcbe0fa0ee0f29cde08ffa1b",
