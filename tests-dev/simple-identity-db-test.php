@@ -238,6 +238,16 @@ final class Mobo_Core_Product_Concurrency {
 	public static function renew_product_lock( $lock, $ttl = 180 ) { return true; }
 	public static function __callStatic( $m, $a ) { return false; }
 }
+/* Source API: no network here. A test may script the Variant snapshot the
+ * ProductUpdated Simple probe reads; otherwise the call stops like a dead network. */
+final class Mobo_Core_API_Client {
+	public function get_variants_page( $guid, $page = 1, $per = 2, $sync = '', $cursor = 0, $x = false ) {
+		if ( isset( $GLOBALS['t_api_variants'] ) && is_array( $GLOBALS['t_api_variants'] ) ) { return array( 'productFound' => true, 'data' => $GLOBALS['t_api_variants'], 'totalCount' => count( $GLOBALS['t_api_variants'] ), 'hasMore' => false, 'pageNumber' => 1 ); }
+		throw new RuntimeException( 'no network in tests' );
+	}
+	public function get_variants_count( $guid ) { return new WP_Error( 'no_network', 'no network in tests' ); }
+	public function __call( $m, $a ) { throw new RuntimeException( 'no network in tests' ); }
+}
 /* Authoritative seen-set of the current delivery (Mobo_Core_Seen_Variants_Store). */
 abstract class WC_Product_Stub {
 	protected $id; public $props = array(); public $calls = array();
@@ -1012,7 +1022,11 @@ $r = $uv( 'sync-1', array( 4013 => $MV[4013], 4023 => $MV[4023] ), 360 );
 t_check( ! empty( $r['success'] ) && 'simple_conversion_inconsistent_set' === ( $r['data']['skippedBecause'] ?? '' ) && ! empty( $r['data']['deleteFile'] ), 'attributes [] + 2 variants: no conversion, event consumed (no retry, no head-of-line block)' . ( isset( $r['thrown'] ) ? ' [' . $r['thrown'] . ']' : '' ) );
 t_same( $before, $state_of(), '...nothing removed: type, parent attributes, live variations and bindings exactly as before' );
 t_check( '' !== (string) get_post_meta( $M, '_mobo_simple_conversion_waiting', true ), '...the waiting state is recorded' );
-t_check( true === t_purchasable( 4013 ) && true === t_purchasable( 4033 ), '...the product stays on sale on its current variations' );
+t_check( true === t_purchasable( 4013 ) && true === t_purchasable( 4023 ), '...the product stays on sale on its delivered variations' );
+t_check( false === t_purchasable( 4033 ) && Mobo_Core_Variant_Absence_Hold::is_held( 4033 ), '...a live variation the complete set does not list is off sale while the switch waits (data kept)' );
+$uv( 'sync-1b', array( 4013 => $MV[4013], 4023 => $MV[4023], 4033 => $MV[4033] ), 360 );
+t_check( true === t_purchasable( 4033 ) && ! Mobo_Core_Variant_Absence_Hold::is_held( 4033 ), '...listed again by a later delivery: back on sale at once' );
+$uv( 'sync-1c', array( 4013 => $MV[4013], 4023 => $MV[4023] ), 360 );
 
 /* A failure injected mid-conversion (consistent set: 1 variant) leaves the product exactly as before. */
 $wpdb->fail_like = array( "meta_key='_mobo_simple_variant_mapped'" );
@@ -1146,6 +1160,92 @@ $r = $uv11( $NG, 'n-1', array( array( 'id' => 'efefefef-0000-4000-8000-000000005
 t_check( 'variable' === Mobo_Core_Simple_Identity_Rule::raw_product_type( $N ) && 'publish' === get_post_status( 5401 ), 'attributes with names but no values: a single read does not convert (the 15-minute gate applies)' . ( isset( $r['thrown'] ) ? ' [' . $r['thrown'] . ']' : '' ) );
 $rows_n = get_option( Mobo_Core_Revision_Recovery::ABSENCE_OPTION, array() );
 t_check( isset( $rows_n[ 'attributes:' . $NG ] ), '...the confirmation wait was started' );
+
+/* ================================================================== [12] one gate for every switch */
+echo "[12] every Variable -> Simple path passes the same gate: ProductUpdated and UpdateVariant\n";
+$mk_variable = static function ( $id, $guid, $kids ) use ( $wpdb ) {
+	t_post( $id, 'product' ); t_set_type( $id, 'variable' );
+	$wpdb->query( "INSERT INTO wp_mobo_products (connection_id,product_guid,woo_product_id,portal_product_id,created_at,updated_at) VALUES (1,'{$guid}',{$id},96000,NOW(),NOW())" );
+	$GLOBALS['link']->query( "INSERT INTO wp_mobo_product_map (connection_id,remote_guid,wp_post_id,object_type,created_at,updated_at) VALUES (1,'{$guid}',{$id},'product',NOW(),NOW())" );
+	t_raw_meta( $id, array( '_product_attributes' => serialize( array( 'color' => array( 'name' => 'Color' ) ) ) ) );
+	$GLOBALS['t_wc_attrs'][ $id ] = array( 'color' => new WC_Product_Attribute() );
+	foreach ( $kids as $n => $g ) {
+		t_post( $n, 'product_variation', 'publish', $id ); t_raw_meta( $n, array( '_price' => '10', 'attribute_color' => 'c' . $n ) );
+		$wpdb->query( "INSERT INTO wp_mobo_variants (connection_id,variant_guid,product_guid,woo_variation_id,woo_product_id,portal_variant_id,created_at,updated_at) VALUES (1,'{$g}','{$guid}',{$n},{$id}," . ( 800000 + $n ) . ',NOW(),NOW())' );
+	}
+	t_flush();
+};
+$age_gate = static function ( $guid, $seconds ) { $rows = get_option( Mobo_Core_Revision_Recovery::ABSENCE_OPTION, array() ); if ( isset( $rows[ 'attributes:' . $guid ] ) ) { $rows[ 'attributes:' . $guid ]['first'] -= $seconds; $rows[ 'attributes:' . $guid ]['last'] -= $seconds; update_option( Mobo_Core_Revision_Recovery::ABSENCE_OPTION, $rows ); } };
+$type_of = static function ( $id ) { return Mobo_Core_Simple_Identity_Rule::raw_product_type( $id ); };
+$live_of = static function ( $id ) use ( $wpdb ) { return (int) $wpdb->get_var( "SELECT COUNT(*) FROM wp_posts WHERE post_parent={$id} AND post_type='product_variation' AND post_status='publish'" ); };
+
+/* ProductUpdated: the item has no attributes; the Simple probe sees exactly one variant. */
+t_reset_world(); t_fence(); update_option( 'mobo_core_db_version', MOBO_CORE_VERSION );
+$PU = 6000; $PUG = 'a1a1a1a1-0000-4000-8000-000000006000'; $PUA = 'a1a1a1a1-0000-4000-8000-000000006001';
+$mk_variable( $PU, $PUG, array( 6001 => $PUA, 6002 => 'a1a1a1a1-0000-4000-8000-000000006002' ) );
+$GLOBALS['t_api_variants'] = array( array( 'id' => $PUA, 'variantId' => $PUA, 'portalVariantId' => 806001, 'attributes' => array() ) );
+$ps12 = ( new ReflectionClass( 'Mobo_Core_Product_Sync' ) )->newInstanceWithoutConstructor();
+foreach ( array( 'rules' => new T_Any( false ), 'price_calculator' => new T_Any( array( 'regular_price' => '', 'sale_price' => '', 'price' => '', 'error' => '' ) ), 'image_sync' => new T_Any( array() ), 'category_sync' => new T_Any( array() ), 'product_map' => new Mobo_Core_Product_Map() ) as $prop => $val ) {
+	$rp = new ReflectionProperty( 'Mobo_Core_Product_Sync', $prop ); $rp->setAccessible( true ); $rp->setValue( $ps12, $val );
+}
+$pu12 = new ReflectionMethod( 'Mobo_Core_Product_Sync', 'process_product_updated_payload_unlocked' ); $pu12->setAccessible( true );
+$deliver_pu = static function ( $sync_id ) use ( $pu12, $ps12, $PUG ) {
+	$payload = array( 'event' => 'ProductUpdated', 'syncId' => $sync_id, 'data' => array( array( 'id' => $PUG, 'productId' => $PUG, 'name' => 'P', 'title' => 'P', 'attributes' => array(), 'sourceStatus' => 'published' ) ) );
+	try { $r = $pu12->invokeArgs( $ps12, array( &$payload ) ); } catch ( Throwable $e ) { $r = array( 'success' => false, 'thrown' => get_class( $e ) . ': ' . $e->getMessage() ); }
+	t_flush();
+	return $r;
+};
+$r = $deliver_pu( 'pu-1' );
+t_check( 'variable' === $type_of( $PU ) && 2 === $live_of( $PU ), 'PU: the first [] delivery with one variant does not convert (variable, both variations live)' . ( isset( $r['thrown'] ) ? ' [' . $r['thrown'] . ']' : ' [' . ( $r['data']['skippedBecause'] ?? ( $r['message'] ?? '' ) ) . ']' ) );
+t_check( 'simple_conversion_unconfirmed' === ( $r['data']['skippedBecause'] ?? '' ) && true === t_purchasable( 6001 ), '...the switch waits; the product stays on sale' );
+$age_gate( $PUG, 16 * 60 );
+$r = $deliver_pu( 'pu-1' );
+t_check( 'variable' === $type_of( $PU ) && 2 === $live_of( $PU ), 'PU: the same envelope syncId replayed after 16 min does not convert' );
+$r = $deliver_pu( 'pu-2' );
+t_check( 'simple' === $type_of( $PU ) && 0 === $live_of( $PU ) && strtolower( $PUA ) === strtolower( (string) t_prow( $PU )['simple_variant_guid'] ), 'PU: a distinct envelope syncId after 16 min converts (Simple, mapped to the kept variant)' . ( isset( $r['thrown'] ) ? ' [' . $r['thrown'] . ']' : ' [' . ( $r['message'] ?? '' ) . ']' ) );
+unset( $GLOBALS['t_api_variants'] );
+
+/* UpdateVariant: one consistent variant without attributes. */
+t_reset_world(); t_fence(); update_option( 'mobo_core_db_version', MOBO_CORE_VERSION );
+$UV = 6100; $UVG = 'a1a1a1a1-0000-4000-8000-000000006100'; $UVA = 'a1a1a1a1-0000-4000-8000-000000006101';
+$mk_variable( $UV, $UVG, array( 6101 => $UVA, 6102 => 'a1a1a1a1-0000-4000-8000-000000006102' ) );
+$GLOBALS['t_seen'] = array();
+$uv12 = static function ( $sync_id, $revision ) use ( $ps12, $UVG, $UVA ) {
+	$payload = array( 'event' => 'UpdateVariant', 'productId' => $UVG, 'syncId' => $sync_id, 'variantListAuthoritative' => true, 'attributes' => array(), 'totalCount' => 1, 'pageNumber' => 1, 'hasMore' => false, 'revision' => $revision, 'data' => array( array( 'id' => $UVA, 'variantId' => $UVA, 'portalVariantId' => 806101, 'attributes' => array() ) ) );
+	try { $r = $ps12->process_update_variant_payload( $payload ); } catch ( Throwable $e ) { $r = array( 'success' => false, 'thrown' => get_class( $e ) . ': ' . $e->getMessage() ); }
+	t_flush();
+	return $r;
+};
+$r = $uv12( 'uv-1', 100 );
+t_check( 'variable' === $type_of( $UV ) && 2 === $live_of( $UV ) && 'simple_conversion_unconfirmed' === ( $r['data']['skippedBecause'] ?? '' ), 'UV: the first [] delivery with one variant does not convert, the event is consumed' . ( isset( $r['thrown'] ) ? ' [' . $r['thrown'] . ']' : ' [' . ( $r['message'] ?? '' ) . ']' ) );
+t_check( true === t_purchasable( 6101 ) && '' === (string) get_post_meta( $UV, '_mbcore_attribute_hold', true ) && '' === (string) get_post_meta( $UV, '_mbcore_attr_structure_hold', true ), '...the product stays exactly as it was and on sale through the delivered variant (no attribute or structure hold)' );
+t_check( false === t_purchasable( 6102 ), '...the variation the complete set no longer lists is off sale meanwhile (M3)' );
+$age_gate( $UVG, 16 * 60 );
+$r = $uv12( 'uv-1', 101 );
+t_check( 'variable' === $type_of( $UV ) && 2 === $live_of( $UV ), 'UV: the same syncId replayed after 16 min does not convert' );
+$r = $uv12( 'uv-2', 102 );
+t_check( 'simple' === $type_of( $UV ) && 0 === $live_of( $UV ) && strtolower( $UVA ) === strtolower( (string) t_prow( $UV )['simple_variant_guid'] ), 'UV: a distinct syncId after 16 min converts' . ( isset( $r['thrown'] ) ? ' [' . $r['thrown'] . ']' : ' [' . ( $r['message'] ?? '' ) . ']' ) );
+
+/* The last line of defence: force_product_simple_if_needed() never switches an unconfirmed Variable product. */
+t_reset_world(); t_fence(); update_option( 'mobo_core_db_version', MOBO_CORE_VERSION );
+$mk_variable( 6200, 'a1a1a1a1-0000-4000-8000-000000006200', array( 6201 => 'a1a1a1a1-0000-4000-8000-000000006201' ) );
+$fs = new ReflectionMethod( 'Mobo_Core_Product_Sync', 'force_product_simple_if_needed' ); $fs->setAccessible( true );
+$cg = new ReflectionProperty( 'Mobo_Core_Product_Sync', 'conversion_gate_confirmed' ); $cg->setAccessible( true ); $cg->setValue( $ps12, array() );
+$res = $fs->invoke( $ps12, 6200 );
+t_check( is_wp_error( $res ) && 'mobo_core_simple_conversion_unconfirmed' === $res->get_error_code() && 'variable' === $type_of( 6200 ) && 1 === $live_of( 6200 ), 'force_product_simple_if_needed refuses an unconfirmed Variable product (nothing changed)' );
+
+/* M2: an order line (REST / admin orders skip is_purchasable) of a product on the conversion hold is never auto-bought. */
+update_post_meta( 6200, '_mobo_conversion_sale_hold', 'conversion_rolled_back@' . time() );
+t_check( true === Mobo_Core_Checkout_Validator::conversion_hold_blocks_line( 6200, 0 ) && true === Mobo_Core_Checkout_Validator::conversion_hold_blocks_line( 6200, 6201 ) && false === Mobo_Core_Checkout_Validator::conversion_hold_blocks_line( 6000, 0 ), 'M2: a line of a held product (or of its variation) is recognised at order time' );
+$cvs = (string) file_get_contents( $inc . 'class-mobo-core-checkout-validator.php' );
+t_check( false !== strpos( $cvs, "if ( self::conversion_hold_blocks_line( \$product_id, \$variation_id ) ) {\n\t\t\t\$item->update_meta_data( self::ITEM_META_QUARANTINED, 'yes' );" ) && false !== strpos( $cvs, '|| self::conversion_hold_blocks_line( absint( $line_item->get_product_id() ), absint( $line_item->get_variation_id() ) );' ), 'M2: captured as quarantined (manual review) and refused again at submission' );
+delete_post_meta( 6200, '_mobo_conversion_sale_hold' );
+/* Health: the conversion sale hold is counted next to variantAbsenceHold, with a 6 h warning. */
+update_post_meta( 6200, '_mobo_conversion_sale_hold', 'conversion_rolled_back@' . ( time() - 7 * 3600 ) );
+$ch = Mobo_Core_Variant_Absence_Hold::conversion_hold_health_payload();
+t_check( 1 === $ch['held'] && 'warning' === $ch['status'] && $ch['oldestAgeSeconds'] >= 7 * 3600, 'health: conversionSaleHold counts the held product, its age, and warns after 6 h' );
+delete_post_meta( 6200, '_mobo_conversion_sale_hold' );
+t_same( 'ok', Mobo_Core_Variant_Absence_Hold::conversion_hold_health_payload()['status'], 'health: nothing held -> ok' );
 
 echo "\n" . ( $GLOBALS['fails'] ? "FAILED: {$GLOBALS['fails']} of {$GLOBALS['checks']}" : "ALL PASS ({$GLOBALS['checks']} checks)" ) . ' (PHP ' . PHP_VERSION . ")\n";
 exit( $GLOBALS['fails'] ? 1 : 0 );

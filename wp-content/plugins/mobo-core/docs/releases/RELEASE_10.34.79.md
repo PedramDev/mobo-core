@@ -136,3 +136,39 @@ unsellable, and the retried event blocked every later event of the product.
   event at once (non-retryable, the terminal path asks for a full snapshot) so later
   events of the product run. Lock, database and network failures keep their retry
   budget. The queue now logs the plugin's own sync failure messages in full.
+
+## One gate for every Variable -> Simple path (staging finding)
+
+Staging: a ProductUpdated with `attributes: []` converted a Variable product on its
+first delivery. The ProductUpdated gate only deferred the attribute write; its
+Simple probe (exactly one variant) then switched the type and quarantined the
+variations without any confirmation.
+
+- `confirm_simple_conversion()` is the one gate (15 minutes plus a distinct
+  delivery syncId) for UpdateVariant, ProductUpdated and Manual Sync, and
+  `force_product_simple_if_needed()` refuses to switch a Variable product unless
+  that gate passed in the same event (an already Simple product keeps its leftover
+  self-heal).
+- Until it is confirmed the product stays exactly as it was (Variable, on sale, no
+  structure hold, no attribute hold); only the delivered variants' live price and
+  stock are applied to the matching variations, and the event is consumed.
+- `/health` also reports `conversionSaleHold` (count, oldest age, warning after
+  6 hours), and a Health snapshot cached by another build of the same version is
+  answered live, so `pluginBuildFingerprint` always reflects the installed build.
+
+## Review fold-in on the gate fix
+
+- The conversion sale hold (including the hold left by a rolled-back conversion)
+  is reported in `/health` and the diagnostics bundle as `conversionSaleHold`.
+- Orders: a line of a product (or of a variation whose parent) is on the
+  conversion sale hold is captured as quarantined for manual review and refused
+  again at Source submission, so REST and admin orders that skip
+  `is_purchasable()` are never auto-bought.
+- While a switch waits, a complete authoritative set (every page delivered) puts
+  each live variation it does not list on the variant absence hold (off sale, data
+  kept); a later delivery that lists it releases it at once.
+- Rollback: if the Simple identity cannot be cleared, children that would own the
+  same GUID twice stay in the trash (logged, the product stays held). A waiting
+  set whose commerce write fails partway still records the waiting state and holds
+  the product. A GUID that only finds a trashed variation falls back to the
+  (portal product, portal variant) pair.

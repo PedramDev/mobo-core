@@ -570,6 +570,11 @@ class Mobo_Core_Checkout_Validator {
 		if ( $variation_id > 0 && class_exists( 'Mobo_Core_Variant_Absence_Hold' ) && Mobo_Core_Variant_Absence_Hold::is_held( $variation_id ) ) {
 			$item->update_meta_data( self::ITEM_META_QUARANTINED, 'yes' );
 		}
+		/* 10.34.79: a product on the Variable -> Simple conversion sale hold (REST /
+		 * admin orders skip is_purchasable) goes to manual review as well. */
+		if ( self::conversion_hold_blocks_line( $product_id, $variation_id ) ) {
+			$item->update_meta_data( self::ITEM_META_QUARANTINED, 'yes' );
+		}
 	}
 
 	/**
@@ -601,6 +606,28 @@ class Mobo_Core_Checkout_Validator {
 	/** @return bool Whether an order line was frozen with an unresolved Mobo owner. */
 	private function is_owner_pending_line_item( $item ) {
 		return $item instanceof WC_Order_Item_Product && 'yes' === (string) $item->get_meta( self::ITEM_META_OWNER_PENDING, true );
+	}
+
+	/**
+	 * 10.34.79: the product (or the variation's parent) is on the Variable -> Simple
+	 * conversion sale hold.
+	 *
+	 * @param int $product_id   Product id.
+	 * @param int $variation_id Variation id.
+	 * @return bool
+	 */
+	public static function conversion_hold_blocks_line( $product_id, $variation_id = 0 ) {
+		$key = '_mobo_conversion_sale_hold';
+		if ( ! function_exists( 'get_post_meta' ) ) {
+			return false;
+		}
+		foreach ( array_filter( array( absint( $variation_id ), absint( $product_id ) ) ) as $id ) {
+			if ( '' !== (string) get_post_meta( $id, $key, true ) ) {
+				return true;
+			}
+		}
+		$parent = absint( $variation_id ) > 0 && function_exists( 'wp_get_post_parent_id' ) ? absint( wp_get_post_parent_id( absint( $variation_id ) ) ) : 0;
+		return $parent > 0 && '' !== (string) get_post_meta( $parent, $key, true );
 	}
 
 	/**
@@ -8766,7 +8793,8 @@ class Mobo_Core_Checkout_Validator {
 			/* Quarantined / backfill-excluded first: an excluded object can still be
 			 * Mobo-owned (ownership row) but must never be bought automatically. */
 			/* 10.34.79: a variation the Source dropped (absence hold) is never bought either. */
-			$absence_held = absint( $line_item->get_variation_id() ) > 0 && class_exists( 'Mobo_Core_Variant_Absence_Hold' ) && Mobo_Core_Variant_Absence_Hold::is_held( absint( $line_item->get_variation_id() ) );
+			$absence_held = ( absint( $line_item->get_variation_id() ) > 0 && class_exists( 'Mobo_Core_Variant_Absence_Hold' ) && Mobo_Core_Variant_Absence_Hold::is_held( absint( $line_item->get_variation_id() ) ) )
+				|| self::conversion_hold_blocks_line( absint( $line_item->get_product_id() ), absint( $line_item->get_variation_id() ) );
 			if ( $absence_held || 'yes' === (string) $line_item->get_meta( self::ITEM_META_QUARANTINED, true ) || $this->is_backfill_excluded_object( absint( $line_item->get_product_id() ), absint( $line_item->get_variation_id() ) ) ) {
 				$scope['quarantined']++;
 				$scope['nonMoboNames'][] = '' !== $name ? $name : 'محصول موبو در قرنطینه';

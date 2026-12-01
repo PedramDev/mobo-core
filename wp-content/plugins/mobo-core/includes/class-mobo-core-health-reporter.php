@@ -152,6 +152,9 @@ class Mobo_Core_Health_Reporter {
 			/* 10.34.79: variations off sale because an authoritative delivery dropped
 			 * them and their removal waits; warning when a hold is older than 6 h. */
 			'variantAbsenceHold'    => class_exists( 'Mobo_Core_Variant_Absence_Hold' ) ? Mobo_Core_Variant_Absence_Hold::health_payload() : array( 'status' => 'unavailable' ),
+			/* 10.34.79: products held because their Variable -> Simple state is not
+			 * trustworthy (rollback / mapped variant missing); warning after 6 h. */
+			'conversionSaleHold'    => class_exists( 'Mobo_Core_Variant_Absence_Hold' ) ? Mobo_Core_Variant_Absence_Hold::conversion_hold_health_payload() : array( 'status' => 'unavailable' ),
 			/* 10.34.79: read-only checkout validation switches, so the owner can see per
 			 * site whether the order-time Source cart check is ON. */
 			'checkoutValidation'    => self::checkout_validation_payload(),

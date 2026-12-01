@@ -193,6 +193,7 @@ final class Mobo_Core_Diagnostics_Bundle {
 			'dbVersion' => (string) get_option( 'mobo_core_db_version', '' ),
 			'migration' => class_exists( 'Mobo_Core_Migration_Quarantine' ) ? Mobo_Core_Migration_Quarantine::health_payload() : array( 'status' => 'unavailable' ),
 			'variantAbsenceHold' => class_exists( 'Mobo_Core_Variant_Absence_Hold' ) ? Mobo_Core_Variant_Absence_Hold::health_payload() : array( 'status' => 'unavailable' ),
+			'conversionSaleHold' => class_exists( 'Mobo_Core_Variant_Absence_Hold' ) ? Mobo_Core_Variant_Absence_Hold::conversion_hold_health_payload() : array( 'status' => 'unavailable' ),
 			'dataHealth' => class_exists( 'Mobo_Core_Data_Health' ) ? Mobo_Core_Data_Health::health_summary() : array( 'status' => 'unavailable' ),
 		);
 	}

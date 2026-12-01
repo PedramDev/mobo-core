@@ -71,12 +71,12 @@ ok( false === $R::absence_confirmed( $G2, 'attributes', '' ) && false === $R::ab
 
 echo "[2] product sync gates\n";
 $ps = (string) file_get_contents( $inc . 'class-mobo-core-product-sync.php' );
-ok( false !== strpos( $ps, "&& ! Mobo_Core_Revision_Recovery::absence_confirmed( \$product_guid, 'attributes', \$sync_id ) ) {" ), 'UpdateVariant topology gate (the type switch) passes the delivery syncId' );
+ok( false !== strpos( $ps, '&& ! $this->confirm_simple_conversion( $product_id, $product_guid, $sync_id ) ) {' ), 'UpdateVariant topology gate (the type switch) passes the delivery syncId through the shared gate' );
 ok( false !== strpos( $ps, "Mobo_Core_Revision_Recovery::absence_confirmed( \$product_guid, 'attributes', \$this->attribute_gate_delivery )" ) && false !== strpos( $ps, "\$this->attribute_gate_delivery = sanitize_text_field( (string) \$this->get_value( \$payload, 'syncId', '' ) );" ), 'ProductUpdated attribute gate gets the ENVELOPE syncId (behaviour: simple-identity-db-test [9])' );
 ok( false !== strpos( $ps, "Mobo_Core_Revision_Recovery::absence_confirmed( \$product_guid, 'variants_partial', \$sync_id, md5( implode( ',', \$missing_guids ) ) )" ), 'partial removal keeps its own (1 h) kind' );
 
 echo "[2b] atomic Variable -> Simple, deterministic failures (behaviour: simple-identity-db-test [10])\n";
-ok( false !== strpos( $ps, "if ( \$topology_authoritative && 0 === \$desired_attribute_count\n\t\t\t&& ! ( 0 === \$variant_total && empty( \$variants ) )" ) && false !== strpos( $ps, "'skippedBecause' => 'simple_conversion_inconsistent_set'" ) && false !== strpos( $ps, '$waiting_commerce = $this->apply_waiting_set_commerce( $product_id, $variants );' ), 'an inconsistent no-attribute set (not the zero-variant snapshot) is refused before any topology mutation, applies live price/stock and is consumed' );
+ok( false !== strpos( $ps, "if ( \$topology_authoritative && 0 === \$desired_attribute_count\n\t\t\t&& ! ( 0 === \$variant_total && empty( \$variants ) )" ) && false !== strpos( $ps, "'skippedBecause' => 'simple_conversion_inconsistent_set'" ) && false !== strpos( $ps, '$waiting_commerce = $this->apply_waiting_set_commerce( $product_id, $variants, $variant_list_authoritative && count( $variants ) === $variant_total );' ), 'an inconsistent no-attribute set (not the zero-variant snapshot) is refused before any topology mutation, applies live price/stock and is consumed' );
 ok( false !== strpos( $ps, "self::hold_conversion_sale( \$product_id, (string) \$state['productGuid'], 'conversion_rolled_back' );" ) && false !== strpos( $ps, "self::hold_conversion_sale( \$product_id, \$product_guid, 'mapped_variant_missing' );" ), 'a rollback and a missing mapped variant always put the product on a temporary sale hold' );
 ok( false !== strpos( $ps, "if ( \$topology_authoritative && 0 === \$desired_attribute_count && ! empty( \$variants ) && \$product instanceof WC_Product && \$product->is_type( 'variable' )" ), 'G4 uses the built attribute count (names without values are empty)' );
 ok( false !== strpos( $ps, '$this->arm_simple_conversion_rollback( $product_id );' ) && false !== strpos( $ps, "\$this->rollback_simple_conversion( get_class( \$e ) . ': ' . \$e->getMessage() );" ), 'a consistent conversion is armed for rollback; exceptions and failed results roll the parent back' );
@@ -89,6 +89,14 @@ $x = Mobo_Core_Webhook_Queue::processor_exception_result( new RuntimeException( 
 ok( true === $d['data']['nonRetryable'] && false !== strpos( $d['message'], 'inconsistent set' ), 'queue: deterministic failure -> terminal for its event, real message' );
 ok( false === $w['data']['nonRetryable'] && false !== strpos( $w['message'], 'Could not durably persist' ), 'queue: durable-write failure -> retried, real message' );
 ok( false === $x['data']['nonRetryable'] && false === strpos( $x['message'], 'secret' ), 'queue: other exceptions -> retried, message not logged' );
+
+echo "[2c] one gate for every Variable -> Simple path (behaviour: simple-identity-db-test [12])\n";
+ok( false !== strpos( $ps, "'variable' === Mobo_Core_Simple_Identity_Rule::raw_product_type( \$product_id )\n\t\t\t&& empty( \$this->conversion_gate_confirmed[ \$product_id ] ) ) {\n\t\t\treturn new WP_Error( 'mobo_core_simple_conversion_unconfirmed'" ), 'force_product_simple_if_needed refuses a Variable product without the gate of this event' );
+ok( 3 <= substr_count( $ps, '$this->confirm_simple_conversion( $product_id, $product_guid' ) && false !== strpos( $ps, "\$this->confirm_simple_conversion( \$product_id, \$product_guid, sanitize_text_field( (string) \$this->get_value( \$payload, 'syncId', '' ) ) )" ) && false !== strpos( $ps, "\$this->confirm_simple_conversion( \$product_id, \$product_guid, (string) \$state['syncId'] )" ), 'UpdateVariant, ProductUpdated and Manual Sync switches all call the shared gate' );
+$hc = (string) file_get_contents( $inc . 'class-mobo-core-health-read-cache.php' );
+ok( false !== strpos( $hc, "if ( (string) ( \$snapshot['buildId'] ?? '' ) !== self::current_build_id() ) {" ) && false !== strpos( $hc, "'buildId'       => self::current_build_id()," ), 'health snapshot cached by another build of the same version is answered live (pluginBuildFingerprint per build)' );
+$hrp = (string) file_get_contents( $inc . 'class-mobo-core-health-reporter.php' );
+ok( false !== strpos( $hrp, "'conversionSaleHold'    => class_exists( 'Mobo_Core_Variant_Absence_Hold' ) ? Mobo_Core_Variant_Absence_Hold::conversion_hold_health_payload()" ), 'health report carries conversionSaleHold next to variantAbsenceHold' );
 
 echo "[3] checkout validation in the health report (read-only)\n";
 require $inc . 'class-mobo-core-health-reporter.php';

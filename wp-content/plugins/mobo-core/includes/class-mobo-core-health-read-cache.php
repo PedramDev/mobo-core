@@ -221,6 +221,13 @@ final class Mobo_Core_Health_Read_Cache {
 			self::schedule_near_refresh();
 			return $dispatch_result;
 		}
+		/* 10.34.79: two builds of the same version (e.g. a re-built release) differ
+		 * in pluginBuildFingerprint; a body cached by the previous build is answered
+		 * live once (the manifest hash is one file read, not a full integrity scan). */
+		if ( (string) ( $snapshot['buildId'] ?? '' ) !== self::current_build_id() ) {
+			self::schedule_near_refresh();
+			return $dispatch_result;
+		}
 
 		$age = max( 0, time() - absint( $snapshot['generatedAt'] ) );
 		/* Batch A: product Revision recovery must not wait for a full snapshot
@@ -284,6 +291,17 @@ final class Mobo_Core_Health_Read_Cache {
 	 * @param array $snapshot Stored snapshot.
 	 * @return string
 	 */
+	/** @return string Hash of the installed manifest: changes with every build. */
+	public static function current_build_id() {
+		static $id = null;
+		if ( null === $id ) {
+			$file = defined( 'MOBO_CORE_PLUGIN_DIR' ) ? MOBO_CORE_PLUGIN_DIR . 'mobo-core-manifest.json' : '';
+			$hash = '' !== $file && is_readable( $file ) ? md5_file( $file ) : false;
+			$id   = is_string( $hash ) ? $hash : '';
+		}
+		return $id;
+	}
+
 	public static function snapshot_plugin_version( $snapshot ) {
 		$body = is_array( $snapshot ) && isset( $snapshot['body'] ) && is_array( $snapshot['body'] ) ? $snapshot['body'] : array();
 		if ( isset( $body['pluginVersion'] ) && is_scalar( $body['pluginVersion'] ) ) {
@@ -483,6 +501,7 @@ final class Mobo_Core_Health_Read_Cache {
 		$snapshot = array(
 			'schemaVersion' => 2,
 			'generatedAt'   => time(),
+			'buildId'       => self::current_build_id(),
 			'status'        => $status,
 			'headers'       => $safe_headers,
 			'body'          => $body,

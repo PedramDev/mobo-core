@@ -93,7 +93,7 @@ check( false !== strpos( $ps, 'Mobo_Core_Revision_Recovery::retire_budget( $pare
 check( false !== strpos( $ps, "'retirementCapped' => true" ) && false !== strpos( $ps, "'deferSeconds' => 300" ), 'per-run cap defers instead of an immediate retry' );
 check( false !== strpos( $ps, "'needFullSnapshot'     => '' !== \$retirement_held || ! empty( \$retirement_held_attr ) || ! empty( \$attribute_hold_generation )," ), 'held/capped retirement (or a tainted generation) never answers the request' );
 check( 2 === substr_count( $ps, "absence_confirmed( \$product_guid, 'variants', \$sync_id )" ), 'empty-list confirmations carry the delivery id' );
-check( false !== strpos( $ps, "absence_confirmed( \$product_guid, 'attributes', \$sync_id )" ), 'empty-attributes hold now also in UpdateVariant' );
+check( false !== strpos( $ps, "absence_confirmed( (string) \$product_guid, 'attributes', (string) \$delivery )" ) && false !== strpos( $ps, '&& ! $this->confirm_simple_conversion( $product_id, $product_guid, $sync_id ) ) {' ), 'empty-attributes hold now also in UpdateVariant (10.34.79: through the shared Variable -> Simple gate)' );
 check( false !== strpos( $ps, 'Mobo_Core_Variation_Lifecycle_Policy::find_retired( $parent_id, $variant_guid )' ), 'returning variant restored before a new variation is created' );
 
 echo "{$checks} checks, {$failures} failure(s)\n";

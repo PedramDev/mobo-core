@@ -106,17 +106,35 @@ final class Mobo_Core_Variant_Absence_Hold {
 	 * @return array
 	 */
 	public static function health_payload( $now = null ) {
+		return self::held_meta_payload( self::META, 'product_variation', $now );
+	}
+
+	/**
+	 * Health / diagnostics: products on the 10.34.79 Variable -> Simple conversion
+	 * sale hold (Mobo_Core_Product_Sync::CONVERSION_SALE_HOLD_META), same shape and
+	 * 6-hour warning as health_payload(), so a stuck conversion hold is visible.
+	 *
+	 * @param int|null $now Unix time (tests).
+	 * @return array
+	 */
+	public static function conversion_hold_health_payload( $now = null ) {
+		return self::held_meta_payload( '_mobo_conversion_sale_hold', 'product', $now );
+	}
+
+	/** @return array Shared counter of "reason@unix" hold flags on live posts of one type. */
+	private static function held_meta_payload( $meta_key, $post_type, $now = null ) {
 		global $wpdb;
 		$now  = null === $now ? time() : absint( $now );
 		$rows = array();
-		$sources = array( "SELECT pm.post_id AS id, pm.meta_value AS v FROM {$wpdb->postmeta} pm INNER JOIN {$wpdb->posts} p ON p.ID=pm.post_id WHERE pm.meta_key=%s AND p.post_type='product_variation' AND p.post_status<>'trash' LIMIT %d" );
+		$post_type = 'product' === $post_type ? 'product' : 'product_variation';
+		$sources = array( "SELECT pm.post_id AS id, pm.meta_value AS v FROM {$wpdb->postmeta} pm INNER JOIN {$wpdb->posts} p ON p.ID=pm.post_id WHERE pm.meta_key=%s AND p.post_type='{$post_type}' AND p.post_status<>'trash' LIMIT %d" );
 		if ( class_exists( 'Mobo_Core_Storage_Schema' ) && Mobo_Core_Storage_Schema::is_ready() ) {
 			$entity = Mobo_Core_Storage_Schema::table_name( 'entity_meta' );
-			$sources[] = "SELECT em.woo_object_id AS id, em.meta_value AS v FROM {$entity} em INNER JOIN {$wpdb->posts} p ON p.ID=em.woo_object_id WHERE em.meta_key=%s AND p.post_type='product_variation' AND p.post_status<>'trash' LIMIT %d";
+			$sources[] = "SELECT em.woo_object_id AS id, em.meta_value AS v FROM {$entity} em INNER JOIN {$wpdb->posts} p ON p.ID=em.woo_object_id WHERE em.meta_key=%s AND p.post_type='{$post_type}' AND p.post_status<>'trash' LIMIT %d";
 		}
 		foreach ( $sources as $sql ) {
 			$wpdb->last_error = '';
-			$found = $wpdb->get_results( $wpdb->prepare( $sql, self::META, self::HEALTH_SCAN ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- internal table names.
+			$found = $wpdb->get_results( $wpdb->prepare( $sql, $meta_key, self::HEALTH_SCAN ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- internal table names.
 			if ( '' !== (string) $wpdb->last_error || ! is_array( $found ) ) {
 				return array( 'status' => 'unavailable', 'held' => 0 );
 			}
