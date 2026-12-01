@@ -687,6 +687,15 @@ class Mobo_Core_Health_Reporter {
 			} catch ( Throwable $e ) {
 				unset( $e );
 			}
+			/* 10.34.79: a waiting Variable -> Simple switch re-asks its full snapshot
+			 * once the confirmation window has passed (bounded retries). */
+			try {
+				if ( method_exists( 'Mobo_Core_Revision_Recovery', 'sweep_conversion_waiting' ) ) {
+					Mobo_Core_Revision_Recovery::sweep_conversion_waiting();
+				}
+			} catch ( Throwable $e ) {
+				unset( $e );
+			}
 			/* #97: give-up conditions -> problem reports (throttled, resolves cleared ones). */
 			if ( class_exists( 'Mobo_Core_Problem_Wiring' ) ) {
 				Mobo_Core_Problem_Wiring::sweep();

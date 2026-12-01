@@ -4681,6 +4681,13 @@ class Mobo_Core_Product_Sync {
 		$since = is_array( $prev ) ? absint( $prev['since'] ?? ( $prev['at'] ?? 0 ) ) : 0;
 		$data  = array_merge( array( 'at' => time() ), $data );
 		$data['since'] = $since > 0 ? $since : (int) $data['at'];
+		/* The bounded re-ask (Mobo_Core_Revision_Recovery::sweep_conversion_waiting)
+		 * keeps its count across waiting deliveries. */
+		foreach ( array( 'reasks', 'lastReaskAt' ) as $kept ) {
+			if ( is_array( $prev ) && isset( $prev[ $kept ] ) ) {
+				$data[ $kept ] = absint( $prev[ $kept ] );
+			}
+		}
 		update_post_meta( $product_id, self::CONVERSION_WAITING_META, wp_json_encode( $data ) );
 	}
 

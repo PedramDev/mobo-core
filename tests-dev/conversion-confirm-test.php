@@ -98,6 +98,7 @@ ok( false !== strpos( $hc, "if ( (string) ( \$snapshot['buildId'] ?? '' ) !== se
 $hrp = (string) file_get_contents( $inc . 'class-mobo-core-health-reporter.php' );
 ok( false !== strpos( $hrp, "'conversionSaleHold'    => class_exists( 'Mobo_Core_Variant_Absence_Hold' ) ? Mobo_Core_Variant_Absence_Hold::conversion_hold_health_payload()" ), 'health report carries conversionSaleHold next to variantAbsenceHold' );
 ok( false !== strpos( $hrp, "'conversionWaiting'     => class_exists( 'Mobo_Core_Variant_Absence_Hold' ) ? Mobo_Core_Variant_Absence_Hold::conversion_waiting_health_payload()" ) && 4 === substr_count( $ps, 'self::record_conversion_waiting( $product_id, array(' ), 'health report carries conversionWaiting; every waiting path (PU, UV x2, Manual Sync) records it with its first wait time' );
+ok( false !== strpos( $hrp, 'Mobo_Core_Revision_Recovery::sweep_conversion_waiting();' ), 'every health report (the transport of full-snapshot requests) runs the waiting-conversion re-ask sweep' );
 
 echo "[3] checkout validation in the health report (read-only)\n";
 require $inc . 'class-mobo-core-health-reporter.php';

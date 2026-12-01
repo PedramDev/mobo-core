@@ -1267,6 +1267,64 @@ t_check( 'variable' === $type_of( $UV ) && 2 === $live_of( $UV ), 'UV: the same 
 $r = $uv12( 'uv-2', 102 );
 t_check( 'simple' === $type_of( $UV ) && 0 === $live_of( $UV ) && strtolower( $UVA ) === strtolower( (string) t_prow( $UV )['simple_variant_guid'] ), 'UV: a distinct syncId after 16 min converts' . ( isset( $r['thrown'] ) ? ' [' . $r['thrown'] . ']' : ' [' . ( $r['message'] ?? '' ) . ']' ) );
 
+/* Staging (rev 381): a complete authoritative UpdateVariant with attributes [] lists
+ * only the kept variant 013 of a Variable product with 9 live variations, then a
+ * distinct envelope arrives 36 s later. The switch waits; meanwhile only 013 is
+ * sellable (the 8 others are on the absence hold); once the window has passed the
+ * plugin itself re-asks a full snapshot, whose answer converts. */
+t_reset_world(); t_fence(); update_option( 'mobo_core_db_version', MOBO_CORE_VERSION );
+$SG = 'b2b2b2b2-0000-4000-8000-000000007000'; $S = 7000; $SK = array();
+for ( $n = 7001; $n <= 7009; $n++ ) { $SK[ $n ] = 'b2b2b2b2-0000-4000-8000-00000000' . $n; }
+$mk_variable( $S, $SG, $SK );
+$S13 = 7001;
+$stg = static function ( $sync_id, $revision ) use ( $ps12, $SG, $SK, $S13 ) {
+	$payload = array( 'event' => 'UpdateVariant', 'productId' => $SG, 'syncId' => $sync_id, 'variantListAuthoritative' => true, 'attributes' => array(), 'totalCount' => 1, 'pageNumber' => 1, 'hasMore' => false, 'revision' => $revision, 'data' => array( array( 'id' => $SK[ $S13 ], 'variantId' => $SK[ $S13 ], 'portalVariantId' => 800000 + $S13, 'attributes' => array() ) ) );
+	try { $r = $ps12->process_update_variant_payload( $payload ); } catch ( Throwable $e ) { $r = array( 'success' => false, 'thrown' => get_class( $e ) . ': ' . $e->getMessage() ); }
+	t_flush();
+	return $r;
+};
+$sellable = static function () use ( $SK ) { $out = array(); foreach ( array_keys( $SK ) as $n ) { if ( t_purchasable( $n ) ) { $out[] = $n; } } return $out; };
+$r = $stg( '5adec6b0', 381 );
+t_check( 'variable' === $type_of( $S ) && 9 === $live_of( $S ) && 'simple_conversion_unconfirmed' === ( $r['data']['skippedBecause'] ?? '' ), 'staging: the first [] delivery (only 013) does not convert; 9 variations kept' . ( isset( $r['thrown'] ) ? ' [' . $r['thrown'] . ']' : ' [' . ( $r['data']['skippedBecause'] ?? ( $r['message'] ?? '' ) ) . ']' ) );
+t_same( array( $S13 ), $sellable(), 'staging: while the switch waits only 013 is sellable (the 8 unlisted variations are on the absence hold)' );
+$r = $stg( '5adec6b1', 382 );
+t_check( 'variable' === $type_of( $S ) && 'simple_conversion_unconfirmed' === ( $r['data']['skippedBecause'] ?? '' ) && array( $S13 ) === $sellable(), 'staging: a distinct envelope 36 s later does not convert (window not passed); still only 013 sellable' );
+/* The plugin's own re-ask (runs with every health report). */
+$req_of = static function ( $guid ) { $q = Mobo_Core_Revision_Recovery::requests(); return isset( $q[ $guid ] ) ? $q[ $guid ] : array(); };
+$wait_of = static function ( $id ) { return (array) json_decode( (string) get_post_meta( $id, '_mobo_simple_conversion_waiting', true ), true ); };
+t_same( array(), Mobo_Core_Revision_Recovery::sweep_conversion_waiting(), 're-ask: nothing is asked before the 15-minute window has passed' );
+$age_gate( $SG, 16 * 60 );
+$before_at = absint( $req_of( $SG )['at'] ?? 0 );
+t_same( array( $S ), Mobo_Core_Revision_Recovery::sweep_conversion_waiting(), 're-ask: once the window has passed the waiting product asks ONE full snapshot' );
+t_check( 'conversion_confirm_due' === ( $req_of( $SG )['reason'] ?? '' ) && Mobo_Core_Revision_Recovery::request_is_reportable( $req_of( $SG ), time() ) && 1 === absint( $wait_of( $S )['reasks'] ?? 0 ), '...through the existing request map (reportable to the Backend), counted' );
+t_same( array(), Mobo_Core_Revision_Recovery::sweep_conversion_waiting(), '...the next report does not ask again before RENEW_AFTER' );
+$wm = $wait_of( $S ); $wm['lastReaskAt'] = time() - Mobo_Core_Revision_Recovery::RENEW_AFTER - 5; update_post_meta( $S, '_mobo_simple_conversion_waiting', wp_json_encode( $wm ) );
+$rq = Mobo_Core_Revision_Recovery::requests(); $rq[ $SG ]['at'] = time() - Mobo_Core_Revision_Recovery::RENEW_AFTER - 5; update_option( Mobo_Core_Revision_Recovery::REQUESTS_OPTION, $rq );
+$old_at = absint( $req_of( $SG )['at'] );
+t_check( array( $S ) === Mobo_Core_Revision_Recovery::sweep_conversion_waiting() && absint( $req_of( $SG )['at'] ) > $old_at && 2 === absint( $wait_of( $S )['reasks'] ?? 0 ), 're-ask: no confirming delivery -> one retry after RENEW_AFTER with a new `at` (the Backend never dedupes it away)' );
+$wm = $wait_of( $S ); $wm['reasks'] = Mobo_Core_Revision_Recovery::CONVERSION_MAX_REASKS; $wm['lastReaskAt'] = time() - 2 * Mobo_Core_Revision_Recovery::RENEW_AFTER; update_post_meta( $S, '_mobo_simple_conversion_waiting', wp_json_encode( $wm ) );
+t_same( array(), Mobo_Core_Revision_Recovery::sweep_conversion_waiting(), 're-ask: bounded (no more asks after CONVERSION_MAX_REASKS; /health conversionWaiting shows it)' );
+t_same( 'exhausted', Mobo_Core_Revision_Recovery::conversion_reask_decision( $wait_of( $S ), time() - 3600, time() ), '...decision: exhausted' );
+$wm['reasks'] = 1; update_post_meta( $S, '_mobo_simple_conversion_waiting', wp_json_encode( $wm ) );
+/* The answer to the re-ask is a separate delivery after the window: it converts. */
+$r = $stg( 'snapshot-answer-1', 383 );
+t_check( 'simple' === $type_of( $S ) && 0 === $live_of( $S ) && strtolower( $SK[ $S13 ] ) === strtolower( (string) t_prow( $S )['simple_variant_guid'] ), 're-ask answered (distinct syncId after the window): the product converts to Simple on 013' . ( isset( $r['thrown'] ) ? ' [' . $r['thrown'] . ']' : ' [' . ( $r['message'] ?? '' ) . ']' ) );
+t_check( '' === (string) get_post_meta( $S, '_mobo_simple_conversion_waiting', true ) && array() === Mobo_Core_Revision_Recovery::sweep_conversion_waiting(), '...the waiting state is gone, so the re-asks stop' );
+/* The same staging product reached first through ProductUpdated (its Simple probe
+ * reads the one-variant snapshot): the unlisted variations are held there too. */
+t_reset_world(); t_fence(); update_option( 'mobo_core_db_version', MOBO_CORE_VERSION );
+$mk_variable( $S, $SG, $SK );
+$GLOBALS['t_api_variants'] = array( array( 'id' => $SK[ $S13 ], 'variantId' => $SK[ $S13 ], 'portalVariantId' => 800000 + $S13, 'attributes' => array() ) );
+$pu_stg = static function ( $sync_id ) use ( $pu12, $ps12, $SG ) {
+	$payload = array( 'event' => 'ProductUpdated', 'syncId' => $sync_id, 'data' => array( array( 'id' => $SG, 'productId' => $SG, 'name' => 'P', 'title' => 'P', 'attributes' => array(), 'sourceStatus' => 'published' ) ) );
+	try { $r = $pu12->invokeArgs( $ps12, array( &$payload ) ); } catch ( Throwable $e ) { $r = array( 'success' => false, 'thrown' => get_class( $e ) . ': ' . $e->getMessage() ); }
+	t_flush();
+	return $r;
+};
+$r = $pu_stg( 'pu-stg-1' );
+t_check( 'variable' === $type_of( $S ) && 9 === $live_of( $S ) && 'simple_conversion_unconfirmed' === ( $r['data']['skippedBecause'] ?? '' ), 'staging via ProductUpdated: the first [] delivery does not convert' . ( isset( $r['thrown'] ) ? ' [' . $r['thrown'] . ']' : ' [' . ( $r['data']['skippedBecause'] ?? ( $r['message'] ?? '' ) ) . ']' ) );
+t_same( array( $S13 ), $sellable(), 'staging via ProductUpdated: while the switch waits only 013 is sellable' );
+unset( $GLOBALS['t_api_variants'] );
 /* The last line of defence: force_product_simple_if_needed() never switches an unconfirmed Variable product. */
 t_reset_world(); t_fence(); update_option( 'mobo_core_db_version', MOBO_CORE_VERSION );
 $mk_variable( 6200, 'a1a1a1a1-0000-4000-8000-000000006200', array( 6201 => 'a1a1a1a1-0000-4000-8000-000000006201' ) );

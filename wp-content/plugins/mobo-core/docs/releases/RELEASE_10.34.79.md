@@ -185,3 +185,25 @@ variations without any confirmation.
   set whose commerce write fails partway still records the waiting state and holds
   the product. A GUID that only finds a trashed variation falls back to the
   (portal product, portal variant) pair.
+
+## A waiting switch asks for its own confirmation (staging finding)
+
+Staging: the first `attributes: []` delivery started the 15-minute wait and a
+distinct envelope 36 seconds later did not confirm it (correct). The switch only
+converts on a further distinct delivery after the window, and the Backend sends
+nothing unless something changes.
+
+- Every health report (the transport of full-snapshot requests) runs
+  `Mobo_Core_Revision_Recovery::sweep_conversion_waiting()`. Once the window of a
+  waiting switch has passed it asks one full snapshot through the existing request
+  map (reason `conversion_confirm_due`, a new `at` so the Backend does not dedupe
+  it), then retries at most 3 more times, 30 minutes apart, while no confirming
+  delivery arrives. The answer is a separate delivery after the window, so it
+  converts. The confirmation or a full processing removes the waiting state and
+  ends the re-asks; a switch that still never confirms stays visible in
+  `/health` `conversionWaiting` (warning after 24 hours).
+- While it waits, a complete authoritative delivery that lists only the kept
+  variant keeps only that variant sellable: every other live variation is on the
+  variant absence hold (UpdateVariant and ProductUpdated paths, covered by tests
+  with the staging shape of 9 variations).
+

@@ -1362,6 +1362,111 @@ final class Mobo_Core_Revision_Recovery {
 		return $timed_out;
 	}
 
+	/* ------------------------------------------ waiting Variable -> Simple re-ask */
+
+	/** Product meta of a Variable -> Simple switch that waits for its confirmation. */
+	const CONVERSION_WAITING_META = '_mobo_simple_conversion_waiting';
+	/** Reason of the plugin's own re-ask once the confirmation window has passed. */
+	const CONVERSION_REASK_REASON = 'conversion_confirm_due';
+	/** Bounded: the ask when the window opens plus 3 retries, RENEW_AFTER apart. */
+	const CONVERSION_MAX_REASKS = 4;
+
+	/**
+	 * Pure: what to do for one waiting switch.
+	 * 'wait' (window not passed), 'ask' (window passed: first ask, or a retry due
+	 * RENEW_AFTER after the last one), 'none' (retry not due yet), 'exhausted'.
+	 *
+	 * @param array $waiting       Decoded waiting meta (since, reasks, lastReaskAt).
+	 * @param int   $absence_first First delivery of the confirmation window (0: unknown).
+	 * @param int   $now           Unix time.
+	 * @return string
+	 */
+	public static function conversion_reask_decision( $waiting, $absence_first, $now ) {
+		$waiting = is_array( $waiting ) ? $waiting : array();
+		$start   = absint( $absence_first ) > 0 ? absint( $absence_first ) : absint( $waiting['since'] ?? ( $waiting['at'] ?? 0 ) );
+		if ( $start <= 0 || absint( $now ) < $start + self::CONVERSION_CONFIRM_AFTER ) {
+			return 'wait';
+		}
+		$reasks = absint( $waiting['reasks'] ?? 0 );
+		if ( $reasks >= self::CONVERSION_MAX_REASKS ) {
+			return 'exhausted';
+		}
+		if ( 0 === $reasks ) {
+			return 'ask';
+		}
+		return absint( $now ) - absint( $waiting['lastReaskAt'] ?? 0 ) >= self::RENEW_AFTER ? 'ask' : 'none';
+	}
+
+	/**
+	 * Products whose Variable -> Simple switch waits (legacy postmeta and the Custom
+	 * entity-meta store), with the decoded waiting meta.
+	 *
+	 * @param int $limit Max rows.
+	 * @return array<int,array> productId => waiting meta.
+	 */
+	public static function conversion_waiting_products( $limit = 100 ) {
+		global $wpdb;
+		if ( ! isset( $wpdb ) || ! is_object( $wpdb ) ) {
+			return array();
+		}
+		$limit = max( 1, min( 500, absint( $limit ) ) );
+		$key   = self::CONVERSION_WAITING_META;
+		$ids   = $wpdb->get_col( $wpdb->prepare( "SELECT post_id FROM {$wpdb->postmeta} WHERE meta_key = %s AND meta_value <> '' LIMIT %d", $key, $limit ) );
+		$ids   = is_array( $ids ) ? $ids : array();
+		if ( class_exists( 'Mobo_Core_Storage_Schema' ) && Mobo_Core_Storage_Schema::is_ready() ) {
+			$meta_table = Mobo_Core_Storage_Schema::table_name( 'entity_meta' );
+			$more       = $wpdb->get_col( $wpdb->prepare( "SELECT woo_object_id FROM {$meta_table} WHERE meta_key = %s AND meta_value <> '' LIMIT %d", $key, $limit ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- internal table name.
+			$ids        = array_merge( $ids, is_array( $more ) ? $more : array() );
+		}
+		$out = array();
+		foreach ( array_slice( array_values( array_unique( array_filter( array_map( 'absint', $ids ) ) ) ), 0, $limit ) as $id ) {
+			$data = json_decode( (string) get_post_meta( $id, $key, true ), true );
+			if ( ! is_array( $data ) || 'trash' === (string) get_post_status( $id ) ) {
+				continue;
+			}
+			$out[ $id ] = $data;
+		}
+		return $out;
+	}
+
+	/**
+	 * A waiting Variable -> Simple switch only converts on a separate delivery after
+	 * the 15-minute window, and the Backend sends nothing unless something changes.
+	 * Runs with every health report (the transport of full-snapshot requests): once
+	 * the window has passed, ask ONE full snapshot (a new `at`, so the Backend does
+	 * not dedupe it), then at most CONVERSION_MAX_REASKS - 1 retries RENEW_AFTER
+	 * apart while no confirming delivery arrives. The confirmation (or a full
+	 * processing) removes the waiting meta, which ends the re-asks.
+	 *
+	 * @param int|null $now Unix time (tests).
+	 * @return int[] Product ids asked now.
+	 */
+	public static function sweep_conversion_waiting( $now = null ) {
+		$now    = null === $now ? time() : absint( $now );
+		$asked  = array();
+		$absent = get_option( self::ABSENCE_OPTION, array() );
+		$absent = is_array( $absent ) ? $absent : array();
+		foreach ( self::conversion_waiting_products() as $product_id => $waiting ) {
+			$guid = self::product_guid( $product_id );
+			if ( '' === $guid ) {
+				continue;
+			}
+			$row   = isset( $absent[ 'attributes:' . $guid ] ) && is_array( $absent[ 'attributes:' . $guid ] ) ? $absent[ 'attributes:' . $guid ] : array();
+			$first = absint( $row['first'] ?? 0 );
+			if ( 'ask' !== self::conversion_reask_decision( $waiting, $first, $now ) ) {
+				continue;
+			}
+			if ( ! self::request_full_snapshot( $guid, $product_id, self::CONVERSION_REASK_REASON, 0, true, 60 ) ) {
+				continue;
+			}
+			$waiting['reasks']      = absint( $waiting['reasks'] ?? 0 ) + 1;
+			$waiting['lastReaskAt'] = $now;
+			update_post_meta( $product_id, self::CONVERSION_WAITING_META, wp_json_encode( $waiting ) );
+			$asked[] = $product_id;
+		}
+		return $asked;
+	}
+
 	/* ---------------------------------------------------------------- health */
 
 	/**
