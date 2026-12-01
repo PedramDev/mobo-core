@@ -149,6 +149,7 @@ Mobo Core always clears WooCommerce product transients, WordPress post/object ca
 * Fixed: during the storage migration, a product whose source hash changed without a revision change (a normal sync when only pricing policy or hash composition changed) could not be mirrored to the new storage, so the migration check marked it after three tries and its orders went to manual review (seen on a test site: 977 products, all hash-only).
 * Before the cutover the old storage is the source of truth, so the new storage now follows its hash at equal revisions. Revisions are never lowered, a newer new-storage row is never overwritten, and after the cutover the previous rule is unchanged.
 * Products and variations already marked for this reason by 10.34.79 are checked once more with the fixed mirror before the cutover and released when they now match exactly. Every other mark is untouched.
+* Fixed: one object that kept failing (or kept getting its request killed) could stop the migration indefinitely, because its retry counter could be reset. Each migration worker now counts consecutive failures and attempts in its own safely stored state, so such an object is marked after three tries and the migration continues.
 
 = 10.34.79 =
 * Fixed: a leftover variation of a Simple product (from an old Variable-to-Simple conversion) could take the Simple product's own variant identity during the 10.34.78 migration, and the migration re-probe then moved that identity between the leftovers on every cycle.

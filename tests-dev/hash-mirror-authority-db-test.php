@@ -106,6 +106,7 @@ final class Mysqli_WPDB {
 	}
 	private function run( $q ) {
 		$this->num_queries++;
+		if ( isset( $GLOBALS['t_count_like'] ) && false !== stripos( $q, $GLOBALS['t_count_like'] ) ) { $GLOBALS['t_count'] = ( $GLOBALS['t_count'] ?? 0 ) + 1; }
 		$r = $this->l->query( $q ); $this->last_error = $r ? '' : (string) $this->l->error;
 		if ( ! $r && getenv( 'MOBO_TEST_SQL_DEBUG' ) ) { fwrite( STDERR, "SQL ERROR: {$this->last_error}\n{$q}\n" ); }
 		return $r;
@@ -133,6 +134,7 @@ final class Mobo_Core_Product_Map {
 }
 final class Mobo_Core_Migration { public static function accelerated_slice_lock_is_valid() { return true; } public static function is_accelerated_context() { return false; } }
 final class Mobo_Core_Storage_Identity_Meta_Retirement { public static function begin_legacy_read_bypass() {} public static function end_legacy_read_bypass() {} public static function is_fenced() { return false; } }
+final class Mobo_Core_Request_Deadline { public static $pressure = false; public static function memory_pressure( $r = 0.8 ) { return self::$pressure; } public static function has_time( $s = 0 ) { return true; } }
 final class Mobo_Core_Logger { public static function warning( $m, $c = array() ) {} public static function error( $m, $c = array() ) {} }
 
 $inc = __DIR__ . '/../wp-content/plugins/mobo-core/includes/';
@@ -336,6 +338,56 @@ update_meta_cache( 'post', array( 312 ) );
 t_meta( 312, array( '_mobo_product_source_hash' => 'dddddddddddddddddddddddddddddddd' ) );
 t_same( true, Mobo_Core_Storage_Bridge::mirror_product_legacy_state( t_guid( 312 ), 312, false ), '4b-i: live bridge mirror with a stale cache succeeds' );
 t_same( 'dddddddddddddddddddddddddddddddd', (string) t_prow( 312 )['product_source_hash'], '4b-j: ... and wrote the committed value' );
+
+echo "[4c] Stall guard: a persistently failing object is marked even if its option counter is reset (evelo 10.34.79)\n";
+t_reset_world();
+/* Custom NEWER than Legacy: the mirror is a benign no-op and the verification keeps failing. */
+t_same( true, t_product( 321, 5, H2, H1, 6 ), '4c-a: setup: persistent mismatch (Custom revision 6, Legacy 5)' );
+$runs = 0;
+do {
+	$runs++;
+	delete_option( Mobo_Core_Migration_Quarantine::FAILURES_OPTION ); t_flush(); /* what evelo showed: counter back at zero */
+	t_priv( 'advance_exact_proof', t_state() ); t_flush();
+} while ( ! Mobo_Core_Migration_Quarantine::is_marked( 321 ) && $runs < 6 );
+$st = t_state();
+t_same( 3, $runs, '4c-b: marked after exactly 3 failing runs although the option counter was wiped each time' );
+t_same( true, Mobo_Core_Migration_Quarantine::is_marked( 321 ), '4c-c: the object is marked mirror_failed' );
+t_same( 'proof-running', (string) $st['status'], '4c-d: the proof moved past it' );
+t_same( true, ! isset( $st['failObject'] ) && ! isset( $st['failCount'] ), '4c-e: the state counter is cleared after marking' );
+/* a different failing object restarts the state count */
+t_same( true, t_product( 322, 5, H2, H1, 6 ), '4c-f: setup: a second persistent mismatch' );
+t_priv( 'advance_exact_proof', t_state() ); t_flush();
+$st = t_state();
+t_same( 322, absint( $st['failObject'] ?? 0 ), '4c-g: state now counts the new object' );
+t_same( 1, absint( $st['failCount'] ?? 0 ), '4c-h: ... from 1' );
+
+echo "[4d] Killed requests count too; memory pressure at the first row still progresses\n";
+t_reset_world();
+t_same( true, t_product( 331, 5, H2, H1, 6 ), '4d-a: setup: persistent mismatch' );
+/* Three slices that were killed right after counting their attempt (before the mirror finished). */
+$cm = new ReflectionMethod( $O, 'count_mismatch_attempt' ); $cm->setAccessible( true );
+for ( $k = 0; $k < 3; $k++ ) { $st = t_state(); $res = $cm->invokeArgs( null, array( &$st, 331 ) ); t_flush(); }
+$st = t_state();
+t_same( 331, absint( $st['failObject'] ?? 0 ), '4d-b: attempts persisted for the object' );
+t_same( 3, absint( $st['failCount'] ?? 0 ), '4d-c: three attempts counted although no slice reached the failure branch' );
+delete_option( Mobo_Core_Migration_Quarantine::FAILURES_OPTION ); t_flush();
+$GLOBALS['t_count_like'] = 'INSERT INTO wp_mobo_products'; $GLOBALS['t_count'] = 0;
+t_priv( 'advance_exact_proof', t_state() ); t_flush();
+unset( $GLOBALS['t_count_like'] );
+$st = t_state();
+t_same( true, Mobo_Core_Migration_Quarantine::is_marked( 331 ), '4d-d: the next slice marks it' );
+t_same( 0, $GLOBALS['t_count'], '4d-d2: ... without another mirror attempt' );
+t_same( 'proof-running', (string) $st['status'], '4d-e: and the proof moves on' );
+t_reset_world();
+t_same( true, t_product( 341, 5, H1, H1 ), '4d-f: setup: a consistent product' );
+t_same( true, t_product( 342, 5, H1, H1 ), '4d-g: setup: a second consistent product' );
+Mobo_Core_Request_Deadline::$pressure = true;
+t_priv( 'advance_exact_proof', t_state() ); t_flush();
+Mobo_Core_Request_Deadline::$pressure = false;
+$st = t_state();
+t_same( 1, absint( $st['proofNoopVerified'] ?? 0 ), '4d-h: memory pressure from the start: the first row is still proven' );
+t_same( 1, absint( $st['memoryStops'] ?? 0 ), '4d-i: then the page stops (counted)' );
+t_check( absint( $st['proofCursor'] ?? 0 ) > 0, '4d-j: the cursor advanced' );
 
 /* ======================================================================= [5] */
 echo "[5] One-time re-prove pass of 10.34.79 marks\n";

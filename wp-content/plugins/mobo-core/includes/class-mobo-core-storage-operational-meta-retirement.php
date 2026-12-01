@@ -473,12 +473,15 @@ final class Mobo_Core_Storage_Operational_Meta_Retirement {
 			Mobo_Core_Storage_Bridge::begin_migration_pre_fence_legacy_reads();
 		}
 
+		$page_start_cursor = $cursor;
 		try {
 		foreach ( $rows as $row ) {
 			$row_id=absint($row['id']??0);$post_id=absint($row['wp_post_id']??0);$object_type=sanitize_key((string)($row['object_type']??''));$guid=sanitize_text_field((string)($row['remote_guid']??''));
 			/* Runtime-30s: stop the page early under memory pressure; the cursor below
 			 * keeps every object proven so far and the next slice resumes after it. */
-			if ( class_exists( 'Mobo_Core_Request_Deadline' ) && Mobo_Core_Request_Deadline::memory_pressure( 0.75 ) ) { $state['memoryStops']=absint($state['memoryStops']??0)+1; break; }
+			/* 10.34.80: only after this page made progress, so memory already high at the
+			 * first row can never stop every slice at the same object. */
+			if ( $cursor !== $page_start_cursor && class_exists( 'Mobo_Core_Request_Deadline' ) && Mobo_Core_Request_Deadline::memory_pressure( 0.75 ) ) { $state['memoryStops']=absint($state['memoryStops']??0)+1; break; }
 			if ( $post_id > 0 ) { self::prime_proof_meta_chunk( $post_ids, $post_id ); }
 			$expected = Mobo_Core_Product_Map::TYPE_VARIATION === $object_type ? 'product_variation' : 'product';
 			if ( $post_id <= 0 || get_post_type( $post_id ) !== $expected ) { $cursor=$row_id; continue; }
@@ -491,14 +494,19 @@ final class Mobo_Core_Storage_Operational_Meta_Retirement {
 			}
 			$incomplete=!empty($row['sync_incomplete']);
 			$failure='';
+			$attempt_counted=false; $force_mark=false;
 			if ( Mobo_Core_Product_Map::TYPE_PRODUCT === $object_type ) {
 				$snapshot=Mobo_Core_Storage_Bridge::legacy_product_snapshot($guid,$post_id,$incomplete);
 				if(!is_array($snapshot)){$failure='product_proof_failed_'.$row_id;}
 				elseif(!self::product_snapshot_matches_custom($snapshot,self::proof_product_state_row($post_id))){
-					if(!Mobo_Core_Storage_Bridge::mirror_product_legacy_state($guid,$post_id,$incomplete)){$failure='product_proof_failed_'.$row_id;}
+					$attempt=self::count_mismatch_attempt($state,$post_id);
+					if('error'===$attempt){return array('complete'=>false);}
+					$attempt_counted=true;
+					if('mark'===$attempt){$failure='product_proof_failed_'.$row_id;$force_mark=true;}
+					elseif(!Mobo_Core_Storage_Bridge::mirror_product_legacy_state($guid,$post_id,$incomplete)){$failure='product_proof_failed_'.$row_id;}
 					else{
 						self::invalidate_proof_product_state($post_id);
-						if(!self::product_snapshot_matches_custom($snapshot)){$failure='product_proof_failed_'.$row_id;}else{$proof_mirrors++;}
+						if(!self::product_snapshot_matches_custom($snapshot)){$failure='product_proof_failed_'.$row_id;}else{$proof_mirrors++;unset($state['failObject'],$state['failCount']);}
 					}
 				}else{$proof_noops++;}
 			} else {
@@ -515,10 +523,14 @@ final class Mobo_Core_Storage_Operational_Meta_Retirement {
 				$snapshot=Mobo_Core_Storage_Bridge::legacy_variant_snapshot($guid,$post_id,$parent,$incomplete);
 				if(!is_array($snapshot)){$failure='variant_proof_failed_'.$row_id;}
 				elseif(!self::variant_snapshot_matches_custom($snapshot,self::proof_variant_state_row($post_id))){
-					if(!Mobo_Core_Storage_Bridge::mirror_variant_legacy_state($guid,$post_id,(string)$snapshot['product_guid'],$incomplete)){$failure='variant_proof_failed_'.$row_id;}
+					$attempt=self::count_mismatch_attempt($state,$post_id);
+					if('error'===$attempt){return array('complete'=>false);}
+					$attempt_counted=true;
+					if('mark'===$attempt){$failure='variant_proof_failed_'.$row_id;$force_mark=true;}
+					elseif(!Mobo_Core_Storage_Bridge::mirror_variant_legacy_state($guid,$post_id,(string)$snapshot['product_guid'],$incomplete)){$failure='variant_proof_failed_'.$row_id;}
 					else{
 						self::invalidate_proof_variant_state($post_id);
-						if(!self::variant_snapshot_matches_custom($snapshot)){$failure='variant_proof_failed_'.$row_id;}else{$proof_mirrors++;}
+						if(!self::variant_snapshot_matches_custom($snapshot)){$failure='variant_proof_failed_'.$row_id;}else{$proof_mirrors++;unset($state['failObject'],$state['failCount']);}
 					}
 				}else{$proof_noops++;}
 			}
@@ -527,9 +539,22 @@ final class Mobo_Core_Storage_Operational_Meta_Retirement {
 				 * fresh verification caught), so it is retried first. Only after
 				 * FAILURE_THRESHOLD consecutive failures on the same object is it marked
 				 * and skipped so the rest of the catalog can continue. */
-				if ( class_exists( 'Mobo_Core_Migration_Quarantine' ) && Mobo_Core_Migration_Quarantine::record_failure( $post_id )
-					&& Mobo_Core_Migration_Quarantine::mark( $post_id, 'operational', 'mirror_failed', $failure ) ) {
-					$proof_marked++; $cursor=$row_id; continue;
+				/* 10.34.80: consecutive failures of the same object are also counted in this
+				 * worker's own CAS-persisted state. On evelo (10.34.79) the shared option
+				 * counter of the blocking object was found back at 1 after hours of failing
+				 * runs, so it was never marked and the proof never moved past it. */
+				if ( class_exists( 'Mobo_Core_Migration_Quarantine' ) ) {
+					if ( ! $attempt_counted ) {
+						$same_object = absint( $state['failObject'] ?? 0 ) === $post_id;
+						$state['failObject'] = $post_id;
+						$state['failCount'] = $same_object ? absint( $state['failCount'] ?? 0 ) + 1 : 1;
+					}
+					$reached = $force_mark || Mobo_Core_Migration_Quarantine::record_failure( $post_id );
+					if ( ( $reached || Mobo_Core_Migration_Quarantine::failure_threshold_reached( $state['failCount'] ) )
+						&& Mobo_Core_Migration_Quarantine::mark( $post_id, 'operational', 'mirror_failed', $failure ) ) {
+						unset( $state['failObject'], $state['failCount'] );
+						$proof_marked++; $cursor=$row_id; continue;
+					}
 				}
 				self::record_state_error($state,$failure,'proof-error');return array('complete'=>false);
 			}
@@ -634,6 +659,31 @@ final class Mobo_Core_Storage_Operational_Meta_Retirement {
 		$state['lastError'] = '';
 		self::persist_state( $state );
 		return false;
+	}
+
+	/**
+	 * 10.34.80: count one mirror attempt for a mismatching object in the worker's
+	 * CAS state BEFORE the mirror runs. A request killed inside the mirror (time or
+	 * memory limit, fatal) then still counts, so an object that keeps killing or
+	 * failing its slice is marked after FAILURE_THRESHOLD attempts instead of being
+	 * retried forever. Only the mismatch path pays this one extra state write.
+	 *
+	 * @param array $state Worker state (replaced by the freshly persisted state on 'ok').
+	 * @param int   $post_id Object id.
+	 * @return string ok|mark|error
+	 */
+	private static function count_mismatch_attempt( &$state, $post_id ) {
+		if ( ! class_exists( 'Mobo_Core_Migration_Quarantine' ) ) { return 'ok'; }
+		$post_id = absint( $post_id );
+		$prior = absint( $state['failObject'] ?? 0 ) === $post_id ? absint( $state['failCount'] ?? 0 ) : 0;
+		if ( Mobo_Core_Migration_Quarantine::failure_threshold_reached( $prior ) ) { return 'mark'; }
+		$state['failObject'] = $post_id;
+		$state['failCount'] = $prior + 1;
+		if ( ! self::persist_state( $state ) ) { return 'error'; }
+		$fresh = self::load_state();
+		if ( ! empty( $fresh['__stateLoadError'] ) ) { return 'error'; }
+		$state = $fresh;
+		return 'ok';
 	}
 
 	/** @return bool */

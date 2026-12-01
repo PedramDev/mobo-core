@@ -466,7 +466,7 @@ final class Mobo_Core_Storage_Identity_Meta_Retirement {
 					$mirrored=Mobo_Core_Storage_Bridge::mirror_product_legacy_state($guid,$post_id,null);
 					if($mirrored){self::invalidate_product_state_cache($post_id);$mirrored=self::object_matches_custom($post_id,$type,$guid,'');}
 					if(!$mirrored){
-						if(self::proof_failure_mark($post_id,'product_identity_proof_'.$post_id,$proof_marked)){continue;}
+						if(self::proof_failure_mark($post_id,'product_identity_proof_'.$post_id,$proof_marked,$state)){continue;}
 						self::record_state_error($state,'product_identity_proof_'.$post_id,'proof-error');return array('complete'=>false);
 					}
 					$proof_mirrors++;self::repoint_map_from_dormant_owner('product',$guid,$post_id);
@@ -514,7 +514,7 @@ final class Mobo_Core_Storage_Identity_Meta_Retirement {
 					self::record_state_error($state,'variation_parent_identity_conflict_'.$post_id,'proof-blocked');return array('complete'=>false);
 				}
 				if('ok'!==$parent_custom){
-					if(self::proof_failure_mark($post_id,'variation_parent_identity_proof_'.$post_id,$proof_marked)){continue;}
+					if(self::proof_failure_mark($post_id,'variation_parent_identity_proof_'.$post_id,$proof_marked,$state)){continue;}
 					self::record_state_error($state,'variation_parent_identity_proof_'.$post_id,'proof-error');return array('complete'=>false);
 				}
 				if(!self::object_matches_custom($post_id,$type,$guid,$product_guid)){
@@ -529,7 +529,7 @@ final class Mobo_Core_Storage_Identity_Meta_Retirement {
 					$mirrored=Mobo_Core_Storage_Bridge::mirror_variant_legacy_state($guid,$post_id,$product_guid,null);
 					if($mirrored){self::invalidate_variant_state_cache($post_id);$mirrored=self::object_matches_custom($post_id,$type,$guid,$product_guid);}
 					if(!$mirrored){
-						if(self::proof_failure_mark($post_id,'variation_identity_proof_'.$post_id,$proof_marked)){continue;}
+						if(self::proof_failure_mark($post_id,'variation_identity_proof_'.$post_id,$proof_marked,$state)){continue;}
 						self::record_state_error($state,'variation_identity_proof_'.$post_id,'proof-error');return array('complete'=>false);
 					}
 					$proof_mirrors++;self::repoint_map_from_dormant_owner('variation',$guid,$post_id,$product_guid);
@@ -548,10 +548,28 @@ final class Mobo_Core_Storage_Identity_Meta_Retirement {
 		return true;
 	}
 
-	/** Count a mirror/verify failure; mark only after the retry threshold. @return bool */
-	private static function proof_failure_mark( $post_id, $code, &$marked ) {
-		if ( ! class_exists( 'Mobo_Core_Migration_Quarantine' ) || ! Mobo_Core_Migration_Quarantine::record_failure( $post_id ) ) { return false; }
-		return self::proof_mark( $post_id, 'mirror_failed', $code, $marked );
+	/**
+	 * Count a mirror/verify failure; mark only after the retry threshold.
+	 *
+	 * 10.34.80: consecutive failures of the same object are also counted in this
+	 * worker's own CAS-persisted state (failObject / failCount). On evelo (10.34.79)
+	 * the shared option counter of the blocking object was found back at 1 after
+	 * hours of failing runs, so the object was never marked and the proof never moved
+	 * past it. Either counter reaching the threshold now marks the object.
+	 *
+	 * @return bool
+	 */
+	private static function proof_failure_mark( $post_id, $code, &$marked, &$state ) {
+		if ( ! class_exists( 'Mobo_Core_Migration_Quarantine' ) ) { return false; }
+		$post_id = absint( $post_id );
+		$same = absint( $state['failObject'] ?? 0 ) === $post_id;
+		$state['failObject'] = $post_id;
+		$state['failCount'] = $same ? absint( $state['failCount'] ?? 0 ) + 1 : 1;
+		$reached = Mobo_Core_Migration_Quarantine::record_failure( $post_id );
+		if ( ! $reached && ! Mobo_Core_Migration_Quarantine::failure_threshold_reached( $state['failCount'] ) ) { return false; }
+		if ( ! self::proof_mark( $post_id, 'mirror_failed', $code, $marked ) ) { return false; }
+		unset( $state['failObject'], $state['failCount'] );
+		return true;
 	}
 
 	/**

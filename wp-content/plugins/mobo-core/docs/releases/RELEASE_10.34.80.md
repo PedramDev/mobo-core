@@ -68,11 +68,41 @@ their Legacy rows. Price and stock updates kept applying to marked live objects.
 A site that had already passed the fence on 10.34.79 is not changed by this pass. Its
 marks are released by the existing post-fence re-probe.
 
+## A persistently failing object could stall the migration forever
+
+Found on the same site: the operational proof stopped for hours on one hash-only product
+(map row 2162822). Its shared failure counter (`mobo_core_migration_object_failures_v1`)
+read 1 after hours of failing runs, so the object was never marked and the cursor never
+moved. The reset path of that shared option is not proven. Two candidates exist: whole-array
+writes from requests holding an older copy, and requests killed before they reach the
+counter. 10.34.80 therefore no longer depends on that option to make progress:
+
+- Both proofs (operational and identity) also count consecutive failures of the same
+  object in their own CAS-persisted worker state (`failObject` / `failCount`). Either
+  counter reaching the threshold marks the object and the walk continues.
+- The operational proof counts a mirror attempt in its state BEFORE the mirror runs.
+  A slice killed inside the mirror (time or memory limit, fatal) still counts. After
+  three attempts the object is marked without another attempt. The cost is one extra
+  state write per mismatching object.
+- The memory-pressure stop applies only after the page made progress. Memory that is
+  already high at the first row can no longer stop every slice at the same object.
+
+Marks made this way have reason `mirror_failed`, so the one-time re-prove pass (above)
+or the post-fence re-probe releases them once they match.
+
+Known limits (independent review, Low; pre-existing):
+
+- A per-object database read error that repeats for the same object every time still
+  retries without a counter.
+- The post-proof "modified since proof" re-check moves its cursor past an object whose
+  check returned a read error. Cleanup's per-object conflict check still prevents
+  deleting such an object's Legacy rows unproven.
+
 ## Tests
 
 - New `tests-dev/hash-mirror-authority-db-test.php`: real MySQL with the plugin DDL,
   real repositories, bridge, storage mode, quarantine and operational retirement.
-  88 checks:
+  107 checks:
   - the repository rule in both directions, the incomplete marker at equal revisions,
     and a newer Custom row;
   - the fence marker checked inside the SQL;
@@ -81,10 +111,11 @@ marks are released by the existing post-fence re-probe.
   - a stale request cache in the proof and in the live bridge;
   - the re-prove pass with 67 marks of every kind across two batches;
   - batch release;
+  - the stall guards (option counter wiped on every run, killed slices, memory pressure at the first row);
   - the post-fence rule.
 
-  Mutation-checked: removing the fresh read or the in-SQL fence check fails the
-  matching checks.
+  Mutation-checked: removing the fresh read, the in-SQL fence check, the state
+  counter, the attempt counter or the memory guard fails the matching checks.
 - Independent review: no Critical or High findings. Both Mediums (stale snapshot,
   pre-fence decision used after the fence) and Lows L1, L2, L3 and L4 are fixed.
   L5 (sites already past the fence on 10.34.79 rely on the post-fence re-probe) is
