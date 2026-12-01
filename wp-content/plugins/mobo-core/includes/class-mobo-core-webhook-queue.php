@@ -1743,6 +1743,40 @@ class Mobo_Core_Webhook_Queue {
 		return is_array( $status ) && ! empty( $status['requiresReprovision'] );
 	}
 
+	/**
+	 * Queue result of an exception thrown by the processor (pure, unit tested).
+	 *
+	 * Throwable messages can embed signed URLs, X-SEC or an absolute path; the
+	 * queue's last_error keeps only the class, except for the plugin's own sync
+	 * failure classes, whose fixed texts are logged in full.
+	 *
+	 * 10.34.79 classes:
+	 *  - deterministic (Mobo_Core_Deterministic_Sync_Failure: an inconsistent
+	 *    delivered set, a write refused by policy) repeats identically on every
+	 *    retry: nonRetryable, the event ends now and the terminal-failure path asks
+	 *    for a fresh full snapshot, so later events of the product are not blocked;
+	 *  - everything else keeps the existing retry budget (lock busy, database or
+	 *    network failures, durable-write failures).
+	 *
+	 * @param Throwable $throwable Exception.
+	 * @return array
+	 */
+	public static function processor_exception_result( $throwable ) {
+		$safe_message  = $throwable instanceof Mobo_Core_Deterministic_Sync_Failure || $throwable instanceof Mobo_Core_Variation_Write_Failure;
+		$deterministic = $throwable instanceof Mobo_Core_Deterministic_Sync_Failure;
+		$message = 'Unhandled webhook processor exception (' . sanitize_key( get_class( $throwable ) ) . ')'
+			. ( $safe_message ? ': ' . sanitize_text_field( substr( (string) $throwable->getMessage(), 0, 300 ) ) : '' ) . '.';
+		return array(
+			'success' => false,
+			'message' => $message,
+			'data'    => array(
+				'processorException'   => true,
+				'nonRetryable'         => $deterministic,
+				'deterministicFailure' => $deterministic,
+			),
+		);
+	}
+
 	private function process_item_safely_scoped( $item, $payload_timeout = null ) {
 		try {
 			$result = $this->process_item( $item, $payload_timeout );
@@ -1764,26 +1798,18 @@ class Mobo_Core_Webhook_Queue {
 					'data'    => array( 'awaitingProvisioning' => true ),
 				);
 			}
-			/* Throwable messages can embed signed URLs, X-SEC or an absolute path;
-			 * neither the queue's last_error nor Logger may retain them. */
-			$message = 'Unhandled webhook processor exception (' . sanitize_key( get_class( $throwable ) ) . ').';
+			$failure = self::processor_exception_result( $throwable );
 			if ( class_exists( 'Mobo_Core_Error_Log' ) ) {
 				Mobo_Core_Error_Log::capture_exception( 'webhook.processor', $throwable, array( 'event' => is_array( $item ) ? (string) ( $item['event'] ?? '' ) : '' ) );
 			}
 
 			try {
-				Mobo_Core_Logger::error( 'Mobo Core webhook processor exception: ' . $message );
+				Mobo_Core_Logger::error( 'Mobo Core webhook processor exception: ' . $failure['message'] );
 			} catch ( Throwable $logging_error ) {
 				/* Retry accounting is more important than an optional diagnostic write. */
 			}
 
-			return array(
-				'success' => false,
-				'message' => $message,
-				'data'    => array(
-					'processorException' => true,
-				),
-			);
+			return $failure;
 		}
 
 		return is_array( $result )

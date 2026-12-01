@@ -58,6 +58,15 @@ final class Mobo_Core_Variation_Parent_Conflict extends RuntimeException {
 final class Mobo_Core_Variation_Write_Failure extends RuntimeException {
 }
 
+/**
+ * 10.34.79: a failure that repeats identically on every retry of the same event
+ * (inconsistent delivered set, a write the plugin refuses by policy). The queue
+ * ends that event at once (no head-of-line block of later events for the
+ * product) and asks for a fresh full snapshot; its message is safe to log.
+ */
+final class Mobo_Core_Deterministic_Sync_Failure extends RuntimeException {
+}
+
 final class Mobo_Core_Parent_Identity_Conflict extends RuntimeException {
 	public $product_guid;
 	public $connection_id;
@@ -287,6 +296,15 @@ class Mobo_Core_Product_Sync {
 	 * @var string
 	 */
 	private $attribute_gate_delivery = '';
+
+	/**
+	 * 10.34.79: parent state captured right before a Variable -> Simple conversion
+	 * mutates anything (attributes, type, quarantined children), restored when the
+	 * conversion fails (see rollback_simple_conversion()). Null when not armed.
+	 *
+	 * @var array|null
+	 */
+	private $simple_conversion_rollback = null;
 
 	/** PERF02: winner-only reverse index (parent => variation ID => signature). */
 	private $variation_signature_reverse = array();
@@ -4463,14 +4481,117 @@ class Mobo_Core_Product_Sync {
 
 			$inflight_id = $this->apply_inflight_begin( $product_guid );
 			try {
-				return $this->process_update_variant_payload_unlocked( $payload, $lock );
+				return $this->run_update_variant_with_conversion_rollback( $payload, $lock );
 			} finally {
 				$this->apply_inflight_end( $inflight_id );
 				Mobo_Core_Product_Concurrency::release_product_lock( $lock );
 			}
 		}
 
-		return $this->process_update_variant_payload_unlocked( $payload );
+		return $this->run_update_variant_with_conversion_rollback( $payload, false );
+	}
+
+	/**
+	 * 10.34.79: no partial Variable -> Simple conversion. A conversion that fails
+	 * after it started (exception or failed result) restores the parent's
+	 * attributes, its product type and the children it quarantined.
+	 *
+	 * @param array      $payload Payload.
+	 * @param array|bool $lock    Product lock.
+	 * @return array
+	 */
+	private function run_update_variant_with_conversion_rollback( $payload, $lock ) {
+		$this->simple_conversion_rollback = null;
+		try {
+			$result = $this->process_update_variant_payload_unlocked( $payload, $lock );
+		} catch ( Throwable $e ) {
+			$this->rollback_simple_conversion( get_class( $e ) . ': ' . $e->getMessage() );
+			throw $e;
+		}
+		if ( is_array( $result ) && empty( $result['success'] ) ) {
+			$this->rollback_simple_conversion( isset( $result['message'] ) ? (string) $result['message'] : 'failed result' );
+		}
+		$this->simple_conversion_rollback = null;
+		return $result;
+	}
+
+	/** @return void Capture the parent before a Variable -> Simple conversion mutates it. */
+	private function arm_simple_conversion_rollback( $product_id ) {
+		$product_id = absint( $product_id );
+		$this->simple_conversion_rollback = array(
+			'productId'   => $product_id,
+			'type'        => class_exists( 'Mobo_Core_Simple_Identity_Rule' ) ? (string) Mobo_Core_Simple_Identity_Rule::raw_product_type( $product_id ) : '',
+			'meta'        => array(),
+			'quarantined' => array(),
+		);
+		foreach ( self::simple_conversion_rollback_keys() as $key ) {
+			$this->simple_conversion_rollback['meta'][ $key ] = get_post_meta( $product_id, $key, true );
+		}
+	}
+
+	/** @return string[] Parent meta a Variable -> Simple conversion may change before it can fail. */
+	private static function simple_conversion_rollback_keys() {
+		return array( '_product_attributes', '_default_attributes', self::STRUCTURE_HOLD_META, '_mobo_desired_state_rebuild_pending', '_mobo_desired_state_rebuild_requested_at', 'mobo_sync_incomplete' );
+	}
+
+	/**
+	 * Restore the parent captured by arm_simple_conversion_rollback().
+	 *
+	 * @param string $reason Real failure message (logged).
+	 * @return void
+	 */
+	private function rollback_simple_conversion( $reason ) {
+		$state = $this->simple_conversion_rollback;
+		$this->simple_conversion_rollback = null;
+		if ( ! is_array( $state ) || absint( $state['productId'] ?? 0 ) <= 0 ) {
+			return;
+		}
+		$product_id = absint( $state['productId'] );
+		$restored   = array();
+		$type_now   = class_exists( 'Mobo_Core_Simple_Identity_Rule' ) ? (string) Mobo_Core_Simple_Identity_Rule::raw_product_type( $product_id ) : '';
+		$type_then  = (string) $state['type'];
+		/* Every step is attempted on its own: one failing step never skips the rest. */
+		if ( '' !== $type_then && $type_then !== $type_now ) {
+			try {
+				$typed = class_exists( 'Mobo_Core_Product_Type_Policy' )
+					? ( 'variable' === $type_then ? Mobo_Core_Product_Type_Policy::to_variable( $product_id ) : Mobo_Core_Product_Type_Policy::to_simple_preserving_variations( $product_id ) )
+					: new WP_Error( 'mobo_core_product_type_policy_missing', 'Product type policy unavailable.' );
+			} catch ( Throwable $e ) {
+				$typed = new WP_Error( 'mobo_core_rollback_type_exception', $e->getMessage() );
+			}
+			if ( is_wp_error( $typed ) || ( class_exists( 'Mobo_Core_Simple_Identity_Rule' ) && $type_then !== (string) Mobo_Core_Simple_Identity_Rule::raw_product_type( $product_id ) ) ) {
+				wp_set_object_terms( $product_id, $type_then, 'product_type' ); /* last resort: the raw term */
+			}
+			$restored[] = 'type';
+		}
+		foreach ( (array) $state['meta'] as $meta_key => $then ) {
+			if ( get_post_meta( $product_id, $meta_key, true ) !== $then ) {
+				if ( '' === $then || null === $then ) {
+					delete_post_meta( $product_id, $meta_key );
+				} else {
+					update_post_meta( $product_id, $meta_key, $then );
+				}
+				$restored[] = $meta_key;
+			}
+		}
+		foreach ( array_unique( array_map( 'absint', (array) $state['quarantined'] ) ) as $child ) {
+			try {
+				if ( $child > 0 && class_exists( 'Mobo_Core_Variation_Lifecycle_Policy' ) && Mobo_Core_Variation_Lifecycle_Policy::restore_retired( $child ) ) {
+					$restored[] = 'child#' . $child;
+				}
+			} catch ( Throwable $e ) {
+				$restored[] = 'child#' . $child . ':failed';
+			}
+		}
+		if ( function_exists( 'wc_delete_product_transients' ) ) {
+			wc_delete_product_transients( $product_id );
+		}
+		if ( function_exists( 'clean_post_cache' ) ) {
+			clean_post_cache( $product_id );
+		}
+		if ( class_exists( 'Mobo_Core_Logger' ) ) {
+			Mobo_Core_Logger::warning( 'Variable -> Simple conversion failed and was rolled back; the product keeps its previous state.', array( 'productId' => $product_id, 'restored' => $restored, 'reason' => sanitize_text_field( substr( (string) $reason, 0, 300 ) ) ) );
+		}
 	}
 
 	private function process_update_variant_payload_unlocked( $payload, $product_lock = false ) {
@@ -4814,6 +4935,34 @@ class Mobo_Core_Product_Sync {
 			Mobo_Core_Revision_Recovery::clear_absence( $product_guid, 'attributes' );
 		}
 
+		/* 10.34.79: validate a Variable -> Simple switch BEFORE any mutation. An
+		 * authoritative set without selection attributes is a Simple product only
+		 * when it holds exactly one variant without selection attributes (the rule
+		 * of the Simple path below). Anything else (e.g. the kept variant plus one
+		 * the Backend still delivers until it is counted missing) is not a
+		 * consistent topology: nothing is changed (attributes, type, variations stay,
+		 * the product stays on sale on its current variations), the event is
+		 * consumed (no head-of-line block) and a fresh snapshot is asked; a later
+		 * delivery with a consistent set converts. */
+		if ( $topology_authoritative && 0 === $desired_attribute_count
+			&& ! ( 1 === count( $variants ) && $variant_total <= 1 && is_array( $variants[0] ) && ! $this->variant_has_selection_attributes( $variants[0] ) ) ) {
+			$this->rollback_page_markers_after_hold( $product_id, $product_guid, $completion_marker_before );
+			update_post_meta( $product_id, '_mobo_simple_conversion_waiting', wp_json_encode( array( 'at' => time(), 'variants' => count( $variants ), 'total' => $variant_total, 'syncId' => (string) $sync_id ) ) );
+			update_post_meta( $product_id, '_mobo_missing_variants_finalize_reason', 'simple_conversion_inconsistent_set' );
+			if ( class_exists( 'Mobo_Core_Revision_Recovery' ) ) {
+				Mobo_Core_Revision_Recovery::request_full_snapshot( $product_guid, $product_id, 'simple_conversion_inconsistent_set' );
+			}
+			if ( class_exists( 'Mobo_Core_Logger' ) ) {
+				Mobo_Core_Logger::warning( 'Variable -> Simple switch waits: the authoritative set has no selection attributes but is not exactly one variant; nothing was changed.', array( 'productId' => $product_id, 'variants' => count( $variants ), 'total' => $variant_total ) );
+			}
+			return $this->result( true, 'Variable -> Simple switch waits for a consistent variant set (no selection attributes, ' . count( $variants ) . ' variants); the product was not changed and stays on sale.', array( 'deleteFile' => true, 'productGuid' => $product_guid, 'productId' => $product_id, 'healthSkipped' => true, 'skippedBecause' => 'simple_conversion_inconsistent_set', 'needFullSnapshot' => true ) );
+		}
+		if ( $topology_authoritative && 0 === $desired_attribute_count ) {
+			delete_post_meta( $product_id, '_mobo_simple_conversion_waiting' );
+			/* A consistent switch: from here a failure rolls the parent back. */
+			$this->arm_simple_conversion_rollback( $product_id );
+		}
+
 		if ( $topology_authoritative ) {
 			$structure_changed = $this->product_attribute_structure_changed( $product, $desired_attributes );
 
@@ -5126,6 +5275,7 @@ class Mobo_Core_Product_Sync {
 				 * retry storm). Parent/identity conflicts and durable-write failures are
 				 * never consumed as an attribute hold: they keep their own handling. */
 				if ( $variation_error instanceof Mobo_Core_Variation_Parent_Conflict || $variation_error instanceof Mobo_Core_Parent_Identity_Conflict
+					|| $variation_error instanceof Mobo_Core_Deterministic_Sync_Failure
 					|| self::is_durable_write_failure( $variation_error ) ) {
 					throw $variation_error;
 				}
@@ -7576,6 +7726,14 @@ class Mobo_Core_Product_Sync {
 					'changed' => false,
 				);
 			}
+		}
+
+		/* 10.34.79 (root cause of the staging write failure): a variation without
+		 * selection attributes can never be converged (persist_variation_attributes_exact()
+		 * refuses an empty set), so every retry failed identically after writing the
+		 * crash marker. Refuse it before any write, as a deterministic failure. */
+		if ( empty( $attrs ) ) {
+			throw new Mobo_Core_Deterministic_Sync_Failure( 'A variation without selection attributes cannot be written under a Variable product; the delivered set is not a consistent topology.' );
 		}
 
 		if ( $variation_id > 0 ) {
@@ -10417,6 +10575,8 @@ class Mobo_Core_Product_Sync {
 			$retired = $this->quarantine_variation( $variation_id, 'authoritative-variable-to-simple', array( 'parentId' => $product_id ) );
 			if ( is_wp_error( $retired ) ) {
 				$failed[ $variation_id ] = $retired->get_error_message();
+			} elseif ( is_array( $this->simple_conversion_rollback ) && absint( $this->simple_conversion_rollback['productId'] ) === $product_id ) {
+				$this->simple_conversion_rollback['quarantined'][] = absint( $variation_id );
 			}
 		}
 

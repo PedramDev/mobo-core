@@ -152,6 +152,7 @@ Mobo Core always clears WooCommerce product transients, WordPress post/object ca
 * A leftover variation of a Simple product is never purchasable, and an order line for one never resolves a Source variant (held for review).
 * The Source's switch of a product from Variable to Simple is applied after a separate delivery at least 15 minutes later (was 1 hour); other absence checks keep 1 hour.
 * The health report shows the checkout validation switches (read-only).
+* Fixed: a Variable-to-Simple switch delivered with more than one variant (no attributes) half-converted the product and blocked its event queue. The set is now validated before any change, a failed conversion is rolled back, and a deterministic failure no longer blocks later events.
 * Fixed: variations dropped by an authoritative variant delivery stayed purchasable for up to an hour while their removal waited for confirmation. They are now off sale at once (price and stock unchanged), come back as soon as the Source lists them again, and are retired after confirmation as before.
 
 = 10.34.78 =

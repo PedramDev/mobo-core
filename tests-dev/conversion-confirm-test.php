@@ -75,6 +75,19 @@ ok( false !== strpos( $ps, "&& ! Mobo_Core_Revision_Recovery::absence_confirmed(
 ok( false !== strpos( $ps, "Mobo_Core_Revision_Recovery::absence_confirmed( \$product_guid, 'attributes', \$this->attribute_gate_delivery )" ) && false !== strpos( $ps, "\$this->attribute_gate_delivery = sanitize_text_field( (string) \$this->get_value( \$payload, 'syncId', '' ) );" ), 'ProductUpdated attribute gate gets the ENVELOPE syncId (behaviour: simple-identity-db-test [9])' );
 ok( false !== strpos( $ps, "Mobo_Core_Revision_Recovery::absence_confirmed( \$product_guid, 'variants_partial', \$sync_id, md5( implode( ',', \$missing_guids ) ) )" ), 'partial removal keeps its own (1 h) kind' );
 
+echo "[2b] atomic Variable -> Simple, deterministic failures (behaviour: simple-identity-db-test [10])\n";
+ok( false !== strpos( $ps, "if ( \$topology_authoritative && 0 === \$desired_attribute_count\n\t\t\t&& ! ( 1 === count( \$variants ) && \$variant_total <= 1" ) && false !== strpos( $ps, "'skippedBecause' => 'simple_conversion_inconsistent_set'" ), 'an inconsistent no-attribute set is refused before any topology mutation and consumed' );
+ok( false !== strpos( $ps, '$this->arm_simple_conversion_rollback( $product_id );' ) && false !== strpos( $ps, "\$this->rollback_simple_conversion( get_class( \$e ) . ': ' . \$e->getMessage() );" ), 'a consistent conversion is armed for rollback; exceptions and failed results roll the parent back' );
+ok( false !== strpos( $ps, "throw new Mobo_Core_Deterministic_Sync_Failure( 'A variation without selection attributes cannot be written under a Variable product" ), 'a variation without selection attributes is refused before any write (deterministic)' );
+require_once $inc . 'class-mobo-core-product-sync.php';
+require_once $inc . 'class-mobo-core-webhook-queue.php';
+$d = Mobo_Core_Webhook_Queue::processor_exception_result( new Mobo_Core_Deterministic_Sync_Failure( 'inconsistent set' ) );
+$w = Mobo_Core_Webhook_Queue::processor_exception_result( new Mobo_Core_Variation_Write_Failure( 'Could not durably persist the variation crash marker before mutation.' ) );
+$x = Mobo_Core_Webhook_Queue::processor_exception_result( new RuntimeException( 'token=secret' ) );
+ok( true === $d['data']['nonRetryable'] && false !== strpos( $d['message'], 'inconsistent set' ), 'queue: deterministic failure -> terminal for its event, real message' );
+ok( false === $w['data']['nonRetryable'] && false !== strpos( $w['message'], 'Could not durably persist' ), 'queue: durable-write failure -> retried, real message' );
+ok( false === $x['data']['nonRetryable'] && false === strpos( $x['message'], 'secret' ), 'queue: other exceptions -> retried, message not logged' );
+
 echo "[3] checkout validation in the health report (read-only)\n";
 require $inc . 'class-mobo-core-health-reporter.php';
 $p = Mobo_Core_Health_Reporter::checkout_validation_payload();

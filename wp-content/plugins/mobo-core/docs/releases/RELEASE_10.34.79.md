@@ -96,3 +96,29 @@ The health report now carries `checkoutValidation` (read-only): the checkout mas
 switch, Source cart validation (raw and effective) and the related switches, so the
 owner can see per site whether the order-time Source cart check is on. Nothing is
 changed.
+
+## Atomic Variable -> Simple conversion (staging finding)
+
+Staging: after the 15-minute window a distinct UpdateVariant arrived with
+`attributes: []` and two variants (the kept one plus one the Backend still delivered
+until it was counted missing). It passed the gate, cleared the parent's
+`_product_attributes` and then failed every retry with
+`mobo_core_variation_write_failure` ("Could not durably converge exact variation
+attribute values": a variation without selection attributes can never be written
+under a Variable product). The product was left variable, without attributes and
+unsellable, and the retried event blocked every later event of the product.
+
+- **Validated before any mutation.** A set without selection attributes converts
+  only when it holds exactly one variant without selection attributes (the rule of
+  the Simple path). Anything else changes nothing (attributes, type and variations
+  stay; the product stays on sale on its current variations), records
+  `_mobo_simple_conversion_waiting`, asks for a fresh snapshot and consumes the
+  event. A later delivery with a consistent set converts.
+- **No partial state.** A consistent conversion is armed for rollback: an exception
+  or a failed result restores the parent's attributes, product type, structure hold
+  and markers, and the variations it quarantined. The reason is logged.
+- **No head-of-line block.** A variation without selection attributes is refused
+  before any write as `Mobo_Core_Deterministic_Sync_Failure`; the queue ends such an
+  event at once (non-retryable, the terminal path asks for a full snapshot) so later
+  events of the product run. Lock, database and network failures keep their retry
+  budget. The queue now logs the plugin's own sync failure messages in full.
