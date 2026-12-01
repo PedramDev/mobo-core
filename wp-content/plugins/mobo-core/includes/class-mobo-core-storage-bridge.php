@@ -34,6 +34,25 @@ final class Mobo_Core_Storage_Bridge {
 		return Mobo_Core_Storage_Mode::writes_custom();
 	}
 
+	/**
+	 * 10.34.80: is Legacy postmeta still the source of truth for operational state?
+	 * True only before the operational cutover: Custom is written as a mirror but not
+	 * read first, and the operational terminal fence is not active. A mirror may then
+	 * replace a same-revision hash/marker with the Legacy value. Fails closed (false)
+	 * when the fence cannot be evaluated.
+	 *
+	 * @return bool
+	 */
+	public static function legacy_is_authoritative() {
+		if ( ! Mobo_Core_Storage_Mode::writes_custom() || Mobo_Core_Storage_Mode::reads_custom_primary() ) { return false; }
+		if ( ! class_exists( 'Mobo_Core_Storage_Operational_Meta_Retirement' ) ) { return false; }
+		try {
+			return ! Mobo_Core_Storage_Operational_Meta_Retirement::is_fenced();
+		} catch ( Throwable $e ) {
+			return false;
+		}
+	}
+
 	/** @return bool */
 	public static function should_read_custom_primary() {
 		return Mobo_Core_Storage_Mode::reads_custom_primary();
@@ -262,7 +281,8 @@ final class Mobo_Core_Storage_Bridge {
 				$snapshot['variant_seen_revision'],
 				$snapshot['variant_applied_revision'],
 				$snapshot['meta_presence'],
-				! empty( $snapshot['sync_incomplete_meta'] )
+				! empty( $snapshot['sync_incomplete_meta'] ),
+				self::legacy_is_authoritative()
 			);
 			/*
 			 * Migration may call this bridge from plugins_loaded, before WooCommerce
@@ -312,7 +332,8 @@ final class Mobo_Core_Storage_Bridge {
 				$snapshot['variant_seen_revision'],
 				$snapshot['variant_applied_revision'],
 				$snapshot['meta_presence'],
-				! empty( $snapshot['sync_incomplete_meta'] )
+				! empty( $snapshot['sync_incomplete_meta'] ),
+				self::legacy_is_authoritative()
 			);
 			if ( $ok && class_exists( 'Mobo_Core_Storage_Primary_State_Read', false ) ) { Mobo_Core_Storage_Primary_State_Read::invalidate_object( $variation_id ); }
 			return $ok ? true : self::record_failure( 'variant', $variant_guid, $variation_id, 'repository_write_failed' );

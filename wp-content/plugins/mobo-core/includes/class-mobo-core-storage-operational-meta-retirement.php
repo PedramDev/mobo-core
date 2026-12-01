@@ -26,6 +26,8 @@ final class Mobo_Core_Storage_Operational_Meta_Retirement {
 	const CLEANUP_BATCH = 200;
 	const RECONCILE_BATCH = 50;
 	const GRACE_SECONDS = 120;
+	/** 10.34.80: marked mirror_failed objects re-proved per migration slice (once, before the fence). */
+	const MARK_REPROVE_BATCH = 50;
 
 	/** @var bool|null Request-local positive fence cache. False is intentionally not cached. */
 	private static $fenced = null;
@@ -306,6 +308,12 @@ final class Mobo_Core_Storage_Operational_Meta_Retirement {
 
 			$proof = self::advance_exact_proof( $state );
 			if ( ! $proof['complete'] ) { return false; }
+			/* 10.34.80: objects marked by the 10.34.79 proof only because the mirror refused
+			 * a same-revision hash are proven again with the fixed mirror and released when
+			 * they now match exactly. One bounded pass, before the fence only. */
+			$reprove_state = self::load_state();
+			if ( ! empty( $reprove_state['__stateLoadError'] ) ) { return false; }
+			if ( true !== self::reprove_marked_mirror_failures( $reprove_state ) ) { return false; }
 			/* Normalize exact duplicates / mark unresolvable objects in bounded passes
 			 * before the global proof. Progress is persisted and the next step repeats
 			 * until the global checks are clean (or a genuine error remains). */
@@ -539,6 +547,93 @@ final class Mobo_Core_Storage_Operational_Meta_Retirement {
 		if($proof_marked>0){$state['markedObjects']=absint($state['markedObjects']??0)+$proof_marked;}
 		self::persist_state($state);
 		return array('complete'=>false);
+	}
+
+	/**
+	 * Pure (unit tested): is this quarantine entry a 10.34.79 operational mirror
+	 * failure that the fixed mirror may resolve? Only the exact proof's own marks
+	 * qualify; identity marks, copies and every other reason stay untouched.
+	 *
+	 * @param array $entry Migration_Quarantine entry.
+	 * @return bool
+	 */
+	public static function is_reprovable_mark( $entry ) {
+		if ( ! is_array( $entry ) ) { return false; }
+		return 'operational' === (string) ( $entry['w'] ?? '' )
+			&& 'mirror_failed' === (string) ( $entry['r'] ?? '' )
+			&& 1 === preg_match( '/^(product|variant)_proof_failed_[0-9]+$/', (string) ( $entry['d'] ?? '' ) );
+	}
+
+	/**
+	 * 10.34.80 one-time pass (before the fence, holding the migration lock): prove
+	 * every reprovable mark again through the strict proof path (Legacy snapshot,
+	 * mirror, fresh verification). A mark is released only when its Product Map row
+	 * still exists in this Connection, a variation is not a leftover child of a
+	 * Simple product, and the Custom row now matches the Legacy snapshot exactly.
+	 * Anything else (including a per-object read error) stays marked for the
+	 * post-fence re-probe. Progress (cursor, released, kept) is persisted per batch;
+	 * a Product Map read error stops the batch without advancing past that object.
+	 *
+	 * @param array $state Loaded worker state.
+	 * @return bool True when the pass is complete (or was already done).
+	 */
+	private static function reprove_marked_mirror_failures( $state ) {
+		global $wpdb;
+		if ( ! empty( $state['markReproveDone'] ) ) { return true; }
+		if ( ! class_exists( 'Mobo_Core_Migration_Quarantine' ) ) { return true; }
+		$items = Mobo_Core_Migration_Quarantine::all();
+		if ( Mobo_Core_Migration_Quarantine::last_read_failed() ) { return false; }
+		$cursor = absint( $state['markReproveCursor'] ?? 0 );
+		$ids = array();
+		foreach ( $items as $post_id => $entry ) {
+			$post_id = absint( $post_id );
+			if ( $post_id > $cursor && self::is_reprovable_mark( $entry ) ) { $ids[] = $post_id; }
+		}
+		sort( $ids, SORT_NUMERIC );
+		if ( empty( $ids ) ) {
+			$state['markReproveDone'] = true;
+			$state['markReproveCursor'] = 0;
+			$state['status'] = 'mark-reprove-complete';
+			$state['lastError'] = '';
+			return self::persist_state( $state ) ? true : false;
+		}
+		$connection_id = class_exists( 'Mobo_Core_Connection_Context' ) ? absint( Mobo_Core_Connection_Context::get_effective_connection_id() ) : 0;
+		if ( $connection_id <= 0 ) { return false; }
+		$table = Mobo_Core_Product_Map::table_name();
+		$released = 0; $kept = 0;
+		foreach ( array_slice( $ids, 0, self::MARK_REPROVE_BATCH ) as $post_id ) {
+			$wpdb->last_error = '';
+			$row = $wpdb->get_row( $wpdb->prepare( "SELECT remote_guid,object_type FROM {$table} WHERE connection_id=%d AND wp_post_id=%d AND object_type IN (%s,%s) LIMIT 1", $connection_id, $post_id, Mobo_Core_Product_Map::TYPE_PRODUCT, Mobo_Core_Product_Map::TYPE_VARIATION ), ARRAY_A );
+			if ( '' !== (string) $wpdb->last_error ) { break; }
+			$release = false;
+			if ( is_array( $row ) ) {
+				$is_variation = Mobo_Core_Product_Map::TYPE_VARIATION === (string) $row['object_type'];
+				$simple_owner = 0;
+				if ( $is_variation && class_exists( 'Mobo_Core_Simple_Identity_Rule' ) ) {
+					$simple_owner = Mobo_Core_Simple_Identity_Rule::simple_owner_of_child( $post_id, sanitize_text_field( (string) $row['remote_guid'] ), 0, 0, 0, true );
+				}
+				/* A per-object read error (null) keeps the mark and moves on: one unreadable
+				 * object must never stall the whole migration before the fence. */
+				if ( null !== $simple_owner && 0 === absint( $simple_owner ) ) {
+					$release = true === self::operational_object_matches( $post_id, 'strict' );
+				}
+			}
+			if ( $release ) {
+				if ( ! Mobo_Core_Migration_Quarantine::unmark( $post_id ) ) { break; }
+				Mobo_Core_Migration_Quarantine::clear_failure( $post_id );
+				$released++;
+			} else {
+				$kept++;
+			}
+			$cursor = $post_id;
+		}
+		$state['markReproveCursor'] = $cursor;
+		$state['markReproveReleased'] = absint( $state['markReproveReleased'] ?? 0 ) + $released;
+		$state['markReproveKept'] = absint( $state['markReproveKept'] ?? 0 ) + $kept;
+		$state['status'] = 'mark-reprove-running';
+		$state['lastError'] = '';
+		self::persist_state( $state );
+		return false;
 	}
 
 	/** @return bool */
