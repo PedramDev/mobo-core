@@ -4683,7 +4683,7 @@ class Mobo_Core_Product_Sync {
 		$data['since'] = $since > 0 ? $since : (int) $data['at'];
 		/* The bounded re-ask (Mobo_Core_Revision_Recovery::sweep_conversion_waiting)
 		 * keeps its count across waiting deliveries. */
-		foreach ( array( 'reasks', 'lastReaskAt' ) as $kept ) {
+		foreach ( array( 'reasks', 'lastReaskAt', 'reaskDone' ) as $kept ) {
 			if ( is_array( $prev ) && isset( $prev[ $kept ] ) ) {
 				$data[ $kept ] = absint( $prev[ $kept ] );
 			}
@@ -4870,7 +4870,11 @@ class Mobo_Core_Product_Sync {
 		try {
 			$repo = new Mobo_Core_Product_State_Repository();
 			$row  = $repo->get_by_woo_product_id( $product_id );
-			if ( is_array( $row ) && ( (string) ( $row['simple_variant_guid'] ?? '' ) !== (string) $state['simple']['guid'] || absint( $row['simple_portal_variant_id'] ?? 0 ) !== absint( $state['simple']['pvid'] ) ) ) {
+			if ( ! is_array( $row ) ) {
+				/* A read error returns null: the identity is unknown, handled as a throw. */
+				throw new RuntimeException( 'Product state row could not be read.' );
+			}
+			if ( ( (string) ( $row['simple_variant_guid'] ?? '' ) !== (string) $state['simple']['guid'] || absint( $row['simple_portal_variant_id'] ?? 0 ) !== absint( $state['simple']['pvid'] ) ) ) {
 				if ( $repo->terminal_set_simple_identity( $product_id, (string) $state['simple']['guid'], absint( $state['simple']['pvid'] ) ) ) {
 					$restored[] = 'simpleIdentity';
 				} else {

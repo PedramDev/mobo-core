@@ -298,7 +298,7 @@ $GLOBALS['t_wc_attrs'] = array(); $GLOBALS['t_wc_calls'] = array();
 $GLOBALS['t_seen'] = array();
 final class Mobo_Core_Seen_Variants_Store { public static function is_available() { return true; } public static function load_set( $guid, $sync ) { return $GLOBALS["t_seen"]; } public static function __callStatic( $m, $a ) { return true; } }
 final class Mobo_Core_Settings { public static function get( $k, $d = null ) { return get_option( $k, $d ); } public static function update( $k, $v, $a = null ) { return update_option( $k, $v ); } }
-final class Mobo_Core_Sync_Health { public static function mark_behind( $g, $id = 0 ) { return true; } }
+final class Mobo_Core_Sync_Health { public static function mark_behind( $g, $id = 0 ) { if ( isset( $GLOBALS['t_on_mark_behind'] ) && is_callable( $GLOBALS['t_on_mark_behind'] ) ) { call_user_func( $GLOBALS['t_on_mark_behind'], $g, $id ); } return true; } }
 final class Mobo_Core_Logger { public static $lines = array(); public static function warning( $m, $c = array() ) { self::$lines[] = $m; } public static function error( $m, $c = array() ) { self::$lines[] = $m; } }
 /* Product Map: only the exact-row API used by the variation lifecycle policy. */
 final class Mobo_Core_Product_Map {
@@ -311,7 +311,7 @@ final class Mobo_Core_Product_Map {
 	public function get_product_id( $guid ) { global $wpdb; return absint( $wpdb->get_var( $wpdb->prepare( "SELECT wp_post_id FROM wp_mobo_product_map WHERE connection_id=%d AND remote_guid=%s AND object_type='product' LIMIT 1", Mobo_Core_Connection_Context::$id, $guid ) ) ); }
 	public function upsert_product( $guid, $post_id, $hash = '', $incomplete = false ) { global $wpdb; $wpdb->query( $wpdb->prepare( "INSERT INTO wp_mobo_product_map (connection_id,remote_guid,wp_post_id,object_type,last_hash,sync_incomplete,created_at,updated_at) VALUES (%d,%s,%d,'product',%s,%d,NOW(),NOW()) ON DUPLICATE KEY UPDATE wp_post_id=VALUES(wp_post_id), last_hash=VALUES(last_hash), sync_incomplete=VALUES(sync_incomplete)", Mobo_Core_Connection_Context::$id, $guid, $post_id, (string) $hash, $incomplete ? 1 : 0 ) ); return '' === $wpdb->last_error; }
 	public function upsert_variation( $guid, $post_id, $parent_guid = '', $hash = '', $incomplete = false ) { global $wpdb; $wpdb->query( $wpdb->prepare( "INSERT INTO wp_mobo_product_map (connection_id,remote_guid,wp_post_id,object_type,parent_remote_guid,last_hash,sync_incomplete,created_at,updated_at) VALUES (%d,%s,%d,'variation',%s,%s,%d,NOW(),NOW()) ON DUPLICATE KEY UPDATE wp_post_id=VALUES(wp_post_id), parent_remote_guid=VALUES(parent_remote_guid), sync_incomplete=VALUES(sync_incomplete)", Mobo_Core_Connection_Context::$id, $guid, $post_id, (string) $parent_guid, (string) $hash, $incomplete ? 1 : 0 ) ); return '' === $wpdb->last_error; }
-	public function delete_variations_for_parent( $parent_guid, $keep = array(), &$error = '' ) { if ( ! empty( $GLOBALS['t_map_delete_fail'] ) ) { if ( 'throw_repo' === $GLOBALS['t_map_delete_fail'] ) { $GLOBALS['wpdb']->throw_like = array( 'wp_mobo_products' ); } $error = 'simulated map failure'; return 0; } global $wpdb; $wpdb->query( $wpdb->prepare( "DELETE FROM wp_mobo_product_map WHERE connection_id=%d AND object_type='variation' AND parent_remote_guid=%s", Mobo_Core_Connection_Context::$id, $parent_guid ) ); $error = ''; return 1; }
+	public function delete_variations_for_parent( $parent_guid, $keep = array(), &$error = '' ) { if ( ! empty( $GLOBALS['t_map_delete_fail'] ) ) { if ( 'throw_repo' === $GLOBALS['t_map_delete_fail'] ) { $GLOBALS['wpdb']->throw_like = array( 'wp_mobo_products' ); } if ( 'null_repo' === $GLOBALS['t_map_delete_fail'] ) { $GLOBALS['wpdb']->fail_like = array( 'FROM wp_mobo_products' ); } $error = 'simulated map failure'; return 0; } global $wpdb; $wpdb->query( $wpdb->prepare( "DELETE FROM wp_mobo_product_map WHERE connection_id=%d AND object_type='variation' AND parent_remote_guid=%s", Mobo_Core_Connection_Context::$id, $parent_guid ) ); $error = ''; return 1; }
 	public function __call( $m, $a ) { return true; }
 }
 /* Storage bridge: the real repositories, fed from legacy postmeta (same calls as the real bridge). */
@@ -1180,6 +1180,31 @@ t_check( '' !== (string) get_post_meta( $K, '_mobo_conversion_sale_hold', true )
 t_check( false !== strpos( implode( "
 ", Mobo_Core_Logger::$lines ), 'conversion failed and was rolled back' ), '...logged' );
 
+/* 4c. Low (final review 2): the identity read returns NULL (DB read error, no throw):
+ * the identity is unknown, handled like the throw; the child carrying the target
+ * GUID stays in Trash and the product stays held. */
+$K = 5360; $KG = 'efefefef-0000-4000-8000-000000005360';
+t_post( $K, 'product' ); t_set_type( $K, 'variable' );
+$wpdb->query( "INSERT INTO wp_mobo_products (connection_id,product_guid,woo_product_id,portal_product_id,created_at,updated_at) VALUES (1,'{$KG}',{$K},95360,NOW(),NOW())" );
+$GLOBALS['link']->query( "INSERT INTO wp_mobo_product_map (connection_id,remote_guid,wp_post_id,object_type,created_at,updated_at) VALUES (1,'{$KG}',{$K},'product',NOW(),NOW())" );
+t_raw_meta( $K, array( '_product_attributes' => serialize( array( 'color' => array( 'name' => 'Color' ) ) ), '_price' => '70' ) );
+$GLOBALS['t_wc_attrs'][ $K ] = array( 'color' => new WC_Product_Attribute() );
+$KV = array();
+foreach ( array( 5361, 5362 ) as $n ) {
+	$g = 'efefefef-0000-4000-8000-00000000' . $n; $KV[ $n ] = $g;
+	t_post( $n, 'product_variation', 'publish', $K ); t_raw_meta( $n, array( '_price' => '70', 'attribute_color' => 'c' . $n ) );
+	$wpdb->query( "INSERT INTO wp_mobo_variants (connection_id,variant_guid,product_guid,woo_variation_id,woo_product_id,portal_variant_id,created_at,updated_at) VALUES (1,'{$g}','{$KG}',{$n},{$K}," . ( 900000 + $n ) . ',NOW(),NOW())' );
+	$GLOBALS['link']->query( "INSERT INTO wp_mobo_product_map (connection_id,remote_guid,wp_post_id,object_type,parent_remote_guid,created_at,updated_at) VALUES (1,'{$g}',{$n},'variation','{$KG}',NOW(),NOW())" );
+}
+t_flush();
+Mobo_Core_Revision_Recovery::absence_confirmed( $KG, 'attributes', 'kn-0' );
+$rows_ab = get_option( Mobo_Core_Revision_Recovery::ABSENCE_OPTION, array() ); $rows_ab[ 'attributes:' . $KG ]['first'] -= 1000; $rows_ab[ 'attributes:' . $KG ]['last'] -= 1000; update_option( Mobo_Core_Revision_Recovery::ABSENCE_OPTION, $rows_ab );
+$GLOBALS['t_map_delete_fail'] = 'null_repo';
+$r = $uv11( $KG, 'kn-1', array( array( 'id' => $KV[5361], 'variantId' => $KV[5361], 'portalVariantId' => 905361, 'attributes' => array() ) ), 800 );
+$GLOBALS['t_map_delete_fail'] = false; $wpdb->fail_like = array();
+t_check( empty( $r['success'] ), 'rollback whose identity read returns null: the event fails' . ( isset( $r['thrown'] ) ? ' [' . $r['thrown'] . ']' : ' [' . ( $r['message'] ?? '' ) . ']' ) );
+t_check( 'publish' !== (string) get_post_status( 5361 ) && '' !== (string) get_post_meta( $K, '_mobo_conversion_sale_hold', true ), '...unknown identity: the child carrying the switch target GUID stays in Trash and the product stays held' );
+
 /* 5. Attributes with names but no values count as empty for the 15-minute confirmation too. */
 $N = 5400; $NG = 'efefefef-0000-4000-8000-000000005400';
 t_post( $N, 'product' ); t_set_type( $N, 'variable' );
@@ -1305,6 +1330,22 @@ t_check( array( $S ) === Mobo_Core_Revision_Recovery::sweep_conversion_waiting()
 $wm = $wait_of( $S ); $wm['reasks'] = Mobo_Core_Revision_Recovery::CONVERSION_MAX_REASKS; $wm['lastReaskAt'] = time() - 2 * Mobo_Core_Revision_Recovery::RENEW_AFTER; update_post_meta( $S, '_mobo_simple_conversion_waiting', wp_json_encode( $wm ) );
 t_same( array(), Mobo_Core_Revision_Recovery::sweep_conversion_waiting(), 're-ask: bounded (no more asks after CONVERSION_MAX_REASKS; /health conversionWaiting shows it)' );
 t_same( 'exhausted', Mobo_Core_Revision_Recovery::conversion_reask_decision( $wait_of( $S ), time() - 3600, time() ), '...decision: exhausted' );
+/* The last allowed ask marks the re-ask done; done products leave the scan, so a
+ * backlog of stuck ones never starves products that can still be asked. */
+$wm = $wait_of( $S ); $wm['reasks'] = Mobo_Core_Revision_Recovery::CONVERSION_MAX_REASKS - 1; unset( $wm['reaskDone'] ); update_post_meta( $S, '_mobo_simple_conversion_waiting', wp_json_encode( $wm ) );
+$rq = Mobo_Core_Revision_Recovery::requests(); $rq[ $SG ]['at'] = time() - Mobo_Core_Revision_Recovery::RENEW_AFTER - 5; update_option( Mobo_Core_Revision_Recovery::REQUESTS_OPTION, $rq );
+t_check( array( $S ) === Mobo_Core_Revision_Recovery::sweep_conversion_waiting() && 1 === absint( $wait_of( $S )['reaskDone'] ?? 0 ), 're-ask: the last allowed ask marks the waiting state done' );
+t_post( 7100, 'product' ); update_post_meta( 7100, '_mobo_simple_conversion_waiting', wp_json_encode( array( 'at' => time(), 'since' => time() - 7200 ) ) );
+t_same( array( 7100 ), array_keys( Mobo_Core_Revision_Recovery::conversion_waiting_products( 1 ) ), 're-ask scan: a done product (stored first) never takes the slot of one that can still be asked' );
+delete_post_meta( 7100, '_mobo_simple_conversion_waiting' );
+/* A confirmation that removes the waiting state while the sweep asks is never undone. */
+$wm = $wait_of( $S ); $wm['reasks'] = 1; unset( $wm['reaskDone'] ); $wm['lastReaskAt'] = time() - 2 * Mobo_Core_Revision_Recovery::RENEW_AFTER; update_post_meta( $S, '_mobo_simple_conversion_waiting', wp_json_encode( $wm ) );
+$rq = Mobo_Core_Revision_Recovery::requests(); $rq[ $SG ]['at'] = time() - Mobo_Core_Revision_Recovery::RENEW_AFTER - 5; update_option( Mobo_Core_Revision_Recovery::REQUESTS_OPTION, $rq );
+$GLOBALS['t_on_mark_behind'] = static function ( $g, $id ) use ( $S ) { if ( $id === $S ) { delete_post_meta( $S, '_mobo_simple_conversion_waiting' ); } };
+Mobo_Core_Revision_Recovery::sweep_conversion_waiting();
+unset( $GLOBALS['t_on_mark_behind'] );
+t_check( '' === (string) get_post_meta( $S, '_mobo_simple_conversion_waiting', true ), 're-ask: a waiting state cleared while the sweep asks is not resurrected by its count' );
+update_post_meta( $S, '_mobo_simple_conversion_waiting', wp_json_encode( $wm ) );
 $wm['reasks'] = 1; update_post_meta( $S, '_mobo_simple_conversion_waiting', wp_json_encode( $wm ) );
 /* The answer to the re-ask is a separate delivery after the window: it converts. */
 $r = $stg( 'snapshot-answer-1', 383 );

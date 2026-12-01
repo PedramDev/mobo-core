@@ -1411,17 +1411,20 @@ final class Mobo_Core_Revision_Recovery {
 		}
 		$limit = max( 1, min( 500, absint( $limit ) ) );
 		$key   = self::CONVERSION_WAITING_META;
-		$ids   = $wpdb->get_col( $wpdb->prepare( "SELECT post_id FROM {$wpdb->postmeta} WHERE meta_key = %s AND meta_value <> '' LIMIT %d", $key, $limit ) );
+		/* Products whose bounded re-ask is done are left out, so a backlog of stuck
+		 * ones never starves the products that can still be asked. */
+		$done  = '%' . $wpdb->esc_like( '"reaskDone":1' ) . '%';
+		$ids   = $wpdb->get_col( $wpdb->prepare( "SELECT post_id FROM {$wpdb->postmeta} WHERE meta_key = %s AND meta_value <> '' AND meta_value NOT LIKE %s ORDER BY meta_id ASC LIMIT %d", $key, $done, $limit ) );
 		$ids   = is_array( $ids ) ? $ids : array();
 		if ( class_exists( 'Mobo_Core_Storage_Schema' ) && Mobo_Core_Storage_Schema::is_ready() ) {
 			$meta_table = Mobo_Core_Storage_Schema::table_name( 'entity_meta' );
-			$more       = $wpdb->get_col( $wpdb->prepare( "SELECT woo_object_id FROM {$meta_table} WHERE meta_key = %s AND meta_value <> '' LIMIT %d", $key, $limit ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- internal table name.
+			$more       = $wpdb->get_col( $wpdb->prepare( "SELECT woo_object_id FROM {$meta_table} WHERE meta_key = %s AND meta_value <> '' AND meta_value NOT LIKE %s LIMIT %d", $key, $done, $limit ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- internal table name.
 			$ids        = array_merge( $ids, is_array( $more ) ? $more : array() );
 		}
 		$out = array();
 		foreach ( array_slice( array_values( array_unique( array_filter( array_map( 'absint', $ids ) ) ) ), 0, $limit ) as $id ) {
 			$data = json_decode( (string) get_post_meta( $id, $key, true ), true );
-			if ( ! is_array( $data ) || 'trash' === (string) get_post_status( $id ) ) {
+			if ( ! is_array( $data ) || ! empty( $data['reaskDone'] ) || 'trash' === (string) get_post_status( $id ) ) {
 				continue;
 			}
 			$out[ $id ] = $data;
@@ -1459,10 +1462,19 @@ final class Mobo_Core_Revision_Recovery {
 			if ( ! self::request_full_snapshot( $guid, $product_id, self::CONVERSION_REASK_REASON, 0, true, 60 ) ) {
 				continue;
 			}
-			$waiting['reasks']      = absint( $waiting['reasks'] ?? 0 ) + 1;
-			$waiting['lastReaskAt'] = $now;
-			update_post_meta( $product_id, self::CONVERSION_WAITING_META, wp_json_encode( $waiting ) );
 			$asked[] = $product_id;
+			/* Re-read right before the write: a confirmation (or full processing) that
+			 * removed the waiting state meanwhile is never undone by this count. */
+			$fresh = json_decode( (string) get_post_meta( $product_id, self::CONVERSION_WAITING_META, true ), true );
+			if ( ! is_array( $fresh ) ) {
+				continue;
+			}
+			$fresh['reasks']      = absint( $waiting['reasks'] ?? 0 ) + 1;
+			$fresh['lastReaskAt'] = $now;
+			if ( $fresh['reasks'] >= self::CONVERSION_MAX_REASKS ) {
+				$fresh['reaskDone'] = 1;
+			}
+			update_post_meta( $product_id, self::CONVERSION_WAITING_META, wp_json_encode( $fresh ) );
 		}
 		return $asked;
 	}

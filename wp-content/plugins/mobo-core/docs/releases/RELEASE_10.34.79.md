@@ -207,3 +207,8 @@ nothing unless something changes.
   variant absence hold (UpdateVariant and ProductUpdated paths, covered by tests
   with the staging shape of 9 variations).
 
+- Final review: a rollback whose identity read returns nothing (read error) is
+  handled like a throw (unknown identity, children that could own the GUID twice
+  stay in Trash, product held). Products whose re-asks are used up are marked
+  done and leave the re-ask scan, so they never starve others; a waiting state
+  cleared while the sweep asks is never written back.
