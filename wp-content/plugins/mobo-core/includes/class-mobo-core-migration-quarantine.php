@@ -223,6 +223,30 @@ final class Mobo_Core_Migration_Quarantine {
 		return $ok;
 	}
 
+	/**
+	 * 10.34.80: release several marks with ONE write of the list pages (unmark()
+	 * rewrites every page per call). Same guarantees as unmark().
+	 *
+	 * @param int[] $post_ids Ids to release.
+	 * @return bool
+	 */
+	public static function unmark_many( $post_ids ) {
+		$items = self::all();
+		if ( self::$read_failed ) { return false; } // Unknown marks: never persist over them.
+		$released = array();
+		foreach ( (array) $post_ids as $post_id ) {
+			$post_id = absint( $post_id );
+			if ( $post_id > 0 && isset( $items[ $post_id ] ) ) { unset( $items[ $post_id ] ); $released[] = $post_id; }
+		}
+		if ( empty( $released ) ) { return true; }
+		if ( ! self::persist_items( $items ) ) { return false; }
+		foreach ( $released as $post_id ) {
+			self::clear_failure( $post_id );
+			if ( class_exists( 'Mobo_Core_Problem_Wiring' ) ) { Mobo_Core_Problem_Wiring::quarantine_released( $post_id ); }
+		}
+		return true;
+	}
+
 	/** @return bool */
 	private static function persist_items( $items ) {
 		if ( self::$read_failed ) {

@@ -407,8 +407,15 @@ final class Mobo_Core_Product_State_Repository {
 		 * it left the old hash here and the operational proof marked the object
 		 * (evelo 2026-12-01: 977 published products, every one hash-only at equal
 		 * revisions). Revisions are never lowered; after the cutover ($legacy_authoritative
-		 * false) the previous rule holds unchanged. */
-		$legacy_auth_sql = $legacy_authoritative ? ' OR 1 = 1' : '';
+		 * false) the previous rule holds unchanged.
+		 * The authority is re-checked inside the statement: it holds only while the
+		 * operational fence marker (published BEFORE the cutover switches authority) is
+		 * absent, so a request that decided "pre-fence" moments earlier can never
+		 * overwrite a post-fence Custom write. */
+		$legacy_auth_sql = '';
+		if ( $legacy_authoritative && class_exists( 'Mobo_Core_Storage_Operational_Meta_Retirement' ) ) {
+			$legacy_auth_sql = $wpdb->prepare( " OR NOT EXISTS (SELECT 1 FROM {$wpdb->options} WHERE option_name = %s)", Mobo_Core_Storage_Operational_Meta_Retirement::FENCE_OPTION );
+		}
 
 		$sql = "INSERT INTO {$table}
 			(connection_id, product_guid, woo_product_id, portal_product_id, product_seen_revision, product_seen_revision_present, product_applied_revision, product_applied_revision_present, variant_seen_revision, variant_seen_revision_present, variant_applied_revision, variant_applied_revision_present, product_source_hash, product_source_hash_present, sync_incomplete_meta, sync_incomplete_meta_present, sync_incomplete, desired_revision, applied_revision, desired_hash, applied_hash, sync_status, dirty_flags, last_received_at, last_applied_at, created_at, updated_at)

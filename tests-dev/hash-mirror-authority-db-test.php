@@ -74,8 +74,10 @@ function do_action() { return null; }
 function did_action( $a ) { return 1; }
 function wp_cache_get( $k, $g = '' ) { return false; }
 function wp_cache_set( $k, $v, $g = '' ) { return true; }
-function wp_cache_delete( $k, $g = '' ) { return true; }
-function update_meta_cache( $t, $ids ) { return true; }
+$GLOBALS['t_cache'] = array(); $GLOBALS['t_stale'] = array();
+function wp_cache_delete( $k, $g = '' ) { if ( 'post_meta' === $g ) { unset( $GLOBALS['t_cache'][ (int) $k ] ); } return true; }
+/* Primes the request meta cache from the DB; t_stale simulates a row another request changed after this one read it. */
+function update_meta_cache( $t, $ids ) { foreach ( (array) $ids as $id ) { $id = (int) $id; $GLOBALS['t_cache'][ $id ] = array(); foreach ( $GLOBALS['wpdb']->get_results( 'SELECT meta_key, meta_value FROM wp_postmeta WHERE post_id=' . $id . ' ORDER BY meta_id ASC' ) as $r ) { $GLOBALS['t_cache'][ $id ][ $r['meta_key'] ][] = maybe_unserialize( $r['meta_value'] ); } foreach ( $GLOBALS['t_stale'][ $id ] ?? array() as $k => $v ) { $GLOBALS['t_cache'][ $id ][ $k ] = array( $v ); } } return true; }
 function wp_list_pluck( $list, $field ) { return array_map( static function ( $r ) use ( $field ) { return is_array( $r ) ? ( $r[ $field ] ?? null ) : ( $r->$field ?? null ); }, (array) $list ); }
 function t_esc( $v ) { return $GLOBALS['link']->real_escape_string( (string) $v ); }
 function get_option( $n, $d = false ) { $v = $GLOBALS['wpdb']->get_var( "SELECT option_value FROM wp_options WHERE option_name = '" . t_esc( $n ) . "'" ); return null === $v ? $d : maybe_unserialize( $v ); }
@@ -86,8 +88,9 @@ function get_post_type( $id ) { return $GLOBALS['wpdb']->get_var( 'SELECT post_t
 function get_post_status( $id ) { return $GLOBALS['wpdb']->get_var( 'SELECT post_status FROM wp_posts WHERE ID = ' . (int) $id ) ?: false; }
 function wp_get_post_parent_id( $id ) { return (int) $GLOBALS['wpdb']->get_var( 'SELECT post_parent FROM wp_posts WHERE ID = ' . (int) $id ); }
 function t_meta_values( $id, $key ) { return array_map( 'maybe_unserialize', $GLOBALS['wpdb']->get_col( "SELECT meta_value FROM wp_postmeta WHERE post_id=" . (int) $id . " AND meta_key='" . t_esc( $key ) . "' ORDER BY meta_id ASC" ) ); }
-function get_post_meta( $id, $key = '', $single = false ) { $v = t_meta_values( $id, $key ); return $single ? ( empty( $v ) ? '' : $v[0] ) : $v; }
-function metadata_exists( $type, $id, $key ) { return ! empty( t_meta_values( $id, $key ) ); }
+function t_meta_read( $id, $key ) { $id = (int) $id; if ( isset( $GLOBALS['t_cache'][ $id ] ) ) { return $GLOBALS['t_cache'][ $id ][ $key ] ?? array(); } return t_meta_values( $id, $key ); }
+function get_post_meta( $id, $key = '', $single = false ) { $v = t_meta_read( $id, $key ); return $single ? ( empty( $v ) ? '' : $v[0] ) : $v; }
+function metadata_exists( $type, $id, $key ) { return ! empty( t_meta_read( $id, $key ) ); }
 function wp_get_object_terms( $id, $tax, $args = array() ) { $t = Mobo_Core_Simple_Identity_Rule::raw_product_type( $id ); return '' === (string) $t ? array() : array( ( isset( $args['fields'] ) && 'slugs' === $args['fields'] ) ? $t : (object) array( 'slug' => $t, 'name' => $t ) ); }
 
 final class Mysqli_WPDB {
@@ -171,8 +174,10 @@ function t_reset_world() {
 	update_option( 'mobo_core_db_version', '10.33.67' );
 	update_option( Mobo_Core_Storage_Mode::OPTION, Mobo_Core_Storage_Mode::DUAL_WRITE );
 	Mobo_Core_Storage_Mode::reset_request_cache();
+	$GLOBALS['t_stale'] = array();
 }
 function t_flush() {
+	$GLOBALS['t_cache'] = array();
 	Mobo_Core_Storage_Row_Cache::flush_all();
 	Mobo_Core_Migration_Quarantine::reset_request_cache();
 	Mobo_Core_Storage_Operational_Meta_Retirement::reset_request_cache();
@@ -218,9 +223,9 @@ function t_reprove_all( &$rounds ) {
 	return $done;
 }
 /** Repository call with explicit authority (the bridge decides it in production). */
-function t_repo_product( $id, $rev, $hash, $auth ) {
+function t_repo_product( $id, $rev, $hash, $auth, $marker = false ) {
 	$presence = array( 'product_seen_revision' => true, 'product_applied_revision' => true, 'variant_seen_revision' => true, 'variant_applied_revision' => true, 'product_source_hash' => true, 'sync_incomplete_meta' => true );
-	$ok = ( new Mobo_Core_Product_State_Repository() )->mirror_legacy_state( t_guid( $id ), $id, 0, $rev, $rev, $hash, false, $rev, $rev, $rev, $rev, $presence, false, $auth );
+	$ok = ( new Mobo_Core_Product_State_Repository() )->mirror_legacy_state( t_guid( $id ), $id, 0, $rev, $rev, $hash, $marker, $rev, $rev, $rev, $rev, $presence, $marker, $auth );
 	t_flush();
 	return $ok;
 }
@@ -252,6 +257,17 @@ t_same( true, t_repo_product( 101, 6, H1, false ), '1l: a higher Legacy revision
 t_same( H1, (string) t_prow( 101 )['product_source_hash'], '1m: ... with its hash' );
 t_same( true, t_repo_product( 101, 6, '', true ), '1n: authoritative empty Legacy hash at equal revisions is mirrored' );
 t_same( '', (string) t_prow( 101 )['product_source_hash'], '1o: ... stored empty' );
+t_same( true, t_repo_product( 101, 6, '', true, true ), '1p: authoritative: incomplete marker 1 at equal revisions is mirrored' );
+$r = t_prow( 101 );
+t_same( '1', (string) $r['sync_incomplete_meta'], '1q: ... marker stored' );
+t_same( 'pending', (string) $r['sync_status'], '1r: ... and the row is pending' );
+t_same( true, t_repo_product( 101, 6, H1, true, true ), '1r2: authoritative: H1 with marker 1 (non-empty Custom hash for the fence check)' );
+/* Review M2: the request still believes "pre-fence" but the durable fence marker exists: the statement refuses. */
+update_option( $O::FENCE_OPTION, $O::FENCE_VERSION );
+t_same( false, t_repo_product( 101, 6, H2, true ), '1s: fence marker in the DB: authority refused inside the SQL even with the flag true' );
+t_same( H1, (string) t_prow( 101 )['product_source_hash'], '1t: ... post-fence Custom value kept' );
+t_same( '1', (string) t_prow( 101 )['sync_incomplete_meta'], '1u: ... and its incomplete marker kept' );
+delete_option( $O::FENCE_OPTION );
 
 /* ======================================================================= [2] */
 echo "[2] Variant repository: same-revision hash change\n";
@@ -265,6 +281,10 @@ t_same( H2, (string) t_vrow( 202 )['variant_source_hash'], '2e: stored hash is t
 t_same( '7', (string) t_vrow( 202 )['variant_seen_revision'], '2f: revisions unchanged' );
 t_same( true, t_repo_variant( 202, 201, 6, H1, true ), '2g: lower Legacy revision: benign no-op' );
 t_same( H2, (string) t_vrow( 202 )['variant_source_hash'], '2h: newer Custom hash kept' );
+update_option( $O::FENCE_OPTION, $O::FENCE_VERSION );
+t_same( false, t_repo_variant( 202, 201, 7, H1, true ), '2i: fence marker in the DB: variant authority refused inside the SQL' );
+t_same( H2, (string) t_vrow( 202 )['variant_source_hash'], '2j: ... Custom value kept' );
+delete_option( $O::FENCE_OPTION );
 
 /* ======================================================================= [3] */
 echo "[3] Storage_Bridge::legacy_is_authoritative()\n";
@@ -292,6 +312,30 @@ t_same( H2, (string) t_prow( 301 )['product_source_hash'], '4e: its Custom hash 
 t_same( 2, absint( $st['proofMirrorWrites'] ?? 0 ), '4f: two proof mirror writes (the hash-only product and the one without a Custom row)' );
 t_same( 0, absint( $st['markedObjects'] ?? 0 ), '4g: no object marked by the proof' );
 t_same( 'proof-running', (string) $st['status'], '4h: proof advanced (no error)' );
+
+echo "[4b] Stale request cache (review M1): never proven from a superseded Legacy read\n";
+t_reset_world();
+t_same( true, t_product( 311, 5, H2, H1 ), '4b-a: setup: Legacy H2 / Custom H1' );
+/* The proof request primed H2, then another request committed H3 to Legacy. */
+t_meta( 311, array( '_mobo_product_source_hash' => 'cccccccccccccccccccccccccccccccc' ) );
+$GLOBALS['t_stale'][311] = array( '_mobo_product_source_hash' => H2 );
+t_priv( 'advance_exact_proof', t_state() );
+$GLOBALS['t_stale'] = array(); t_flush();
+$st = t_state();
+t_same( 'cccccccccccccccccccccccccccccccc', (string) t_prow( 311 )['product_source_hash'], '4b-b: the authoritative mirror wrote the COMMITTED Legacy hash, not the cached one' );
+t_same( 0, absint( $st['proofMirrorWrites'] ?? 0 ), '4b-c: not counted as proven against the stale snapshot' );
+t_same( 'proof-error', (string) $st['status'], '4b-d: recorded as a transient failure (retried)' );
+t_same( false, Mobo_Core_Migration_Quarantine::is_marked( 311 ), '4b-e: not marked on the first failure' );
+t_priv( 'advance_exact_proof', t_state() ); t_flush();
+$st = t_state();
+t_same( 'proof-running', (string) $st['status'], '4b-f: the retry proves it' );
+t_same( false, Mobo_Core_Migration_Quarantine::is_marked( 311 ), '4b-g: still unmarked' );
+/* bridge path outside the proof: a cached superseded value is not written either */
+t_same( true, t_product( 312, 5, H2, H1 ), '4b-h: setup: Legacy H2 / Custom H1' );
+update_meta_cache( 'post', array( 312 ) );
+t_meta( 312, array( '_mobo_product_source_hash' => 'dddddddddddddddddddddddddddddddd' ) );
+t_same( true, Mobo_Core_Storage_Bridge::mirror_product_legacy_state( t_guid( 312 ), 312, false ), '4b-i: live bridge mirror with a stale cache succeeds' );
+t_same( 'dddddddddddddddddddddddddddddddd', (string) t_prow( 312 )['product_source_hash'], '4b-j: ... and wrote the committed value' );
 
 /* ======================================================================= [5] */
 echo "[5] One-time re-prove pass of 10.34.79 marks\n";
@@ -342,6 +386,7 @@ t_same( true, Mobo_Core_Migration_Quarantine::is_marked( 3202 ), '5s: copy mark 
 t_same( true, Mobo_Core_Migration_Quarantine::is_marked( 3203 ), '5t: other operational reason untouched' );
 t_same( H1, (string) t_prow( 3201 )['product_source_hash'], '5u: untouched marks: no mirror write' );
 t_same( 61, absint( $st['markReproveReleased'] ?? 0 ), '5v: released counter 61' );
+t_same( 0, absint( $st['markedObjects'] ?? 0 ), '5v2: markedObjects never goes below zero' );
 t_same( 3, absint( $st['markReproveKept'] ?? 0 ), '5w: kept counter 3 (newer Custom, unmapped, Simple child)' );
 t_same( 6, Mobo_Core_Migration_Quarantine::count(), '5x: 6 marks remain' );
 $again = t_priv( 'reprove_marked_mirror_failures', t_state() ); t_flush();
@@ -359,8 +404,12 @@ t_same( true, t_product( 401, 5, H2, H1 ), '6a: setup: hash-only drift' );
 update_option( $O::FENCE_OPTION, $O::FENCE_VERSION ); t_flush();
 t_same( false, Mobo_Core_Storage_Bridge::mirror_product_legacy_state( t_guid( 401 ), 401, false ), '6b: fenced: the bridge mirror refuses the same-revision Legacy hash' );
 t_same( H1, (string) t_prow( 401 )['product_source_hash'], '6c: Custom (authoritative) hash unchanged' );
-$st = t_state();
-t_same( true, empty( $st['markReproveDone'] ), '6d: the re-prove pass never ran after the fence' );
+/* unmark_many: one list write, unknown ids ignored */
+t_mark( 401, 'operational', 'mirror_failed', 'product_proof_failed_1' ); t_mark( 402, 'operational', 'mirror_failed', 'product_proof_failed_2' );
+t_same( true, Mobo_Core_Migration_Quarantine::unmark_many( array( 401, 999999 ) ), '6d: unmark_many releases the listed marks' );
+t_flush();
+t_same( false, Mobo_Core_Migration_Quarantine::is_marked( 401 ), '6e: 401 released' );
+t_same( true, Mobo_Core_Migration_Quarantine::is_marked( 402 ), '6f: 402 untouched' );
 
 echo "\n{$GLOBALS['checks']} checks, {$GLOBALS['fails']} failures\n";
 exit( $GLOBALS['fails'] > 0 ? 1 : 0 );

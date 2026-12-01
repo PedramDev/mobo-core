@@ -38,19 +38,30 @@ final class Mobo_Core_Storage_Bridge {
 	 * 10.34.80: is Legacy postmeta still the source of truth for operational state?
 	 * True only before the operational cutover: Custom is written as a mirror but not
 	 * read first, and the operational terminal fence is not active. A mirror may then
-	 * replace a same-revision hash/marker with the Legacy value. Fails closed (false)
-	 * when the fence cannot be evaluated.
+	 * replace a same-revision hash/marker with the Legacy value. This is the request's
+	 * view only; the repository statement re-checks the durable fence marker itself,
+	 * so a stale "not fenced" answer cannot write after the cutover.
 	 *
 	 * @return bool
 	 */
 	public static function legacy_is_authoritative() {
 		if ( ! Mobo_Core_Storage_Mode::writes_custom() || Mobo_Core_Storage_Mode::reads_custom_primary() ) { return false; }
 		if ( ! class_exists( 'Mobo_Core_Storage_Operational_Meta_Retirement' ) ) { return false; }
-		try {
-			return ! Mobo_Core_Storage_Operational_Meta_Retirement::is_fenced();
-		} catch ( Throwable $e ) {
-			return false;
-		}
+		return ! Mobo_Core_Storage_Operational_Meta_Retirement::is_fenced();
+	}
+
+	/**
+	 * 10.34.80: an authoritative mirror must not write a request-cached (possibly
+	 * superseded) Legacy value: drop this object's request meta cache so the snapshot
+	 * reads the committed rows. Only on the authoritative path (pre-fence).
+	 *
+	 * @param int $post_id Woo object id.
+	 * @return bool Whether the mirror may use Legacy authority.
+	 */
+	private static function prepare_authoritative_snapshot( $post_id ) {
+		if ( ! self::legacy_is_authoritative() ) { return false; }
+		if ( function_exists( 'wp_cache_delete' ) ) { wp_cache_delete( absint( $post_id ), 'post_meta' ); }
+		return true;
 	}
 
 	/** @return bool */
@@ -263,6 +274,7 @@ final class Mobo_Core_Storage_Bridge {
 		$product_guid = sanitize_text_field( (string) $product_guid );
 		$product_id   = absint( $product_id );
 		try {
+			$authoritative = self::prepare_authoritative_snapshot( $product_id );
 			$snapshot = self::legacy_product_snapshot( $product_guid, $product_id, (bool) $sync_incomplete );
 			if ( ! is_array( $snapshot ) ) {
 				return self::record_failure( 'product', $product_guid, $product_id, 'invalid_identity' );
@@ -282,7 +294,7 @@ final class Mobo_Core_Storage_Bridge {
 				$snapshot['variant_applied_revision'],
 				$snapshot['meta_presence'],
 				! empty( $snapshot['sync_incomplete_meta'] ),
-				self::legacy_is_authoritative()
+				$authoritative
 			);
 			/*
 			 * Migration may call this bridge from plugins_loaded, before WooCommerce
@@ -314,6 +326,7 @@ final class Mobo_Core_Storage_Bridge {
 		$product_guid = sanitize_text_field( (string) $product_guid );
 		$variation_id = absint( $variation_id );
 		try {
+			$authoritative = self::prepare_authoritative_snapshot( $variation_id );
 			$snapshot = self::legacy_variant_snapshot( $variant_guid, $variation_id, $product_guid, (bool) $sync_incomplete );
 			if ( ! is_array( $snapshot ) ) {
 				return self::record_failure( 'variant', $variant_guid, $variation_id, 'invalid_identity' );
@@ -333,7 +346,7 @@ final class Mobo_Core_Storage_Bridge {
 				$snapshot['variant_applied_revision'],
 				$snapshot['meta_presence'],
 				! empty( $snapshot['sync_incomplete_meta'] ),
-				self::legacy_is_authoritative()
+				$authoritative
 			);
 			if ( $ok && class_exists( 'Mobo_Core_Storage_Primary_State_Read', false ) ) { Mobo_Core_Storage_Primary_State_Read::invalidate_object( $variation_id ); }
 			return $ok ? true : self::record_failure( 'variant', $variant_guid, $variation_id, 'repository_write_failed' );

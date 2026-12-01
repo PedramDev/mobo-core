@@ -600,10 +600,10 @@ final class Mobo_Core_Storage_Operational_Meta_Retirement {
 		$connection_id = class_exists( 'Mobo_Core_Connection_Context' ) ? absint( Mobo_Core_Connection_Context::get_effective_connection_id() ) : 0;
 		if ( $connection_id <= 0 ) { return false; }
 		$table = Mobo_Core_Product_Map::table_name();
-		$released = 0; $kept = 0;
+		$release_ids = array(); $kept = 0;
 		foreach ( array_slice( $ids, 0, self::MARK_REPROVE_BATCH ) as $post_id ) {
 			$wpdb->last_error = '';
-			$row = $wpdb->get_row( $wpdb->prepare( "SELECT remote_guid,object_type FROM {$table} WHERE connection_id=%d AND wp_post_id=%d AND object_type IN (%s,%s) LIMIT 1", $connection_id, $post_id, Mobo_Core_Product_Map::TYPE_PRODUCT, Mobo_Core_Product_Map::TYPE_VARIATION ), ARRAY_A );
+			$row = $wpdb->get_row( $wpdb->prepare( "SELECT remote_guid,object_type FROM {$table} WHERE connection_id=%d AND wp_post_id=%d AND object_type IN (%s,%s) ORDER BY id ASC LIMIT 1", $connection_id, $post_id, Mobo_Core_Product_Map::TYPE_PRODUCT, Mobo_Core_Product_Map::TYPE_VARIATION ), ARRAY_A );
 			if ( '' !== (string) $wpdb->last_error ) { break; }
 			$release = false;
 			if ( is_array( $row ) ) {
@@ -618,18 +618,18 @@ final class Mobo_Core_Storage_Operational_Meta_Retirement {
 					$release = true === self::operational_object_matches( $post_id, 'strict' );
 				}
 			}
-			if ( $release ) {
-				if ( ! Mobo_Core_Migration_Quarantine::unmark( $post_id ) ) { break; }
-				Mobo_Core_Migration_Quarantine::clear_failure( $post_id );
-				$released++;
-			} else {
-				$kept++;
-			}
+			if ( $release ) { $release_ids[] = $post_id; } else { $kept++; }
 			$cursor = $post_id;
 		}
+		/* One list write for the whole batch. If it fails nothing was released and
+		 * the cursor is not advanced: the next slice proves the same objects again. */
+		if ( ! empty( $release_ids ) && ! Mobo_Core_Migration_Quarantine::unmark_many( $release_ids ) ) { return false; }
+		$released = count( $release_ids );
 		$state['markReproveCursor'] = $cursor;
 		$state['markReproveReleased'] = absint( $state['markReproveReleased'] ?? 0 ) + $released;
 		$state['markReproveKept'] = absint( $state['markReproveKept'] ?? 0 ) + $kept;
+		/* markedObjects is the proof's running total shown in health: released marks leave it. */
+		$state['markedObjects'] = max( 0, absint( $state['markedObjects'] ?? 0 ) - $released );
 		$state['status'] = 'mark-reprove-running';
 		$state['lastError'] = '';
 		self::persist_state( $state );

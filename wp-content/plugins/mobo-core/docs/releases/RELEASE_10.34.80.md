@@ -29,12 +29,23 @@ their Legacy rows. Price and stock updates kept applying to marked live objects.
 
 - `Mobo_Core_Storage_Bridge::legacy_is_authoritative()` is true only before the
   operational cutover: Custom is written as a mirror but not read first, and the
-  operational terminal fence is not active. It fails closed.
+  operational terminal fence is not active. It is the request's view only; the
+  statement re-checks the durable marker (below).
 - Both repositories take `$legacy_authoritative` (default false). When it is true, a
   same-revision Legacy hash (and presence bits / incomplete marker) replaces the
   mirrored values. Revisions are still never lowered, and a Custom row with a higher
   revision is still never overwritten. When it is false, the previous rule is
   unchanged. After the cutover the mode is Custom-only, so the flag is always false.
+- The statement itself re-checks the durable fence marker
+  (`mobo_core_operational_meta_terminal_fence_v2`, published before the cutover switches
+  authority): `... OR NOT EXISTS (SELECT 1 FROM wp_options WHERE option_name = ...)`.
+  A request whose PHP view still says "pre-fence" (5 s negative fence cache, or a
+  check-then-write gap) can therefore never overwrite a post-fence Custom write.
+- Before an authoritative mirror, the bridge drops the object's request meta cache, so
+  the snapshot it writes is the committed Legacy state, never a value this request
+  cached before another request changed it. The exact proof still verifies against
+  its own snapshot, so a Legacy change between its read and the mirror is a transient
+  failure that is retried. It is never counted as proven.
 - One-time re-prove pass (`reprove_marked_mirror_failures`), after the exact proof
   completes and before the fence, holding the migration lock:
   - Only marks written by the operational proof itself are eligible: worker
@@ -46,6 +57,10 @@ their Legacy rows. Price and stock updates kept applying to marked live objects.
     matches exactly.
   - Everything else stays marked for the post-fence re-probe, including any
     per-object read error.
+  - Releases in one quarantine-list write per batch
+    (`Mobo_Core_Migration_Quarantine::unmark_many`). If that write fails, nothing is
+    released and the cursor does not move. Released marks are subtracted from
+    `markedObjects`.
   - Batches of 50, with cursor and counters persisted (`markReproveCursor`,
     `markReproveReleased`, `markReproveKept`, `markReproveDone`). The pass is
     idempotent.
@@ -57,7 +72,21 @@ marks are released by the existing post-fence re-probe.
 
 - New `tests-dev/hash-mirror-authority-db-test.php`: real MySQL with the plugin DDL,
   real repositories, bridge, storage mode, quarantine and operational retirement.
-  66 checks: the repository rule, both directions, a newer Custom row, the authority
-  signal, the exact proof, the re-prove pass with 67 marks of every kind across two
-  batches, and the post-fence rule.
+  88 checks:
+  - the repository rule in both directions, the incomplete marker at equal revisions,
+    and a newer Custom row;
+  - the fence marker checked inside the SQL;
+  - the authority signal;
+  - the exact proof;
+  - a stale request cache in the proof and in the live bridge;
+  - the re-prove pass with 67 marks of every kind across two batches;
+  - batch release;
+  - the post-fence rule.
+
+  Mutation-checked: removing the fresh read or the in-SQL fence check fails the
+  matching checks.
+- Independent review: no Critical or High findings. Both Mediums (stale snapshot,
+  pre-fence decision used after the fence) and Lows L1, L2, L3 and L4 are fixed.
+  L5 (sites already past the fence on 10.34.79 rely on the post-fence re-probe) is
+  accepted and documented above.
 - Full suite on PHP 7.4 and 8.3.
