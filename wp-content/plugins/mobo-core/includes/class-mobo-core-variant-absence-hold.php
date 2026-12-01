@@ -121,8 +121,30 @@ final class Mobo_Core_Variant_Absence_Hold {
 		return self::held_meta_payload( '_mobo_conversion_sale_hold', 'product', $now );
 	}
 
-	/** @return array Shared counter of "reason@unix" hold flags on live posts of one type. */
-	private static function held_meta_payload( $meta_key, $post_type, $now = null ) {
+	/** A waiting Variable -> Simple switch older than this is a warning (it is safe, but stuck). */
+	const WAITING_STALE_AFTER = 86400;
+
+	/**
+	 * Health / diagnostics: products whose Variable -> Simple switch waits for its
+	 * confirmation (_mobo_simple_conversion_waiting, JSON with `since`). Safe (the
+	 * product stays as it was), but a switch that never confirms, e.g. because the
+	 * Source never sends a distinct delivery syncId, is a warning after 24 hours.
+	 *
+	 * @param int|null $now Unix time (tests).
+	 * @return array
+	 */
+	public static function conversion_waiting_health_payload( $now = null ) {
+		return self::held_meta_payload( '_mobo_simple_conversion_waiting', 'product', $now, self::WAITING_STALE_AFTER, array( __CLASS__, 'waiting_since' ) );
+	}
+
+	/** Pure: when a waiting switch started (`since`, else `at`); 0 when unknown. @return int */
+	public static function waiting_since( $value ) {
+		$data = json_decode( (string) $value, true );
+		return is_array( $data ) ? absint( $data['since'] ?? ( $data['at'] ?? 0 ) ) : 0;
+	}
+
+	/** @return array Shared counter of time-stamped flags on live posts of one type. */
+	private static function held_meta_payload( $meta_key, $post_type, $now = null, $stale_after = self::STALE_AFTER, $at_reader = null ) {
 		global $wpdb;
 		$now  = null === $now ? time() : absint( $now );
 		$rows = array();
@@ -147,11 +169,11 @@ final class Mobo_Core_Variant_Absence_Hold {
 		}
 		$oldest = 0; $stale = 0;
 		foreach ( $rows as $value ) {
-			$at = self::held_at( $value );
+			$at = is_callable( $at_reader ) ? absint( call_user_func( $at_reader, $value ) ) : self::held_at( $value );
 			if ( $at > 0 && ( 0 === $oldest || $at < $oldest ) ) {
 				$oldest = $at;
 			}
-			if ( $at <= 0 || $now - $at > self::STALE_AFTER ) {
+			if ( $at <= 0 || $now - $at > $stale_after ) {
 				$stale++;
 			}
 		}
@@ -161,7 +183,7 @@ final class Mobo_Core_Variant_Absence_Hold {
 			'held'             => $held,
 			'capped'           => $held >= self::HEALTH_SCAN,
 			'stale'            => $stale,
-			'staleAfterSeconds'=> self::STALE_AFTER,
+			'staleAfterSeconds'=> (int) $stale_after,
 			'oldestAt'         => $oldest,
 			'oldestAgeSeconds' => $oldest > 0 ? max( 0, $now - $oldest ) : 0,
 			'sample'           => array_slice( array_keys( $rows ), 0, 20 ),

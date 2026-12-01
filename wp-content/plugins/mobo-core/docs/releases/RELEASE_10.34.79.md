@@ -144,16 +144,26 @@ first delivery. The ProductUpdated gate only deferred the attribute write; its
 Simple probe (exactly one variant) then switched the type and quarantined the
 variations without any confirmation.
 
-- `confirm_simple_conversion()` is the one gate (15 minutes plus a distinct
-  delivery syncId) for UpdateVariant, ProductUpdated and Manual Sync, and
-  `force_product_simple_if_needed()` refuses to switch a Variable product unless
-  that gate passed in the same event (an already Simple product keeps its leftover
-  self-heal).
+- `confirm_simple_conversion()` is the one gate for a Variable product with live
+  variations that is delivered with selection attributes empty and at least one
+  variant (15 minutes plus a distinct delivery syncId), for UpdateVariant,
+  ProductUpdated and Manual Sync, and `force_product_simple_if_needed()` refuses
+  to switch a Variable product unless that gate passed in the same event (an
+  already Simple product keeps its leftover self-heal).
+- Not every path needs a distinct syncId: a Variable product with no live
+  variations passes the gate at once, and the authoritative zero-variant snapshot
+  keeps its own 1-hour absence check (`ABSENCE_CONFIRM_AFTER`, not strict about the
+  delivery id). Its outcome is the authoritative empty Simple state (out of stock),
+  so nothing can be sold on it.
 - Until it is confirmed the product stays exactly as it was (Variable, on sale, no
   structure hold, no attribute hold); only the delivered variants' live price and
   stock are applied to the matching variations, and the event is consumed.
 - `/health` also reports `conversionSaleHold` (count, oldest age, warning after
-  6 hours), and a Health snapshot cached by another build of the same version is
+  6 hours) and `conversionWaiting` (products whose switch waits for its
+  confirmation; count, oldest age from the first wait, warning after 24 hours: a
+  switch that never confirms, for example because the Source never sends a
+  distinct syncId, is safe but visible; a full processing or the confirmation
+  clears it), and a Health snapshot cached by another build of the same version is
   answered live, so `pluginBuildFingerprint` always reflects the installed build.
 
 ## Review fold-in on the gate fix
@@ -167,8 +177,11 @@ variations without any confirmation.
 - While a switch waits, a complete authoritative set (every page delivered) puts
   each live variation it does not list on the variant absence hold (off sale, data
   kept); a later delivery that lists it releases it at once.
-- Rollback: if the Simple identity cannot be cleared, children that would own the
-  same GUID twice stay in the trash (logged, the product stays held). A waiting
+- Rollback: if the Simple identity cannot be cleared (it returns false or throws),
+  children that would own the same GUID twice stay in the trash (logged, the
+  product stays held). After a throw the GUID comes from the stored row when it
+  was read, else from the switch's own target; with neither known every child
+  stays in the trash. A waiting
   set whose commerce write fails partway still records the waiting state and holds
   the product. A GUID that only finds a trashed variation falls back to the
   (portal product, portal variant) pair.

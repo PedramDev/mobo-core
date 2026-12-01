@@ -170,7 +170,7 @@ final class Mysqli_WPDB {
 	public $prefix = 'wp_'; public $options = 'wp_options'; public $posts = 'wp_posts'; public $postmeta = 'wp_postmeta';
 	public $terms = 'wp_terms'; public $term_taxonomy = 'wp_term_taxonomy'; public $term_relationships = 'wp_term_relationships';
 	public $last_error = ''; public $num_queries = 0; private $l;
-	public $fail_like = array();
+	public $fail_like = array(); public $throw_like = array();
 	public function __construct( $l ) { $this->l = $l; }
 	public function esc_like( $t ) { return addcslashes( $t, '_%\\' ); }
 	public function prepare( $q, ...$a ) {
@@ -182,6 +182,9 @@ final class Mysqli_WPDB {
 		$this->num_queries++;
 		foreach ( (array) $this->fail_like as $needle ) {
 			if ( '' !== $needle && false !== stripos( $q, $needle ) ) { $this->last_error = 'simulated failure'; return false; }
+		}
+		foreach ( (array) $this->throw_like as $needle ) {
+			if ( '' !== $needle && false !== stripos( $q, $needle ) ) { throw new RuntimeException( 'simulated storage exception' ); }
 		}
 		$r = $this->l->query( $q ); $this->last_error = $r ? '' : (string) $this->l->error;
 		if ( ! $r && getenv( 'MOBO_TEST_SQL_DEBUG' ) ) { fwrite( STDERR, "SQL ERROR: {$this->last_error}\n{$q}\n" ); }
@@ -308,7 +311,7 @@ final class Mobo_Core_Product_Map {
 	public function get_product_id( $guid ) { global $wpdb; return absint( $wpdb->get_var( $wpdb->prepare( "SELECT wp_post_id FROM wp_mobo_product_map WHERE connection_id=%d AND remote_guid=%s AND object_type='product' LIMIT 1", Mobo_Core_Connection_Context::$id, $guid ) ) ); }
 	public function upsert_product( $guid, $post_id, $hash = '', $incomplete = false ) { global $wpdb; $wpdb->query( $wpdb->prepare( "INSERT INTO wp_mobo_product_map (connection_id,remote_guid,wp_post_id,object_type,last_hash,sync_incomplete,created_at,updated_at) VALUES (%d,%s,%d,'product',%s,%d,NOW(),NOW()) ON DUPLICATE KEY UPDATE wp_post_id=VALUES(wp_post_id), last_hash=VALUES(last_hash), sync_incomplete=VALUES(sync_incomplete)", Mobo_Core_Connection_Context::$id, $guid, $post_id, (string) $hash, $incomplete ? 1 : 0 ) ); return '' === $wpdb->last_error; }
 	public function upsert_variation( $guid, $post_id, $parent_guid = '', $hash = '', $incomplete = false ) { global $wpdb; $wpdb->query( $wpdb->prepare( "INSERT INTO wp_mobo_product_map (connection_id,remote_guid,wp_post_id,object_type,parent_remote_guid,last_hash,sync_incomplete,created_at,updated_at) VALUES (%d,%s,%d,'variation',%s,%s,%d,NOW(),NOW()) ON DUPLICATE KEY UPDATE wp_post_id=VALUES(wp_post_id), parent_remote_guid=VALUES(parent_remote_guid), sync_incomplete=VALUES(sync_incomplete)", Mobo_Core_Connection_Context::$id, $guid, $post_id, (string) $parent_guid, (string) $hash, $incomplete ? 1 : 0 ) ); return '' === $wpdb->last_error; }
-	public function delete_variations_for_parent( $parent_guid, $keep = array(), &$error = '' ) { if ( ! empty( $GLOBALS['t_map_delete_fail'] ) ) { $error = 'simulated map failure'; return 0; } global $wpdb; $wpdb->query( $wpdb->prepare( "DELETE FROM wp_mobo_product_map WHERE connection_id=%d AND object_type='variation' AND parent_remote_guid=%s", Mobo_Core_Connection_Context::$id, $parent_guid ) ); $error = ''; return 1; }
+	public function delete_variations_for_parent( $parent_guid, $keep = array(), &$error = '' ) { if ( ! empty( $GLOBALS['t_map_delete_fail'] ) ) { if ( 'throw_repo' === $GLOBALS['t_map_delete_fail'] ) { $GLOBALS['wpdb']->throw_like = array( 'wp_mobo_products' ); } $error = 'simulated map failure'; return 0; } global $wpdb; $wpdb->query( $wpdb->prepare( "DELETE FROM wp_mobo_product_map WHERE connection_id=%d AND object_type='variation' AND parent_remote_guid=%s", Mobo_Core_Connection_Context::$id, $parent_guid ) ); $error = ''; return 1; }
 	public function __call( $m, $a ) { return true; }
 }
 /* Storage bridge: the real repositories, fed from legacy postmeta (same calls as the real bridge). */
@@ -1147,6 +1150,36 @@ t_check( 'simple' === Mobo_Core_Simple_Identity_Rule::raw_product_type( $L ) && 
 t_same( 0, (int) t_var( "SELECT COUNT(*) FROM wp_mobo_variants WHERE LOWER(variant_guid)=LOWER('{$LV[5301]}')" ), '...no duplicate variant GUID (the kept variant is owned only by the Simple product)' );
 t_same( true, Mobo_Core_Source_Visibility::filter_purchasable( true, new WC_Product_Simple( $L ) ), '...and the sale hold is lifted' );
 
+/* 4b. Low (final review): the rollback's identity restore THROWS (not false). The
+ * GUID the parent may still own comes from the switch's own target, so the child
+ * carrying it stays in Trash (never owned twice); the product stays held. */
+$K = 5350; $KG = 'efefefef-0000-4000-8000-000000005350';
+t_post( $K, 'product' ); t_set_type( $K, 'variable' );
+$wpdb->query( "INSERT INTO wp_mobo_products (connection_id,product_guid,woo_product_id,portal_product_id,created_at,updated_at) VALUES (1,'{$KG}',{$K},95350,NOW(),NOW())" );
+$GLOBALS['link']->query( "INSERT INTO wp_mobo_product_map (connection_id,remote_guid,wp_post_id,object_type,created_at,updated_at) VALUES (1,'{$KG}',{$K},'product',NOW(),NOW())" );
+t_raw_meta( $K, array( '_product_attributes' => serialize( array( 'color' => array( 'name' => 'Color' ) ) ), '_price' => '70' ) );
+$GLOBALS['t_wc_attrs'][ $K ] = array( 'color' => new WC_Product_Attribute() );
+$KV = array();
+foreach ( array( 5351, 5352 ) as $n ) {
+	$g = 'efefefef-0000-4000-8000-00000000' . $n; $KV[ $n ] = $g;
+	t_post( $n, 'product_variation', 'publish', $K ); t_raw_meta( $n, array( '_price' => '70', 'attribute_color' => 'c' . $n ) );
+	$wpdb->query( "INSERT INTO wp_mobo_variants (connection_id,variant_guid,product_guid,woo_variation_id,woo_product_id,portal_variant_id,created_at,updated_at) VALUES (1,'{$g}','{$KG}',{$n},{$K}," . ( 900000 + $n ) . ',NOW(),NOW())' );
+	$GLOBALS['link']->query( "INSERT INTO wp_mobo_product_map (connection_id,remote_guid,wp_post_id,object_type,parent_remote_guid,created_at,updated_at) VALUES (1,'{$g}',{$n},'variation','{$KG}',NOW(),NOW())" );
+}
+t_flush();
+Mobo_Core_Revision_Recovery::absence_confirmed( $KG, 'attributes', 'k-0' );
+$rows_ab = get_option( Mobo_Core_Revision_Recovery::ABSENCE_OPTION, array() ); $rows_ab[ 'attributes:' . $KG ]['first'] -= 1000; $rows_ab[ 'attributes:' . $KG ]['last'] -= 1000; update_option( Mobo_Core_Revision_Recovery::ABSENCE_OPTION, $rows_ab );
+Mobo_Core_Logger::$lines = array();
+$GLOBALS['t_map_delete_fail'] = 'throw_repo';
+$r = $uv11( $KG, 'k-1', array( array( 'id' => $KV[5351], 'variantId' => $KV[5351], 'portalVariantId' => 905351, 'attributes' => array() ) ), 800 );
+$GLOBALS['t_map_delete_fail'] = false; $wpdb->throw_like = array();
+t_check( empty( $r['success'] ), 'rollback whose identity restore throws: the event fails' . ( isset( $r['thrown'] ) ? ' [' . $r['thrown'] . ']' : ' [' . ( $r['message'] ?? '' ) . ']' ) );
+t_check( 'publish' !== (string) get_post_status( 5351 ), '...the child carrying the switch target GUID stays in Trash (the GUID is never owned twice)' );
+t_check( 'publish' === (string) get_post_status( 5352 ), '...the other child is restored' );
+t_check( '' !== (string) get_post_meta( $K, '_mobo_conversion_sale_hold', true ), '...and the product stays on the conversion sale hold' );
+t_check( false !== strpos( implode( "
+", Mobo_Core_Logger::$lines ), 'conversion failed and was rolled back' ), '...logged' );
+
 /* 5. Attributes with names but no values count as empty for the 15-minute confirmation too. */
 $N = 5400; $NG = 'efefefef-0000-4000-8000-000000005400';
 t_post( $N, 'product' ); t_set_type( $N, 'variable' );
@@ -1198,11 +1231,19 @@ $deliver_pu = static function ( $sync_id ) use ( $pu12, $ps12, $PUG ) {
 $r = $deliver_pu( 'pu-1' );
 t_check( 'variable' === $type_of( $PU ) && 2 === $live_of( $PU ), 'PU: the first [] delivery with one variant does not convert (variable, both variations live)' . ( isset( $r['thrown'] ) ? ' [' . $r['thrown'] . ']' : ' [' . ( $r['data']['skippedBecause'] ?? ( $r['message'] ?? '' ) ) . ']' ) );
 t_check( 'simple_conversion_unconfirmed' === ( $r['data']['skippedBecause'] ?? '' ) && true === t_purchasable( 6001 ), '...the switch waits; the product stays on sale' );
+$cw = Mobo_Core_Variant_Absence_Hold::conversion_waiting_health_payload();
+t_check( 1 === $cw['held'] && 'held' === $cw['status'] && 86400 === $cw['staleAfterSeconds'], 'health: conversionWaiting counts the waiting switch (fresh: held, not a warning)' );
+/* A switch that never confirms (the Source repeats one syncId) keeps its first wait time. */
+$wm = json_decode( (string) get_post_meta( $PU, '_mobo_simple_conversion_waiting', true ), true );
+$wm['since'] = time() - 25 * 3600; update_post_meta( $PU, '_mobo_simple_conversion_waiting', wp_json_encode( $wm ) );
 $age_gate( $PUG, 16 * 60 );
 $r = $deliver_pu( 'pu-1' );
 t_check( 'variable' === $type_of( $PU ) && 2 === $live_of( $PU ), 'PU: the same envelope syncId replayed after 16 min does not convert' );
+$cw = Mobo_Core_Variant_Absence_Hold::conversion_waiting_health_payload();
+t_check( 1 === $cw['held'] && 'warning' === $cw['status'] && $cw['oldestAgeSeconds'] >= 25 * 3600, 'health: a later waiting delivery keeps the first wait time; older than 24 h -> warning' );
 $r = $deliver_pu( 'pu-2' );
 t_check( 'simple' === $type_of( $PU ) && 0 === $live_of( $PU ) && strtolower( $PUA ) === strtolower( (string) t_prow( $PU )['simple_variant_guid'] ), 'PU: a distinct envelope syncId after 16 min converts (Simple, mapped to the kept variant)' . ( isset( $r['thrown'] ) ? ' [' . $r['thrown'] . ']' : ' [' . ( $r['message'] ?? '' ) . ']' ) );
+t_check( '' === (string) get_post_meta( $PU, '_mobo_simple_conversion_waiting', true ) && 'ok' === Mobo_Core_Variant_Absence_Hold::conversion_waiting_health_payload()['status'], 'health: the confirmed switch is no longer reported as waiting' );
 unset( $GLOBALS['t_api_variants'] );
 
 /* UpdateVariant: one consistent variant without attributes. */
