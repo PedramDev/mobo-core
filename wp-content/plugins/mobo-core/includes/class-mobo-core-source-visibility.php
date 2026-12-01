@@ -723,6 +723,10 @@ final class Mobo_Core_Source_Visibility {
 			return true; /* 10.34.79: dropped by an authoritative delivery, removal not yet confirmed */
 		}
 		if ( is_object( $product ) && method_exists( $product, 'get_id' ) && class_exists( 'Mobo_Core_Product_Sync' )
+			&& method_exists( 'Mobo_Core_Product_Sync', 'conversion_sale_hold_blocks' ) && Mobo_Core_Product_Sync::conversion_sale_hold_blocks( absint( $product->get_id() ) ) ) {
+			return true; /* 10.34.79: Variable -> Simple state not trustworthy until the next full processing */
+		}
+		if ( is_object( $product ) && method_exists( $product, 'get_id' ) && class_exists( 'Mobo_Core_Product_Sync' )
 			&& method_exists( 'Mobo_Core_Product_Sync', 'price_hold_blocks' ) && Mobo_Core_Product_Sync::price_hold_blocks( absint( $product->get_id() ) ) ) {
 			return true;
 		}

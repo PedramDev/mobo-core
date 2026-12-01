@@ -4518,8 +4518,14 @@ class Mobo_Core_Product_Sync {
 	/** @return void Capture the parent before a Variable -> Simple conversion mutates it. */
 	private function arm_simple_conversion_rollback( $product_id ) {
 		$product_id = absint( $product_id );
+		$row = ( new Mobo_Core_Product_State_Repository() )->get_by_woo_product_id( $product_id );
 		$this->simple_conversion_rollback = array(
 			'productId'   => $product_id,
+			'productGuid' => is_array( $row ) ? (string) ( $row['product_guid'] ?? '' ) : '',
+			'simple'      => array(
+				'guid' => is_array( $row ) ? (string) ( $row['simple_variant_guid'] ?? '' ) : '',
+				'pvid' => is_array( $row ) ? absint( $row['simple_portal_variant_id'] ?? 0 ) : 0,
+			),
 			'type'        => class_exists( 'Mobo_Core_Simple_Identity_Rule' ) ? (string) Mobo_Core_Simple_Identity_Rule::raw_product_type( $product_id ) : '',
 			'meta'        => array(),
 			'quarantined' => array(),
@@ -4531,7 +4537,121 @@ class Mobo_Core_Product_Sync {
 
 	/** @return string[] Parent meta a Variable -> Simple conversion may change before it can fail. */
 	private static function simple_conversion_rollback_keys() {
-		return array( '_product_attributes', '_default_attributes', self::STRUCTURE_HOLD_META, '_mobo_desired_state_rebuild_pending', '_mobo_desired_state_rebuild_requested_at', 'mobo_sync_incomplete' );
+		return array(
+			'_product_attributes', '_default_attributes', self::STRUCTURE_HOLD_META, '_mobo_desired_state_rebuild_pending', '_mobo_desired_state_rebuild_requested_at', 'mobo_sync_incomplete',
+			'_mobo_simple_variant_mapped', '_mobo_simple_variant_source_hash', '_price', '_regular_price', '_sale_price', '_stock', '_stock_status', '_manage_stock',
+		);
+	}
+
+	/** 10.34.79: temporary sale hold of a product whose Variable -> Simple state is not trustworthy. */
+	const CONVERSION_SALE_HOLD_META = '_mobo_conversion_sale_hold';
+
+	/** @return void Hold the product (not sold, stock untouched) and ask for a full snapshot. */
+	private static function hold_conversion_sale( $product_id, $product_guid, $reason ) {
+		$product_id = absint( $product_id );
+		if ( $product_id <= 0 ) {
+			return;
+		}
+		update_post_meta( $product_id, self::CONVERSION_SALE_HOLD_META, sanitize_key( (string) $reason ) . '@' . time() );
+		if ( '' !== (string) $product_guid && class_exists( 'Mobo_Core_Revision_Recovery' ) ) {
+			Mobo_Core_Revision_Recovery::request_full_snapshot( (string) $product_guid, $product_id, 'conversion_sale_hold' );
+		}
+		if ( function_exists( 'wc_delete_product_transients' ) ) {
+			wc_delete_product_transients( $product_id );
+		}
+	}
+
+	/** @return void Lifted only by a successful full (authoritative) processing of the product. */
+	private static function release_conversion_sale_hold( $product_id ) {
+		$product_id = absint( $product_id );
+		if ( $product_id > 0 && '' !== (string) get_post_meta( $product_id, self::CONVERSION_SALE_HOLD_META, true ) ) {
+			delete_post_meta( $product_id, self::CONVERSION_SALE_HOLD_META );
+			if ( function_exists( 'wc_delete_product_transients' ) ) {
+				wc_delete_product_transients( $product_id );
+			}
+		}
+	}
+
+	/** @return bool Whether a product (or a variation's parent) carries the conversion sale hold. */
+	public static function conversion_sale_hold_blocks( $object_id ) {
+		$object_id = absint( $object_id );
+		if ( $object_id <= 0 ) {
+			return false;
+		}
+		if ( '' !== (string) get_post_meta( $object_id, self::CONVERSION_SALE_HOLD_META, true ) ) {
+			return true;
+		}
+		$parent = function_exists( 'wp_get_post_parent_id' ) ? absint( wp_get_post_parent_id( $object_id ) ) : 0;
+		return $parent > 0 && '' !== (string) get_post_meta( $parent, self::CONVERSION_SALE_HOLD_META, true );
+	}
+
+	/**
+	 * 10.34.79: an inconsistent Variable -> Simple set is waiting, but its live data
+	 * still lands. Price/stock of every delivered variant that is the product's
+	 * current simple mapping, or an existing live variation (by GUID or by the
+	 * (portal product, portal variant) pair), is applied exactly like a delta. A
+	 * simple-mapped product whose mapped variant is not in the set is held (never
+	 * sold on stale data) until a consistent delivery arrives.
+	 *
+	 * @param int   $product_id Product.
+	 * @param array $variants   Delivered variants.
+	 * @return array{applied:int,mappedMissing:bool}
+	 */
+	private function apply_waiting_set_commerce( $product_id, $variants ) {
+		$out        = array( 'applied' => 0, 'mappedMissing' => false );
+		$product_id = absint( $product_id );
+		$row        = ( new Mobo_Core_Product_State_Repository() )->get_by_woo_product_id( $product_id );
+		$simple_guid = is_array( $row ) ? strtolower( trim( (string) ( $row['simple_variant_guid'] ?? '' ) ) ) : '';
+		$simple_pvid = is_array( $row ) ? absint( $row['simple_portal_variant_id'] ?? 0 ) : 0;
+		$parent_ppid = is_array( $row ) ? absint( $row['portal_product_id'] ?? 0 ) : 0;
+		$product_guid = is_array( $row ) ? (string) ( $row['product_guid'] ?? '' ) : '';
+		$simple_now  = class_exists( 'Mobo_Core_Simple_Identity_Rule' ) && true === Mobo_Core_Simple_Identity_Rule::is_simple_product( $product_id );
+		$mapped      = $simple_now && ( '' !== $simple_guid || $simple_pvid > 0 );
+		$mapped_seen = false;
+		foreach ( (array) $variants as $variant ) {
+			if ( ! is_array( $variant ) ) {
+				continue;
+			}
+			$guid   = strtolower( trim( $this->extract_variant_guid( $variant ) ) );
+			$pvid   = $this->extract_portal_variant_id( $variant );
+			$fields = $this->delta_canonical_fields( Mobo_Core_Product_Delta::logical_fields( $variant, Mobo_Core_Product_Delta::variant_field_aliases() ) );
+			if ( $mapped && ( ( '' !== $guid && $guid === $simple_guid ) || ( $pvid > 0 && $pvid === $simple_pvid && $parent_ppid > 0 ) ) ) {
+				$mapped_seen = true;
+				$object = wc_get_product( $product_id );
+				$context = array( 'product', 'simple-variant' );
+			} else {
+				$variation_id = '' !== $guid ? $this->find_variation_id_by_guid( $guid ) : 0;
+				if ( $variation_id <= 0 && $pvid > 0 && $parent_ppid > 0 ) {
+					$variation_id = $this->find_variation_id_by_portal_variant_id( $product_id, $variant );
+				}
+				if ( $variation_id <= 0 || absint( wp_get_post_parent_id( $variation_id ) ) !== $product_id || ! in_array( (string) get_post_status( $variation_id ), array( 'publish', 'private' ), true ) ) {
+					continue;
+				}
+				$object  = wc_get_product( $variation_id );
+				$context = array( 'variation', 'variation' );
+			}
+			if ( ! $object instanceof WC_Product ) {
+				continue;
+			}
+			if ( $this->stage_delta_commerce_fields( $object, $fields, $context[0], $context[1] ) ) {
+				$object->save();
+				$out['applied']++;
+			}
+			if ( array_key_exists( 'purchasable', $fields ) || array_key_exists( 'sourceStatus', $fields ) ) {
+				Mobo_Core_Source_Visibility::apply_inactive_flag( absint( $object->get_id() ), Mobo_Core_Source_Visibility::payload_variant_purchasable( $fields ) );
+			}
+			if ( 'variation' === $context[0] && class_exists( 'Mobo_Core_Variant_Absence_Hold' ) ) {
+				Mobo_Core_Variant_Absence_Hold::release( absint( $object->get_id() ) );
+			}
+		}
+		if ( $mapped && ! $mapped_seen ) {
+			$out['mappedMissing'] = true;
+			self::hold_conversion_sale( $product_id, $product_guid, 'mapped_variant_missing' );
+		}
+		if ( function_exists( 'wc_delete_product_transients' ) ) {
+			wc_delete_product_transients( $product_id );
+		}
+		return $out;
 	}
 
 	/**
@@ -4574,15 +4694,35 @@ class Mobo_Core_Product_Sync {
 				$restored[] = $meta_key;
 			}
 		}
+		/* The parent's simple identity (Custom Storage) goes back before any child
+		 * re-binds, so no variant GUID is ever owned twice. */
+		try {
+			$repo = new Mobo_Core_Product_State_Repository();
+			$row  = $repo->get_by_woo_product_id( $product_id );
+			if ( is_array( $row ) && ( (string) ( $row['simple_variant_guid'] ?? '' ) !== (string) $state['simple']['guid'] || absint( $row['simple_portal_variant_id'] ?? 0 ) !== absint( $state['simple']['pvid'] ) ) ) {
+				$repo->terminal_set_simple_identity( $product_id, (string) $state['simple']['guid'], absint( $state['simple']['pvid'] ) );
+				$restored[] = 'simpleIdentity';
+			}
+		} catch ( Throwable $e ) {
+			$restored[] = 'simpleIdentity:failed';
+		}
 		foreach ( array_unique( array_map( 'absint', (array) $state['quarantined'] ) ) as $child ) {
 			try {
 				if ( $child > 0 && class_exists( 'Mobo_Core_Variation_Lifecycle_Policy' ) && Mobo_Core_Variation_Lifecycle_Policy::restore_retired( $child ) ) {
 					$restored[] = 'child#' . $child;
+					/* The Product Map row this event removed with the child. */
+					$child_guid = sanitize_text_field( (string) get_post_meta( $child, 'variant_guid', true ) );
+					if ( '' !== $child_guid && '' !== (string) $state['productGuid'] ) {
+						$this->upsert_variation_map( $child_guid, $child, (string) $state['productGuid'], false );
+					}
 				}
 			} catch ( Throwable $e ) {
 				$restored[] = 'child#' . $child . ':failed';
 			}
 		}
+		/* Whatever the restore achieved, nothing is sold on this state until the next
+		 * successful full processing of the product. */
+		self::hold_conversion_sale( $product_id, (string) $state['productGuid'], 'conversion_rolled_back' );
 		if ( function_exists( 'wc_delete_product_transients' ) ) {
 			wc_delete_product_transients( $product_id );
 		}
@@ -4924,14 +5064,14 @@ class Mobo_Core_Product_Sync {
 		 * Mobo_Core_Revision_Recovery::CONVERSION_CONFIRM_AFTER (15 min, owner
 		 * decision 10.34.79) later confirms; meanwhile only variation data is
 		 * applied (no topology change). This is the Variable -> Simple switch. */
-		if ( $topology_authoritative && array() === $desired_attributes && ! empty( $variants ) && $product instanceof WC_Product && $product->is_type( 'variable' )
+		if ( $topology_authoritative && 0 === $desired_attribute_count && ! empty( $variants ) && $product instanceof WC_Product && $product->is_type( 'variable' )
 			&& array() !== $this->get_live_variation_children( $product_id ) && class_exists( 'Mobo_Core_Revision_Recovery' )
 			&& ! Mobo_Core_Revision_Recovery::absence_confirmed( $product_guid, 'attributes', $sync_id ) ) {
 			Mobo_Core_Revision_Recovery::request_full_snapshot( $product_guid, $product_id, 'empty_attributes_unconfirmed' );
 			update_post_meta( $product_id, '_mobo_missing_variants_finalize_reason', 'empty_attributes_unconfirmed' );
 			$topology_authoritative = false;
 			$retirement_held_attr   = true;
-		} elseif ( $topology_authoritative && array() !== $desired_attributes && class_exists( 'Mobo_Core_Revision_Recovery' ) ) {
+		} elseif ( $topology_authoritative && $desired_attribute_count > 0 && class_exists( 'Mobo_Core_Revision_Recovery' ) ) {
 			Mobo_Core_Revision_Recovery::clear_absence( $product_guid, 'attributes' );
 		}
 
@@ -4945,8 +5085,13 @@ class Mobo_Core_Product_Sync {
 		 * consumed (no head-of-line block) and a fresh snapshot is asked; a later
 		 * delivery with a consistent set converts. */
 		if ( $topology_authoritative && 0 === $desired_attribute_count
+			&& ! ( 0 === $variant_total && empty( $variants ) ) /* the zero-variant snapshot keeps its out-of-stock branch below */
 			&& ! ( 1 === count( $variants ) && $variant_total <= 1 && is_array( $variants[0] ) && ! $this->variant_has_selection_attributes( $variants[0] ) ) ) {
 			$this->rollback_page_markers_after_hold( $product_id, $product_guid, $completion_marker_before );
+			/* Waiting never drops live data: price/stock of every delivered variant that
+			 * is the current simple mapping or an existing live variation is applied; a
+			 * simple product whose mapped variant is missing is held (not sold). */
+			$waiting_commerce = $this->apply_waiting_set_commerce( $product_id, $variants );
 			update_post_meta( $product_id, '_mobo_simple_conversion_waiting', wp_json_encode( array( 'at' => time(), 'variants' => count( $variants ), 'total' => $variant_total, 'syncId' => (string) $sync_id ) ) );
 			update_post_meta( $product_id, '_mobo_missing_variants_finalize_reason', 'simple_conversion_inconsistent_set' );
 			if ( class_exists( 'Mobo_Core_Revision_Recovery' ) ) {
@@ -4955,7 +5100,7 @@ class Mobo_Core_Product_Sync {
 			if ( class_exists( 'Mobo_Core_Logger' ) ) {
 				Mobo_Core_Logger::warning( 'Variable -> Simple switch waits: the authoritative set has no selection attributes but is not exactly one variant; nothing was changed.', array( 'productId' => $product_id, 'variants' => count( $variants ), 'total' => $variant_total ) );
 			}
-			return $this->result( true, 'Variable -> Simple switch waits for a consistent variant set (no selection attributes, ' . count( $variants ) . ' variants); the product was not changed and stays on sale.', array( 'deleteFile' => true, 'productGuid' => $product_guid, 'productId' => $product_id, 'healthSkipped' => true, 'skippedBecause' => 'simple_conversion_inconsistent_set', 'needFullSnapshot' => true ) );
+			return $this->result( true, 'Variable -> Simple switch waits for a consistent variant set (no selection attributes, ' . count( $variants ) . ' variants); topology unchanged, live price/stock applied.', array( 'deleteFile' => true, 'productGuid' => $product_guid, 'productId' => $product_id, 'healthSkipped' => true, 'skippedBecause' => 'simple_conversion_inconsistent_set', 'needFullSnapshot' => true, 'commerceApplied' => $waiting_commerce['applied'], 'mappedVariantMissing' => $waiting_commerce['mappedMissing'] ) );
 		}
 		if ( $topology_authoritative && 0 === $desired_attribute_count ) {
 			delete_post_meta( $product_id, '_mobo_simple_conversion_waiting' );
@@ -5043,6 +5188,7 @@ class Mobo_Core_Product_Sync {
 				delete_post_meta( $product_id, '_mobo_missing_variants_seen_count' );
 				delete_post_meta( $product_id, '_mobo_missing_variants_expected_count' );
 				update_post_meta( $product_id, '_mobo_desired_state_last_completed_at', gmdate( 'c' ) );
+				self::release_conversion_sale_hold( $product_id );
 				if ( ! $this->clear_seen_variants( $product_guid, $sync_id ) ) {
 					return $this->result( false, 'Authoritative variation seen-set could not be cleared durably after finalization; event will retry idempotently.', array( 'deleteFile' => false, 'productGuid' => $product_guid, 'retryable' => true ) );
 				}
@@ -5445,6 +5591,7 @@ class Mobo_Core_Product_Sync {
 				delete_post_meta( $product_id, '_mobo_missing_variants_seen_count' );
 				delete_post_meta( $product_id, '_mobo_missing_variants_expected_count' );
 				update_post_meta( $product_id, '_mobo_desired_state_last_completed_at', gmdate( 'c' ) );
+				self::release_conversion_sale_hold( $product_id );
 				if ( ! $this->clear_seen_variants( $product_guid, $sync_id ) ) {
 					return $this->result( false, 'Authoritative variation seen-set could not be cleared durably after finalization; event will retry idempotently.', array( 'deleteFile' => false, 'productGuid' => $product_guid, 'retryable' => true ) );
 				}
@@ -7393,13 +7540,13 @@ class Mobo_Core_Product_Sync {
 		/* A2-11: an empty attribute set would orphan the live variations of a
 		 * variable product (every later UpdateVariant then fails). Hold it until a
 		 * confirming read at least 10 minutes later; the product is marked behind. */
-		if ( ! $is_new_product && $attribute_state_dirty && is_array( $desired_attribute_payload ) && array() === $desired_attribute_payload
+		if ( ! $is_new_product && $attribute_state_dirty && is_array( $desired_attribute_payload ) && 0 === count( $this->build_product_attributes( $desired_attribute_payload ) )
 			&& $product->is_type( 'variable' ) && array() !== $this->get_live_variation_children( $product->get_id() )
 			&& class_exists( 'Mobo_Core_Revision_Recovery' ) && ! Mobo_Core_Revision_Recovery::absence_confirmed( $product_guid, 'attributes', $this->attribute_gate_delivery ) ) {
 			Mobo_Core_Revision_Recovery::request_full_snapshot( $product_guid, $product->get_id(), 'empty_attributes_unconfirmed' );
 			$attribute_state_dirty    = false;
 			$default_attributes_dirty = false;
-		} elseif ( $attributes_present && is_array( $desired_attribute_payload ) && array() !== $desired_attribute_payload && class_exists( 'Mobo_Core_Revision_Recovery' ) ) {
+		} elseif ( $attributes_present && is_array( $desired_attribute_payload ) && count( $this->build_product_attributes( $desired_attribute_payload ) ) > 0 && class_exists( 'Mobo_Core_Revision_Recovery' ) ) {
 			Mobo_Core_Revision_Recovery::clear_absence( $product_guid, 'attributes' );
 		}
 
@@ -10572,10 +10719,11 @@ class Mobo_Core_Product_Sync {
 				continue;
 			}
 			$owned_children[] = absint( $variation_id );
+			$was_in_trash = 'trash' === get_post_status( $variation_id );
 			$retired = $this->quarantine_variation( $variation_id, 'authoritative-variable-to-simple', array( 'parentId' => $product_id ) );
 			if ( is_wp_error( $retired ) ) {
 				$failed[ $variation_id ] = $retired->get_error_message();
-			} elseif ( is_array( $this->simple_conversion_rollback ) && absint( $this->simple_conversion_rollback['productId'] ) === $product_id ) {
+			} elseif ( ! $was_in_trash && is_array( $this->simple_conversion_rollback ) && absint( $this->simple_conversion_rollback['productId'] ) === $product_id ) {
 				$this->simple_conversion_rollback['quarantined'][] = absint( $variation_id );
 			}
 		}

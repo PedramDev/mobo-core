@@ -114,9 +114,23 @@ unsellable, and the retried event blocked every later event of the product.
   stay; the product stays on sale on its current variations), records
   `_mobo_simple_conversion_waiting`, asks for a fresh snapshot and consumes the
   event. A later delivery with a consistent set converts.
+- **Waiting never drops live data.** While a set waits, price/stock of every
+  delivered variant that is the current simple mapping or an existing live
+  variation (by GUID or by the (portal product, portal variant) pair) is still
+  applied. A simple product whose mapped variant is missing from the set is put on
+  a temporary sale hold until a consistent delivery arrives.
+- **The zero-variant snapshot is not "waiting".** An authoritative empty set still
+  takes the authoritative empty Simple path (out of stock, old purchase identity
+  removed).
 - **No partial state.** A consistent conversion is armed for rollback: an exception
-  or a failed result restores the parent's attributes, product type, structure hold
-  and markers, and the variations it quarantined. The reason is logged.
+  or a failed result restores the parent's attributes, product type, simple mapping
+  (meta and Custom Storage), price/stock meta, structure hold and markers, then the
+  variations this event moved to Trash (never ones already in Trash) with their
+  Product Map rows. The reason is logged. After any rollback the product is always
+  on a temporary sale hold and a full snapshot is requested; only the next
+  successful full processing lifts the hold.
+- **Same count for both gates.** Attributes with names but no values count as empty
+  for the 15-minute confirmation as well, so a single glitchy read never converts.
 - **No head-of-line block.** A variation without selection attributes is refused
   before any write as `Mobo_Core_Deterministic_Sync_Failure`; the queue ends such an
   event at once (non-retryable, the terminal path asks for a full snapshot) so later
