@@ -7,7 +7,7 @@ Requires PHP: 7.4
 Requires Plugins: woocommerce
 WC requires at least: 8.2
 WC tested up to: 10.9
-Stable tag: 10.34.79
+Stable tag: 10.34.80
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -144,6 +144,11 @@ Yes. Legacy installations should run one full Repair so product maps, image queu
 Mobo Core always clears WooCommerce product transients, WordPress post/object caches, and the changed product URL. The site administrator can configure deferred archive cache invalidation for product-category/tag archives, Shop, and Home from the Product settings tab. New installations default to a 15-minute batching window; archive invalidation can still be disabled explicitly. LiteSpeed Cache, WP Rocket, W3 Total Cache, and WP Super Cache are handled through their targeted APIs when available; custom integrations can opt in through the warmup filter. Mobo Core does not call wp_cache_flush(), rocket_clean_domain(), litespeed_purge_all, or another full-site purge. Since 10.33.16.2, after a successful targeted page-cache purge, only the current product permalink is queued for an anonymous GET warmup by the real Mobo cron. Category, tag, Shop, Home, and old permalinks are not preloaded by this warmup queue.
 
 == Changelog ==
+
+= 10.34.80 =
+* Fixed: during the storage migration, a product whose source hash changed without a revision change (a normal sync when only pricing policy or hash composition changed) could not be mirrored to the new storage, so the migration check marked it after three tries and its orders went to manual review (seen on a test site: 977 products, all hash-only).
+* Before the cutover the old storage is the source of truth, so the new storage now follows its hash at equal revisions. Revisions are never lowered, a newer new-storage row is never overwritten, and after the cutover the previous rule is unchanged.
+* Products and variations already marked for this reason by 10.34.79 are checked once more with the fixed mirror before the cutover and released when they now match exactly. Every other mark is untouched.
 
 = 10.34.79 =
 * Fixed: a leftover variation of a Simple product (from an old Variable-to-Simple conversion) could take the Simple product's own variant identity during the 10.34.78 migration, and the migration re-probe then moved that identity between the leftovers on every cycle.

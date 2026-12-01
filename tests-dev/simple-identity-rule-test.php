@@ -164,7 +164,7 @@ ok( false !== strpos( $rp, "version_compare( \$previous_version, '10.34.79', '>=
 $main = (string) file_get_contents( __DIR__ . '/../wp-content/plugins/mobo-core/mobo-core.php' );
 $readme = (string) file_get_contents( __DIR__ . '/../wp-content/plugins/mobo-core/readme.txt' );
 preg_match( "/define\\( 'MOBO_CORE_VERSION', '([0-9.]+)' \\);/", $main, $m1 ); preg_match( '/^ \* Version: ([0-9.]+)$/m', $main, $m2 ); preg_match( '/^Stable tag: ([0-9.]+)$/m', $readme, $m3 );
-ok( '10.34.79' === ( $m1[1] ?? '' ) && '10.34.79' === ( $m2[1] ?? '' ) && '10.34.79' === ( $m3[1] ?? '' ), 'version 10.34.79 in the header, MOBO_CORE_VERSION and the readme stable tag' );
+ok( '' !== ( $m1[1] ?? '' ) && ( $m1[1] ?? '' ) === ( $m2[1] ?? '' ) && ( $m1[1] ?? '' ) === ( $m3[1] ?? '' ) && version_compare( $m1[1], '10.34.79', '>=' ), 'the header, MOBO_CORE_VERSION and the readme stable tag agree, at 10.34.79 or later' );
 ok( file_exists( __DIR__ . '/../wp-content/plugins/mobo-core/docs/releases/RELEASE_10.34.79.md' ) && false !== strpos( $readme, '= 10.34.79 =' ), 'release notes and changelog entry exist' );
 
 echo "\n" . $GLOBALS['t_pass'] . ' passed, ' . $GLOBALS['t_fail'] . ' failed (PHP ' . PHP_VERSION . ")\n";
