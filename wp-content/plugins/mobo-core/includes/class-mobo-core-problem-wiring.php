@@ -424,6 +424,29 @@ final class Mobo_Core_Problem_Wiring {
 		}
 	}
 
+	/**
+	 * Pure helper (10.34.81): one row is recorded per data-health detector, so the
+	 * title names the detector and its counts. With one fixed title every detector
+	 * row looked like the same problem repeated.
+	 *
+	 * @param string $detector     Detector id.
+	 * @param int    $admin_confirm Findings that need admin confirmation.
+	 * @param int    $report_only   Report-only findings.
+	 * @return string
+	 */
+	public static function data_health_title( $detector, $admin_confirm, $report_only ) {
+		$label = '';
+		if ( class_exists( 'Mobo_Core_Data_Health_Detectors' ) ) {
+			$defs  = Mobo_Core_Data_Health_Detectors::definitions();
+			$label = isset( $defs[ $detector ]['label'] ) ? (string) $defs[ $detector ]['label'] : '';
+		}
+		$parts = array();
+		if ( absint( $admin_confirm ) > 0 ) { $parts[] = absint( $admin_confirm ) . ' نیاز به تأیید'; }
+		if ( absint( $report_only ) > 0 ) { $parts[] = absint( $report_only ) . ' فقط گزارش'; }
+		/* Counts first: the stored title is cut at 190 bytes, so only the end of a long label can be lost. */
+		return 'سلامت داده' . ( empty( $parts ) ? '' : ' (' . implode( '، ', $parts ) . ')' ) . ': ' . ( '' !== $label ? $label : (string) $detector );
+	}
+
 	private static function sweep_data_health() {
 		if ( ! class_exists( 'Mobo_Core_Data_Health' ) ) {
 			return;
@@ -439,7 +462,7 @@ final class Mobo_Core_Problem_Wiring {
 			$manual = absint( $d['byClass']['b'] ?? 0 ) + absint( $d['byClass']['c'] ?? 0 );
 			$key    = sanitize_key( (string) $id );
 			if ( $manual > 0 ) {
-				self::record( 'data_health_unrepaired', array( 'severity' => 'warn', 'scope' => 'storage', 'object_type' => 'detector', 'object_id' => $key, 'title' => 'سلامت داده: مواردی که خودکار ترمیم نمی‌شوند و نیاز به تأیید/بررسی دارند', 'detail' => $key, 'data' => array( 'adminConfirm' => absint( $d['byClass']['b'] ?? 0 ), 'reportOnly' => absint( $d['byClass']['c'] ?? 0 ) ) ) );
+				self::record( 'data_health_unrepaired', array( 'severity' => 'warn', 'scope' => 'storage', 'object_type' => 'detector', 'object_id' => $key, 'title' => self::data_health_title( $key, absint( $d['byClass']['b'] ?? 0 ), absint( $d['byClass']['c'] ?? 0 ) ), 'detail' => $key, 'data' => array( 'adminConfirm' => absint( $d['byClass']['b'] ?? 0 ), 'reportOnly' => absint( $d['byClass']['c'] ?? 0 ) ) ) );
 			} else {
 				self::resolve( 'data_health_unrepaired', $key );
 			}
