@@ -723,7 +723,12 @@ class Mobo_Core_Migration {
 		try {
 			/* Post-stamp only: give marked objects their periodic chance to be released. */
 			if ( $reprobe_due && self::refresh_migration_request_lock( $lock_token ) ) {
-				$reprobe = Mobo_Core_Migration_Quarantine::run_reprobe_batch();
+				/* About half of the remaining work time (the running probe and the save may pass it; the slice margin covers that), so retirement still advances in this slice. */
+				$reprobe_now = microtime( true );
+				$reprobe = Mobo_Core_Migration_Quarantine::run_reprobe_batch(
+					Mobo_Core_Migration_Quarantine::REPROBE_BATCH,
+					$reprobe_now + max( 0.25, ( $work_deadline - $reprobe_now ) / 2 )
+				);
 			}
 			while ( $iterations < $max_iterations && microtime( true ) < $work_deadline ) {
 				/* Re-validate/refresh the lease before every new unit of work. Advisory

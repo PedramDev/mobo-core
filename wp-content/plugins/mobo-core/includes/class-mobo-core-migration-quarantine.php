@@ -70,8 +70,17 @@ final class Mobo_Core_Migration_Quarantine {
 	/** Consecutive mirror/verify failures on one object before it is marked instead of retried. */
 	const FAILURE_THRESHOLD = 3;
 
+	/** Normal pause between re-probe passes. */
 	const REPROBE_INTERVAL = 1800;
-	const REPROBE_BATCH    = 25;
+
+	/** Pause between passes while a ready object was never probed (new marks, or variations of a just-released parent). */
+	const REPROBE_DRAIN_INTERVAL = 300;
+
+	/** Objects per pass; the pass also stops at the slice deadline it is given. */
+	const REPROBE_BATCH = 100;
+
+	/** Share of a full pass kept for variations whose parent is still marked (they rarely release before it). */
+	const REPROBE_WAITING_SHARE = 10;
 
 	/** @var array|null Request-local cache of the marked list. */
 	private static $items = null;
@@ -615,15 +624,132 @@ final class Mobo_Core_Migration_Quarantine {
 	}
 
 	/**
+	 * Pure helper: true when a marked variation waits for its parent, which is
+	 * marked too. Such a variation is kept by the probe until the parent is
+	 * released (only a residue with no legacy rows left can go earlier). The
+	 * parent id is the snapshot taken at mark time; it only affects ordering,
+	 * the probe itself reads the live parent.
+	 *
+	 * @param array $items post_id => entry.
+	 * @param int   $post_id
+	 * @return bool
+	 */
+	public static function reprobe_waits_for_parent( $items, $post_id ) {
+		$entry  = $items[ $post_id ] ?? array();
+		$parent = absint( is_array( $entry ) ? ( $entry['parent'] ?? 0 ) : 0 );
+		return is_array( $entry ) && 'product_variation' === ( $entry['t'] ?? '' ) && $parent > 0 && $parent !== absint( $post_id ) && isset( $items[ $parent ] );
+	}
+
+	/**
+	 * Pure helper: choose and order one re-probe pass (10.34.81).
+	 * Ready objects (products, and variations whose parent is not marked) are
+	 * taken oldest probe first; variations waiting for a marked parent get a
+	 * small reserved share, interleaved (one after every REPROBE_WAITING_SHARE-1
+	 * ready objects) so a pass cut short by its deadline still reaches some.
+	 * An object a deadline cut skips keeps its old probe time and comes first
+	 * next pass, so nothing starves.
+	 *
+	 * @param array $items post_id => entry.
+	 * @param int   $limit
+	 * @return int[]
+	 */
+	public static function select_reprobe_batch( $items, $limit ) {
+		$limit = max( 1, absint( $limit ) );
+		$ready = array();
+		$waiting = array();
+		foreach ( (array) $items as $post_id => $entry ) {
+			$post_id = absint( $post_id );
+			if ( $post_id <= 0 ) { continue; }
+			$row = array( $post_id, absint( is_array( $entry ) ? ( $entry['probeAt'] ?? 0 ) : 0 ) );
+			if ( self::reprobe_waits_for_parent( $items, $post_id ) ) { $waiting[] = $row; } else { $ready[] = $row; }
+		}
+		$by_age = static function ( $a, $b ) { return ( $a[1] <=> $b[1] ) ?: ( $a[0] <=> $b[0] ); };
+		usort( $ready, $by_age );
+		usort( $waiting, $by_age );
+		$reserve = empty( $waiting ) ? 0 : min( count( $waiting ), max( 1, intdiv( $limit, self::REPROBE_WAITING_SHARE ) ) );
+		if ( $reserve >= $limit && ! empty( $ready ) ) { $reserve = $limit - 1; } // limit 1: a ready object goes first
+		$ready = array_slice( $ready, 0, $limit - $reserve );
+		$waiting = array_slice( $waiting, 0, $limit - count( $ready ) );
+		$step = max( 1, self::REPROBE_WAITING_SHARE - 1 );
+		$batch = array();
+		$w = 0;
+		foreach ( $ready as $i => $row ) {
+			if ( $i > 0 && 0 === $i % $step && isset( $waiting[ $w ] ) ) { $batch[] = $waiting[ $w++ ][0]; }
+			$batch[] = $row[0];
+		}
+		for ( ; $w < count( $waiting ); $w++ ) { $batch[] = $waiting[ $w ][0]; }
+		return $batch;
+	}
+
+	/**
+	 * Pure helper: seconds until the next pass. Short only while there is new
+	 * work: a ready object that was never probed (probeAt 0: newly marked, or a
+	 * variation whose parent was just released). Objects that stay marked do not
+	 * keep it short, so a site with many permanently inconsistent objects is
+	 * probed at the normal pace (one pass per REPROBE_INTERVAL).
+	 *
+	 * @param array $items post_id => entry, after the pass.
+	 * @return int
+	 */
+	public static function next_reprobe_delay( $items ) {
+		foreach ( (array) $items as $post_id => $entry ) {
+			if ( ! is_array( $entry ) || absint( $entry['probeAt'] ?? 0 ) > 0 ) { continue; }
+			if ( ! self::reprobe_waits_for_parent( $items, absint( $post_id ) ) ) { return self::REPROBE_DRAIN_INTERVAL; }
+		}
+		return self::REPROBE_INTERVAL;
+	}
+
+	/**
+	 * Pure helper: apply one pass's results to a freshly read marks list.
+	 * Released objects are removed (only if still marked), probed ones get their
+	 * probe time and outcome, and variations of a released parent get probeAt 0
+	 * so they are probed soon. Objects released elsewhere during the pass stay
+	 * released (they are simply absent from $items).
+	 *
+	 * @param array $items    post_id => entry (fresh read).
+	 * @param int[] $released
+	 * @param array $probed   post_id => keep|error.
+	 * @param int   $now
+	 * @return array
+	 */
+	public static function apply_reprobe_results( $items, $released, $probed, $now ) {
+		$items = (array) $items;
+		$freed = array();
+		foreach ( (array) $released as $post_id ) {
+			$post_id = absint( $post_id );
+			$freed[ $post_id ] = true;
+			unset( $items[ $post_id ] );
+		}
+		foreach ( (array) $probed as $post_id => $decision ) {
+			$post_id = absint( $post_id );
+			if ( ! isset( $items[ $post_id ] ) || ! is_array( $items[ $post_id ] ) ) { continue; }
+			$items[ $post_id ]['probes'] = absint( $items[ $post_id ]['probes'] ?? 0 ) + 1;
+			$items[ $post_id ]['probeAt'] = absint( $now );
+			$items[ $post_id ]['probe'] = (string) $decision;
+		}
+		if ( ! empty( $freed ) ) {
+			foreach ( $items as $post_id => $entry ) {
+				if ( is_array( $entry ) && 'product_variation' === ( $entry['t'] ?? '' ) && isset( $freed[ absint( $entry['parent'] ?? 0 ) ] ) ) {
+					$items[ $post_id ]['probeAt'] = 0;
+				}
+			}
+		}
+		return $items;
+	}
+
+	/**
 	 * Re-probe a bounded set of marked objects. Must be called only by the
 	 * budgeted migration slice (holding the migration lock) after the DB version
 	 * is stamped, i.e. after every terminal fence is active. Before that a marked
 	 * object must stay marked: unmarking it while a proof is still running could
 	 * let cleanup remove rows that were never mirrored.
 	 *
+	 * @param int   $limit    Objects per pass.
+	 * @param float $deadline microtime(true) after which no further object is started (0 = none). At least
+	 *                        one object always runs, and the running probe and the final save may pass it.
 	 * @return array
 	 */
-	public static function run_reprobe_batch( $limit = self::REPROBE_BATCH ) {
+	public static function run_reprobe_batch( $limit = self::REPROBE_BATCH, $deadline = 0.0 ) {
 		$out = array( 'examined' => 0, 'released' => 0, 'kept' => 0, 'errors' => 0 );
 		if ( MOBO_CORE_VERSION !== trim( (string) get_option( 'mobo_core_db_version', '' ) ) ) { return $out; }
 		if ( ! class_exists( 'Mobo_Core_Storage_Identity_Meta_Retirement' ) || ! class_exists( 'Mobo_Core_Storage_Operational_Meta_Retirement' ) ) { return $out; }
@@ -631,38 +757,66 @@ final class Mobo_Core_Migration_Quarantine {
 		$items = self::all();
 		if ( self::$read_failed ) { $out['errors']++; return $out; } // Unknown marks: probe nothing, persist nothing.
 		if ( empty( $items ) ) { return $out; }
-		/* Oldest probe first so every object eventually gets its turn. */
-		uasort( $items, static function ( $a, $b ) { return absint( $a['probeAt'] ?? 0 ) <=> absint( $b['probeAt'] ?? 0 ); } );
-		$batch = array_slice( array_keys( $items ), 0, max( 1, absint( $limit ) ) );
+		$batch = self::select_reprobe_batch( $items, $limit );
 		$default_id = self::default_connection_id();
 		$runner = static function ( $post_id ) {
 			$identity = Mobo_Core_Storage_Identity_Meta_Retirement::reprobe_quarantined_object( $post_id );
 			if ( 'clear' !== $identity ) { return array( $identity ); }
 			return array( $identity, Mobo_Core_Storage_Operational_Meta_Retirement::reprobe_quarantined_object( $post_id ) );
 		};
-		$current = self::all();
+		$released = array();
+		$probed = array();
 		foreach ( $batch as $post_id ) {
 			$post_id = absint( $post_id );
+			if ( $out['examined'] > 0 && $deadline > 0 && microtime( true ) >= $deadline ) { break; }
 			$out['examined']++;
-			$outcomes = ( $default_id > 0 && class_exists( 'Mobo_Core_Connection_Context' ) )
-				? Mobo_Core_Connection_Context::run( $default_id, static function () use ( $runner, $post_id ) { return $runner( $post_id ); } )
-				: $runner( $post_id );
+			try {
+				$outcomes = ( $default_id > 0 && class_exists( 'Mobo_Core_Connection_Context' ) )
+					? Mobo_Core_Connection_Context::run( $default_id, static function () use ( $runner, $post_id ) { return $runner( $post_id ); } )
+					: $runner( $post_id );
+			} catch ( Throwable $e ) {
+				$outcomes = array( 'error' ); // One failing object must not drop the results of the whole pass.
+			}
 			$decision = self::combine_reprobe_outcomes( is_array( $outcomes ) ? $outcomes : array( 'error' ) );
 			if ( 'release' === $decision ) {
-				unset( $current[ $post_id ] );
+				$released[] = $post_id;
 				$out['released']++;
 				continue;
 			}
-			if ( isset( $current[ $post_id ] ) ) {
-				$current[ $post_id ]['probes'] = absint( $current[ $post_id ]['probes'] ?? 0 ) + 1;
-				$current[ $post_id ]['probeAt'] = time();
-				$current[ $post_id ]['probe'] = $decision;
-			}
+			$probed[ $post_id ] = $decision;
 			if ( 'error' === $decision ) { $out['errors']++; } else { $out['kept']++; }
 		}
-		self::persist_items( $current );
-		update_option( self::REPROBE_OPTION, time() + self::REPROBE_INTERVAL, false );
+		/* Re-read the marks right before saving: a sale guard or Repair may have
+		 * released objects in other requests during this pass, and writing back the
+		 * start-of-pass copy would mark them again. */
+		self::forget_cached_marks();
+		$now = time();
+		$current = self::all();
+		if ( self::$read_failed ) {
+			/* Nothing is saved; released objects simply stay marked (the safe side) and
+			 * release on a later pass. */
+			$out['errors']++;
+			update_option( self::REPROBE_OPTION, $now + self::REPROBE_DRAIN_INTERVAL, false );
+			return $out;
+		}
+		$current = self::apply_reprobe_results( $current, $released, $probed, $now );
+		if ( self::persist_items( $current ) ) {
+			foreach ( $released as $post_id ) {
+				self::clear_failure( $post_id );
+				if ( class_exists( 'Mobo_Core_Problem_Wiring' ) ) { Mobo_Core_Problem_Wiring::quarantine_released( $post_id ); }
+			}
+		}
+		update_option( self::REPROBE_OPTION, $now + self::next_reprobe_delay( $current ), false );
 		return $out;
+	}
+
+	/** Drop the request cache of the marks, including WordPress's per-option cache, so the next all() reads the database. */
+	private static function forget_cached_marks() {
+		self::$items = null;
+		if ( function_exists( 'wp_cache_delete' ) ) {
+			wp_cache_delete( self::OPTION, 'options' );
+			for ( $page = 1; $page <= self::MAX_PAGES; $page++ ) { wp_cache_delete( self::page_option( $page ), 'options' ); }
+		}
 	}
 
 	/* ------------------------------------------------------------------

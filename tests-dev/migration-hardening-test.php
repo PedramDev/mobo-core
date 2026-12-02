@@ -284,6 +284,66 @@ check( 're-probe respects its interval', false === $Q::reprobe_due() );
 $Q::request_reprobe();
 check( 'request_reprobe (Repair) makes it due again', true === $Q::reprobe_due() );
 
+echo "\n[8b] 10.34.81 re-probe order and pacing (pure helpers)\n";
+$rp_items = array(
+	10 => array( 't' => 'product', 'parent' => 0, 'probeAt' => 500 ),
+	11 => array( 't' => 'product', 'parent' => 0, 'probeAt' => 100 ),
+	20 => array( 't' => 'product_variation', 'parent' => 10, 'probeAt' => 0 ),
+	21 => array( 't' => 'product_variation', 'parent' => 10, 'probeAt' => 0 ),
+	30 => array( 't' => 'product_variation', 'parent' => 99, 'probeAt' => 50 ),
+	40 => array( 't' => 'product_variation', 'parent' => 0, 'probeAt' => 900 ),
+	50 => array( 't' => 'product_variation', 'parent' => 50, 'probeAt' => 0 ),
+	60 => array( 'w' => 'identity', 'r' => 'old_entry', 'at' => 1 ),
+);
+check( 'variation of a marked parent waits', true === $Q::reprobe_waits_for_parent( $rp_items, 20 ) );
+check( 'variation of an unmarked parent is ready', false === $Q::reprobe_waits_for_parent( $rp_items, 30 ) );
+check( 'products never wait', false === $Q::reprobe_waits_for_parent( $rp_items, 10 ) );
+check( 'self-parent entry does not wait on itself', false === $Q::reprobe_waits_for_parent( $rp_items, 50 ) );
+check( 'entry without t/parent is ready (old behaviour)', false === $Q::reprobe_waits_for_parent( $rp_items, 60 ) );
+check( 'limit 3: two oldest ready + one reserved waiting', array( 50, 60, 20 ) === $Q::select_reprobe_batch( $rp_items, 3 ) );
+check( 'limit 1: a ready object, never a waiting one', array( 50 ) === $Q::select_reprobe_batch( $rp_items, 1 ) );
+check( 'limit 100: ready objects in age order (no type reordering), then waiting ones', array( 50, 60, 30, 11, 10, 40, 20, 21 ) === $Q::select_reprobe_batch( $rp_items, 100 ) );
+$rp_wait_heavy = array( 10 => array( 't' => 'product', 'parent' => 0, 'probeAt' => 0 ) );
+for ( $i = 100; $i < 300; $i++ ) { $rp_wait_heavy[ $i ] = array( 't' => 'product_variation', 'parent' => 10, 'probeAt' => 0 ); }
+$rp_pick = $Q::select_reprobe_batch( $rp_wait_heavy, 20 );
+check( 'parent-heavy backlog: the parent is always in the pass and goes first', 10 === $rp_pick[0] && 20 === count( $rp_pick ) );
+$rp_mix = array( 1 => array( 't' => 'product', 'parent' => 0, 'probeAt' => 0 ) );
+for ( $i = 2; $i <= 30; $i++ ) { $rp_mix[ $i ] = array( 't' => 'product', 'parent' => 0, 'probeAt' => $i ); }
+for ( $i = 101; $i <= 105; $i++ ) { $rp_mix[ $i ] = array( 't' => 'product_variation', 'parent' => 1, 'probeAt' => 0 ); }
+$rp_pick = $Q::select_reprobe_batch( $rp_mix, 20 );
+check( 'waiting share is interleaved, not only at the end (a deadline cut still reaches one)', 20 === count( $rp_pick ) && $rp_pick[9] >= 101 && 1 === $rp_pick[0] );
+check( 'empty list -> empty pass', array() === $Q::select_reprobe_batch( array(), 25 ) );
+$rp_fresh = array(
+	1 => array( 't' => 'product', 'parent' => 0, 'probeAt' => 5 ),
+	2 => array( 't' => 'product_variation', 'parent' => 1, 'probeAt' => 0 ),
+);
+check( 'only probed ready objects (waiting ones ignored) -> normal interval', $Q::REPROBE_INTERVAL === $Q::next_reprobe_delay( $rp_fresh ) );
+$rp_fresh[3] = array( 't' => 'product_variation', 'parent' => 77, 'probeAt' => 0 );
+check( 'a ready object never probed -> drain interval', $Q::REPROBE_DRAIN_INTERVAL === $Q::next_reprobe_delay( $rp_fresh ) );
+check( 'nothing marked -> normal interval', $Q::REPROBE_INTERVAL === $Q::next_reprobe_delay( array() ) );
+$rp_stuck = array();
+for ( $i = 1; $i <= 2000; $i++ ) { $rp_stuck[ $i ] = array( 't' => 'product', 'parent' => 0, 'probeAt' => 1 ); }
+check( '2000 objects that never release do not keep the short interval', $Q::REPROBE_INTERVAL === $Q::next_reprobe_delay( $rp_stuck ) );
+$rp_after = $Q::apply_reprobe_results(
+	array(
+		10 => array( 't' => 'product', 'parent' => 0, 'probeAt' => 0 ),
+		11 => array( 't' => 'product', 'parent' => 0, 'probeAt' => 0, 'probes' => 2 ),
+		20 => array( 't' => 'product_variation', 'parent' => 10, 'probeAt' => 777 ),
+		31 => array( 't' => 'product_variation', 'parent' => 11, 'probeAt' => 777 ),
+	),
+	array( 10, 99 ),
+	array( 11 => 'keep', 12 => 'keep' ),
+	5000
+);
+check( 'released parent removed', ! isset( $rp_after[10] ) );
+check( 'its variation is probed soon (probeAt 0)', 0 === $rp_after[20]['probeAt'] );
+check( 'variation of a kept parent untouched', 777 === $rp_after[31]['probeAt'] );
+check( 'kept object gets probe time, count and outcome', 5000 === $rp_after[11]['probeAt'] && 3 === $rp_after[11]['probes'] && 'keep' === $rp_after[11]['probe'] );
+check( 'object released elsewhere during the pass is not marked again', ! isset( $rp_after[12] ) && ! isset( $rp_after[99] ) );
+check( 'freed variation makes the next pass come soon', $Q::REPROBE_DRAIN_INTERVAL === $Q::next_reprobe_delay( $rp_after ) );
+$rp_mig = file_get_contents( dirname( __DIR__ ) . '/wp-content/plugins/mobo-core/includes/class-mobo-core-migration.php' );
+check( 'slice passes the re-probe a deadline of about half its remaining work time', false !== strpos( $rp_mig, '$reprobe_now + max( 0.25, ( $work_deadline - $reprobe_now ) / 2 )' ) );
+
 echo "\n[9] runtime hardening: pass deadline, dbDelta index filter, honest schema error\n";
 $M = 'Mobo_Core_Migration';
 check( 'no deadline -> never reached', false === $M::deadline_reached( 0, 1e12 ) );
