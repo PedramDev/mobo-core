@@ -344,6 +344,30 @@ check( 'freed variation makes the next pass come soon', $Q::REPROBE_DRAIN_INTERV
 $rp_mig = file_get_contents( dirname( __DIR__ ) . '/wp-content/plugins/mobo-core/includes/class-mobo-core-migration.php' );
 check( 'slice passes the re-probe a deadline of about half its remaining work time', false !== strpos( $rp_mig, '$reprobe_now + max( 0.25, ( $work_deadline - $reprobe_now ) / 2 )' ) );
 
+echo "\n[8c] 10.34.81 admin texts and the hidden External Validation section\n";
+$rp_n = $Q::count_waiting_for_parent( array(
+	1 => array( 't' => 'product', 'parent' => 0 ),
+	2 => array( 't' => 'product_variation', 'parent' => 1, 'r' => 'parent_quarantined' ),
+	3 => array( 't' => 'product_variation', 'parent' => 1, 'r' => 'parent_quarantined' ),
+	4 => array( 't' => 'product_variation', 'parent' => 9, 'r' => 'parent_quarantined' ),
+	5 => array( 't' => 'product_variation', 'parent' => 1, 'r' => 'mirror_failed' ),
+) );
+check( 'count only parent_quarantined variations whose parent is still marked (own-problem variation not counted)', 2 === $rp_n );
+$rp_line = $Q::marked_notice_line( 7981, 7351 );
+check( 'notice tells waiting variations apart from own-problem ones', false !== strpos( $rp_line, '630 مورد خودش داده‌ی ناسازگار' ) && false !== strpos( $rp_line, '7351 متغیر فقط به این دلیل علامت خورده' ) );
+check( 'notice makes no unverified sales claim', false === strpos( $rp_line, 'بررسی دستی' ) && false === strpos( $rp_line, 'قیمت و موجودی' ) && false === strpos( $rp_line, 'متوقف' ) );
+check( 'notice without waiting variations has no split clause', false === strpos( $Q::marked_notice_line( 5, 0 ), 'فقط به این دلیل' ) && 0 === strpos( $Q::marked_notice_line( 5, 0 ), '5 محصول/متغیر' ) );
+check( 'waiting is capped at the total', false !== strpos( $Q::marked_notice_line( 3, 9 ), '0 مورد خودش' ) );
+$rp_pw = file_get_contents( dirname( __DIR__ ) . '/wp-content/plugins/mobo-core/includes/class-mobo-core-problem-wiring.php' );
+check( 'problem title makes no unverified sales claim', false === strpos( $rp_pw, 'فروش و همگام‌سازی آن‌ها متوقف است' ) && false === strpos( $rp_pw, 'برای بررسی دستی نگه داشته' ) && false !== strpos( $rp_pw, 'علامت‌گذاری شده‌اند و نیاز به بررسی دارند' ) );
+$rp_admin = file_get_contents( dirname( __DIR__ ) . '/wp-content/plugins/mobo-core/includes/class-mobo-core-admin.php' );
+$rp_open = strpos( $rp_admin, '<?php if ( $show_external_validation ) : ?>' );
+$rp_field = strpos( $rp_admin, "bool_field( 'اعتبارسنجی خارجی Checkout'" );
+$rp_close = strpos( $rp_admin, '<?php endif; ?>', (int) strpos( $rp_admin, 'Fail-Closed فقط وقتی انتخاب شود' ) );
+check( 'External Validation fields are wrapped by $show_external_validation', false !== $rp_open && false !== $rp_field && $rp_open < $rp_field && false !== $rp_close && $rp_close > $rp_field );
+check( 'shown when on, when a URL is saved, or by developer filter', false !== strpos( $rp_admin, "if ( \$enabled || '' !== trim( (string) \$url ) ) {" ) && false !== strpos( $rp_admin, "apply_filters( 'mobo_core_show_external_checkout_validation', false )" ) );
+check( 'save path skips absent keys (hiding never resets a stored value)', false !== strpos( $rp_admin, "if ( isset( \$_POST[ \$key ] ) ) {\n\t\t\t\tMobo_Core_Settings::update( \$key, \$this->sanitize_bool_value(" ) && false !== strpos( $rp_admin, "if ( isset( \$_POST[ \$key ] ) ) {\n\t\t\tMobo_Core_Settings::update( \$key, esc_url_raw(" ) );
+
 echo "\n[9] runtime hardening: pass deadline, dbDelta index filter, honest schema error\n";
 $M = 'Mobo_Core_Migration';
 check( 'no deadline -> never reached', false === $M::deadline_reached( 0, 1e12 ) );

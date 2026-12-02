@@ -3146,6 +3146,10 @@ class Mobo_Core_Admin {
 		$checkout_master_enabled = Mobo_Core_Settings::enabled( 'mobo_core_checkout_validation_enabled', '0' );
 		$mobo_cart_validation_enabled = $checkout_master_enabled && Mobo_Core_Settings::enabled( 'mobo_core_checkout_mobo_cart_validation_enabled', '0' );
 		$external_validation_enabled = $checkout_master_enabled && Mobo_Core_Settings::enabled( 'mobo_core_checkout_external_validation_enabled', '0' );
+		$show_external_validation = self::show_external_checkout_validation_settings(
+			Mobo_Core_Settings::enabled( 'mobo_core_checkout_external_validation_enabled', '0' ),
+			(string) Mobo_Core_Settings::get( 'mobo_core_checkout_external_validation_url', '' )
+		);
 		$order_readiness = $this->get_mobo_order_submission_readiness();
 
 		?>
@@ -3230,6 +3234,7 @@ class Mobo_Core_Admin {
 							<?php $this->bool_field( 'بررسی موجودی ثبت شده در همین سایت', 'mobo_core_checkout_local_stock_check_enabled' ); ?>
 							<div class="mobo-field mobo-field-full"><div class="mobo-help">این کنترل فقط اطلاعات محلی WooCommerce را می‌خواند: قابل خرید بودن محصول، وضعیت موجود/ناموجود و در صورت مدیریت موجودی، کافی بودن تعداد برای مقدار سبد. هیچ درخواست لحظه‌ای به موبو نمی‌فرستد. وقتی بررسی سبد موبو فعال و موثر باشد، کنترل محلی برای جلوگیری از خطای تکراری اجرا نمی‌شود و نتیجه لحظه‌ای موبو معیار است.</div></div>
 						</div>
+						<?php if ( $show_external_validation ) : ?>
 						<div data-mobo-ui-group="master-checkout">
 							<?php $this->bool_field( 'اعتبارسنجی خارجی Checkout', 'mobo_core_checkout_external_validation_enabled' ); ?>
 							<div class="mobo-field mobo-field-full"><div class="mobo-help">این قابلیت اختیاری، payload سبد خرید را با درخواست POST به URL تنظیم‌شده می‌فرستد. اگر URL متعلق به origin همان Portal provision‌شده باشد، credentialهای Connection طبق قرارداد امن همان origin اضافه می‌شوند؛ برای مقصد ثالث Token/X-SEC ارسال نمی‌شود.</div></div>
@@ -3246,6 +3251,7 @@ class Mobo_Core_Admin {
 								</div>
 							</div>
 						</div>
+						<?php endif; ?>
 						<?php if ( $external_validation_enabled && '' === trim( (string) Mobo_Core_Settings::get( 'mobo_core_checkout_external_validation_url', '' ) ) ) : ?>
 							<div class="mobo-field mobo-field-full"><div class="mobo-message mobo-message-warning">External Validation روشن است اما URL ذخیره‌شده خالی است؛ در حالت عادی هیچ درخواست خارجی ارسال نمی‌شود مگر اینکه توسعه‌دهنده URL را با filter کد تأمین کرده باشد.</div></div>
 						<?php endif; ?>
@@ -7635,6 +7641,26 @@ https://source.example/products/test-product/
 			<div class="mobo-help">اگر فهرست خالی است، ابتدا کلاس را در تنظیمات حمل‌ونقل WooCommerce بسازید و صفحه را تازه کنید.</div>
 		</div>
 		<?php
+	}
+
+	/**
+	 * 10.34.81: the generic External Validation hook (POST the cart to a third-party
+	 * URL) is a developer integration. Normal sites do not need it: the live Mobo
+	 * check talks to the Source directly. The settings are shown only when the hook
+	 * is already in use (on, or a URL saved, so it can still be turned off) or a
+	 * developer opts in with the mobo_core_show_external_checkout_validation filter.
+	 * Hidden fields are not posted, and the save path skips absent keys, so hiding
+	 * never changes a stored value.
+	 *
+	 * @param bool   $enabled Stored toggle (not combined with the master switch).
+	 * @param string $url     Stored URL.
+	 * @return bool
+	 */
+	public static function show_external_checkout_validation_settings( $enabled, $url ) {
+		if ( $enabled || '' !== trim( (string) $url ) ) {
+			return true;
+		}
+		return (bool) apply_filters( 'mobo_core_show_external_checkout_validation', false );
 	}
 
 	/**

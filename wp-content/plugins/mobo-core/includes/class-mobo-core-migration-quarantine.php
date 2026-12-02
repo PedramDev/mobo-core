@@ -810,6 +810,42 @@ final class Mobo_Core_Migration_Quarantine {
 		return $out;
 	}
 
+	/**
+	 * Pure helper: how many marked variations were marked only because their
+	 * parent is marked (reason parent_quarantined) and that parent is still marked.
+	 *
+	 * @param array $items post_id => entry.
+	 * @return int
+	 */
+	public static function count_waiting_for_parent( $items ) {
+		$n = 0;
+		foreach ( (array) $items as $post_id => $entry ) {
+			if ( is_array( $entry ) && 'parent_quarantined' === ( $entry['r'] ?? '' ) && self::reprobe_waits_for_parent( $items, absint( $post_id ) ) ) { $n++; }
+		}
+		return $n;
+	}
+
+	/**
+	 * Pure helper: the admin notice line for marked objects (10.34.81). It tells
+	 * variations that only wait for their parent apart from objects with their own
+	 * problem. It makes no claim about sales: whether a marked item still sells or
+	 * is bought automatically depends on the reason (sale guard, checkout owner
+	 * resolution), so the line only states what is certain.
+	 *
+	 * @param int $total   Marked objects.
+	 * @param int $waiting Of those, variations waiting for a marked parent.
+	 * @return string
+	 */
+	public static function marked_notice_line( $total, $waiting ) {
+		$total = absint( $total );
+		$waiting = min( absint( $waiting ), $total );
+		$line = sprintf( '%d محصول/متغیر در انتقال داده علامت‌گذاری شده و از انتقال خودکار کنار گذاشته شده است', $total );
+		if ( $waiting > 0 ) {
+			$line .= sprintf( '؛ %d مورد خودش داده‌ی ناسازگار دارد و %d متغیر فقط به این دلیل علامت خورده که محصول مادرش علامت دارد و با آزاد شدن مادر خودکار بررسی می‌شود', $total - $waiting, $waiting );
+		}
+		return $line . '. هیچ محصولی حذف نشده و داده‌های قدیمی این موارد دست‌نخورده مانده است. فهرست در تب «سلامت همگام‌سازی» است و موارد ناسازگار پس از رفع مشکل (مثلاً حذف محصول کپی‌شده یا اجرای Repair) خودکار دوباره بررسی می‌شوند.';
+	}
+
 	/** Drop the request cache of the marks, including WordPress's per-option cache, so the next all() reads the database. */
 	private static function forget_cached_marks() {
 		self::$items = null;
@@ -1172,7 +1208,7 @@ final class Mobo_Core_Migration_Quarantine {
 		if ( ! empty( $parts ) && ( ! $stamped || ! $complete ) ) { $lines[] = 'مراحل: ' . implode( '، ', $parts ); }
 		if ( $marked > 0 ) {
 			$class = 'notice-warning';
-			$lines[] = sprintf( '%d محصول/متغیر به دلیل داده‌های ناسازگار علامت‌گذاری شد و از انتقال خودکار کنار گذاشته شد. هیچ محصولی حذف نشده است؛ داده‌های قدیمی این موارد دست‌نخورده نگه داشته شده‌اند. فهرست در تب «سلامت همگام‌سازی» است و پس از رفع مشکل (مثلاً حذف محصول کپی‌شده یا اجرای Repair) خودکار دوباره بررسی می‌شوند.', $marked );
+			$lines[] = self::marked_notice_line( $marked, self::count_waiting_for_parent( self::all() ) );
 		}
 		$overflow = self::overflow_status();
 		if ( absint( $overflow['count'] ?? 0 ) > 0 && ! $complete ) {

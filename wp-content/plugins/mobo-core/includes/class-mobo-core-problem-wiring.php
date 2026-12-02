@@ -329,7 +329,7 @@ final class Mobo_Core_Problem_Wiring {
 		$blocked      = ( $unstamped && '' !== $schema_error ) || ! empty( $overflow ) || $stuck > 0;
 		$detail       = '' !== $schema_error ? $schema_error : ( ! empty( $overflow ) ? 'quarantine overflow' : ( $stuck > 0 ? 'migration made no progress for ' . $stuck . ' h' : '' ) );
 		$quarantined = class_exists( 'Mobo_Core_Migration_Quarantine' ) ? (int) Mobo_Core_Migration_Quarantine::count() : 0;
-		self::site_condition( 'migration_objects_quarantined_many', $quarantined > self::QUARANTINE_ITEM_CAP, array( 'scope' => 'migration', 'severity' => 'error', 'title' => 'تعداد زیادی محصول/تنوع در مهاجرت پایگاه داده قرنطینه شده‌اند؛ فروش و همگام‌سازی آن‌ها متوقف است', 'detail' => 'Migration quarantine holds ' . $quarantined . ' objects (per-object items are reported only for the first ' . self::QUARANTINE_ITEM_CAP . ').', 'data' => array( 'count' => $quarantined ) ) );
+		self::site_condition( 'migration_objects_quarantined_many', $quarantined > self::QUARANTINE_ITEM_CAP, array( 'scope' => 'migration', 'severity' => 'error', 'title' => 'تعداد زیادی محصول/تنوع در مهاجرت پایگاه داده علامت‌گذاری شده‌اند و نیاز به بررسی دارند؛ هیچ محصولی حذف نشده و فهرست در تب «سلامت همگام‌سازی» است', 'detail' => 'Migration quarantine holds ' . $quarantined . ' objects (per-object items are reported only for the first ' . self::QUARANTINE_ITEM_CAP . ').', 'data' => array( 'count' => $quarantined ) ) );
 		self::site_condition( 'migration_blocked', $blocked, array( 'scope' => 'migration', 'severity' => 'error', 'title' => 'مهاجرت پایگاه داده متوقف شده و نیاز به بررسی دارد', 'detail' => $detail, 'data' => array( 'overflow' => ! empty( $overflow ), 'stuckHours' => $stuck ) ) );
 	}
 
