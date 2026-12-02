@@ -7,7 +7,7 @@ Requires PHP: 7.4
 Requires Plugins: woocommerce
 WC requires at least: 8.2
 WC tested up to: 10.9
-Stable tag: 10.34.80
+Stable tag: 10.34.81
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -144,6 +144,12 @@ Yes. Legacy installations should run one full Repair so product maps, image queu
 Mobo Core always clears WooCommerce product transients, WordPress post/object caches, and the changed product URL. The site administrator can configure deferred archive cache invalidation for product-category/tag archives, Shop, and Home from the Product settings tab. New installations default to a 15-minute batching window; archive invalidation can still be disabled explicitly. LiteSpeed Cache, WP Rocket, W3 Total Cache, and WP Super Cache are handled through their targeted APIs when available; custom integrations can opt in through the warmup filter. Mobo Core does not call wp_cache_flush(), rocket_clean_domain(), litespeed_purge_all, or another full-site purge. Since 10.33.16.2, after a successful targeted page-cache purge, only the current product permalink is queued for an anonymous GET warmup by the real Mobo cron. Category, tag, Shop, Home, and old permalinks are not preloaded by this warmup queue.
 
 == Changelog ==
+
+= 10.34.81 =
+* Faster release of objects marked by the storage migration: the periodic re-probe now checks products and variations of unmarked parents first, gives variations still waiting for a marked parent only a small share, checks up to 100 objects per pass within the background slice's time, and comes back after 5 minutes only while there is new work (never-probed objects, or variations of a parent that was just released). Objects that stay marked are checked at the normal 30-minute pace. The release decision itself is unchanged.
+* A release made elsewhere during a re-probe pass (sale guard, Repair) is no longer undone, a probe error affects only that object, and a released object's problem row and failure counter are cleared.
+* The External Validation (third-party checkout URL) settings are shown only when that integration is in use or a developer enables them; stored values never change.
+* Clearer admin texts: the migration notice tells variations that only wait for their parent apart from objects with their own problem, the "many objects marked" problem no longer claims that sale and sync are stopped, and each data-health row names its detector instead of repeating one title.
 
 = 10.34.80 =
 * Fixed: during the storage migration, a product whose source hash changed without a revision change (a normal sync when only pricing policy or hash composition changed) could not be mirrored to the new storage, so the migration check marked it after three tries and its orders went to manual review (seen on a test site: 977 products, all hash-only).
