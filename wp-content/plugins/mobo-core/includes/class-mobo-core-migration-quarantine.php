@@ -112,10 +112,14 @@ final class Mobo_Core_Migration_Quarantine {
 			$items  = array();
 			$failed = false;
 			$raw    = self::read_option( self::OPTION, array(), $failed );
+			self::$read_partial = ! is_array( $raw );
 			for ( $page = 0; $page <= self::MAX_PAGES; $page++ ) {
 				if ( $page > 0 ) {
 					$raw = self::read_option( self::page_option( $page ), null, $failed );
-					if ( ! is_array( $raw ) ) { break; }
+					if ( ! is_array( $raw ) ) {
+						self::$read_partial = self::$read_partial || null !== $raw; // A page that exists but does not decode.
+						break;
+					}
 				}
 				if ( is_array( $raw ) ) {
 					foreach ( $raw as $post_id => $entry ) {
@@ -132,6 +136,9 @@ final class Mobo_Core_Migration_Quarantine {
 		}
 		return self::$items;
 	}
+
+	/** @var bool The last uncached read met a list page that exists but is not a list (later pages unread). */
+	private static $read_partial = false;
 
 	/** @var bool The last uncached read of the marks failed (see last_read_failed()). */
 	private static $read_failed = false;
@@ -850,12 +857,12 @@ final class Mobo_Core_Migration_Quarantine {
 	 * Marked ids read fresh from the database (request and per-option caches dropped first),
 	 * for callers that act on "not marked".
 	 *
-	 * @return array<int,true>|null Marked post ids, or null when the marks could not be read.
+	 * @return array<int,true>|null Marked post ids, or null when the marks could not be read in full.
 	 */
 	public static function marked_ids_fresh() {
 		self::forget_cached_marks();
 		$items = self::all();
-		if ( self::$read_failed ) { return null; }
+		if ( self::$read_failed || self::$read_partial ) { return null; }
 		$out = array();
 		foreach ( array_keys( $items ) as $post_id ) { $out[ absint( $post_id ) ] = true; }
 		return $out;
