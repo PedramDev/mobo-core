@@ -276,7 +276,7 @@ final class Mobo_Core_Problem_Wiring {
 			return false;
 		}
 		update_option( self::SWEEP_OPTION, time(), false );
-		foreach ( array( 'sweep_site_conditions', 'sweep_incomplete_products', 'sweep_data_health', 'sweep_images', 'sweep_owner_pending_orders', 'sweep_updater_siblings' ) as $step ) {
+		foreach ( array( 'sweep_site_conditions', 'sweep_stale_quarantine_items', 'sweep_incomplete_products', 'sweep_data_health', 'sweep_images', 'sweep_owner_pending_orders', 'sweep_updater_siblings' ) as $step ) {
 			try {
 				self::$step();
 			} catch ( Throwable $e ) {
@@ -375,6 +375,55 @@ final class Mobo_Core_Problem_Wiring {
 			}
 		}
 		return self::stuck_hours( $unstamped, $stalled, $since, time() );
+	}
+
+	/**
+	 * Pure: open migration_object_quarantined items whose object is no longer marked.
+	 *
+	 * @param array          $items  Open problem items (Problem_Report item shape).
+	 * @param array<int,true> $marked Marked post ids.
+	 * @return array<int,array{0:int,1:int}> [object id, connection id] per stale item.
+	 */
+	public static function stale_quarantine_items( $items, $marked ) {
+		$out = array();
+		foreach ( (array) $items as $item ) {
+			if ( ! is_array( $item ) || 'migration_object_quarantined' !== (string) ( $item['code'] ?? '' ) ) {
+				continue;
+			}
+			$oid = absint( $item['objectId'] ?? 0 );
+			if ( $oid > 0 && ! isset( $marked[ $oid ] ) ) {
+				$out[] = array( $oid, absint( $item['connectionId'] ?? 0 ) );
+			}
+		}
+		return $out;
+	}
+
+	/**
+	 * 10.34.82: resolve per-object quarantine items whose object is no longer marked.
+	 * A release resolves its item, but that write can fail silently, and the backfill's
+	 * stale-item heal runs only once (seen on the test store: 9 of 50 left open).
+	 * The rows are read before the marks: mark() saves the mark before it records the
+	 * item, so a row seen here belongs to a mark the fresh read below still sees.
+	 */
+	private static function sweep_stale_quarantine_items() {
+		if ( ! class_exists( 'Mobo_Core_Migration_Quarantine' ) || ! method_exists( 'Mobo_Core_Migration_Quarantine', 'marked_ids_fresh' ) ) {
+			return;
+		}
+		$open = self::open_items_of( 'migration_object_quarantined' );
+		if ( empty( $open ) ) {
+			return;
+		}
+		$marked = Mobo_Core_Migration_Quarantine::marked_ids_fresh();
+		if ( null === $marked ) {
+			return; // Unknown marks: resolve nothing.
+		}
+		foreach ( self::stale_quarantine_items( $open, $marked ) as $stale ) {
+			try {
+				Mobo_Core_Problem_Report::resolve( 'migration_object_quarantined', (string) $stale[0], $stale[1] );
+			} catch ( Throwable $e ) {
+				unset( $e );
+			}
+		}
 	}
 
 	/** Open problem items of one code (for swept resolution). */

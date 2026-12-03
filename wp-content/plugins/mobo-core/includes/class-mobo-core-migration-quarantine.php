@@ -846,6 +846,21 @@ final class Mobo_Core_Migration_Quarantine {
 		return $line . '. هیچ محصولی حذف نشده و داده‌های قدیمی این موارد دست‌نخورده مانده است. فهرست در تب «سلامت همگام‌سازی» است و موارد ناسازگار پس از رفع مشکل (مثلاً حذف محصول کپی‌شده یا اجرای Repair) خودکار دوباره بررسی می‌شوند.';
 	}
 
+	/**
+	 * Marked ids read fresh from the database (request and per-option caches dropped first),
+	 * for callers that act on "not marked".
+	 *
+	 * @return array<int,true>|null Marked post ids, or null when the marks could not be read.
+	 */
+	public static function marked_ids_fresh() {
+		self::forget_cached_marks();
+		$items = self::all();
+		if ( self::$read_failed ) { return null; }
+		$out = array();
+		foreach ( array_keys( $items ) as $post_id ) { $out[ absint( $post_id ) ] = true; }
+		return $out;
+	}
+
 	/** Drop the request cache of the marks, including WordPress's per-option cache, so the next all() reads the database. */
 	private static function forget_cached_marks() {
 		self::$items = null;
