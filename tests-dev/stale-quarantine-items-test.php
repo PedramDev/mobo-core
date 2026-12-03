@@ -112,7 +112,7 @@ echo "[3] wiring\n";
 $src = file_get_contents( dirname( __DIR__ ) . '/wp-content/plugins/mobo-core/includes/class-mobo-core-problem-wiring.php' );
 check( 'the step runs in the throttled sweep', false !== strpos( $src, "'sweep_site_conditions', 'sweep_stale_quarantine_items'," ) );
 $q = file_get_contents( dirname( __DIR__ ) . '/wp-content/plugins/mobo-core/includes/class-mobo-core-migration-quarantine.php' );
-check( 'marked_ids_fresh drops the caches and returns null on a failed read', 1 === preg_match( '/function marked_ids_fresh\(\) \{\s*self::forget_cached_marks\(\);\s*\$items = self::all\(\);\s*if \( self::\$read_failed \) \{ return null; \}/', $q ) );
+check( 'marked_ids_fresh drops the caches and returns null on a failed read', 1 === preg_match( '/function marked_ids_fresh\(\) \{\s*self::forget_cached_marks\(\);\s*\$items = self::all\(\);\s*if \( self::\$read_failed \|\| self::\$read_partial \) \{ return null; \}/', $q ) );
 check( 'mark() saves the mark before it records the item', strpos( $q, 'if ( ! self::persist_items( $items ) ) { return false; }' ) < strpos( $q, 'Mobo_Core_Problem_Wiring::quarantine_marked(' ) );
 
 echo "\n" . $GLOBALS['__pass'] . ' passed, ' . $GLOBALS['__fail'] . " failed\n";
