@@ -377,52 +377,91 @@ final class Mobo_Core_Problem_Wiring {
 		return self::stuck_hours( $unstamped, $stalled, $since, time() );
 	}
 
+	/** Row ids seen stale by the previous sweep => first time seen stale. */
+	const STALE_QUARANTINE_OPTION = 'mobo_core_problem_stale_quarantine_rows';
+
 	/**
-	 * Pure: open migration_object_quarantined items whose object is no longer marked.
+	 * Pure: row ids of open migration_object_quarantined items whose object is not marked.
 	 *
-	 * @param array          $items  Open problem items (Problem_Report item shape).
+	 * @param array           $items  Open problem items (Problem_Report item shape).
 	 * @param array<int,true> $marked Marked post ids.
-	 * @return array<int,array{0:int,1:int}> [object id, connection id] per stale item.
+	 * @return string[]
 	 */
-	public static function stale_quarantine_items( $items, $marked ) {
+	public static function stale_quarantine_row_ids( $items, $marked ) {
 		$out = array();
 		foreach ( (array) $items as $item ) {
 			if ( ! is_array( $item ) || 'migration_object_quarantined' !== (string) ( $item['code'] ?? '' ) ) {
 				continue;
 			}
 			$oid = absint( $item['objectId'] ?? 0 );
-			if ( $oid > 0 && ! isset( $marked[ $oid ] ) ) {
-				$out[] = array( $oid, absint( $item['connectionId'] ?? 0 ) );
+			$id  = (string) ( $item['id'] ?? '' );
+			if ( $oid > 0 && '' !== $id && ! isset( $marked[ $oid ] ) ) {
+				$out[] = $id;
 			}
 		}
 		return $out;
 	}
 
 	/**
+	 * Pure: a row is resolved only when an earlier sweep, at least $min_age seconds
+	 * ago, already saw it stale, so a mark hidden for a moment (a re-mark racing the
+	 * sweep, or a list page read halfway through a rewrite) never resolves its row.
+	 *
+	 * @param string[]          $stale    Row ids stale now.
+	 * @param array<string,int> $previous Candidates from earlier sweeps (id => first seen).
+	 * @param int               $now      Now.
+	 * @param int               $min_age  Seconds between the two sightings.
+	 * @return array{0:string[],1:array<string,int>} [ids to resolve, candidates to keep]
+	 */
+	public static function confirm_stale_rows( $stale, $previous, $now, $min_age ) {
+		$confirmed = array();
+		$next      = array();
+		foreach ( array_unique( array_map( 'strval', (array) $stale ) ) as $id ) {
+			$first = absint( is_array( $previous ) ? ( $previous[ $id ] ?? 0 ) : 0 );
+			if ( $first > 0 && $first <= $now && ( $now - $first ) >= $min_age ) {
+				$confirmed[] = $id;
+			} else {
+				$next[ $id ] = $first > 0 && $first <= $now ? $first : $now;
+			}
+		}
+		return array( $confirmed, $next );
+	}
+
+	/**
 	 * 10.34.82: resolve per-object quarantine items whose object is no longer marked.
 	 * A release resolves its item, but that write can fail silently, and the backfill's
 	 * stale-item heal runs only once (seen on the test store: 9 of 50 left open).
-	 * The rows are read before the marks: mark() saves the mark before it records the
-	 * item, so a row seen here belongs to a mark the fresh read below still sees.
+	 * The rows are read before the marks (mark() saves the mark before it records the
+	 * item); a row is resolved only when two sweeps at least SWEEP_INTERVAL apart saw it
+	 * stale, and by its row id, so rows recorded without a connection are reached too.
 	 */
 	private static function sweep_stale_quarantine_items() {
-		if ( ! class_exists( 'Mobo_Core_Migration_Quarantine' ) || ! method_exists( 'Mobo_Core_Migration_Quarantine', 'marked_ids_fresh' ) ) {
+		if ( ! class_exists( 'Mobo_Core_Migration_Quarantine' ) || ! method_exists( 'Mobo_Core_Migration_Quarantine', 'marked_ids_fresh' )
+			|| ! method_exists( 'Mobo_Core_Problem_Report', 'resolve_ids' ) ) {
 			return;
 		}
-		$open = self::open_items_of( 'migration_object_quarantined' );
+		$open     = self::open_items_of( 'migration_object_quarantined' );
+		$previous = get_option( self::STALE_QUARANTINE_OPTION, array() );
 		if ( empty( $open ) ) {
+			if ( ! empty( $previous ) ) {
+				delete_option( self::STALE_QUARANTINE_OPTION );
+			}
 			return;
 		}
 		$marked = Mobo_Core_Migration_Quarantine::marked_ids_fresh();
 		if ( null === $marked ) {
-			return; // Unknown marks: resolve nothing.
+			return; // Unknown marks: resolve nothing, keep the candidates.
 		}
-		foreach ( self::stale_quarantine_items( $open, $marked ) as $stale ) {
-			try {
-				Mobo_Core_Problem_Report::resolve( 'migration_object_quarantined', (string) $stale[0], $stale[1] );
-			} catch ( Throwable $e ) {
-				unset( $e );
+		list( $confirmed, $next ) = self::confirm_stale_rows( self::stale_quarantine_row_ids( $open, $marked ), is_array( $previous ) ? $previous : array(), time(), self::SWEEP_INTERVAL );
+		if ( ! empty( $confirmed ) ) {
+			Mobo_Core_Problem_Report::resolve_ids( 'migration_object_quarantined', $confirmed );
+		}
+		if ( empty( $next ) ) {
+			if ( ! empty( $previous ) ) {
+				delete_option( self::STALE_QUARANTINE_OPTION );
 			}
+		} else {
+			update_option( self::STALE_QUARANTINE_OPTION, $next, false );
 		}
 	}
 

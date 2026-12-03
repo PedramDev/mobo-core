@@ -127,5 +127,21 @@ check( '' === $P::record( 'no_db', array() ) && array() === $P::open_items() && 
 $GLOBALS['wpdb'] = $saved;
 check( '' === $P::record( '', array() ), 'empty code ignored' );
 
+echo "\n[10.34.82] resolve_ids (by row id, any connection)\n";
+$P::reset_cache();
+Mobo_Core_Connection_Context::$id = 0;
+$q0 = $P::record( 'migration_object_quarantined', array( 'object_type' => 'product', 'object_id' => 7007 ) );
+Mobo_Core_Connection_Context::$id = 1;
+$q1 = $P::record( 'migration_object_quarantined', array( 'object_type' => 'product', 'object_id' => 7365 ) );
+$q2 = $P::record( 'migration_object_quarantined', array( 'object_type' => 'product', 'object_id' => 8018 ) );
+$other = $P::record( 'product_sync_incomplete', array( 'object_type' => 'product', 'object_id' => 7007 ) );
+check( 0 === (int) rows( "id = '$q0'" )[0]['connection_id'] && 0 === $P::resolve( 'migration_object_quarantined', 7007 ), 'a row recorded with connection 0 is not reached by resolve() once a connection exists' );
+check( 2 === $P::resolve_ids( 'migration_object_quarantined', array( $q0, $q1, $other, 'not-an-id', "x' OR '1'='1" ) ), 'resolve_ids resolves the listed rows of that code only (connection 0 included)' );
+check( 'resolved' === rows( "id = '$q0'" )[0]['status'] && 'resolved' === rows( "id = '$q1'" )[0]['status'] && 'open' === rows( "id = '$q2'" )[0]['status'] && 'open' === rows( "id = '$other'" )[0]['status'], 'unlisted rows and other codes stay open' );
+check( 0 === $P::resolve_ids( 'migration_object_quarantined', array( $q1 ) ) && 0 === $P::resolve_ids( 'migration_object_quarantined', array() ), 'already resolved / empty list: 0, no error' );
+$GLOBALS['wpdb']->inner->fail_pattern = '/^\s*UPDATE/i';
+check( 0 === $P::resolve_ids( 'migration_object_quarantined', array( $q2 ) ), 'write error: 0, no exception' );
+$GLOBALS['wpdb']->inner->fail_pattern = '';
+
 echo PHP_EOL . ( $failures ? "FAILED: $failures of $checks" : "ALL $checks CHECKS PASSED" ) . PHP_EOL;
 exit( $failures ? 1 : 0 );

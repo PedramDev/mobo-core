@@ -317,6 +317,35 @@ final class Mobo_Core_Problem_Report {
 	}
 
 	/**
+	 * Resolve open items of one code by their row ids (any connection, including 0). Never throws.
+	 *
+	 * @param string   $code Problem code.
+	 * @param string[] $ids  Row ids (the item 'id').
+	 * @return int Rows resolved.
+	 */
+	public static function resolve_ids( $code, $ids ) {
+		try {
+			$ids = array_values( array_unique( array_filter( array_map( static function ( $id ) {
+				return preg_match( '/^[a-f0-9]{40}$/', (string) $id ) ? (string) $id : '';
+			}, (array) $ids ) ) ) );
+			if ( empty( $ids ) || ! self::table_exists_cached() ) {
+				return 0;
+			}
+			global $wpdb;
+			$done = 0;
+			foreach ( array_chunk( $ids, 100 ) as $chunk ) {
+				$in   = implode( ',', array_fill( 0, count( $chunk ), '%s' ) );
+				$args = array_merge( array( gmdate( 'Y-m-d H:i:s' ), substr( sanitize_key( (string) $code ), 0, 64 ) ), $chunk );
+				$n    = self::quiet_query( $wpdb->prepare( 'UPDATE ' . self::table_name() . " SET status = 'resolved', resolved_at = %s WHERE code = %s AND status = 'open' AND id IN ({$in})", $args ) );
+				$done += false === $n ? 0 : absint( $n );
+			}
+			return $done;
+		} catch ( Throwable $e ) {
+			return 0;
+		}
+	}
+
+	/**
 	 * Origin of product markers (product_sync_incomplete, product_variable_stuck_simple).
 	 *
 	 * The Custom row's own times cannot tell: stores come from 10.33.67 (no
