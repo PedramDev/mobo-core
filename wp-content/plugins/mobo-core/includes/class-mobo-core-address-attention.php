@@ -113,6 +113,52 @@ final class Mobo_Core_Address_Attention {
 		}
 	}
 
+	/**
+	 * UI audit 17: drop listed orders that no longer need address work (deleted,
+	 * cancelled/refunded/failed, bought, refused or already resolved/released),
+	 * also entries left by earlier builds. Saves the list when it changed.
+	 *
+	 * @param array $list Listed orders.
+	 * @return array
+	 */
+	public static function prune_list( $list ) {
+		$list = is_array( $list ) ? $list : array();
+		if ( empty( $list ) || ! function_exists( 'wc_get_order' ) ) {
+			return $list;
+		}
+		$changed = false;
+		foreach ( array_keys( $list ) as $order_id ) {
+			if ( ! self::still_needed( wc_get_order( absint( $order_id ) ) ) ) {
+				unset( $list[ $order_id ] );
+				$changed = true;
+			}
+		}
+		if ( $changed ) {
+			update_option( self::OPTION, $list, false );
+		}
+		return $list;
+	}
+
+	/**
+	 * Whether one listed order still waits for its address (pure on the order).
+	 *
+	 * @param WC_Order|false|null $order Order.
+	 * @return bool
+	 */
+	public static function still_needed( $order ) {
+		if ( ! is_object( $order ) || ! method_exists( $order, 'get_meta' ) || ! method_exists( $order, 'get_status' ) ) {
+			return false;
+		}
+		if ( in_array( (string) $order->get_status(), array( 'cancelled', 'refunded', 'failed', 'trash' ), true ) ) {
+			return false;
+		}
+		if ( 'yes' === (string) $order->get_meta( '_mobo_order_submitted', true ) || absint( $order->get_meta( '_mobo_order_id', true ) ) > 0 ) {
+			return false;
+		}
+		$status = preg_replace( '/[^a-z0-9_\-]/', '', strtolower( (string) $order->get_meta( '_mobo_order_submit_status', true ) ) );
+		return ! in_array( $status, array( 'dismissed_stale', 'held_stale', 'stale_released', 'not_mobo', 'success' ), true );
+	}
+
 	/** @return array */
 	public static function get_list() {
 		$list = get_option( self::OPTION, array() );
@@ -129,7 +175,7 @@ final class Mobo_Core_Address_Attention {
 		if ( ! function_exists( 'current_user_can' ) || ! current_user_can( 'manage_woocommerce' ) ) {
 			return;
 		}
-		$list = self::get_list();
+		$list = self::prune_list( self::get_list() );
 		if ( empty( $list ) ) {
 			return;
 		}
