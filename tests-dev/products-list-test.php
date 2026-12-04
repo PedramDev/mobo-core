@@ -199,9 +199,9 @@ $owner_queries = array_filter( $GLOBALS['t_queries'], function ( $q ) { return i
 $conn_queries  = array_filter( $GLOBALS['t_queries'], function ( $q ) { return in_array( $q, array( 'list_all', 'get_by_id' ), true ); } );
 check( 1 === count( $owner_queries ) && false !== strpos( reset( $owner_queries ), 'IN (10,11,12,13)' ), 'one owner query for the whole page (no per-row queries): ' . count( $owner_queries ) );
 check( 1 === count( $conn_queries ), 'one Connection query for every owner on the page' );
-check( false !== strpos( $states[10]['mobo_core_product'], 'shop-one.example' ) && false !== strpos( $states[10]['mobo_core_product'], 'title="محصول متصل به موبو — اتصال مالک: shop-one.example"' ), 'single-Connection-style product: its Connection name with the tooltip kept' );
+check( false !== strpos( $states[10]['mobo_core_product'], 'shop-one.example' ) && false !== strpos( $states[10]['mobo_core_product'], 'title="محصول متصل به منبع — اتصال مالک: shop-one.example"' ), 'single-Connection-style product: its Connection name with the tooltip kept (placeholder name: «منبع» brand fallback)' );
 check( false !== strpos( $states[11]['mobo_core_product'], 'فروشگاه دوم' ) && false === strpos( $states[11]['mobo_core_product'], '<b>' ), 'Connection 2 product: its own name, escaped' );
-check( false !== strpos( $states[12]['mobo_core_product'], 'موبویی' ) && isset( $states[12]['mobo_core_connection_unavailable'] ), 'unknown owner Connection: «موبویی» plus «اتصال آماده نیست»' );
+check( false !== strpos( $states[12]['mobo_core_product'], '> منبع</span>' ) && isset( $states[12]['mobo_core_connection_unavailable'] ), 'unknown owner Connection: «منبع» plus «اتصال آماده نیست»' );
 check( array() === $states[13], 'a non-Mobo product gets no badge' );
 $GLOBALS['t_rows'][33] = row( 33, 2, 'g33' );
 $GLOBALS['t_posts'][33] = new WP_Post( 33 );

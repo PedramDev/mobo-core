@@ -99,7 +99,7 @@ $sv->invoke( $qi, array( 'success' => true, 'processed' => 3, 'applied' => 1, 'f
 check( 'a batch with an applied event moves the stamp', isset( Mobo_Core_Settings::$o['mobo_core_last_product_update_at'] ) );
 $hr = file_get_contents( $inc . 'class-mobo-core-health-reporter.php' );
 check( 'health report carries lastProductUpdateAt and manualSyncStatus', false !== strpos( $hr, "'lastProductUpdateAt'" ) && false !== strpos( $hr, "'manualSyncStatus'" ) );
-check( 'admin shows two honest values', false !== strpos( $adm, "'آخرین Sync کامل موفق'" ) && false !== strpos( $adm, "'آخرین تغییر موبو که کامل اعمال شد'" ) && false !== strpos( $adm, "'Sync کامل در حال اجراست'" ) );
+check( 'admin shows two honest values', false !== strpos( $adm, "'آخرین Sync کامل موفق'" ) && false !== strpos( $adm, "'آخرین تغییر ' . \$brand . ' که کامل اعمال شد'" ) && false !== strpos( $adm, "'Sync کامل در حال اجراست'" ) );
 check( 'option cleared on connection reset and uninstall', false !== strpos( file_get_contents( $inc . 'class-mobo-core-connection-settings.php' ), "'mobo_core_last_product_update_at'," ) && false !== strpos( file_get_contents( dirname( $inc ) . '/uninstall.php' ), "delete_option( 'mobo_core_last_product_update_at' );" ) );
 
 echo "[7] shipping diagnostics report survives lowercased keys\n";

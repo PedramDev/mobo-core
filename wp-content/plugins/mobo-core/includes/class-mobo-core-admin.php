@@ -198,6 +198,24 @@ class Mobo_Core_Admin {
 		return $this->requested_admin_connection_id();
 	}
 
+	/**
+	 * Source brand name for admin texts (plain text; escape at output).
+	 *
+	 * @param int|array $connection Connection the text is about: its id (0 = the selected admin
+	 *                              Connection) or an already loaded Connection row (no query).
+	 * @return string
+	 */
+	private function brand( $connection = 0 ) {
+		if ( ! class_exists( 'Mobo_Core_Source_Brand' ) ) {
+			return 'منبع';
+		}
+		if ( is_array( $connection ) ) {
+			return Mobo_Core_Source_Brand::from_row( $connection );
+		}
+		$connection_id = absint( $connection );
+		return Mobo_Core_Source_Brand::name( $connection_id > 0 ? $connection_id : $this->current_admin_connection_id() );
+	}
+
 	/** @return array|null */
 	private function current_admin_connection() {
 		$id = $this->current_admin_connection_id();
@@ -394,12 +412,13 @@ class Mobo_Core_Admin {
 	 * @return array<string,string>
 	 */
 	private function get_advanced_navigation_items() {
+		$brand = $this->brand();
 		return array(
 			'filters'       => 'فیلتر محصولات',
 			'queue'         => 'سرعت و صف‌ها',
 			'image-refresh' => 'نوسازی تصاویر',
 			'cron'          => 'Cron و Worker',
-			'checkout'      => 'سفارش موبو',
+			'checkout'      => 'سفارش ' . $brand,
 			'sms'           => 'پیامک',
 		);
 	}
@@ -467,10 +486,10 @@ class Mobo_Core_Admin {
 		$authority = $this->product_list_identity_authority_status();
 		$connections = $this->product_list_connections();
 		?>
-		<label class="screen-reader-text" for="mobo-core-product-source-filter">فیلتر محصولات بر اساس مالکیت موبو و اتصال مالک</label>
+		<label class="screen-reader-text" for="mobo-core-product-source-filter">فیلتر محصولات بر اساس منبع و اتصال مالک</label>
 		<select name="mobo_core_product_source" id="mobo-core-product-source-filter" <?php disabled( empty( $authority['available'] ) ); ?>>
 			<option value="" <?php selected( '', $selected ); ?>>همه محصولات</option>
-			<option value="mobo" <?php selected( 'mobo', $selected ); ?>>همه اتصال‌ها (همه محصولات موبویی)</option>
+			<option value="mobo" <?php selected( 'mobo', $selected ); ?>>همه اتصال‌ها (همه محصولات متصل به منبع)</option>
 			<?php foreach ( $connections as $connection_id => $connection ) : ?>
 				<?php
 				$option_value = 'connection_' . absint( $connection_id );
@@ -481,10 +500,10 @@ class Mobo_Core_Admin {
 				?>
 				<option value="<?php echo esc_attr( $option_value ); ?>" <?php selected( $option_value, $selected ); ?>><?php echo esc_html( $option_label ); ?></option>
 			<?php endforeach; ?>
-			<option value="non_mobo" <?php selected( 'non_mobo', $selected ); ?>>محصولات غیر موبویی</option>
+			<option value="non_mobo" <?php selected( 'non_mobo', $selected ); ?>>محصولات بدون منبع</option>
 		</select>
 		<?php if ( empty( $authority['available'] ) ) : ?>
-			<span class="description mobo-product-source-filter-note">هویت موبو موقتاً قابل خواندن نیست؛ فیلتر اعمال نشده است. ابتدا سلامت ذخیره‌سازی MoboCore را بررسی کنید.</span>
+			<span class="description mobo-product-source-filter-note">هویت منبع محصولات موقتاً قابل خواندن نیست؛ فیلتر اعمال نشده است. ابتدا سلامت ذخیره‌سازی MoboCore را بررسی کنید.</span>
 		<?php endif; ?>
 		<?php
 	}
@@ -903,14 +922,16 @@ class Mobo_Core_Admin {
 			return $post_states;
 		}
 
-		/* The owning Connection's name (also on single-Connection stores); «موبویی» only
-		 * while the owner cannot be named (unknown / removed Connection). */
+		/* The owning Connection's name (also on single-Connection stores); its Source brand
+		 * (Mobo_Core_Source_Brand, «منبع» fallback) only while the owner cannot be named
+		 * (unknown / removed Connection). */
 		$connection_label = trim( (string) ( $context['connectionLabel'] ?? '' ) );
-		$badge_text  = '' !== $connection_label ? $connection_label : 'موبویی';
-		$badge_title = '' !== $connection_label ? 'محصول متصل به موبو — اتصال مالک: ' . $connection_label : 'محصول متصل به موبو';
+		$brand       = $this->brand( is_array( $context['owner'] ?? null ) ? $context['owner'] : array() ); /* batch-loaded row: no per-row query */
+		$badge_text  = '' !== $connection_label ? $connection_label : $brand;
+		$badge_title = '' !== $connection_label ? 'محصول متصل به ' . $brand . ' — اتصال مالک: ' . $connection_label : 'محصول متصل به ' . $brand;
 		$post_states['mobo_core_product'] = '<span class="mobo-product-state" title="' . esc_attr( $badge_title ) . '"><span class="dashicons dashicons-update-alt" aria-hidden="true"></span> ' . esc_html( $badge_text ) . '</span>';
 		if ( ! empty( $context['excluded'] ) ) {
-			$post_states['mobo_core_excluded'] = '<span class="mobo-excluded-state" title="این محصول موبویی است اما از تغییرات خودکار منبع مستثنا شده است">مستثنا از همگام‌سازی</span>';
+			$post_states['mobo_core_excluded'] = '<span class="mobo-excluded-state" title="این محصول از ' . esc_attr( $brand ) . ' است اما از تغییرات خودکار منبع مستثنا شده است">مستثنا از همگام‌سازی</span>';
 		}
 		if ( empty( $context['mutationReady'] ) ) {
 			$post_states['mobo_core_connection_unavailable'] = '<span class="mobo-connection-state" title="اتصال مالک این محصول برای تغییرات MoboCore آماده نیست">اتصال آماده نیست</span>';
@@ -987,24 +1008,26 @@ class Mobo_Core_Admin {
 		if ( ! $post instanceof WP_Post || 'product' !== $post->post_type || ! current_user_can( 'edit_post', $post->ID ) ) { return $actions; }
 		$context = $this->product_list_product_context( $post->ID );
 		if ( empty( $context['available'] ) || empty( $context['isMobo'] ) ) { return $actions; }
+		$brand = $this->brand( is_array( $context['owner'] ?? null ) ? $context['owner'] : array() );
 		if ( ! empty( $context['excluded'] ) ) {
-			$actions['mobo_pricing'] = '<span class="mobo-pricing-row-action-disabled" title="محصول در استثناهای همگام‌سازی است و از قیمت‌گذاری منبع خارج شده است">قیمت‌گذاری موبو: مستثنا</span>';
+			$actions['mobo_pricing'] = '<span class="mobo-pricing-row-action-disabled" title="محصول در استثناهای همگام‌سازی است و از قیمت‌گذاری منبع خارج شده است">قیمت‌گذاری ' . esc_html( $brand ) . ': مستثنا</span>';
 			return $actions;
 		}
 		if ( empty( $context['mutationReady'] ) ) {
-			$actions['mobo_pricing'] = '<span class="mobo-pricing-row-action-disabled" title="اتصال مالک محصول فعال/آماده نیست">قیمت‌گذاری موبو: اتصال آماده نیست</span>';
+			$actions['mobo_pricing'] = '<span class="mobo-pricing-row-action-disabled" title="اتصال مالک محصول فعال/آماده نیست">قیمت‌گذاری ' . esc_html( $brand ) . ': اتصال آماده نیست</span>';
 			return $actions;
 		}
 		$state = isset( $context['pricing'] ) && is_array( $context['pricing'] ) ? $context['pricing'] : array();
 		$actions['mobo_pricing'] = sprintf(
-			'<a href="#" class="mobo-pricing-row-action" data-product-id="%1$d" data-product-name="%2$s" data-mode="%3$s" data-value="%4$s" data-owner-id="%5$d" data-connection-label="%6$s" data-global-description="%7$s">قیمت‌گذاری موبو</a>',
+			'<a href="#" class="mobo-pricing-row-action" data-product-id="%1$d" data-product-name="%2$s" data-mode="%3$s" data-value="%4$s" data-owner-id="%5$d" data-connection-label="%6$s" data-global-description="%7$s">قیمت‌گذاری %8$s</a>',
 			absint( $post->ID ),
 			esc_attr( get_the_title( $post->ID ) ),
 			esc_attr( (string) ( $state['mode'] ?? 'global' ) ),
 			esc_attr( (string) ( $state['value'] ?? '' ) ),
 			absint( $context['ownerId'] ?? 0 ),
 			esc_attr( (string) ( $context['connectionLabel'] ?? '' ) ),
-			esc_attr( $this->product_list_global_pricing_summary( absint( $context['ownerId'] ?? 0 ) ) )
+			esc_attr( $this->product_list_global_pricing_summary( absint( $context['ownerId'] ?? 0 ) ) ),
+			esc_html( $brand )
 		);
 		return $actions;
 	}
@@ -1017,7 +1040,7 @@ class Mobo_Core_Admin {
 		?>
 		<div id="mobo-pricing-modal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:100100;align-items:center;justify-content:center">
 			<div role="dialog" aria-modal="true" aria-labelledby="mobo-pricing-title" style="direction:rtl;background:#fff;width:min(480px,calc(100vw - 32px));border-radius:10px;box-shadow:0 18px 60px rgba(0,0,0,.25);padding:22px">
-				<h2 id="mobo-pricing-title" style="margin:0 0 8px">قیمت‌گذاری اختصاصی موبو</h2>
+				<h2 id="mobo-pricing-title" style="margin:0 0 8px">قیمت‌گذاری اختصاصی محصول</h2>
 				<p id="mobo-pricing-product" style="margin:0 0 6px;font-weight:600"></p>
 				<p id="mobo-pricing-connection" style="margin:0 0 14px;color:#646970"></p>
 				<label style="display:block;margin:10px 0"><input type="radio" name="mobo_pricing_mode" value="global"> استفاده از تنظیمات عمومی اتصال مالک</label>
@@ -1026,8 +1049,8 @@ class Mobo_Core_Admin {
 				 * 10.33.67 precedence the parent percentage also wins over a variation's add-on. */
 				$legacy_precedence = class_exists( 'Mobo_Core_Pricing_Legacy_Semantics' ) && Mobo_Core_Pricing_Legacy_Semantics::legacy_markup_precedence();
 				$custom_scope = $legacy_precedence
-					? 'سود اختصاصی درصدی برای این محصول و همه‌ی تنوع‌های موبویی آن (حالت سازگار با نسخه‌ی قبلی: سود ثابت واریانت‌ها هم نادیده گرفته می‌شود)'
-					: 'سود اختصاصی درصدی برای این محصول و تنوع‌های موبویی آن (به‌جز واریانت‌هایی که سود اختصاصی خودشان را دارند)';
+					? 'سود اختصاصی درصدی برای این محصول و همه‌ی تنوع‌های متصل آن (حالت سازگار با نسخه‌ی قبلی: سود ثابت واریانت‌ها هم نادیده گرفته می‌شود)'
+					: 'سود اختصاصی درصدی برای این محصول و تنوع‌های متصل آن (به‌جز واریانت‌هایی که سود اختصاصی خودشان را دارند)';
 				?>
 				<label style="display:block;margin:10px 0"><input type="radio" name="mobo_pricing_mode" value="custom"> <?php echo esc_html( $custom_scope ); ?></label>
 				<div id="mobo-pricing-custom-wrap" style="margin:12px 0"><label for="mobo-pricing-value">درصد سود اختصاصی</label><div style="display:flex;align-items:center;gap:6px;margin-top:6px"><input id="mobo-pricing-value" type="number" min="0" max="10000" step="0.01" style="width:150px" inputmode="decimal"><strong>%</strong></div></div>
@@ -1074,7 +1097,7 @@ class Mobo_Core_Admin {
 			'Product pricing override metadata is malformed.'       => 'اطلاعات ذخیره‌شده‌ی سود اختصاصی این محصول خراب است.',
 			'Product is invalid.'                                   => 'محصول نامعتبر است.',
 			'Excluded Mobo products cannot be repriced.'            => 'محصول مستثنا از همگام‌سازی قابل قیمت‌گذاری نیست.',
-			'Only Mobo-owned products can use this pricing override.' => 'سود اختصاصی فقط برای محصولات موبویی قابل استفاده است.',
+			'Only Mobo-owned products can use this pricing override.' => 'سود اختصاصی فقط برای محصولات متصل به منبع قابل استفاده است.',
 			'Pricing override mode is invalid.'                     => 'نوع قیمت‌گذاری انتخاب‌شده نامعتبر است.',
 			'Product Connection ownership is unavailable; pricing override was not queued.' => 'اتصال مالک این محصول مشخص نیست؛ درخواست قیمت‌گذاری ثبت نشد.',
 			'Product Connection ownership is unavailable; pending pricing override cannot run.' => 'اتصال مالک این محصول مشخص نیست؛ درخواست قیمت‌گذاری در صف اجرا نشد.',
@@ -1116,10 +1139,10 @@ class Mobo_Core_Admin {
 		}
 		$context = $this->product_list_product_context( $product_id );
 		if ( empty( $context['available'] ) ) {
-			wp_send_json_error( array( 'message' => 'هویت/مالکیت موبو در حال حاضر قابل اثبات نیست؛ قیمت‌گذاری انجام نشد.' ), 503 );
+			wp_send_json_error( array( 'message' => 'هویت/مالکیت منبع این محصول در حال حاضر قابل اثبات نیست؛ قیمت‌گذاری انجام نشد.' ), 503 );
 		}
 		if ( empty( $context['isMobo'] ) ) {
-			wp_send_json_error( array( 'message' => 'این محصول موبویی نیست؛ قیمت‌گذاری موبو روی آن انجام نمی‌شود.' ), 409 );
+			wp_send_json_error( array( 'message' => 'این محصول به منبعی متصل نیست؛ قیمت‌گذاری اختصاصی روی آن انجام نمی‌شود.' ), 409 );
 		}
 		if ( absint( $context['ownerId'] ?? 0 ) <= 0 ) {
 			wp_send_json_error( array( 'message' => 'اتصال مالک این محصول قابل تشخیص نیست؛ قیمت‌گذاری انجام نشد.' ), 409 );
@@ -1156,7 +1179,7 @@ class Mobo_Core_Admin {
 		if ( ! empty( $result['queued'] ) ) {
 			wp_send_json_success( array( 'status' => 'queued', 'message' => 'درخواست ذخیره شد و برای اجرای امن پس از آزاد شدن قفل محصول در صف قرار گرفت.' ) );
 		}
-		$message = sprintf( 'سیاست قیمت‌گذاری ذخیره شد و روی %d مورد موبویی اعمال شد.', isset( $result['processed'] ) ? absint( $result['processed'] ) : 0 );
+		$message = sprintf( 'سیاست قیمت‌گذاری ذخیره شد و روی %1$d مورد از %2$s اعمال شد.', isset( $result['processed'] ) ? absint( $result['processed'] ) : 0, $this->brand( absint( $context['ownerId'] ?? 0 ) ) );
 		if ( ! empty( $result['skipped'] ) ) {
 			$message .= sprintf( ' %d مورد (بدون قیمت ذخیره‌شده‌ی منبع، یا پیش‌نویس/خصوصی) دست‌نخورده ماند و با همگام‌سازی بعدی قیمت می‌گیرد.', absint( $result['skipped'] ) );
 		}
@@ -1272,6 +1295,7 @@ class Mobo_Core_Admin {
 	 * @return void
 	 */
 	public function render() {
+		$brand = $this->brand();
 		if ( ! current_user_can( 'manage_options' ) ) {
 			wp_die( esc_html__( 'شما دسترسی لازم را ندارید.', 'mobo-core' ) );
 		}
@@ -1326,13 +1350,13 @@ class Mobo_Core_Admin {
 			'purchase'    => array( 'خرید و فعال‌سازی', 'مدیریت خرید، فعال‌سازی و راهنمای راه‌اندازی سرویس.' ),
 			'product'     => array( 'تنظیمات محصول', 'کنترل رفتار همگام‌سازی محصول، موجودی، قیمت و تصاویر.' ),
 			'categories'  => array( 'دسته‌بندی‌ها', 'مدیریت نگاشت و سیاست همگام‌سازی دسته‌بندی‌های ووکامرس.' ),
-			'pricing'     => array( 'قیمت‌گذاری', 'مدیریت سیاست‌ها و قواعد قیمت‌گذاری محصولات موبویی.' ),
+			'pricing'     => array( 'قیمت‌گذاری', 'مدیریت سیاست‌ها و قواعد قیمت‌گذاری محصولات ' . $brand . '.' ),
 			'filters'     => array( 'فیلتر محصولات', 'استثناهای همگام‌سازی را برای محصولاتی مدیریت کنید که منبع نباید آن‌ها را تغییر دهد.' ),
 			'queue'       => array( 'سرعت و صف‌ها', 'تنظیم ظرفیت پردازش برای هماهنگی با توان هاست.' ),
-			'sync-health' => array( 'سلامت همگام‌سازی', 'وضعیت عملیاتی فعلی محصولات موبویی و مسیر بازیابی موارد ناهماهنگ.' ),
+			'sync-health' => array( 'سلامت همگام‌سازی', 'وضعیت عملیاتی فعلی محصولات ' . $brand . ' و مسیر بازیابی موارد ناهماهنگ.' ),
 			'image-refresh' => array( 'نوسازی تصاویر', 'اجرای چرخه امن دریافت مجدد، جایگزینی WebP و پاک‌سازی کنترل‌شده رسانه‌های قدیمی.' ),
 			'cron'        => array( 'Cron و Worker', 'بررسی اجرای زمان‌بندی‌شده و Workerهای MoboCore.' ),
-			'checkout'    => array( 'سفارش موبو', 'کنترل ثبت خودکار، اعتبارسنجی، آدرس و روش ارسال سفارش موبویی.' ),
+			'checkout'    => array( 'سفارش ' . $brand, 'کنترل ثبت خودکار، اعتبارسنجی، آدرس و روش ارسال سفارش‌های ' . $brand . '.' ),
 			'sms'         => array( 'پیامک', 'مدیریت پیامک سفارش و هشدار موجودی کیف پول.' ),
 			'health'      => array( 'سلامت سایت', 'بررسی پیش‌نیازهای فنی اثرگذار بر اجرای MoboCore.' ),
 			'data-health' => array( 'سلامت داده', 'یافتن و ترمیم امن داده‌های خراب‌شده محصولات، با پیش‌نمایش، پشتیبان و امکان بازگردانی.' ),
@@ -1494,6 +1518,7 @@ class Mobo_Core_Admin {
 	 * @return void
 	 */
 	private function render_dashboard_tab( $status ) {
+		$brand = $this->brand();
 		$is_running = ! empty( $status['isRunning'] );
 		$is_waiting = ! empty( $status['isWaitingForPortal'] );
 		$is_done    = ! empty( $status['isDone'] );
@@ -1742,7 +1767,7 @@ class Mobo_Core_Admin {
 					<?php if ( $duplicate_groups_count > 0 ) : ?>
 						<div class="mobo-message mobo-message-error mobo-duplicate-incident">
 							<strong>محصول تکراری نیاز به تصمیم دارد.</strong>
-							<p><?php echo esc_html( sprintf( '%d شناسه محصول موبو هم‌زمان روی چند محصول ووکامرس فعال دیده شده است. برای جلوگیری از بروزرسانی اشتباه، فقط محصول اصلی پردازش می‌شود تا نسخه‌های تکراری تعیین تکلیف شوند.', absint( $duplicate_groups_count ) ) ); ?></p>
+							<p><?php echo esc_html( sprintf( '%1$d شناسه محصول %2$s هم‌زمان روی چند محصول ووکامرس فعال دیده شده است. برای جلوگیری از بروزرسانی اشتباه، فقط محصول اصلی پردازش می‌شود تا نسخه‌های تکراری تعیین تکلیف شوند.', absint( $duplicate_groups_count ), $brand ) ); ?></p>
 							<?php $duplicate_groups = Mobo_Core_Product_Concurrency::get_duplicate_product_groups( 3 ); ?>
 							<?php if ( ! empty( $duplicate_groups ) ) : ?>
 								<div class="mobo-duplicate-groups">
@@ -1944,7 +1969,7 @@ class Mobo_Core_Admin {
 			</div>
 		</details>
 		<details class="mobo-admin-details mobo-dashboard-technical-details mobo-dashboard-wallet-details">
-			<summary>کیف پول موبو و هشدار موجودی</summary>
+			<summary>کیف پول <?php echo esc_html( $brand ); ?> و هشدار موجودی</summary>
 			<div class="mobo-admin-details__body">
 				<?php $this->render_wallet_alert_dashboard_card(); ?>
 			</div>
@@ -1959,6 +1984,7 @@ class Mobo_Core_Admin {
 	 * @return void
 	 */
 	private function render_purchase_tab() {
+		$brand = $this->brand();
 		$purchase_url    = defined( 'MOBO_CORE_PURCHASE_URL' ) ? MOBO_CORE_PURCHASE_URL : 'https://codeya.ir/';
 		$github_url      = defined( 'MOBO_CORE_GITHUB_URL' ) ? MOBO_CORE_GITHUB_URL : 'https://github.com/PedramDev/mobo-core';
 		$sales_phone     = defined( 'MOBO_CORE_SALES_PHONE' ) ? MOBO_CORE_SALES_PHONE : '+989124508218';
@@ -2087,7 +2113,7 @@ class Mobo_Core_Admin {
 				<div class="mobo-admin-details__body">
 					<div class="mobo-note">
 						Backend و Source قبل از Provisioning داخل افزونه تعریف نشده‌اند و بعد از تأیید، با درخواست امضاشده سرویس مرکزی روی همان Connection ذخیره می‌شوند.<br>
-						داده‌های احتمالی شامل دامنه سایت، Token، وضعیت لایسنس، اطلاعات محصول و تنوع، وضعیت صف‌ها، گزارش سلامت، وب‌هوک‌ها و اطلاعات لازم برای بررسی یا ثبت سفارش موبویی است. ثبت Token مسیر آماده‌سازی Connection را ایجاد می‌کند؛ تبادل‌های runtime فقط وقتی انجام می‌شوند که همان Connection برای runtime فعال باشد و قابلیت مربوطه واقعاً استفاده شود. معتبر بودن قالب کد امنیتی در این صفحه به معنی تأیید زنده وب‌هوک نیست؛ وضعیت واقعی وب‌هوک از صفحه «اتصال و لایسنس» بررسی می‌شود.
+						داده‌های احتمالی شامل دامنه سایت، Token، وضعیت لایسنس، اطلاعات محصول و تنوع، وضعیت صف‌ها، گزارش سلامت، وب‌هوک‌ها و اطلاعات لازم برای بررسی یا ثبت سفارش در <?php echo esc_html( $brand ); ?> است. ثبت Token مسیر آماده‌سازی Connection را ایجاد می‌کند؛ تبادل‌های runtime فقط وقتی انجام می‌شوند که همان Connection برای runtime فعال باشد و قابلیت مربوطه واقعاً استفاده شود. معتبر بودن قالب کد امنیتی در این صفحه به معنی تأیید زنده وب‌هوک نیست؛ وضعیت واقعی وب‌هوک از صفحه «اتصال و لایسنس» بررسی می‌شود.
 					</div>
 					<div class="mobo-purchase-actions">
 						<a class="mobo-btn mobo-btn-light" href="<?php echo esc_url( $github_url ); ?>" target="_blank" rel="noopener noreferrer">مشاهده سورس در GitHub</a>
@@ -2396,6 +2422,7 @@ class Mobo_Core_Admin {
 	 * @return void
 	 */
 	private function render_connection_tab() {
+		$brand = $this->brand();
 		$connection        = $this->current_admin_connection();
 		$connection_id     = is_array( $connection ) ? absint( $connection['id'] ?? 0 ) : 0;
 		$source_key        = is_array( $connection ) ? sanitize_key( (string) ( $connection['source_key'] ?? '' ) ) : '';
@@ -2702,7 +2729,7 @@ class Mobo_Core_Admin {
                         if (!form) { return; }
                         form.addEventListener('submit', function (e) {
                             var box = form.querySelector('[data-mobo-money-enable]');
-                            if (box && box.checked && !window.confirm('تبدیل ارز فعال شود؟ قیمت محصولات موبو در همگام‌سازی بعدی با ضریب تبدیل نوشته می‌شوند.')) {
+                            if (box && box.checked && !window.confirm(<?php echo wp_json_encode( 'تبدیل ارز فعال شود؟ قیمت محصولات ' . $brand . ' در همگام‌سازی بعدی با ضریب تبدیل نوشته می‌شوند.' ); ?>)) {
                                 e.preventDefault();
                             }
                         });
@@ -3174,6 +3201,7 @@ class Mobo_Core_Admin {
 
 	/** Manager-friendly checkout overview. */
 	private function render_checkout_tab() {
+		$brand = $this->brand();
 		$validator = class_exists( 'Mobo_Core_Checkout_Validator' ) ? new Mobo_Core_Checkout_Validator() : null;
 		$order_enabled = Mobo_Core_Order_Submission_Policy::is_enabled();
 		$checkout_enabled = Mobo_Core_Settings::enabled( 'mobo_core_checkout_validation_enabled', '0' );
@@ -3193,12 +3221,12 @@ class Mobo_Core_Admin {
 			<div class="mobo-ux-summary-grid">
 				<?php $this->status_box( 'ثبت خودکار سفارش', $order_enabled ? 'روشن' : 'خاموش' ); ?>
 				<?php $this->status_box( 'Trigger ثبت خودکار', 'WooCommerce processing' ); ?>
-				<?php $this->status_box( 'سفارش قابل ارسال', 'فقط تماماً موبو + یک Connection' ); ?>
+				<?php $this->status_box( 'سفارش قابل ارسال', 'فقط تماماً ' . $brand . ' + یک Connection' ); ?>
 				<?php $this->status_box( 'کنترل‌های اختیاری قبل از پرداخت', $checkout_enabled ? ( $optional_checks . ' فعال' ) : 'خاموش' ); ?>
-				<?php $this->status_box( 'بررسی سبد موبو', $cart_enabled ? 'روشن' : 'خاموش' ); ?>
+				<?php $this->status_box( 'بررسی سبد ' . $brand, $cart_enabled ? 'روشن' : 'خاموش' ); ?>
 				<?php $this->status_box( 'اعتبارسنجی خارجی', $external_enabled ? ( '' !== $external_url ? 'روشن' : 'روشن / URL تنظیم نشده' ) : 'خاموش' ); ?>
 				<?php $this->status_box( 'Resolver آدرس', ! empty( $readiness['resolverReady'] ) ? 'Backend مرکزی' : 'در دسترس نیست' ); ?>
-				<?php $this->status_box( 'روش‌های ارسال موبو', absint( isset( $readiness['shippingCount'] ) ? $readiness['shippingCount'] : 0 ) ); ?>
+				<?php $this->status_box( 'روش‌های ارسال ' . $brand, absint( isset( $readiness['shippingCount'] ) ? $readiness['shippingCount'] : 0 ) ); ?>
 				<?php $this->status_box( 'نگاشت روش‌های فعال WooCommerce', absint( isset( $readiness['shippingMapped'] ) ? $readiness['shippingMapped'] : 0 ) . ' از ' . absint( isset( $readiness['shippingRequired'] ) ? $readiness['shippingRequired'] : 0 ) ); ?>
 			</div>
 			<?php if ( $order_enabled && ! $ready ) : ?>
@@ -3206,9 +3234,9 @@ class Mobo_Core_Admin {
 			<?php elseif ( $order_enabled ) : ?>
 				<div class="mobo-message mobo-message-success">پیش‌نیازهای محلی ثبت خودکار آماده‌اند. این وضعیت، دسترسی لحظه‌ای شبکه یا موفقیت خرید واقعی در Source را تضمین نمی‌کند؛ آن بخش فقط با اجرای runtime قابل اثبات است.</div>
 			<?php else : ?>
-				<div class="mobo-message mobo-message-info">ثبت خودکار خاموش است. Checkout طبق رفتار عادی WooCommerce ادامه می‌دهد و سفارش‌ها به موبو ارسال نمی‌شوند.</div>
+				<div class="mobo-message mobo-message-info">ثبت خودکار خاموش است. Checkout طبق رفتار عادی WooCommerce ادامه می‌دهد و سفارش‌ها به <?php echo esc_html( $brand ); ?> ارسال نمی‌شوند.</div>
 			<?php endif; ?>
-			<div class="mobo-note"><strong>سیاست Fail-Closed سفارش:</strong> فقط سفارش <strong>تماماً موبو</strong> که مالکیت آن به یک Connection مشخص قابل انتساب باشد برای ثبت در موبو واجد شرایط است. سفارش ترکیبی، غیرموبو یا Multi-Connection هیچ بخشی را به موبو ارسال نمی‌کند.</div>
+			<div class="mobo-note"><strong>سیاست Fail-Closed سفارش:</strong> فقط سفارش <strong>تماماً <?php echo esc_html( $brand ); ?></strong> که مالکیت آن به یک Connection مشخص قابل انتساب باشد برای ثبت در <?php echo esc_html( $brand ); ?> واجد شرایط است. سفارش ترکیبی، سفارش بدون محصول <?php echo esc_html( $brand ); ?> یا Multi-Connection هیچ بخشی را به <?php echo esc_html( $brand ); ?> ارسال نمی‌کند.</div>
 		</div>
 		<details class="mobo-admin-details mobo-ux-secondary-details">
 			<summary>تنظیمات، نگاشت آدرس و روش‌های ارسال</summary>
@@ -3218,6 +3246,7 @@ class Mobo_Core_Admin {
 	}
 
 	private function render_checkout_technical_tab() {
+		$brand = $this->brand();
 		$validator = class_exists( 'Mobo_Core_Checkout_Validator' ) ? new Mobo_Core_Checkout_Validator() : null;
 		$status    = $validator ? $validator->get_last_status() : array();
 		$last      = isset( $status['lastResult'] ) && is_array( $status['lastResult'] ) ? $status['lastResult'] : array();
@@ -3254,7 +3283,7 @@ class Mobo_Core_Admin {
 
 			<?php if ( ! empty( $poina_allowlist_status['installed'] ) ) : ?>
 				<div class="mobo-alert mobo-alert-warning">
-					افزونه <code>poina-domain-allowlist</code> روی این سایت پیدا شد<?php echo ! empty( $poina_allowlist_status['active'] ) ? ' و فعال است' : ' اما فعال نیست'; ?>. اگر این افزونه درخواست‌های خروجی را محدود می‌کند، دامنه‌های provision‌شده روی Connection باید به allowlist آن اضافه شوند؛ در غیر این صورت عملیات‌هایی مثل دریافت اطلاعات لایسنس/MoboCore، ورود به موبو، بررسی سبد موبو و ثبت سفارش خودکار ممکن است انجام نشوند.
+					افزونه <code>poina-domain-allowlist</code> روی این سایت پیدا شد<?php echo ! empty( $poina_allowlist_status['active'] ) ? ' و فعال است' : ' اما فعال نیست'; ?>. اگر این افزونه درخواست‌های خروجی را محدود می‌کند، دامنه‌های provision‌شده روی Connection باید به allowlist آن اضافه شوند؛ در غیر این صورت عملیات‌هایی مثل دریافت اطلاعات لایسنس/MoboCore، ورود به <?php echo esc_html( $brand ); ?>، بررسی سبد <?php echo esc_html( $brand ); ?> و ثبت سفارش خودکار ممکن است انجام نشوند.
 				</div>
 			<?php endif; ?>
 
@@ -3278,14 +3307,14 @@ class Mobo_Core_Admin {
 					</div>
 
 					<div class="mobo-note">
-						اگر ثبت سفارش خودکار موبو خاموش باشد، Checkout کاملاً با رفتار عادی WooCommerce کار می‌کند. برای ثبت خودکار، آدرس native سفارش توسط Resolver مرکزی MoboCore تبدیل می‌شود؛ در این صفحه فقط credentialها، اطلاعات فرستنده و نگاشت روش‌های ارسال را کامل کنید.
+						اگر ثبت خودکار سفارش در <?php echo esc_html( $brand ); ?> خاموش باشد، Checkout کاملاً با رفتار عادی WooCommerce کار می‌کند. برای ثبت خودکار، آدرس native سفارش توسط Resolver مرکزی MoboCore تبدیل می‌شود؛ در این صفحه فقط credentialها، اطلاعات فرستنده و نگاشت روش‌های ارسال را کامل کنید.
 					</div>
 				</div>
 
 				<?php if ( ! empty( $portal_webhook_delivery_status ) || ! empty( $remote_shipping_snapshot ) ) : ?>
 					<div class="mobo-card">
 						<div class="mobo-card-head">
-							<h2>وضعیت MoboCore و روش‌های ارسال موبو</h2>
+							<h2>وضعیت MoboCore و روش‌های ارسال <?php echo esc_html( $brand ); ?></h2>
 							<p>این بخش تغییراتی را نشان می‌دهد که از MoboCore مرکزی یا webhook سیستمی دریافت شده‌اند. اعمال نهایی تغییرات روش ارسال باید توسط مدیر انجام شود.</p>
 						</div>
 						<div class="mobo-status-grid">
@@ -3296,16 +3325,16 @@ class Mobo_Core_Admin {
 							<?php endif; ?>
 							<?php if ( ! empty( $remote_shipping_snapshot ) && is_array( $remote_shipping_snapshot ) ) : ?>
 								<?php $shipping_items = isset( $remote_shipping_snapshot['shippings'] ) && is_array( $remote_shipping_snapshot['shippings'] ) ? $remote_shipping_snapshot['shippings'] : array(); ?>
-								<?php $this->status_box( 'آخرین تغییر روش‌های ارسال موبو', $remote_shipping_changed_at > 0 ? Mobo_Core_Iran_Date::format( 'Y-m-d H:i:s', $remote_shipping_changed_at ) : 'دریافت شده' ); ?>
+								<?php $this->status_box( 'آخرین تغییر روش‌های ارسال ' . $brand, $remote_shipping_changed_at > 0 ? Mobo_Core_Iran_Date::format( 'Y-m-d H:i:s', $remote_shipping_changed_at ) : 'دریافت شده' ); ?>
 								<?php $this->status_box( 'تعداد روش‌های ارسال دریافت‌شده', count( $shipping_items ) ); ?>
 							<?php endif; ?>
 						</div>
 						<?php if ( ! empty( $remote_shipping_snapshot['shippings'] ) && is_array( $remote_shipping_snapshot['shippings'] ) ) : ?>
-							<div class="mobo-note">روش‌های ارسال جدید از MoboCore دریافت شده‌اند. این لیست فقط برای نگاشت روش‌های WooCommerce به shipping_id موبو استفاده می‌شود و هیچ گزینه‌ای به Checkout اضافه نمی‌کند.</div>
+							<div class="mobo-note">روش‌های ارسال جدید از MoboCore دریافت شده‌اند. این لیست فقط برای نگاشت روش‌های WooCommerce به shipping_id <?php echo esc_html( $brand ); ?> استفاده می‌شود و هیچ گزینه‌ای به Checkout اضافه نمی‌کند.</div>
 							<div style="max-height:240px;overflow:auto;border:1px solid #e5e7eb;background:#fff;border-radius:10px;padding:10px;">
 								<?php foreach ( array_slice( $remote_shipping_snapshot['shippings'], 0, 12 ) as $shipping_item ) : ?>
 									<div style="padding:8px 0;border-bottom:1px solid #f3f4f6;">
-										<strong><?php echo esc_html( isset( $shipping_item['title'] ) ? $shipping_item['title'] : 'روش ارسال موبو' ); ?></strong>
+										<strong><?php echo esc_html( isset( $shipping_item['title'] ) ? $shipping_item['title'] : 'روش ارسال ' . $brand ); ?></strong>
 										<span style="color:#6b7280;"> — هزینه: <?php echo esc_html( isset( $shipping_item['cost'] ) && null !== $shipping_item['cost'] ? number_format_i18n( (float) $shipping_item['cost'] ) : '—' ); ?></span>
 									</div>
 								<?php endforeach; ?>
@@ -3317,15 +3346,15 @@ class Mobo_Core_Admin {
 				<div class="mobo-card">
 					<div class="mobo-card-head">
 						<h2>اعتبارسنجی قبل از خرید</h2>
-						<p>این بخش قبل از پرداخت، آیتم‌های سبد خرید را بررسی می‌کند. همه این کنترل‌ها اختیاری‌اند. ثبت خودکار سفارش، سبد موبو را جداگانه و فقط هنگام ارسال سفارش به موبو بررسی می‌کند.</p>
+						<p>این بخش قبل از پرداخت، آیتم‌های سبد خرید را بررسی می‌کند. همه این کنترل‌ها اختیاری‌اند. ثبت خودکار سفارش، سبد <?php echo esc_html( $brand ); ?> را جداگانه و فقط هنگام ارسال سفارش به <?php echo esc_html( $brand ); ?> بررسی می‌کند.</p>
 					</div>
 
 					<div class="mobo-fields-grid">
 						<?php $this->bool_field( 'فعال بودن کنترل‌های قبل از پرداخت', 'mobo_core_checkout_validation_enabled' ); ?>
-						<div class="mobo-field mobo-field-full"><div class="mobo-help">این گزینه کلید اصلی کنترل‌های اختیاری است و به تنهایی هیچ موجودی را بررسی نمی‌کند. با روشن شدن آن، فقط کنترل‌هایی اجرا می‌شوند که در ادامه جداگانه فعال کرده‌اید. ثبت خودکار سفارش، سبد موبو را فقط هنگام ارسال سفارش به موبو بررسی می‌کند و به این کلید وابسته نیست.</div></div>
+						<div class="mobo-field mobo-field-full"><div class="mobo-help">این گزینه کلید اصلی کنترل‌های اختیاری است و به تنهایی هیچ موجودی را بررسی نمی‌کند. با روشن شدن آن، فقط کنترل‌هایی اجرا می‌شوند که در ادامه جداگانه فعال کرده‌اید. ثبت خودکار سفارش، سبد <?php echo esc_html( $brand ); ?> را فقط هنگام ارسال سفارش به <?php echo esc_html( $brand ); ?> بررسی می‌کند و به این کلید وابسته نیست.</div></div>
 						<div data-mobo-ui-group="master-checkout">
 							<?php $this->bool_field( 'بررسی موجودی ثبت شده در همین سایت', 'mobo_core_checkout_local_stock_check_enabled' ); ?>
-							<div class="mobo-field mobo-field-full"><div class="mobo-help">این کنترل فقط اطلاعات محلی WooCommerce را می‌خواند: قابل خرید بودن محصول، وضعیت موجود/ناموجود و در صورت مدیریت موجودی، کافی بودن تعداد برای مقدار سبد. هیچ درخواست لحظه‌ای به موبو نمی‌فرستد. وقتی بررسی سبد موبو فعال و موثر باشد، کنترل محلی برای جلوگیری از خطای تکراری اجرا نمی‌شود و نتیجه لحظه‌ای موبو معیار است.</div></div>
+							<div class="mobo-field mobo-field-full"><div class="mobo-help">این کنترل فقط اطلاعات محلی WooCommerce را می‌خواند: قابل خرید بودن محصول، وضعیت موجود/ناموجود و در صورت مدیریت موجودی، کافی بودن تعداد برای مقدار سبد. هیچ درخواست لحظه‌ای به <?php echo esc_html( $brand ); ?> نمی‌فرستد. وقتی بررسی سبد <?php echo esc_html( $brand ); ?> فعال و موثر باشد، کنترل محلی برای جلوگیری از خطای تکراری اجرا نمی‌شود و نتیجه لحظه‌ای <?php echo esc_html( $brand ); ?> معیار است.</div></div>
 						</div>
 						<?php if ( $show_external_validation ) : ?>
 						<div data-mobo-ui-group="master-checkout">
@@ -3348,11 +3377,11 @@ class Mobo_Core_Admin {
 						<?php if ( $external_validation_enabled && '' === trim( (string) Mobo_Core_Settings::get( 'mobo_core_checkout_external_validation_url', '' ) ) ) : ?>
 							<div class="mobo-field mobo-field-full"><div class="mobo-message mobo-message-warning">External Validation روشن است اما URL ذخیره‌شده خالی است؛ در حالت عادی هیچ درخواست خارجی ارسال نمی‌شود مگر اینکه توسعه‌دهنده URL را با filter کد تأمین کرده باشد.</div></div>
 						<?php endif; ?>
-						<div class="mobo-field mobo-field-full" data-mobo-ui-message="master-off"><div class="mobo-help">کنترل‌های اختیاری قبل از پرداخت خاموش است. ثبت خودکار سفارش، کنترل سخت‌گیرانه سبد موبو را در زمان ارسال خود سفارش انجام می‌دهد و Checkout مشتری را مجبور به استفاده از سبد مشترک موبو نمی‌کند.</div></div>
+						<div class="mobo-field mobo-field-full" data-mobo-ui-message="master-off"><div class="mobo-help">کنترل‌های اختیاری قبل از پرداخت خاموش است. ثبت خودکار سفارش، کنترل سخت‌گیرانه سبد <?php echo esc_html( $brand ); ?> را در زمان ارسال خود سفارش انجام می‌دهد و Checkout مشتری را مجبور به استفاده از سبد مشترک <?php echo esc_html( $brand ); ?> نمی‌کند.</div></div>
 					</div>
 
 					<div class="mobo-note">
-						ترتیب تصمیم‌گیری روشن است: کنترل محلی فقط از داده همین فروشگاه استفاده می‌کند؛ کنترل سبد موبو یک بررسی اختیاری قبل از پرداخت است؛ و ثبت سفارش خودکار در زمان ارسال سفارش به موبو، مستقل از این گزینه، سبد موبو را پاک/بازسازی/تطبیق می‌دهد.
+						ترتیب تصمیم‌گیری روشن است: کنترل محلی فقط از داده همین فروشگاه استفاده می‌کند؛ کنترل سبد <?php echo esc_html( $brand ); ?> یک بررسی اختیاری قبل از پرداخت است؛ و ثبت سفارش خودکار در زمان ارسال سفارش به <?php echo esc_html( $brand ); ?>، مستقل از این گزینه، سبد <?php echo esc_html( $brand ); ?> را پاک/بازسازی/تطبیق می‌دهد.
 					</div>
 				</div>
 
@@ -3360,50 +3389,50 @@ class Mobo_Core_Admin {
 
 				<div class="mobo-card">
 					<div class="mobo-card-head">
-						<h2>بررسی سبد خرید موبو</h2>
-						<p>اگر این گزینه فعال باشد، افزونه هنگام checkout کالاها را با portal_variant_id به سبد موبو اضافه می‌کند و snapshot نهایی را با update=true می‌خواند. این کنترل اختیاری است؛ ثبت سفارش خودکار کنترل سخت‌گیرانه خودش را فقط هنگام ارسال سفارش به موبو انجام می‌دهد.</p>
+						<h2>بررسی سبد خرید <?php echo esc_html( $brand ); ?></h2>
+						<p>اگر این گزینه فعال باشد، افزونه هنگام checkout کالاها را با portal_variant_id به سبد <?php echo esc_html( $brand ); ?> اضافه می‌کند و snapshot نهایی را با update=true می‌خواند. این کنترل اختیاری است؛ ثبت سفارش خودکار کنترل سخت‌گیرانه خودش را فقط هنگام ارسال سفارش به <?php echo esc_html( $brand ); ?> انجام می‌دهد.</p>
 					</div>
 
 					<div class="mobo-fields-grid">
 						<div data-mobo-ui-group="master-checkout">
-							<?php $this->bool_field( 'بررسی موجودی لحظه‌ای در موبو', 'mobo_core_checkout_mobo_cart_validation_enabled' ); ?>
-							<div class="mobo-field mobo-field-full"><div class="mobo-help">این گزینه فقط کنترل لحظه‌ای قبل از پرداخت را فعال می‌کند. روشن بودن ثبت سفارش خودکار این گزینه را به‌صورت ضمنی فعال نمی‌کند؛ کنترل نهایی سبد در مسیر ارسال سفارش به موبو جداگانه و اجباری باقی می‌ماند.</div></div>
+							<?php $this->bool_field( 'بررسی موجودی لحظه‌ای در ' . $brand, 'mobo_core_checkout_mobo_cart_validation_enabled' ); ?>
+							<div class="mobo-field mobo-field-full"><div class="mobo-help">این گزینه فقط کنترل لحظه‌ای قبل از پرداخت را فعال می‌کند. روشن بودن ثبت سفارش خودکار این گزینه را به‌صورت ضمنی فعال نمی‌کند؛ کنترل نهایی سبد در مسیر ارسال سفارش به <?php echo esc_html( $brand ); ?> جداگانه و اجباری باقی می‌ماند.</div></div>
 						</div>
 
 						<div data-mobo-ui-group="mobo-cart-debug">
-							<?php $this->bool_field( 'ثبت گزارش عیب‌یابی سبد موبو', 'mobo_core_checkout_mobo_debug_enabled' ); ?>
+							<?php $this->bool_field( 'ثبت گزارش عیب‌یابی سبد ' . $brand, 'mobo_core_checkout_mobo_debug_enabled' ); ?>
 							<?php $this->int_field( 'حداکثر زمان انتظار برای بررسی سبد / ثانیه', 'mobo_core_checkout_mobo_cart_lock_wait_seconds', 0, 45 ); ?>
 							<?php $this->int_field( 'مدت نگهداری نوبت بررسی سبد / ثانیه', 'mobo_core_checkout_mobo_cart_lock_ttl_seconds', 15, 300 ); ?>
 						</div>
 
 						<?php $this->bool_field( 'گزارش مشکل روش‌های ارسال ووکامرس', 'mobo_core_shipping_diagnostics_enabled' ); ?>
-						<?php $this->bool_field( 'ثبت خودکار سفارش در موبو', 'mobo_core_mobo_order_submission_enabled' ); ?>
+						<?php $this->bool_field( 'ثبت خودکار سفارش در ' . $brand, 'mobo_core_mobo_order_submission_enabled' ); ?>
 
 
 						<div data-mobo-ui-group="auto-order">
-							<?php $this->bool_field( 'تکمیل خودکار سفارش‌های تماما موبو بعد از ثبت موفق', 'mobo_core_mobo_order_auto_complete_enabled' ); ?>
+							<?php $this->bool_field( 'تکمیل خودکار سفارش‌هایی که همه اقلامشان از ' . $brand . ' است، بعد از ثبت موفق', 'mobo_core_mobo_order_auto_complete_enabled' ); ?>
 							<?php $this->bool_field( 'بررسی اختلاف قیمت قبل از خرید خودکار', 'mobo_core_source_price_guard_enabled', false, '', 'پیش از پرداخت، قیمت هر عدد در سبد Source با قیمت همگام‌شده مقایسه می‌شود. قیمت ارزان‌تر (تا نصف) خودکار پرداخت می‌شود؛ قیمت گران‌تر از حد مجاز سفارش را به بررسی دستی می‌برد. فقط اگر قالب قیمت Source ناسازگار است و پشتیبانی موبو تأیید کرده، خاموش کنید.', '1' ); ?>
 							<?php $this->int_field( 'حد مجاز گران‌تر بودن قیمت Source / درصد', 'mobo_core_source_price_tolerance_percent', 0, 20, 0 ); ?>
 							<?php $this->int_field( 'حداکثر سن سفارش برای خرید خودکار / ساعت (قدیمی‌ترها برای تأیید مدیر نگه داشته می‌شوند)', 'mobo_core_order_auto_submit_max_age_hours', 1, 720, 48 ); ?>
 							<div class="mobo-field">
-								<label for="mobo_core_mixed_cart_policy">سبد ترکیبی (موبو + غیرموبو)</label>
+								<label for="mobo_core_mixed_cart_policy">سبد ترکیبی (<?php echo esc_html( $brand ); ?> + سایر محصولات)</label>
 								<select id="mobo_core_mixed_cart_policy" name="mobo_core_mixed_cart_policy">
-									<option value="review" <?php selected( (string) Mobo_Core_Settings::get( 'mobo_core_mixed_cart_policy', 'review' ), 'review' ); ?>>سفارش ثبت شود؛ بخش موبو برای بررسی دستی نگه داشته شود</option>
+									<option value="review" <?php selected( (string) Mobo_Core_Settings::get( 'mobo_core_mixed_cart_policy', 'review' ), 'review' ); ?>>سفارش ثبت شود؛ بخش <?php echo esc_html( $brand ); ?> برای بررسی دستی نگه داشته شود</option>
 									<option value="block" <?php selected( (string) Mobo_Core_Settings::get( 'mobo_core_mixed_cart_policy', 'review' ), 'block' ); ?>>پرداخت سبد ترکیبی متوقف شود (رفتار قبلی)</option>
 								</select>
 							</div>
-							<?php $this->text_field( 'نام فروشگاه یا فرستنده', 'mobo_core_mobo_order_sender_name', 'نامی که در اطلاعات سفارش موبو به عنوان فرستنده ثبت می‌شود.' ); ?>
-							<?php $this->text_field( 'شماره موبایل فروشگاه یا فرستنده', 'mobo_core_mobo_order_sender_mobile', 'شماره موبایلی که در اطلاعات سفارش موبو ثبت می‌شود.' ); ?>
-							<div class="mobo-field mobo-field-full"><div class="mobo-help">روش ارسال قابل مشاهده برای مشتری فقط با WooCommerce است. روش ارسال موبو از نگاشت همان روش WooCommerce در بخش پایین خوانده می‌شود.</div></div>
+							<?php $this->text_field( 'نام فروشگاه یا فرستنده', 'mobo_core_mobo_order_sender_name', 'نامی که در اطلاعات سفارش ' . $brand . ' به عنوان فرستنده ثبت می‌شود.' ); ?>
+							<?php $this->text_field( 'شماره موبایل فروشگاه یا فرستنده', 'mobo_core_mobo_order_sender_mobile', 'شماره موبایلی که در اطلاعات سفارش ' . $brand . ' ثبت می‌شود.' ); ?>
+							<div class="mobo-field mobo-field-full"><div class="mobo-help">روش ارسال قابل مشاهده برای مشتری فقط با WooCommerce است. روش ارسال <?php echo esc_html( $brand ); ?> از نگاشت همان روش WooCommerce در بخش پایین خوانده می‌شود.</div></div>
 						</div>
 
-						<div class="mobo-field mobo-field-full" data-mobo-ui-message="mobo-login-off"><div class="mobo-help">تا وقتی «بررسی موجودی لحظه‌ای در موبو» یا «ثبت خودکار سفارش در موبو» روشن نباشد، اطلاعات اتصال به موبو لازم نیست.</div></div>
-						<div class="mobo-field mobo-field-full" data-mobo-ui-message="auto-order-off"><div class="mobo-help">ثبت خودکار سفارش در موبو خاموش است؛ تنظیمات فرستنده، تکمیل خودکار سفارش و روش‌های ارسال موبو فعلا لازم نیستند.</div></div>
+						<div class="mobo-field mobo-field-full" data-mobo-ui-message="mobo-login-off"><div class="mobo-help">تا وقتی «بررسی موجودی لحظه‌ای در <?php echo esc_html( $brand ); ?>» یا «ثبت خودکار سفارش در <?php echo esc_html( $brand ); ?>» روشن نباشد، اطلاعات اتصال به <?php echo esc_html( $brand ); ?> لازم نیست.</div></div>
+						<div class="mobo-field mobo-field-full" data-mobo-ui-message="auto-order-off"><div class="mobo-help">ثبت خودکار سفارش در <?php echo esc_html( $brand ); ?> خاموش است؛ تنظیمات فرستنده، تکمیل خودکار سفارش و روش‌های ارسال <?php echo esc_html( $brand ); ?> فعلا لازم نیستند.</div></div>
 					</div>
 
 
 					<div class="mobo-note">
-						اگر «بررسی موجودی لحظه‌ای در موبو» یا «ثبت خودکار سفارش در موبو» روشن باشد، پلاگین از اطلاعات ورود موبو استفاده می‌کند. در حالت ثبت خودکار، سفارش نهایی ووکامرس وارد صف خرید موبو می‌شود و سبد موبو درست پیش از خرید پاک، بازسازی و با سفارش مقایسه می‌شود. این کار Checkout مشتری را معطل نمی‌کند.
+						اگر «بررسی موجودی لحظه‌ای در <?php echo esc_html( $brand ); ?>» یا «ثبت خودکار سفارش در <?php echo esc_html( $brand ); ?>» روشن باشد، پلاگین از اطلاعات ورود <?php echo esc_html( $brand ); ?> استفاده می‌کند. در حالت ثبت خودکار، سفارش نهایی ووکامرس وارد صف خرید <?php echo esc_html( $brand ); ?> می‌شود و سبد <?php echo esc_html( $brand ); ?> درست پیش از خرید پاک، بازسازی و با سفارش مقایسه می‌شود. این کار Checkout مشتری را معطل نمی‌کند.
 					</div>
 				</div>
 
@@ -3429,8 +3458,8 @@ class Mobo_Core_Admin {
 
 			<div class="mobo-card mobo-card-wide mobo-shipping-admin-card">
 				<div class="mobo-card-head">
-					<h2>نگاشت روش‌های ارسال WooCommerce به موبو</h2>
-					<p>روش‌های ارسال موبو فقط به‌عنوان مقصد نگاشت ذخیره می‌شوند. Mobo Core هیچ نرخ یا روش ارسالی در Checkout ایجاد نمی‌کند.</p>
+					<h2>نگاشت روش‌های ارسال WooCommerce به <?php echo esc_html( $brand ); ?></h2>
+					<p>روش‌های ارسال <?php echo esc_html( $brand ); ?> فقط به‌عنوان مقصد نگاشت ذخیره می‌شوند. Mobo Core هیچ نرخ یا روش ارسالی در Checkout ایجاد نمی‌کند.</p>
 				</div>
 
 				<div class="mobo-fields-grid">
@@ -3438,12 +3467,12 @@ class Mobo_Core_Admin {
 				</div>
 
 				<div class="mobo-note">
-					<strong>سیاست جدید حمل‌ونقل:</strong> Mobo Core هیچ Shipping Zone، Shipping Method، Package یا Rate در Checkout ایجاد یا تغییر نمی‌دهد. مشتری فقط روش‌های ارسال عادی خود فروشگاه را می‌بیند. این صفحه فقط همان روش انتخاب‌شده در WooCommerce را به <code>shipping_id</code> موبو نگاشت می‌کند تا هنگام ارسال سفارش به موبو استفاده شود.
+					<strong>سیاست جدید حمل‌ونقل:</strong> Mobo Core هیچ Shipping Zone، Shipping Method، Package یا Rate در Checkout ایجاد یا تغییر نمی‌دهد. مشتری فقط روش‌های ارسال عادی خود فروشگاه را می‌بیند. این صفحه فقط همان روش انتخاب‌شده در WooCommerce را به <code>shipping_id</code> <?php echo esc_html( $brand ); ?> نگاشت می‌کند تا هنگام ارسال سفارش به <?php echo esc_html( $brand ); ?> استفاده شود.
 				</div>
 
 				<div class="mobo-status-grid">
 					<?php $this->status_box( 'مالک Checkout و نرخ ارسال', 'فقط WooCommerce / افزونه حمل‌ونقل فروشگاه' ); ?>
-					<?php $this->status_box( 'کاربرد روش‌های موبو', 'فقط Mapping هنگام Submit Order' ); ?>
+					<?php $this->status_box( 'کاربرد روش‌های ' . $brand, 'فقط Mapping هنگام Submit Order' ); ?>
 					<?php $this->status_box( 'تعداد روش‌های ارسال cache شده', isset( $remote_shipping_status['count'] ) ? absint( $remote_shipping_status['count'] ) : 0 ); ?>
 					<?php $this->status_box( 'آخرین بروزرسانی موفق', ! empty( $remote_shipping_status['lastSuccessAt'] ) ? Mobo_Core_Iran_Date::format( 'Y-m-d H:i:s', absint( $remote_shipping_status['lastSuccessAt'] ) ) : '—' ); ?>
 					<?php $this->status_box( 'آخرین تغییر از MoboCore', ! empty( $remote_shipping_status['lastChangedAt'] ) ? Mobo_Core_Iran_Date::format( 'Y-m-d H:i:s', absint( $remote_shipping_status['lastChangedAt'] ) ) : '—' ); ?>
@@ -3456,41 +3485,41 @@ class Mobo_Core_Admin {
 
 				<?php
 				$this->guide_box(
-					'راهنمای نگاشت روش ارسال فروشگاه به موبو',
+					'راهنمای نگاشت روش ارسال فروشگاه به ' . $brand,
 					array(
 						array( 'title' => 'روش‌های فروشگاه', 'text' => 'تمام Zoneها و روش‌های قابل مشاهده برای مشتری را فقط در WooCommerce یا افزونه حمل‌ونقل خودتان مدیریت کنید.' ),
-						array( 'title' => 'نگاشت', 'text' => 'برای هر روش فعال WooCommerce یک روش موبو انتخاب کنید. این انتخاب در Checkout نمایش داده نمی‌شود.' ),
-						array( 'title' => 'ثبت سفارش موبو', 'text' => 'وقتی وضعیت سفارش شرایط ارسال به موبو را پیدا کند، افزونه Shipping Method ذخیره‌شده روی همان سفارش WooCommerce را می‌خواند و shipping_id نگاشت‌شده را در درخواست موبو قرار می‌دهد.' ),
+						array( 'title' => 'نگاشت', 'text' => 'برای هر روش فعال WooCommerce یک روش ' . $brand . ' انتخاب کنید. این انتخاب در Checkout نمایش داده نمی‌شود.' ),
+						array( 'title' => 'ثبت سفارش ' . $brand, 'text' => 'وقتی وضعیت سفارش شرایط ارسال به ' . $brand . ' را پیدا کند، افزونه Shipping Method ذخیره‌شده روی همان سفارش WooCommerce را می‌خواند و shipping_id نگاشت‌شده را در درخواست ' . $brand . ' قرار می‌دهد.' ),
 					),
-					'این نگاشت فقط برای سفارش تماماً موبو با یک Connection استفاده می‌شود. سفارش ترکیبی یا Multi-Connection هیچ بخشی را به موبو ارسال نمی‌کند.'
+					'این نگاشت فقط برای سفارش تماماً ' . $brand . ' با یک Connection استفاده می‌شود. سفارش ترکیبی یا Multi-Connection هیچ بخشی را به ' . $brand . ' ارسال نمی‌کند.'
 				);
 				?>
 
 				<div data-mobo-ui-group="auto-order">
 					<?php $this->render_mobo_shipping_rules( $remote_shipping_methods ); ?>
 				</div>
-				<div class="mobo-note" data-mobo-ui-message="auto-order-off">ثبت خودکار سفارش در موبو خاموش است؛ این تنظیمات فقط زمانی استفاده می‌شود که سفارش موبو به صورت خودکار ساخته شود. روش ارسال قابل مشاهده در checkout همیشه با WooCommerce است.</div>
+				<div class="mobo-note" data-mobo-ui-message="auto-order-off">ثبت خودکار سفارش در <?php echo esc_html( $brand ); ?> خاموش است؛ این تنظیمات فقط زمانی استفاده می‌شود که سفارش <?php echo esc_html( $brand ); ?> به صورت خودکار ساخته شود. روش ارسال قابل مشاهده در checkout همیشه با WooCommerce است.</div>
 			</div>
 
 			<?php
 			$this->guide_box(
-				'راهنمای اعتبارسنجی خرید و ثبت سفارش موبو',
+				'راهنمای اعتبارسنجی خرید و ثبت سفارش ' . $brand,
 				array(
-					array( 'title' => 'کنترل‌های قبل از پرداخت', 'text' => 'این کلید فقط کنترل‌های اختیاری زیرمجموعه را فعال می‌کند و به تنهایی موجودی را بررسی نمی‌کند. ثبت سفارش خودکار سبد موبو را جداگانه و فقط هنگام ارسال سفارش بررسی می‌کند.' ),
-					array( 'title' => 'بررسی موجودی همین سایت', 'text' => 'از داده محلی WooCommerce استفاده می‌کند: is_purchasable، is_in_stock و در محصولات دارای مدیریت موجودی، کافی بودن تعداد سبد. این کنترل به موبو درخواست نمی‌فرستد و هنگام فعال بودن کنترل سبد موبو اجرا نمی‌شود.' ),
+					array( 'title' => 'کنترل‌های قبل از پرداخت', 'text' => 'این کلید فقط کنترل‌های اختیاری زیرمجموعه را فعال می‌کند و به تنهایی موجودی را بررسی نمی‌کند. ثبت سفارش خودکار سبد ' . $brand . ' را جداگانه و فقط هنگام ارسال سفارش بررسی می‌کند.' ),
+					array( 'title' => 'بررسی موجودی همین سایت', 'text' => 'از داده محلی WooCommerce استفاده می‌کند: is_purchasable، is_in_stock و در محصولات دارای مدیریت موجودی، کافی بودن تعداد سبد. این کنترل به ' . $brand . ' درخواست نمی‌فرستد و هنگام فعال بودن کنترل سبد ' . $brand . ' اجرا نمی‌شود.' ),
 					array( 'title' => 'اعتبارسنجی خارجی', 'text' => 'در صورت فعال‌سازی، payload سبد به URL تنظیم‌شده POST می‌شود. مقصد ثالث credentialهای Portal را دریافت نمی‌کند. قطعی یا timeout سرویس همیشه Checkout را ادامه می‌دهد؛ گزینه «متوقف شود» فقط برای خطای پیکربندی یا امضا است.' ),
-					array( 'title' => 'بررسی سبد موبو', 'text' => 'اگر فعال شود، افزونه فقط هنگام submit checkout سبد مشترک موبو را lock، پاکسازی، بازسازی و با سبد ووکامرس مقایسه می‌کند. پیش‌فرض این گزینه نیز غیرفعال است.' ),
-					array( 'title' => 'گزارش عیب‌یابی سبد موبو', 'text' => 'فقط برای زمانی است که می‌خواهید دلیل خطای بررسی سبد موبو را ببینید. در حالت عادی خاموش بماند.' ),
-					array( 'title' => 'ثبت سفارش خودکار', 'text' => 'اگر فعال باشد، فقط سفارش تماماً موبو با مالکیت یک Connection پس از ورود به وضعیت مجاز وارد صف ثبت موبو می‌شود. آدرس native سفارش با Resolver مرکزی تبدیل می‌شود و روش ارسالی که مشتری می‌بیند همچنان متعلق به WooCommerce است.' ),
-					array( 'title' => 'نوع سفارش', 'text' => 'فقط سفارش تماماً موبو با دقیقاً یک Connection قابل ارسال است. سفارش ترکیبی، غیرموبو یا Multi-Connection به‌صورت Fail-Closed از ثبت موبو خارج می‌شود و هیچ بخش جزئی از آن ارسال نمی‌شود.' ),
+					array( 'title' => 'بررسی سبد ' . $brand, 'text' => 'اگر فعال شود، افزونه فقط هنگام submit checkout سبد مشترک ' . $brand . ' را lock، پاکسازی، بازسازی و با سبد ووکامرس مقایسه می‌کند. پیش‌فرض این گزینه نیز غیرفعال است.' ),
+					array( 'title' => 'گزارش عیب‌یابی سبد ' . $brand, 'text' => 'فقط برای زمانی است که می‌خواهید دلیل خطای بررسی سبد ' . $brand . ' را ببینید. در حالت عادی خاموش بماند.' ),
+					array( 'title' => 'ثبت سفارش خودکار', 'text' => 'اگر فعال باشد، فقط سفارش تماماً ' . $brand . ' با مالکیت یک Connection پس از ورود به وضعیت مجاز وارد صف ثبت ' . $brand . ' می‌شود. آدرس native سفارش با Resolver مرکزی تبدیل می‌شود و روش ارسالی که مشتری می‌بیند همچنان متعلق به WooCommerce است.' ),
+					array( 'title' => 'نوع سفارش', 'text' => 'فقط سفارش تماماً ' . $brand . ' با دقیقاً یک Connection قابل ارسال است. سفارش ترکیبی، سفارش بدون محصول ' . $brand . ' یا Multi-Connection به‌صورت Fail-Closed از ثبت در ' . $brand . ' خارج می‌شود و هیچ بخش جزئی از آن ارسال نمی‌شود.' ),
 				),
-				'قبل از استفاده روی سایت اصلی، Connection، credentialهای موبو، اطلاعات فرستنده، Resolver مرکزی و نگاشت روش‌های ارسال را با یک سفارش تماماً موبویی آزمایش کنید.'
+				'قبل از استفاده روی سایت اصلی، Connection، credentialهای ' . $brand . '، اطلاعات فرستنده، Resolver مرکزی و نگاشت روش‌های ارسال را با یک سفارش که همه اقلامش از ' . $brand . ' است آزمایش کنید.'
 			);
 
 			$this->guide_box(
 				'راهنمای سازگاری افزونه‌های جانبی',
 				array(
-					array( 'title' => 'poina-domain-allowlist', 'text' => 'اگر این افزونه روی سایت نصب است و خروجی‌های HTTP را محدود می‌کند، دامنه Backend و Source provision‌شده باید به allowlist اضافه شوند. در غیر این صورت ارتباط با MoboCore، ورود به موبو، بررسی سبد موبو یا ثبت سفارش خودکار ممکن است fail شود.' ),
+					array( 'title' => 'poina-domain-allowlist', 'text' => 'اگر این افزونه روی سایت نصب است و خروجی‌های HTTP را محدود می‌کند، دامنه Backend و Source provision‌شده باید به allowlist اضافه شوند. در غیر این صورت ارتباط با MoboCore، ورود به ' . $brand . '، بررسی سبد ' . $brand . ' یا ثبت سفارش خودکار ممکن است fail شود.' ),
 					array( 'title' => 'آدرس استاندارد WooCommerce', 'text' => 'MoboCore برای شهرها JavaScript یا selector اختصاصی ووکامرس فارسی ندارد. فقط مقادیر native آدرس سفارش به Resolver مرکزی Backend برای خرید خودکار فرستاده می‌شوند.' ),
 					array( 'title' => 'مالکیت فیلدهای آدرس', 'text' => 'فیلدهای آدرس همیشه در اختیار WooCommerce/افزونه آدرس فروشگاه می‌مانند. Mobo Core در زمان ثبت سفارش country/state/city ذخیره‌شده را به Resolver مرکزی می‌فرستد و مالک Checkout نمی‌شود.' ),
 				),
@@ -3500,7 +3529,7 @@ class Mobo_Core_Admin {
 			$this->guide_box(
 				'راهنمای نمایش ندادن گزینه های حمل و نقل ووکامرس',
 				array(
-					array( 'title' => 'اول تنظیمات ارسال ووکامرس را بررسی کنید', 'text' => 'اگر در checkout پیام «هیچ گزینه ای ارسال در دسترس نیست» نمایش داده شد، همیشه مشکل از موبو نیست. در بعضی سایت ها وقتی محدوده فروش یا ارسال روی حالت خیلی باز مثل «فروش به همه جا / همه کشورها» باشد، WooCommerce یا افزونه های حمل و نقل ایرانی مقصد را درست match نمی کنند.' ),
+					array( 'title' => 'اول تنظیمات ارسال ووکامرس را بررسی کنید', 'text' => 'اگر در checkout پیام «هیچ گزینه ای ارسال در دسترس نیست» نمایش داده شد، همیشه مشکل از ' . $brand . ' نیست. در بعضی سایت ها وقتی محدوده فروش یا ارسال روی حالت خیلی باز مثل «فروش به همه جا / همه کشورها» باشد، WooCommerce یا افزونه های حمل و نقل ایرانی مقصد را درست match نمی کنند.' ),
 					array( 'title' => 'کشورهای قابل ارسال را مشخص کنید', 'text' => 'در تنظیمات ووکامرس، بخش کشورهایی که به آنها ارسال می کنید را خالی یا روی حالت عمومی رها نکنید. برای فروشگاه ایرانی معمولا آن را روی «ایران» بگذارید. اگر ساختار فروشگاه نیاز دارد، می توانید محدوده را روی «آسیا» تنظیم کنید، اما مقدار باید مشخص و کنترل شده باشد.' ),
 					array( 'title' => 'بعد از تغییر، محاسبه ارسال را دوباره بسازید', 'text' => 'بعد از اصلاح کشور مقصد ارسال، customer sessions و transients ووکامرس را پاک کنید و سبد خرید را دوباره تست بگیرید. اگر cache نرخ ارسال قبلی باقی مانده باشد، checkout ممکن است همچنان پیام قبلی را نشان دهد.' ),
 				),
@@ -3513,11 +3542,11 @@ class Mobo_Core_Admin {
 				'تنظیمات پیشنهادی اعتبارسنجی خرید',
 				array(
 					array( 'setting' => 'فعال بودن کنترل‌های قبل از پرداخت', 'value' => 'غیرفعال به عنوان پیش‌فرض', 'reason' => 'تا وقتی sync کامل، GUIDها و checkout تست نشده‌اند، نباید خرید مشتری مسدود شود.' ),
-					array( 'setting' => 'بررسی موجودی همین سایت', 'value' => 'روشن فقط وقتی موجودی WooCommerce به‌روز و قابل اعتماد است', 'reason' => 'این گزینه فقط داده محلی را بررسی می‌کند. اگر کنترل لحظه‌ای موبو فعال باشد، افزونه کنترل محلی را خودکار کنار می‌گذارد تا دو منبع همزمان مشتری را مسدود نکنند.' ),
-					array( 'setting' => 'بررسی سبد موبو', 'value' => 'غیرفعال به عنوان پیش‌فرض', 'reason' => 'سبد موبو مشترک است و فقط بعد از اطمینان از lock و portal_variant_id باید فعال شود.' ),
-					array( 'setting' => 'لاگ حرفه‌ای سبد موبو', 'value' => 'غیرفعال به عنوان پیش‌فرض', 'reason' => 'برای debug روشن شود و بعد از رفع مشکل خاموش بماند تا حجم option/log بالا نرود.' ),
+					array( 'setting' => 'بررسی موجودی همین سایت', 'value' => 'روشن فقط وقتی موجودی WooCommerce به‌روز و قابل اعتماد است', 'reason' => 'این گزینه فقط داده محلی را بررسی می‌کند. اگر کنترل لحظه‌ای ' . $brand . ' فعال باشد، افزونه کنترل محلی را خودکار کنار می‌گذارد تا دو منبع همزمان مشتری را مسدود نکنند.' ),
+					array( 'setting' => 'بررسی سبد ' . $brand, 'value' => 'غیرفعال به عنوان پیش‌فرض', 'reason' => 'سبد ' . $brand . ' مشترک است و فقط بعد از اطمینان از lock و portal_variant_id باید فعال شود.' ),
+					array( 'setting' => 'لاگ حرفه‌ای سبد ' . $brand, 'value' => 'غیرفعال به عنوان پیش‌فرض', 'reason' => 'برای debug روشن شود و بعد از رفع مشکل خاموش بماند تا حجم option/log بالا نرود.' ),
 				),
-				'پیشنهاد عملی: پس از کامل شدن وضعیت «پیکربندی آماده»، ثبت واقعی را ابتدا با یک سفارش کاملاً موبویی و یک Connection در محیط تست بررسی کنید؛ سپس در صورت نیاز کنترل‌های اختیاری Checkout را جداگانه فعال کنید.'
+				'پیشنهاد عملی: پس از کامل شدن وضعیت «پیکربندی آماده»، ثبت واقعی را ابتدا با یک سفارش که همه اقلامش از ' . $brand . ' است و یک Connection در محیط تست بررسی کنید؛ سپس در صورت نیاز کنترل‌های اختیاری Checkout را جداگانه فعال کنید.'
 			);
 			?>
 
@@ -3551,28 +3580,28 @@ class Mobo_Core_Admin {
 
 			<div class="mobo-card">
 				<div class="mobo-card-head">
-					<h2>وضعیت کنترل‌های Checkout و سبد موبو</h2>
-					<p>نتیجه تاریخی زیر فقط به بررسی سبد موبو مربوط است؛ Local Stock و External Validation تاریخچه مشترک این فیلد را ندارند.</p>
+					<h2>وضعیت کنترل‌های Checkout و سبد <?php echo esc_html( $brand ); ?></h2>
+					<p>نتیجه تاریخی زیر فقط به بررسی سبد <?php echo esc_html( $brand ); ?> مربوط است؛ Local Stock و External Validation تاریخچه مشترک این فیلد را ندارند.</p>
 				</div>
 
 				<div class="mobo-status-grid">
 					<?php $this->status_box( 'کنترل‌های قبل از پرداخت', ! empty( $status['enabled'] ) ? 'فعال' : 'غیرفعال' ); ?>
-					<?php $this->status_box( 'هر قابلیت Checkout وابسته به موبو', ! empty( $status['runtimeEnabled'] ) ? 'فعال' : 'غیرفعال' ); ?>
+					<?php $this->status_box( 'هر قابلیت Checkout وابسته به ' . $brand, ! empty( $status['runtimeEnabled'] ) ? 'فعال' : 'غیرفعال' ); ?>
 					<?php $this->status_box( 'بررسی محلی موجودی', ! empty( $status['localStockEnabled'] ) ? 'فعال' : 'غیرفعال' ); ?>
-					<?php $this->status_box( 'بررسی سبد موبو', ! empty( $status['moboCartEnabled'] ) ? 'فعال' : 'غیرفعال' ); ?>
+					<?php $this->status_box( 'بررسی سبد ' . $brand, ! empty( $status['moboCartEnabled'] ) ? 'فعال' : 'غیرفعال' ); ?>
 					<?php $this->status_box( 'اعتبارسنجی خارجی', ! empty( $status['external'] ) ? 'فعال' : 'غیرفعال' ); ?>
-					<?php $this->status_box( 'آخرین موفقیت بررسی سبد موبو', ! empty( $status['lastSuccessAt'] ) ? Mobo_Core_Iran_Date::format( 'Y-m-d H:i:s', absint( $status['lastSuccessAt'] ) ) : '—' ); ?>
-					<?php $this->status_box( 'آخرین ورود موفق موبو', ! empty( $status['lastMoboLoginAt'] ) ? Mobo_Core_Iran_Date::format( 'Y-m-d H:i:s', absint( $status['lastMoboLoginAt'] ) ) : '—' ); ?>
+					<?php $this->status_box( 'آخرین موفقیت بررسی سبد ' . $brand, ! empty( $status['lastSuccessAt'] ) ? Mobo_Core_Iran_Date::format( 'Y-m-d H:i:s', absint( $status['lastSuccessAt'] ) ) : '—' ); ?>
+					<?php $this->status_box( 'آخرین ورود موفق به ' . $brand, ! empty( $status['lastMoboLoginAt'] ) ? Mobo_Core_Iran_Date::format( 'Y-m-d H:i:s', absint( $status['lastMoboLoginAt'] ) ) : '—' ); ?>
 					<?php $this->status_box( 'آخرین تست ورود', Mobo_Core_Settings::get( 'mobo_core_checkout_mobo_login_test_at' ) ? Mobo_Core_Iran_Date::format( 'Y-m-d H:i:s', absint( Mobo_Core_Settings::get( 'mobo_core_checkout_mobo_login_test_at' ) ) ) : '—' ); ?>
 					<?php $this->status_box( 'نتیجه تست ورود', Mobo_Core_Settings::get( 'mobo_core_checkout_mobo_login_test_result', '—' ) ); ?>
-					<?php $this->status_box( 'آخرین Cart موفق موبو', ! empty( $status['lastMoboCartAt'] ) ? Mobo_Core_Iran_Date::format( 'Y-m-d H:i:s', absint( $status['lastMoboCartAt'] ) ) : '—' ); ?>
+					<?php $this->status_box( 'آخرین Cart موفق ' . $brand, ! empty( $status['lastMoboCartAt'] ) ? Mobo_Core_Iran_Date::format( 'Y-m-d H:i:s', absint( $status['lastMoboCartAt'] ) ) : '—' ); ?>
 					<?php $lock_disabled = empty( $status['moboCartEnabled'] ) && empty( $status['autoOrderEnabled'] ); ?>
 					<?php $shared_cart_lock = class_exists( 'Mobo_Core_Lock' ) ? Mobo_Core_Lock::get_status( 'shared_mobo_cart' ) : array(); ?>
 					<?php $shared_cart_locked = is_array( $shared_cart_lock ) && ! empty( $shared_cart_lock['active'] ); ?>
-					<?php $this->status_box( 'وضعیت lock سبد موبو', $lock_disabled ? 'غیرفعال - بررسی سبد و ثبت سفارش خاموش است' : ( $shared_cart_locked ? 'فعال / در حال استفاده' : 'آزاد' ) ); ?>
-					<?php $this->status_box( 'ثبت سفارش خودکار موبو', Mobo_Core_Order_Submission_Policy::is_enabled() ? 'فعال' : 'غیرفعال' ); ?>
-					<?php $this->status_box( 'آخرین نتیجه بررسی سبد موبو', isset( $last['success'] ) ? ( ! empty( $last['success'] ) ? 'موفق' : 'ناموفق' ) : '—' ); ?>
-					<?php $this->status_box( 'HTTP بررسی سبد موبو', isset( $last['status'] ) ? absint( $last['status'] ) : '—' ); ?>
+					<?php $this->status_box( 'وضعیت lock سبد ' . $brand, $lock_disabled ? 'غیرفعال - بررسی سبد و ثبت سفارش خاموش است' : ( $shared_cart_locked ? 'فعال / در حال استفاده' : 'آزاد' ) ); ?>
+					<?php $this->status_box( 'ثبت خودکار سفارش در ' . $brand, Mobo_Core_Order_Submission_Policy::is_enabled() ? 'فعال' : 'غیرفعال' ); ?>
+					<?php $this->status_box( 'آخرین نتیجه بررسی سبد ' . $brand, isset( $last['success'] ) ? ( ! empty( $last['success'] ) ? 'موفق' : 'ناموفق' ) : '—' ); ?>
+					<?php $this->status_box( 'HTTP بررسی سبد ' . $brand, isset( $last['status'] ) ? absint( $last['status'] ) : '—' ); ?>
 				</div>
 			</div>
 
@@ -3668,6 +3697,7 @@ class Mobo_Core_Admin {
 	 * @return void
 	 */
 	private function render_mobo_cart_debug_log( $debug_log ) {
+		$brand = $this->brand();
 		$debug_log = is_array( $debug_log ) ? $debug_log : array();
 		$sessions  = array();
 		$last_time = 0;
@@ -3738,7 +3768,7 @@ class Mobo_Core_Admin {
 		?>
 		<div class="mobo-card mobo-card-wide">
 			<div class="mobo-card-head">
-				<h2>لاگ حرفه‌ای سبد موبو</h2>
+				<h2>لاگ حرفه‌ای سبد <?php echo esc_html( $brand ); ?></h2>
 				<p>برای تست چند کاربر همزمان، هر WooCommerce session جدا نمایش داده می‌شود. cookie واقعی ذخیره نمی‌شود؛ فقط hash کوتاه آن نشان داده می‌شود.</p>
 			</div>
 
@@ -3752,7 +3782,7 @@ class Mobo_Core_Admin {
 			<?php if ( empty( $debug_log ) ) : ?>
 				<div class="mobo-note">هنوز لاگی ثبت نشده است. لاگ را فعال کن، سپس با دو مرورگر یا incognito عملیات add/update/delete انجام بده.</div>
 			<?php else : ?>
-				<div class="mobo-note">در تست دو کاربر، باید حداقل دو مقدار متفاوت در ستون <code>Session</code> و ترجیحاً دو hash متفاوت برای cookie <code>cart</code> ببینی. اگر Session متفاوت است ولی cart hash یکی است، یعنی موبو سمت خودش cart را برای همان userauth مشترک نگه می‌دارد.</div>
+				<div class="mobo-note">در تست دو کاربر، باید حداقل دو مقدار متفاوت در ستون <code>Session</code> و ترجیحاً دو hash متفاوت برای cookie <code>cart</code> ببینی. اگر Session متفاوت است ولی cart hash یکی است، یعنی <?php echo esc_html( $brand ); ?> سمت خودش cart را برای همان userauth مشترک نگه می‌دارد.</div>
 
 				<?php foreach ( array_slice( $sessions, 0, 20, true ) as $session_id => $session ) : ?>
 					<details class="mobo-note" open>
@@ -3926,6 +3956,7 @@ class Mobo_Core_Admin {
 	 * @return void
 	 */
 	private function render_checkout_support_tools_box() {
+		$brand = $this->brand();
 		$tools = array(
 			array( 'action' => 'mobo_core_tool_test_mobo_login', 'tab' => 'checkout' ),
 			array( 'action' => 'mobo_core_tool_sync_remote_shipping_methods', 'tab' => 'checkout' ),
@@ -3940,9 +3971,9 @@ class Mobo_Core_Admin {
 				<div class="mobo-support-tools-body">
 					<div class="mobo-help">این دکمه‌ها تنظیمات فرم را ذخیره نمی‌کنند. اگر تغییری در تنظیمات داده‌اید، ابتدا دکمه «ذخیره تنظیمات» همین تب را بزنید.</div>
 					<div class="mobo-support-tools-actions">
-						<span data-mobo-ui-group="mobo-login"><?php $this->admin_tool_button( 'mobo_core_tool_test_mobo_login', 'تست اتصال به موبو' ); ?></span>
+						<span data-mobo-ui-group="mobo-login"><?php $this->admin_tool_button( 'mobo_core_tool_test_mobo_login', 'تست اتصال به ' . $brand ); ?></span>
 						<?php $this->admin_tool_button( 'mobo_core_tool_sync_remote_shipping_methods', 'بروزرسانی روش‌های ارسال از MoboCore' ); ?>
-						<span data-mobo-ui-group="mobo-cart-debug"><?php $this->admin_tool_button( 'mobo_core_tool_clear_mobo_debug_log', 'پاک کردن گزارش سبد موبو', 'button button-secondary', 'گزارش‌های بررسی سبد موبو پاک شود؟' ); ?></span>
+						<span data-mobo-ui-group="mobo-cart-debug"><?php $this->admin_tool_button( 'mobo_core_tool_clear_mobo_debug_log', 'پاک کردن گزارش سبد ' . $brand, 'button button-secondary', 'گزارش‌های بررسی سبد ' . $brand . ' پاک شود؟' ); ?></span>
 						<?php $this->admin_tool_button( 'mobo_core_tool_clear_shipping_diagnostics', 'پاک کردن گزارش ارسال', 'button button-secondary', 'گزارش مشکل ارسال پاک شود؟' ); ?>
 					</div>
 				</div>
@@ -3982,6 +4013,7 @@ class Mobo_Core_Admin {
 	 * @return void
 	 */
 	private function render_wallet_alert_dashboard_card() {
+		$brand = $this->brand();
 		$status = class_exists( 'Mobo_Core_Wallet_Alert' ) ? Mobo_Core_Wallet_Alert::get_status() : array();
 		$supported = ! empty( $status['supported'] );
 		$runtime_ready = ! empty( $status['runtimeReady'] );
@@ -4003,8 +4035,8 @@ class Mobo_Core_Admin {
 		?>
 		<div class="mobo-card mobo-card-wide">
 			<div class="mobo-card-head">
-				<h2>موجودی کیف پول موبو</h2>
-				<p>بعد از هر ثبت و پرداخت موفق سفارش موبو، موجودی حساب موبو بررسی و ذخیره می‌شود. هشدار کمبود موجودی در هر دوره کمبود فقط یک بار ارسال می‌شود. وقتی موجودی در بررسی بعدی دوباره از حد هشدار بالاتر برود، هشدار خودکار دوباره آماده می‌شود.</p>
+				<h2>موجودی کیف پول <?php echo esc_html( $brand ); ?></h2>
+				<p>بعد از هر ثبت و پرداخت موفق سفارش <?php echo esc_html( $brand ); ?>، موجودی حساب <?php echo esc_html( $brand ); ?> بررسی و ذخیره می‌شود. هشدار کمبود موجودی در هر دوره کمبود فقط یک بار ارسال می‌شود. وقتی موجودی در بررسی بعدی دوباره از حد هشدار بالاتر برود، هشدار خودکار دوباره آماده می‌شود.</p>
 			</div>
 
 			<div class="mobo-status-grid">
@@ -4030,7 +4062,7 @@ class Mobo_Core_Admin {
 				</form>
 			<?php elseif ( $notified ) : ?>
 				<div class="mobo-message mobo-message-warning">
-					هشدار کمبود موجودی قبلاً ارسال شده است<?php echo '—' !== $notified_at ? ' در ' . esc_html( $notified_at ) : ''; ?>. وقتی موجودی در بررسی بعدی (بعد از یک سفارش موفق موبو) از حد هشدار بالاتر برود، یادآوری خودکار دوباره فعال می‌شود. برای فعال‌سازی فوری، دکمه «فعال‌سازی مجدد یادآوری موجودی» را بزنید.
+					هشدار کمبود موجودی قبلاً ارسال شده است<?php echo '—' !== $notified_at ? ' در ' . esc_html( $notified_at ) : ''; ?>. وقتی موجودی در بررسی بعدی (بعد از یک سفارش موفق <?php echo esc_html( $brand ); ?>) از حد هشدار بالاتر برود، یادآوری خودکار دوباره فعال می‌شود. برای فعال‌سازی فوری، دکمه «فعال‌سازی مجدد یادآوری موجودی» را بزنید.
 				</div>
 				<form method="post" action="<?php echo esc_url( $this->admin_post_url() ); ?>" style="margin-top:12px;">
 					<input type="hidden" name="action" value="mobo_core_rearm_wallet_alert">
@@ -4101,6 +4133,7 @@ class Mobo_Core_Admin {
 
 	/** Manager-friendly SMS overview. */
 	private function render_sms_tab() {
+		$brand = $this->brand();
 		$sms_enabled      = Mobo_Core_Settings::enabled( 'mobo_core_sms_notifications_enabled', '0' );
 		$wallet_status    = class_exists( 'Mobo_Core_Wallet_Alert' ) ? Mobo_Core_Wallet_Alert::get_status() : array();
 		$wallet_enabled   = ! empty( $wallet_status['enabled'] );
@@ -4110,7 +4143,7 @@ class Mobo_Core_Admin {
 		$wallet_uncertain = ! empty( $wallet_status['uncertain'] );
 		$threshold        = isset( $wallet_status['threshold'] ) ? max( 0, (int) $wallet_status['threshold'] ) : 0;
 		$transport        = $this->get_sms_transport_admin_status();
-		$scenarios        = class_exists( 'Mobo_Core_SMS_Notifications' ) ? ( new Mobo_Core_SMS_Notifications() )->get_scenarios() : array( 'non_mobo' => 'غیر موبو', 'mobo_only' => 'فقط موبو', 'mixed' => 'ترکیبی' );
+		$scenarios        = class_exists( 'Mobo_Core_SMS_Notifications' ) ? ( new Mobo_Core_SMS_Notifications() )->get_scenarios() : array( 'non_mobo' => 'بدون محصول ' . $brand, 'mobo_only' => 'فقط ' . $brand, 'mixed' => 'ترکیبی' );
 		$enabled_scenarios = 0;
 		$ready_scenarios   = 0;
 
@@ -4206,6 +4239,7 @@ class Mobo_Core_Admin {
 	}
 
 	private function render_sms_technical_tab() {
+		$brand = $this->brand();
 		$transport        = $this->get_sms_transport_admin_status();
 		$sms_available    = ! empty( $transport['available'] );
 		$gateway_label    = isset( $transport['gatewayLabel'] ) ? (string) $transport['gatewayLabel'] : '—';
@@ -4223,9 +4257,9 @@ class Mobo_Core_Admin {
 			: ( is_array( $connection ) ? ( 'Connection #' . absint( $connection['id'] ?? 0 ) ) : 'اتصال انتخاب‌شده' );
 
 		$scenarios = class_exists( 'Mobo_Core_SMS_Notifications' ) ? ( new Mobo_Core_SMS_Notifications() )->get_scenarios() : array(
-			'non_mobo'  => 'سفارش غیر موبو',
-			'mobo_only' => 'سفارش فقط محصولات موبو',
-			'mixed'     => 'سفارش ترکیبی موبو و غیرموبو',
+			'non_mobo'  => 'سفارش بدون محصول ' . $brand,
+			'mobo_only' => 'سفارش فقط محصولات ' . $brand,
+			'mixed'     => 'سفارش ترکیبی ' . $brand . ' و سایر محصولات',
 		);
 		?>
 		<form method="post" action="<?php echo esc_url( $this->admin_post_url() ); ?>">
@@ -4253,7 +4287,7 @@ class Mobo_Core_Admin {
 				<div class="mobo-card mobo-card-wide">
 					<div class="mobo-card-head">
 						<h2>هشدار موجودی کیف پول <span class="mobo-admin-badge mobo-admin-badge--info"><?php echo esc_html( $connection_label ); ?></span></h2>
-						<p>این تنظیمات و سابقه هشدار Connection-scoped هستند. موجودی فقط بعد از خرید موفق موبو بررسی می‌شود و هشدار پایین‌بودن موجودی one-shot است.</p>
+						<p>این تنظیمات و سابقه هشدار Connection-scoped هستند. موجودی فقط بعد از خرید موفق از <?php echo esc_html( $brand ); ?> بررسی می‌شود و هشدار پایین‌بودن موجودی one-shot است.</p>
 					</div>
 
 					<?php if ( ! $wallet_supported ) : ?>
@@ -4714,6 +4748,7 @@ type:{mobo_order_type_label}</textarea>
 
 	/** Manager-friendly technical health overview. */
 	private function render_health_tab() {
+		$brand = $this->brand();
 		$reporter = new Mobo_Core_Health_Reporter();
 		$local = $reporter->build_report( true );
 		$observability = $this->health_observability_for_display( $local );
@@ -4887,7 +4922,7 @@ type:{mobo_order_type_label}</textarea>
 				);
 				?>
 				<?php $this->status_box( 'آخرین Sync کامل موفق', $observability['lastSyncLabel'] ); ?>
-				<?php $this->status_box( 'آخرین تغییر موبو که کامل اعمال شد', $observability['lastProductUpdateLabel'] ); ?>
+				<?php $this->status_box( 'آخرین تغییر ' . $brand . ' که کامل اعمال شد', $observability['lastProductUpdateLabel'] ); ?>
 				<?php $this->status_box( 'Cron / Worker', $cron_label ); ?>
 				<?php $this->status_box( 'پردازش تصویر', $image_ok ? 'آماده' : 'نیازمند بررسی' ); ?>
 				<?php $this->status_box( 'وب‌هوک ناموفق', $failed_webhooks ); ?>
@@ -5837,8 +5872,8 @@ type:{mobo_order_type_label}</textarea>
 				'head'                  => 'یک روش قیمت‌گذاری عمومی انتخاب کنید. این فروشگاه در حالت سازگار با نسخه‌ی قبلی است: سود اختصاصی درصدی محصول/والد بالاترین اولویت را دارد و پس از آن سود اختصاصی هر واریانت اعمال می‌شود.',
 				'order'                 => 'ترتیب اعمال قیمت (حالت سازگار با نسخه‌ی قبلی): سود اختصاصی درصدی محصول/والد ← سود اختصاصی واریانت ← سیاست عمومی این صفحه.',
 				'guide_variation_title' => 'اولویت سود اختصاصی (حالت سازگار با نسخه‌ی قبلی)',
-				'guide_variation'       => 'اگر برای محصول/والد سود اختصاصی درصدی ذخیره شده باشد، همان درصد روی همه‌ی واریانت‌های موبویی آن اعمال می‌شود و سود اختصاصی واریانت‌ها نادیده گرفته می‌شود. سود اختصاصی واریانت فقط وقتی اعمال می‌شود که والد سود اختصاصی درصدی نداشته باشد؛ در این حالت قانون عمومی برای همان واریانت نادیده گرفته می‌شود.',
-				'guide_product'         => 'درصد اختصاصی سطح محصول روی خود محصول و همه‌ی واریانت‌های موبویی آن اعمال می‌شود، حتی واریانتی که سود اختصاصی خودش را دارد.',
+				'guide_variation'       => 'اگر برای محصول/والد سود اختصاصی درصدی ذخیره شده باشد، همان درصد روی همه‌ی واریانت‌های متصل آن اعمال می‌شود و سود اختصاصی واریانت‌ها نادیده گرفته می‌شود. سود اختصاصی واریانت فقط وقتی اعمال می‌شود که والد سود اختصاصی درصدی نداشته باشد؛ در این حالت قانون عمومی برای همان واریانت نادیده گرفته می‌شود.',
+				'guide_product'         => 'درصد اختصاصی سطح محصول روی خود محصول و همه‌ی واریانت‌های متصل آن اعمال می‌شود، حتی واریانتی که سود اختصاصی خودش را دارد.',
 			);
 		}
 		return array(
@@ -5846,7 +5881,7 @@ type:{mobo_order_type_label}</textarea>
 			'order'                 => 'ترتیب اعمال قیمت: سود اختصاصی واریانت ← سود اختصاصی درصدی محصول/والد ← سیاست عمومی این صفحه.',
 			'guide_variation_title' => 'اولویت سود اختصاصی واریانت',
 			'guide_variation'       => 'اگر روی یک واریانت سود اختصاصی ذخیره شده باشد، هم سود اختصاصی درصدی والد و هم قانون عمومی برای همان واریانت نادیده گرفته می‌شوند.',
-			'guide_product'         => 'درصد اختصاصی سطح محصول روی خود محصول و واریانت‌های موبویی آن اعمال می‌شود، مگر واریانتی که سود اختصاصی خودش را داشته باشد.',
+			'guide_product'         => 'درصد اختصاصی سطح محصول روی خود محصول و واریانت‌های متصل آن اعمال می‌شود، مگر واریانتی که سود اختصاصی خودش را داشته باشد.',
 		);
 	}
 
@@ -5922,6 +5957,7 @@ type:{mobo_order_type_label}</textarea>
 	 * @return void
 	 */
 	private function render_filters_tab() {
+		$brand = $this->brand();
 		$raw_exclusions = (string) Mobo_Core_Settings::get( 'mobo_core_excluded_product_urls', '' );
 		$parsed = class_exists( 'Mobo_Core_Product_Exclusions' )
 			? Mobo_Core_Product_Exclusions::parse_input( $raw_exclusions )
@@ -5964,10 +6000,10 @@ https://source.example/products/test-product/
 				<div class="mobo-ux-summary-grid mobo-ux-summary-grid--3">
 					<?php $this->status_box( 'استثناهای فعال', number_format_i18n( $excluded_count ) ); ?>
 					<?php $this->status_box( 'تغییرات خودکار منبع', $excluded_count > 0 ? 'برای این موارد متوقف' : 'بدون محدودیت' ); ?>
-					<?php $this->status_box( 'هویت و سفارش موبو', 'همچنان فعال' ); ?>
+					<?php $this->status_box( 'هویت و سفارش ' . $brand, 'همچنان فعال' ); ?>
 				</div>
 
-				<div class="mobo-message mobo-message-info"><strong>اثر این فهرست فقط توقف تغییرات خودکار از سمت منبع است.</strong> محصول موجود حذف یا Trash نمی‌شود و هویت موبویی آن نیز پاک نمی‌شود؛ بنابراین قابلیت‌هایی مثل تشخیص محصول موبو در Checkout یا ثبت سفارش می‌توانند همچنان آن را محصول موبویی بدانند.</div>
+				<div class="mobo-message mobo-message-info"><strong>اثر این فهرست فقط توقف تغییرات خودکار از سمت منبع است.</strong> محصول موجود حذف یا Trash نمی‌شود و هویت <?php echo esc_html( $brand ); ?> آن نیز پاک نمی‌شود؛ بنابراین قابلیت‌هایی مثل تشخیص محصول <?php echo esc_html( $brand ); ?> در Checkout یا ثبت سفارش می‌توانند همچنان آن را محصول <?php echo esc_html( $brand ); ?> بدانند.</div>
 				<div class="mobo-note">افزودن استثنا روی کارهای از قبل صف‌شده‌ای که هنوز پردازش نشده‌اند هم اثر دارد، چون فهرست هنگام پردازش دوباره بررسی می‌شود. حذف استثنا محصول را برای کارهای بعدی دوباره مجاز می‌کند، اما تغییراتی که در زمان استثنا دریافت نشده‌اند خودکار جبران نمی‌شوند؛ برای دریافت دوباره آن تغییرات، همگام‌سازی یا Repair مناسب را اجرا کنید.</div>
 			</div>
 			<?php $this->save_button( 'ذخیره استثناها' ); ?>
@@ -5980,9 +6016,9 @@ https://source.example/products/test-product/
 					array( 'title' => 'تطبیق بر اساس مسیر', 'text' => 'URL کامل و path هر دو قابل قبول‌اند. runtime دامنه، query string و اسلش انتهایی را کنار می‌گذارد و مسیر استاندارد را به‌صورت exact مقایسه می‌کند؛ /0338 و /338 دو مورد متفاوت‌اند.' ),
 					array( 'title' => 'مسیرهای تحت حفاظت', 'text' => 'Product Sync، ProductUpdated، Variant، Repair، Reprice، Recategorize، Parent Finalize و مسیرهای بازیابی/نوسازی تصویر پیش از تغییر محصول از همین فهرست مشترک استفاده می‌کنند.' ),
 					array( 'title' => 'کارهای صف‌شده', 'text' => 'اگر یک محصول را پس از ساخته‌شدن صف و پیش از پردازش آن مستثنی کنید، Worker هنگام رسیدن به آن دوباره فهرست استثناها را بررسی می‌کند و نباید تغییر منبع را روی آن اعمال کند.' ),
-					array( 'title' => 'هویت موبویی حفظ می‌شود', 'text' => 'Exclusion محصول را به non-Mobo تبدیل نمی‌کند و شناسه‌های مالکیت آن را پاک نمی‌کند. این گزینه برای توقف تغییرات خودکار منبع است، نه قطع کامل محصول از اکوسیستم موبو.' ),
+					array( 'title' => 'هویت ' . $brand . ' حفظ می‌شود', 'text' => 'Exclusion محصول را به non-Mobo تبدیل نمی‌کند و شناسه‌های مالکیت آن را پاک نمی‌کند. این گزینه برای توقف تغییرات خودکار منبع است، نه قطع کامل محصول از ' . $brand . '.' ),
 					array( 'title' => 'بازفعال‌سازی و دریافت تغییرات عقب‌مانده', 'text' => 'با حذف مسیر، رویدادها و اجراهای بعدی دوباره اجازه تغییر محصول را دارند. برای جبران تغییرات از دست‌رفته در دوره استثنا، Sync یا Repair مناسب را دوباره اجرا کنید.' ),
-				), 'برای حذف دائمی محصول از فروشگاه یا تبدیل آن به محصول غیرموبویی از این صفحه استفاده نکنید.' ); ?>
+				), 'برای حذف دائمی محصول از فروشگاه یا تبدیل آن به محصولی جدا از ' . $brand . ' از این صفحه استفاده نکنید.' ); ?>
 			</div>
 		</details>
 		<?php
@@ -6345,6 +6381,7 @@ https://source.example/products/test-product/
 	 * @return void
 	 */
 	private function render_sync_health_tab() {
+		$brand = $this->brand();
 		$detail_limit = 15;
 		$status = array();
 		$snapshot_pending = false;
@@ -6452,7 +6489,7 @@ https://source.example/products/test-product/
 			<?php if ( $data_available && $invalid > 0 ) : $has_health_notice = true; ?><div class="mobo-message mobo-message-warning"><?php echo esc_html( number_format_i18n( $invalid ) ); ?> محصول به‌دلیل داده نامعتبر منبع متوقف است. این موارد با Repair داخل وردپرس حل نمی‌شوند و باید داده منبع اصلاح شود.</div><?php endif; ?>
 			<?php if ( $data_available && $verify > 0 ) : $has_health_notice = true; ?><div class="mobo-message mobo-message-info"><?php echo esc_html( number_format_i18n( $verify ) ); ?> محصول فقط نیازمند راستی‌آزمایی است؛ این عدد به معنی خرابی قطعی محصول نیست.</div><?php endif; ?>
 			<?php if ( $data_available && $retry > 0 ) : $has_health_notice = true; ?><div class="mobo-message mobo-message-info"><?php echo esc_html( number_format_i18n( $retry ) ); ?> محصول Recovery فعال دارد و Worker در حال رسیدگی است. تا زمانی که این موارد در همین state هستند، اقدام دستی لازم نیست.</div><?php endif; ?>
-			<?php if ( $data_available && 0 === $monitored ) : $has_health_notice = true; ?><div class="mobo-message mobo-message-info"><?php echo $current > 0 ? esc_html( 'محصول موبویی فعلی وجود دارد، اما همه آن‌ها عمداً از mutation منبع مستثنا شده‌اند؛ بنابراین موردی برای پایش Sync باقی نمانده است.' ) : esc_html( 'هنوز محصول موبویی فعالی برای ارزیابی سلامت همگام‌سازی وجود ندارد.' ); ?></div><?php endif; ?>
+			<?php if ( $data_available && 0 === $monitored ) : $has_health_notice = true; ?><div class="mobo-message mobo-message-info"><?php echo $current > 0 ? esc_html( 'محصول فعلی از ' . $brand . ' وجود دارد، اما همه آن‌ها عمداً از mutation منبع مستثنا شده‌اند؛ بنابراین موردی برای پایش Sync باقی نمانده است.' ) : esc_html( 'هنوز محصول فعالی از ' . $brand . ' برای ارزیابی سلامت همگام‌سازی وجود ندارد.' ); ?></div><?php endif; ?>
 			<?php if ( $data_available && ! $has_health_notice ) : ?><div class="mobo-message mobo-message-success">برای محصولات تحت پایش مشکل عملیاتی شناخته‌شده‌ای دیده نشد.</div><?php endif; ?>
 			<?php if ( $data_available && $monitored > 0 ) : ?><div class="mobo-note"><strong>راهنمای اقدام:</strong> «مسدود از سمت منبع» را در Source اصلاح کنید؛ «در بازیابی خودکار» را به Worker بسپارید؛ فقط «نیازمند اقدام داخلی» به Sync/Repair یا بررسی فنی وردپرس نیاز دارد.</div><?php endif; ?>
 		</div>
@@ -6477,7 +6514,7 @@ https://source.example/products/test-product/
 				<div class="mobo-status-grid">
 					<?php $this->status_box( 'وضعیت operational', '' !== $operational_status ? $operational_status : '—' ); ?>
 					<?php $this->status_box( 'علت/منبع وضعیت', '' !== $operational_reason ? $operational_reason : '—' ); ?>
-					<?php $this->status_box( 'کل محصول موبویی فعلی', $current ); ?>
+					<?php $this->status_box( 'کل محصول فعلی از ' . $brand, $current ); ?>
 					<?php $this->status_box( 'مستثنا از پایش', $excluded ); ?>
 					<?php $this->status_box( 'شکاف بدون Recovery Owner', $unowned ); ?>
 					<?php $this->status_box( 'داده نامعتبر منبع', $invalid ); ?>
@@ -7124,12 +7161,13 @@ https://source.example/products/test-product/
 	 * @return void
 	 */
 	private function render_mobo_shipping_method_catalog( $methods ) {
+		$brand = $this->brand();
 		if ( empty( $methods ) || ! is_array( $methods ) ) {
 			return;
 		}
 		?>
 		<div class="mobo-field mobo-field-full">
-			<h3>جزئیات روش‌های ارسال دریافت‌شده از موبو</h3>
+			<h3>جزئیات روش‌های ارسال دریافت‌شده از <?php echo esc_html( $brand ); ?></h3>
 			<div style="overflow:auto;max-height:520px;">
 				<table class="widefat striped">
 					<thead><tr><th>ترتیب / شناسه</th><th>روش</th><th>وضعیت</th><th>هزینه و قواعد</th><th>محدوده</th></tr></thead>
@@ -7194,20 +7232,21 @@ https://source.example/products/test-product/
 	 * @return void
 	 */
 	private function render_mobo_shipping_rules( $methods ) {
+		$brand = $this->brand();
 		$manager = class_exists( 'Mobo_Core_Remote_Shipping_Methods' ) ? new Mobo_Core_Remote_Shipping_Methods() : null;
 		$zones   = $this->get_woocommerce_shipping_zones_for_admin();
 		?>
-		<div class="mobo-note">Checkout کاملاً در اختیار WooCommerce است. این نگاشت فقط هنگام ثبت سفارش در موبو خوانده می‌شود و هیچ Rate یا روش ارسالی به مشتری اضافه نمی‌کند.</div>
+		<div class="mobo-note">Checkout کاملاً در اختیار WooCommerce است. این نگاشت فقط هنگام ثبت سفارش در <?php echo esc_html( $brand ); ?> خوانده می‌شود و هیچ Rate یا روش ارسالی به مشتری اضافه نمی‌کند.</div>
 		<?php if ( empty( $methods ) ) : ?>
-			<div class="mobo-alert mobo-alert-warning">هنوز روش ارسال موبو در cache پلاگین وجود ندارد. ابتدا «بروزرسانی روش‌های ارسال از MoboCore» را اجرا کنید.</div>
+			<div class="mobo-alert mobo-alert-warning">هنوز روش ارسال <?php echo esc_html( $brand ); ?> در cache پلاگین وجود ندارد. ابتدا «بروزرسانی روش‌های ارسال از MoboCore» را اجرا کنید.</div>
 		<?php endif; ?>
 		<?php if ( empty( $zones ) ) : ?>
 			<div class="mobo-alert mobo-alert-warning"><strong>الزامی:</strong> هیچ روش حمل‌ونقل فعالی در Shipping Zoneهای WooCommerce پیدا نشد. ابتدا روش‌های واقعی فروشگاه را در WooCommerce تعریف کنید.</div>
 			<?php return; ?>
 		<?php endif; ?>
 		<div class="mobo-card mobo-card-wide mobo-shipping-scenario-card">
-			<h3>نگاشت روش‌های ارسال فروشگاه به موبو</h3>
-			<p class="mobo-help">این نگاشت فقط زمانی مصرف می‌شود که سفارش تماماً موبو و متعلق به یک Connection باشد. سفارش ترکیبی یا Multi-Connection قبل از Resolve روش ارسال Fail-Closed می‌شود.</p>
+			<h3>نگاشت روش‌های ارسال فروشگاه به <?php echo esc_html( $brand ); ?></h3>
+			<p class="mobo-help">این نگاشت فقط زمانی مصرف می‌شود که سفارش تماماً <?php echo esc_html( $brand ); ?> و متعلق به یک Connection باشد. سفارش ترکیبی یا Multi-Connection قبل از Resolve روش ارسال Fail-Closed می‌شود.</p>
 			<?php foreach ( $zones as $zone ) : ?>
 				<?php $zone_id = absint( isset( $zone['id'] ) ? $zone['id'] : 0 ); ?>
 				<details class="mobo-shipping-accordion" data-mobo-shipping-zone="<?php echo esc_attr( $zone_id ); ?>" open>
@@ -7235,7 +7274,7 @@ https://source.example/products/test-product/
 							?>
 							<div class="mobo-card mobo-shipping-method-map-card">
 								<div class="mobo-shipping-wc-method-info"><strong><?php echo esc_html( isset( $method['title'] ) && '' !== trim( (string) $method['title'] ) ? $method['title'] : 'روش حمل‌ونقل ووکامرس' ); ?></strong><span>نوع: <?php echo esc_html( isset( $method['methodTitle'] ) && '' !== trim( (string) $method['methodTitle'] ) ? $method['methodTitle'] : $method_id ); ?> | Instance #<?php echo esc_html( $instance_id ); ?></span></div>
-								<?php $this->render_shipping_method_single_select( 'روش ارسال موبو', $ids_key, $methods, 'اگر مشتری این روش WooCommerce را انتخاب کند، هنگام ثبت بخش موبویی سفارش همین shipping_id به موبو ارسال می‌شود.', array( 'required' => 'required', 'data-mobo-wc-shipping-zone-id' => $zone_id, 'data-mobo-wc-shipping-method-id' => $method_id, 'data-mobo-wc-shipping-instance-id' => $instance_id ) ); ?>
+								<?php $this->render_shipping_method_single_select( 'روش ارسال ' . $brand, $ids_key, $methods, 'اگر مشتری این روش WooCommerce را انتخاب کند، هنگام ثبت بخش ' . $brand . ' سفارش همین shipping_id به ' . $brand . ' ارسال می‌شود.', array( 'required' => 'required', 'data-mobo-wc-shipping-zone-id' => $zone_id, 'data-mobo-wc-shipping-method-id' => $method_id, 'data-mobo-wc-shipping-instance-id' => $instance_id ) ); ?>
 							</div>
 						<?php endforeach; ?>
 						</div>
@@ -7486,6 +7525,7 @@ https://source.example/products/test-product/
 	 * @return true|WP_Error
 	 */
 	private function get_mobo_order_submission_readiness() {
+		$brand = $this->brand();
 		$result = array(
 			'ready'             => false,
 			'issues'            => array(),
@@ -7533,7 +7573,7 @@ https://source.example/products/test-product/
 			// Legacy single-Connection fallback while an old install is being adopted.
 			$site_url = class_exists( 'Mobo_Core_Connection_Repository' ) ? Mobo_Core_Connection_Repository::get_runtime_source_site_url( '' ) : '';
 			if ( '' === trim( (string) $site_url ) ) {
-				$result['issues'][] = 'آدرس Source برای اتصال موبو در دسترس نیست.';
+				$result['issues'][] = 'آدرس سایت ' . $brand . ' برای اتصال در دسترس نیست.';
 			} else {
 				$result['connectionReady'] = true;
 			}
@@ -7542,7 +7582,7 @@ https://source.example/products/test-product/
 		$username = trim( (string) Mobo_Core_Settings::get( 'mobo_core_checkout_mobo_username', '' ) );
 		$password = (string) Mobo_Core_Settings::get( 'mobo_core_checkout_mobo_password', '' );
 		if ( '' === $username || '' === $password ) {
-			$result['issues'][] = 'نام کاربری و رمز عبور موبو برای ثبت سفارش خودکار لازم است.';
+			$result['issues'][] = 'نام کاربری و رمز عبور ' . $brand . ' برای ثبت سفارش خودکار لازم است.';
 		} else {
 			$result['credentialsReady'] = true;
 		}
@@ -7550,13 +7590,13 @@ https://source.example/products/test-product/
 		$sender_name = trim( (string) Mobo_Core_Settings::get( 'mobo_core_mobo_order_sender_name', '' ) );
 		$sender_mobile = trim( (string) Mobo_Core_Settings::get( 'mobo_core_mobo_order_sender_mobile', '' ) );
 		if ( '' === $sender_name || '' === $sender_mobile ) {
-			$result['issues'][] = 'نام و شماره موبایل فرستنده برای payload سفارش موبو لازم است.';
+			$result['issues'][] = 'نام و شماره موبایل فرستنده برای payload سفارش ' . $brand . ' لازم است.';
 		} else {
 			$result['senderReady'] = true;
 		}
 
 		if ( ! class_exists( 'Mobo_Core_Remote_Shipping_Methods' ) ) {
-			$result['issues'][] = 'ماژول نگاشت روش ارسال موبو در دسترس نیست.';
+			$result['issues'][] = 'ماژول نگاشت روش ارسال ' . $brand . ' در دسترس نیست.';
 			$result['issues'] = array_values( array_unique( $result['issues'] ) );
 			return $result;
 		}
@@ -7614,7 +7654,7 @@ https://source.example/products/test-product/
 			if ( ! empty( $missing ) ) {
 				$preview = implode( '، ', array_slice( $missing, 0, 4 ) );
 				if ( count( $missing ) > 4 ) { $preview .= ' و ' . ( count( $missing ) - 4 ) . ' مورد دیگر'; }
-				$result['issues'][] = 'برای همه روش‌های فعال WooCommerce نگاشت موبو لازم است. ناقص: ' . $preview;
+				$result['issues'][] = 'برای همه روش‌های فعال WooCommerce نگاشت به ' . $brand . ' لازم است. ناقص: ' . $preview;
 			}
 			if ( ! empty( $stale ) ) {
 				$preview = implode( '، ', array_slice( $stale, 0, 4 ) );
@@ -7696,6 +7736,7 @@ https://source.example/products/test-product/
 	 * @return void
 	 */
 	private function render_shipping_method_single_select( $label, $ids_key, $methods, $help, $extra_attrs = array() ) {
+		$brand = $this->brand();
 		$selected_ids = $this->get_shipping_selected_ids_for_admin( $ids_key );
 		$selected_id  = ! empty( $selected_ids ) ? absint( $selected_ids[0] ) : 0;
 		$attr_html = '';
@@ -7712,10 +7753,10 @@ https://source.example/products/test-product/
 		<div class="mobo-field mobo-field-full">
 			<label><?php echo esc_html( $label ); ?></label>
 			<?php if ( empty( $methods ) ) : ?>
-				<div class="mobo-help">هنوز روش ارسال موبو در cache پلاگین وجود ندارد. از دکمه «بروزرسانی روش‌های ارسال از MoboCore» استفاده کنید.</div>
+				<div class="mobo-help">هنوز روش ارسال <?php echo esc_html( $brand ); ?> در cache پلاگین وجود ندارد. از دکمه «بروزرسانی روش‌های ارسال از MoboCore» استفاده کنید.</div>
 			<?php else : ?>
 				<input type="hidden" name="<?php echo esc_attr( $ids_key ); ?>_posted" value="1">
-				<select name="<?php echo esc_attr( $ids_key ); ?>" class="mobo-shipping-select2 mobo-shipping-single-select" data-placeholder="یک روش ارسال موبو انتخاب کنید" style="width:100%;"<?php echo $attr_html; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?>>
+				<select name="<?php echo esc_attr( $ids_key ); ?>" class="mobo-shipping-select2 mobo-shipping-single-select" data-placeholder="<?php echo esc_attr( 'یک روش ارسال ' . $brand . ' انتخاب کنید' ); ?>" style="width:100%;"<?php echo $attr_html; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?>>
 					<option value="">— انتخاب نشده —</option>
 					<?php foreach ( $methods as $method ) : ?>
 						<?php $id = absint( isset( $method['id'] ) ? $method['id'] : 0 ); ?>
@@ -7777,6 +7818,7 @@ https://source.example/products/test-product/
 	 * @return void
 	 */
 	private function render_mobo_shipping_class_select() {
+		$brand = $this->brand();
 		$selected = Mobo_Core_Settings::get_int( 'mobo_core_mobo_shipping_class_id', 0, 0, PHP_INT_MAX );
 		$terms = taxonomy_exists( 'product_shipping_class' )
 			? get_terms( array( 'taxonomy' => 'product_shipping_class', 'hide_empty' => false ) )
@@ -7786,7 +7828,7 @@ https://source.example/products/test-product/
 		}
 		?>
 		<div class="mobo-field mobo-field-full">
-			<label for="mobo_core_mobo_shipping_class_id">کلاس حمل‌ونقل مجازی محصولات موبو</label>
+			<label for="mobo_core_mobo_shipping_class_id">کلاس حمل‌ونقل مجازی محصولات <?php echo esc_html( $brand ); ?></label>
 			<select id="mobo_core_mobo_shipping_class_id" name="mobo_core_mobo_shipping_class_id" class="mobo-category-select2" style="width:100%;">
 				<option value="0">— بدون تغییر کلاس —</option>
 				<?php foreach ( $terms as $term ) : ?>
@@ -8915,6 +8957,7 @@ https://source.example/products/test-product/
 	 * @return void
 	 */
 	private function render_mobo_shared_connection_box() {
+		$brand = $this->brand();
 		$site_url     = class_exists( 'Mobo_Core_Connection_Repository' ) ? Mobo_Core_Connection_Repository::get_runtime_source_site_url( '' ) : '';
 		$username     = (string) Mobo_Core_Settings::get( 'mobo_core_checkout_mobo_username', '' );
 		$has_password = '' !== (string) Mobo_Core_Settings::get( 'mobo_core_checkout_mobo_password', '' );
@@ -8925,26 +8968,26 @@ https://source.example/products/test-product/
 		?>
 		<div class="mobo-card" data-mobo-ui-card="mobo-connection">
 			<div class="mobo-card-head">
-				<h2>اطلاعات اتصال به موبو</h2>
+				<h2>اطلاعات اتصال به <?php echo esc_html( $brand ); ?></h2>
 				<p>این اطلاعات بین بررسی موجودی لحظه‌ای، ثبت سفارش خودکار و تست اتصال مشترک است. فقط وقتی یکی از این قابلیت‌ها روشن باشد لازم می‌شود.</p>
 			</div>
 			<div class="mobo-fields-grid">
 				<div class="mobo-field mobo-field-full">
-					<label for="mobo_core_checkout_mobo_site_url">آدرس سایت موبو</label>
+					<label for="mobo_core_checkout_mobo_site_url">آدرس سایت <?php echo esc_html( $brand ); ?></label>
 					<input type="url" id="mobo_core_checkout_mobo_site_url" value="<?php echo esc_attr( $site_url ); ?>" dir="ltr" readonly data-mobo-connection-required="1">
 					<div class="mobo-help">این آدرس توسط Backend provision شده و از پنل وردپرس قابل تغییر نیست.</div>
 				</div>
 				<div class="mobo-field">
-					<label for="mobo_core_checkout_mobo_username">نام کاربری موبو</label>
+					<label for="mobo_core_checkout_mobo_username">نام کاربری <?php echo esc_html( $brand ); ?></label>
 					<input type="text" id="mobo_core_checkout_mobo_username" name="mobo_core_checkout_mobo_username" value="<?php echo esc_attr( $username ); ?>" dir="ltr" data-mobo-connection-required="1">
 				</div>
 				<div class="mobo-field">
-					<label for="mobo_core_checkout_mobo_password">رمز عبور موبو</label>
-					<input type="password" autocomplete="new-password" spellcheck="false" id="mobo_core_checkout_mobo_password" name="mobo_core_checkout_mobo_password" value="" placeholder="<?php echo $has_password ? esc_attr( 'رمز قبلی ذخیره شده؛ برای تغییر مقدار جدید وارد کنید' ) : esc_attr( 'رمز عبور موبو را وارد کنید' ); ?>" dir="ltr" data-mobo-connection-required="1" data-has-secret="<?php echo $has_password ? '1' : '0'; ?>">
-					<div class="mobo-help"><?php echo $has_password ? 'اگر این قسمت را خالی بگذارید، رمز قبلی حفظ می‌شود.' : 'برای فعال شدن قابلیت‌های وابسته به موبو، رمز عبور لازم است.'; ?></div>
+					<label for="mobo_core_checkout_mobo_password">رمز عبور <?php echo esc_html( $brand ); ?></label>
+					<input type="password" autocomplete="new-password" spellcheck="false" id="mobo_core_checkout_mobo_password" name="mobo_core_checkout_mobo_password" value="" placeholder="<?php echo $has_password ? esc_attr( 'رمز قبلی ذخیره شده؛ برای تغییر مقدار جدید وارد کنید' ) : esc_attr( 'رمز عبور ' . $brand . ' را وارد کنید' ); ?>" dir="ltr" data-mobo-connection-required="1" data-has-secret="<?php echo $has_password ? '1' : '0'; ?>">
+					<div class="mobo-help"><?php echo $has_password ? 'اگر این قسمت را خالی بگذارید، رمز قبلی حفظ می‌شود.' : esc_html( 'برای فعال شدن قابلیت‌های وابسته به ' . $brand . '، رمز عبور لازم است.' ); ?></div>
 				</div>
 				<div class="mobo-field">
-					<label for="mobo_core_checkout_mobo_timeout_seconds">زمان انتظار پاسخ موبو / ثانیه</label>
+					<label for="mobo_core_checkout_mobo_timeout_seconds">زمان انتظار پاسخ <?php echo esc_html( $brand ); ?> / ثانیه</label>
 					<input type="number" dir="ltr" style="text-align:left;" id="mobo_core_checkout_mobo_timeout_seconds" name="mobo_core_checkout_mobo_timeout_seconds" value="<?php echo esc_attr( $timeout ); ?>" min="2" max="20" step="1" data-mobo-connection-required="1">
 				</div>
 			</div>
@@ -9974,6 +10017,7 @@ https://source.example/products/test-product/
 	 * @return array|WP_Error
 	 */
 	private function save_sms_notification_settings_from_post() {
+		$brand = $this->brand();
 		$updates = array();
 
 		foreach ( array( 'mobo_core_sms_notifications_enabled', 'mobo_core_wallet_alert_enabled' ) as $key ) {
@@ -9993,9 +10037,9 @@ https://source.example/products/test-product/
 		}
 
 		$scenarios = class_exists( 'Mobo_Core_SMS_Notifications' ) ? ( new Mobo_Core_SMS_Notifications() )->get_scenarios() : array(
-			'non_mobo'  => 'سفارش غیر موبو',
-			'mobo_only' => 'سفارش فقط محصولات موبو',
-			'mixed'     => 'سفارش ترکیبی موبو و غیرموبو',
+			'non_mobo'  => 'سفارش بدون محصول ' . $brand,
+			'mobo_only' => 'سفارش فقط محصولات ' . $brand,
+			'mixed'     => 'سفارش ترکیبی ' . $brand . ' و سایر محصولات',
 		);
 
 		foreach ( array_keys( $scenarios ) as $scenario ) {
@@ -10432,10 +10476,11 @@ https://source.example/products/test-product/
 	 * @return void
 	 */
 	public function handle_apply_shipping_wizard() {
+		$brand = $this->brand();
 		if ( ! current_user_can( 'manage_options' ) ) {
 			wp_die( esc_html__( 'شما دسترسی لازم را ندارید.', 'mobo-core' ) );
 		}
-		$this->redirect_with_message( 'ویزارد حمل‌ونقل از نسخه 10.33.0 حذف شده است. روش‌های ارسال را در WooCommerce مدیریت و فقط نگاشت روش ارسال به موبو را در همین تب تنظیم کنید.', 'warning', 'checkout' );
+		$this->redirect_with_message( 'ویزارد حمل‌ونقل از نسخه 10.33.0 حذف شده است. روش‌های ارسال را در WooCommerce مدیریت و فقط نگاشت روش ارسال به ' . $brand . ' را در همین تب تنظیم کنید.', 'warning', 'checkout' );
 	}
 
 	/**
@@ -10444,6 +10489,7 @@ https://source.example/products/test-product/
 	 * @return void
 	 */
 	public function handle_admin_tool_action() {
+		$brand = $this->brand();
 		if ( ! current_user_can( 'manage_options' ) ) {
 			wp_die( esc_html__( 'شما دسترسی لازم را ندارید.', 'mobo-core' ) );
 		}
@@ -10461,7 +10507,7 @@ https://source.example/products/test-product/
 						$validator->clear_mobo_debug_log();
 					}
 				}
-				$this->redirect_with_message( 'لاگ دیباگ سبد موبو پاک شد.', 'success', 'checkout' );
+				$this->redirect_with_message( 'لاگ دیباگ سبد ' . $brand . ' پاک شد.', 'success', 'checkout' );
 				break;
 
 			case 'mobo_core_tool_clear_shipping_diagnostics':
@@ -10476,18 +10522,18 @@ https://source.example/products/test-product/
 
 			case 'mobo_core_tool_sync_remote_shipping_methods':
 				if ( ! class_exists( 'Mobo_Core_Remote_Shipping_Methods' ) ) {
-					$this->redirect_with_message( 'کلاس بروزرسانی روش‌های ارسال موبو در دسترس نیست.', 'error', 'checkout' );
+					$this->redirect_with_message( 'کلاس بروزرسانی روش‌های ارسال ' . $brand . ' در دسترس نیست.', 'error', 'checkout' );
 				}
 
 				$remote_shipping = new Mobo_Core_Remote_Shipping_Methods();
 				$result = $remote_shipping->sync_now( 'manual', true );
 
 				if ( empty( $result['success'] ) ) {
-					$message = isset( $result['message'] ) ? $result['message'] : 'بروزرسانی روش‌های ارسال موبو ناموفق بود.';
-					$this->redirect_with_message( 'بروزرسانی روش‌های ارسال موبو ناموفق بود: ' . $message, 'error', 'checkout' );
+					$message = isset( $result['message'] ) ? $result['message'] : 'بروزرسانی روش‌های ارسال ' . $brand . ' ناموفق بود.';
+					$this->redirect_with_message( 'بروزرسانی روش‌های ارسال ' . $brand . ' ناموفق بود: ' . $message, 'error', 'checkout' );
 				}
 
-				$this->redirect_with_message( 'روش‌های ارسال موبو از MoboCore بروزرسانی شدند.', 'success', 'checkout' );
+				$this->redirect_with_message( 'روش‌های ارسال ' . $brand . ' از MoboCore بروزرسانی شدند.', 'success', 'checkout' );
 				break;
 
 			case 'mobo_core_tool_install_automatic_shipping':
@@ -10501,15 +10547,16 @@ https://source.example/products/test-product/
 				}
 				$sync = ( new Mobo_Core_Remote_Shipping_Methods() )->sync_now( 'admin-mapping-repair', true );
 				if ( empty( $sync['success'] ) ) {
-					$message = isset( $sync['message'] ) ? $sync['message'] : 'بروزرسانی روش‌های ارسال موبو ناموفق بود.';
+					$message = isset( $sync['message'] ) ? $sync['message'] : 'بروزرسانی روش‌های ارسال ' . $brand . ' ناموفق بود.';
 					$this->redirect_with_message( 'ترمیم نگاشت ناموفق بود: ' . $message, 'error', 'checkout' );
 				}
 				$message = sprintf(
-					'نگاشت آماده شد و روش‌های موبو بروزرسانی شدند. پاکسازی نسخه‌های قدیمی: %1$d روش موبو، %2$d Flat Rate پشتیبان، %3$d کپی روش فروشگاه غیرفعال و %4$d Zone خالی قدیمی موبو حذف شد.',
+					'نگاشت آماده شد و روش‌های %5$s بروزرسانی شدند. پاکسازی نسخه‌های قدیمی: %1$d روش موبو، %2$d Flat Rate پشتیبان، %3$d کپی روش فروشگاه غیرفعال و %4$d Zone خالی قدیمی موبو حذف شد.',
 					absint( isset( $cleanup['disabledMoboMethods'] ) ? $cleanup['disabledMoboMethods'] : 0 ),
 					absint( isset( $cleanup['disabledFallbackMethods'] ) ? $cleanup['disabledFallbackMethods'] : 0 ),
 					absint( isset( $cleanup['disabledMirrorMethods'] ) ? $cleanup['disabledMirrorMethods'] : 0 ),
-					absint( isset( $cleanup['deletedLegacyZones'] ) ? $cleanup['deletedLegacyZones'] : 0 )
+					absint( isset( $cleanup['deletedLegacyZones'] ) ? $cleanup['deletedLegacyZones'] : 0 ),
+					$brand
 				);
 				$this->redirect_with_message( $message, 'success', 'checkout' );
 				break;
@@ -10526,7 +10573,7 @@ https://source.example/products/test-product/
 					$this->redirect_with_message( 'تست ورود ناموفق بود: ' . $result->get_error_message(), 'error', 'checkout' );
 				}
 
-				$this->redirect_with_message( 'تست ورود به موبو موفق بود.', 'success', 'checkout' );
+				$this->redirect_with_message( 'تست ورود به ' . $brand . ' موفق بود.', 'success', 'checkout' );
 				break;
 
 			case 'mobo_core_tool_run_cron_now':
@@ -10624,6 +10671,7 @@ https://source.example/products/test-product/
 	 * @return void
 	 */
 	public function handle_rearm_wallet_alert() {
+		$brand = $this->brand();
 		if ( ! current_user_can( 'manage_options' ) ) {
 			wp_die( esc_html__( 'شما دسترسی لازم را ندارید.', 'mobo-core' ) );
 		}
@@ -10631,7 +10679,7 @@ https://source.example/products/test-product/
 		check_admin_referer( 'mobo_core_rearm_wallet_alert' );
 
 		if ( ! class_exists( 'Mobo_Core_Wallet_Alert' ) ) {
-			$this->redirect_with_message( 'سرویس یادآوری موجودی موبو در دسترس نیست.', 'error', 'dashboard' );
+			$this->redirect_with_message( 'سرویس یادآوری موجودی ' . $brand . ' در دسترس نیست.', 'error', 'dashboard' );
 		}
 
 		$rearmed = Mobo_Core_Wallet_Alert::rearm();
@@ -10642,7 +10690,7 @@ https://source.example/products/test-product/
 		if ( ! $rearmed ) {
 			$this->redirect_with_message( 'فعال‌سازی مجدد قابل تأیید نبود؛ برای جلوگیری از ارسال تکراری، وضعیت قبلی را معتبر در نظر بگیرید و storage/Connection را بررسی کنید.', 'error', $return_tab );
 		}
-		$this->redirect_with_message( 'یادآوری موجودی موبو برای Connection انتخاب‌شده دوباره فعال شد. در خرید موفق بعدی موجودی بررسی می‌شود.', 'success', $return_tab );
+		$this->redirect_with_message( 'یادآوری موجودی ' . $brand . ' برای Connection انتخاب‌شده دوباره فعال شد. در خرید موفق بعدی موجودی بررسی می‌شود.', 'success', $return_tab );
 	}
 
 
@@ -10652,6 +10700,7 @@ https://source.example/products/test-product/
 	 * @return void
 	 */
 	public function handle_test_wallet_sms() {
+		$brand = $this->brand();
 		if ( ! current_user_can( 'manage_options' ) ) {
 			wp_die( esc_html__( 'شما دسترسی لازم را ندارید.', 'mobo-core' ) );
 		}
@@ -10659,7 +10708,7 @@ https://source.example/products/test-product/
 		check_admin_referer( 'mobo_core_test_wallet_sms' );
 
 		if ( ! class_exists( 'Mobo_Core_Wallet_Alert' ) ) {
-			$this->redirect_with_message( 'سرویس هشدار کیف پول موبو در دسترس نیست.', 'error', 'sms' );
+			$this->redirect_with_message( 'سرویس هشدار کیف پول ' . $brand . ' در دسترس نیست.', 'error', 'sms' );
 		}
 
 		$wallet = new Mobo_Core_Wallet_Alert();
@@ -10748,6 +10797,7 @@ https://source.example/products/test-product/
 	 * @return void
 	 */
 	public function handle_save_settings() {
+		$brand = $this->brand();
 		if ( ! current_user_can( 'manage_options' ) ) {
 			wp_die( esc_html__( 'شما دسترسی لازم را ندارید.', 'mobo-core' ) );
 		}
@@ -10917,7 +10967,7 @@ https://source.example/products/test-product/
 				}
 			}
 
-			$this->redirect_with_message( 'لاگ دیباگ سبد موبو پاک شد.', 'success', 'checkout' );
+			$this->redirect_with_message( 'لاگ دیباگ سبد ' . $brand . ' پاک شد.', 'success', 'checkout' );
 		}
 
 		if ( isset( $_POST['mobo_core_clear_shipping_diagnostics'] ) && 'checkout' === $tab ) {
@@ -10933,18 +10983,18 @@ https://source.example/products/test-product/
 
 		if ( isset( $_POST['mobo_core_sync_remote_shipping_methods'] ) && 'checkout' === $tab ) {
 			if ( ! class_exists( 'Mobo_Core_Remote_Shipping_Methods' ) ) {
-				$this->redirect_with_message( 'کلاس بروزرسانی روش‌های ارسال موبو در دسترس نیست.', 'error', 'checkout' );
+				$this->redirect_with_message( 'کلاس بروزرسانی روش‌های ارسال ' . $brand . ' در دسترس نیست.', 'error', 'checkout' );
 			}
 
 			$remote_shipping = new Mobo_Core_Remote_Shipping_Methods();
 			$result = $remote_shipping->sync_now( 'manual', true );
 
 			if ( empty( $result['success'] ) ) {
-				$message = isset( $result['message'] ) ? $result['message'] : 'بروزرسانی روش‌های ارسال موبو ناموفق بود.';
-				$this->redirect_with_message( 'بروزرسانی روش‌های ارسال موبو ناموفق بود: ' . $message, 'error', 'checkout' );
+				$message = isset( $result['message'] ) ? $result['message'] : 'بروزرسانی روش‌های ارسال ' . $brand . ' ناموفق بود.';
+				$this->redirect_with_message( 'بروزرسانی روش‌های ارسال ' . $brand . ' ناموفق بود: ' . $message, 'error', 'checkout' );
 			}
 
-			$this->redirect_with_message( 'روش‌های ارسال موبو از MoboCore بروزرسانی شدند.', 'success', 'checkout' );
+			$this->redirect_with_message( 'روش‌های ارسال ' . $brand . ' از MoboCore بروزرسانی شدند.', 'success', 'checkout' );
 		}
 
 		if ( isset( $_POST['mobo_core_test_mobo_login'] ) && 'checkout' === $tab ) {
@@ -10959,7 +11009,7 @@ https://source.example/products/test-product/
 				$this->redirect_with_message( 'تست ورود ناموفق بود: ' . $result->get_error_message(), 'error', 'checkout' );
 			}
 
-			$this->redirect_with_message( 'تست ورود به موبو موفق بود.', 'success', 'checkout' );
+			$this->redirect_with_message( 'تست ورود به ' . $brand . ' موفق بود.', 'success', 'checkout' );
 		}
 
 		if ( isset( $_POST['mobo_core_run_cron_now'] ) && 'cron' === $tab ) {
