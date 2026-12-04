@@ -226,7 +226,7 @@ try {
 } catch ( T_Json $e ) {
 	$json = $e;
 }
-check( $json instanceof T_Json && false === $json->ok && 409 === $json->status && false !== strpos( $json->data['message'], 'دوباره خودکار تلاش می‌شود' ) && false !== strpos( $json->data['message'], 'source price is invalid' ), 'a failed reprice answers an error with the reason and the retry (it said "queued" / "applied to 0")' );
+check( $json instanceof T_Json && false === $json->ok && 409 === $json->status && false !== strpos( $json->data['message'], 'دوباره خودکار تلاش می‌شود' ) && false !== strpos( $json->data['message'], 'قیمت منبع ذخیره‌شده برای مورد 99' ) && false !== strpos( $json->data['technical'], 'source price is invalid' ), 'a failed reprice answers an error with the reason and the retry (it said "queued" / "applied to 0")' );
 $src_admin = (string) file_get_contents( $inc . 'class-mobo-core-admin.php' );
 check( false !== strpos( $src_admin, "if ( empty( \$result['success'] ) ) {" ), 'the handler branches on the apply result' );
 

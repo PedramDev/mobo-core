@@ -176,7 +176,7 @@ $n = $L::notices();
 t_check( 1 === count( $n ) && false !== strpos( $n[0]['text'], 'ثبت خودکار سفارش در منبع' ) && false === strpos( $n[0]['text'], 'همگام‌سازی قیمت و' ), 'conversion enabled: notice says only auto-ordering is stopped' );
 reset_site( 'IRR' );
 $n = $L::notices();
-t_check( 1 === count( $n ) && 'info' === $n[0]['type'] && false !== strpos( $n[0]['text'], '10.33.67' ), 'pass-through active: info notice' );
+t_check( 1 === count( $n ) && 'warning' === $n[0]['type'] && false !== strpos( $n[0]['text'], '10.33.67' ), 'pass-through active: warning notice (price-unit mismatch)' );
 reset_site( 'IRT' );
 t_same( array(), $L::notices(), 'IRT store: no notice' );
 $h = $L::health_payload();

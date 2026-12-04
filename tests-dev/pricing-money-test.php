@@ -164,7 +164,7 @@ t_same( 10.0, $event['factor'], 'IRT -> IRR factor x10' );
 t_check( ! empty( $event['supported'] ), 'pair supported' );
 $message = Mobo_Core_Store_Currency_Guard::message_fa( $event );
 t_check( false !== strpos( $message, '۱۰ برابر ارزان‌تر' ), 'Persian notice explains prices are now 10x too cheap' );
-t_check( false !== strpos( $message, 'Reprice' ), 'notice tells the admin to run Reprice' );
+t_check( false !== strpos( $message, 'اعمال قیمت روی همه کاندیداها از ابتدا' ), 'notice tells the admin to run Reprice (real button label)' );
 update_option( Mobo_Core_Store_Currency_Guard::OPTION_EVENT, $event );
 t_check( Mobo_Core_Store_Currency_Guard::implicit_follow_store_allowed(), 'pending change allows following the Woo currency' );
 $p = calc()->calculate_price_pair( 0, '12000000', null, 'product' );
