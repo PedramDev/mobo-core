@@ -205,6 +205,23 @@ final class Mobo_Core_Data_Health_Admin {
 		return class_exists( 'Mobo_Core_Job_Diagnostics' ) ? Mobo_Core_Job_Diagnostics::persian_digits( $s ) : $s;
 	}
 
+	/**
+	 * UI audit #25: a detector that was not scanned yet shows no fake "0".
+	 *
+	 * @param array|null $detector    Detector state of the current scan.
+	 * @param string     $scan_status Scan status.
+	 * @return string
+	 */
+	public static function detector_count_label( $detector, $scan_status ) {
+		if ( ! is_array( $detector ) ) {
+			return '—';
+		}
+		if ( array_key_exists( 'done', $detector ) && empty( $detector['done'] ) ) {
+			return 'running' === $scan_status ? 'در حال بررسی' : 'بررسی نشده';
+		}
+		return self::fa_number( absint( isset( $detector['count'] ) ? $detector['count'] : 0 ) );
+	}
+
 	/** @return string */
 	private static function date_label( $ts ) {
 		$ts = absint( $ts );
@@ -349,6 +366,10 @@ final class Mobo_Core_Data_Health_Admin {
 		?>
 		<div class="mobo-card">
 			<h2 class="mobo-admin-section-title">نتیجه بررسی</h2>
+			<?php $scan_at = absint( ! empty( $state['finishedAt'] ) ? $state['finishedAt'] : ( isset( $state['startedAt'] ) ? $state['startedAt'] : 0 ) ); ?>
+			<?php if ( $scan_at > 0 ) : ?>
+				<p class="description"><?php echo esc_html( 'تعدادها مربوط به بررسی ' . self::date_label( $scan_at ) . ' هستند و بعد از ترمیم تا «بررسی دوباره» به‌روز نمی‌شوند.' ); ?></p>
+			<?php endif; ?>
 			<?php if ( '' !== $blocked ) : ?>
 				<div class="mobo-message mobo-message-warning"><?php echo esc_html( 'ترمیم فعلاً ممکن نیست: ' . $blocked ); ?></div>
 			<?php endif; ?>
@@ -366,7 +387,7 @@ final class Mobo_Core_Data_Health_Admin {
 							?>
 							<tr>
 								<td><?php echo esc_html( $def['label'] ); ?><?php if ( is_array( $d ) && '' !== (string) $d['error'] ) : ?><br><small style="color:#b32d2e;"><?php echo esc_html( 'خطا: ' . $d['error'] ); ?></small><?php endif; ?><?php if ( is_array( $d ) && '' !== (string) $d['note'] ) : ?><br><small><?php echo esc_html( (string) $d['note'] ); ?></small><?php endif; ?></td>
-								<td><?php echo esc_html( is_array( $d ) ? self::fa_number( $count ) : '—' ); ?><?php if ( is_array( $d ) && absint( $d['groups'] ) > 0 ) : ?><br><small><?php echo esc_html( self::fa_number( $d['groups'] ) . ' گروه' ); ?></small><?php endif; ?></td>
+								<td><?php echo esc_html( self::detector_count_label( $d, isset( $state['status'] ) ? (string) $state['status'] : '' ) ); ?><?php if ( is_array( $d ) && absint( $d['groups'] ) > 0 ) : ?><br><small><?php echo esc_html( self::fa_number( $d['groups'] ) . ' گروه' ); ?></small><?php endif; ?></td>
 								<td><?php echo esc_html( $classes[ $def['class'] ] ); ?><?php if ( is_array( $d ) && 'c' !== $def['class'] && absint( $d['byClass']['c'] ) > 0 ) : ?><br><small><?php echo esc_html( self::fa_number( $d['byClass']['c'] ) . ' مورد مبهم فقط گزارش می‌شود' ); ?></small><?php endif; ?></td>
 								<td><small><?php echo esc_html( $def['fix'] ); ?></small></td>
 								<td>

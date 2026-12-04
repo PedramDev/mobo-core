@@ -122,6 +122,7 @@ function mobo_core_uninstall_runtime_state() {
 	delete_option( 'mobo_core_remote_update_allowed_hosts' );
 	delete_option( 'mobo_core_webhook_queue_last_attempt_at' );
 	delete_option( 'mobo_core_webhook_queue_last_success_at' );
+	delete_option( 'mobo_core_last_product_update_at' );
 	delete_option( 'mobo_core_webhook_queue_last_activity_at' );
 	delete_option( 'mobo_core_webhook_queue_last_result' );
 	delete_option( 'mobo_core_city_assets_status' );

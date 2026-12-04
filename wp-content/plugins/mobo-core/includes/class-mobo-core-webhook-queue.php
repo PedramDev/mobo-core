@@ -24,6 +24,9 @@ if ( ! defined( 'ABSPATH' ) ) {
 // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 class Mobo_Core_Webhook_Queue {
 
+	/** Minimum seconds between two "last product update" telemetry writes. */
+	const PRODUCT_UPDATE_NOTE_INTERVAL = 300;
+
 	/**
 	 * E7: event-store failures that are transient while the table exists.
 	 * Anything else (e.g. the table is missing on an old install) keeps the
@@ -535,6 +538,28 @@ class Mobo_Core_Webhook_Queue {
 		if ( $processed > 0 || $failed > 0 ) {
 			Mobo_Core_Settings::update( 'mobo_core_webhook_queue_last_activity_at', time(), false );
 		}
+
+		if ( $processed > 0 ) {
+			self::note_product_update_success();
+		}
+	}
+
+	/**
+	 * Remember when an update from Mobo was last applied successfully, for the
+	 * Health box. Telemetry only, throttled: at most one option write per
+	 * PRODUCT_UPDATE_NOTE_INTERVAL seconds, never one write per event.
+	 *
+	 * @param int|null $now Optional clock for tests.
+	 * @return bool Whether the option was written.
+	 */
+	public static function note_product_update_success( $now = null ) {
+		$now    = null === $now ? time() : absint( $now );
+		$stored = absint( Mobo_Core_Settings::get( 'mobo_core_last_product_update_at', 0 ) );
+		if ( $stored > 0 && $stored <= $now && ( $now - $stored ) < self::PRODUCT_UPDATE_NOTE_INTERVAL ) {
+			return false;
+		}
+		Mobo_Core_Settings::update( 'mobo_core_last_product_update_at', $now, false );
+		return true;
 	}
 
 	/**

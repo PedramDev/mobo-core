@@ -49,9 +49,26 @@ class Mobo_Core_Shipping_Diagnostics {
 		return $report;
 	}
 
+	/**
+	 * Pure: capture time of a stored report. sanitize_deep() lowercases keys,
+	 * so stored reports carry "capturedat"; accept both forms.
+	 *
+	 * @param array $report Stored report.
+	 * @return int
+	 */
+	public static function captured_at( $report ) {
+		if ( ! is_array( $report ) ) {
+			return 0;
+		}
+		if ( ! empty( $report['capturedAt'] ) ) {
+			return absint( $report['capturedAt'] );
+		}
+		return absint( $report['capturedat'] ?? 0 );
+	}
+
 	/** Pure: whether a stored report is past its retention. @return bool */
 	public static function is_expired( $report, $now ) {
-		return is_array( $report ) && ! empty( $report ) && (int) $now - absint( $report['capturedAt'] ?? 0 ) >= self::RETENTION;
+		return is_array( $report ) && ! empty( $report ) && (int) $now - self::captured_at( $report ) >= self::RETENTION;
 	}
 
 	/**
@@ -63,10 +80,11 @@ class Mobo_Core_Shipping_Diagnostics {
 	 * @return bool
 	 */
 	public static function should_write( $existing, $event, $now ) {
-		if ( ! is_array( $existing ) || empty( $existing['capturedAt'] ) ) {
+		$captured = self::captured_at( $existing );
+		if ( $captured <= 0 ) {
 			return true;
 		}
-		if ( (int) $now - absint( $existing['capturedAt'] ) >= self::WRITE_EVERY ) {
+		if ( (int) $now - $captured >= self::WRITE_EVERY ) {
 			return true;
 		}
 		$no_shipping = static function ( $e ) {

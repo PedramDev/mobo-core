@@ -91,7 +91,7 @@ final class Mobo_Core_Diagnostics_Admin {
 					<h2 class="mobo-admin-section-title">عیب‌یابی</h2>
 					<p>خطاهای ثبت‌شده خود افزونه (حداکثر ۳۰۰ مورد اخیر، تکراری‌ها با شمارنده). اطلاعات محرمانه مثل توکن، رمز عبور، کوکی و مشخصات مشتری قبل از ذخیره حذف یا پوشانده می‌شوند. همین گزارش در صورت نیاز توسط پشتیبانی موبو از راه دور دریافت می‌شود.</p>
 				</div>
-				<span class="mobo-admin-badge mobo-admin-badge--<?php echo esc_attr( $summary['errors24h'] > 0 ? 'warning' : 'success' ); ?>"><?php echo esc_html( sprintf( '%d خطا در ۲۴ ساعت', absint( $summary['errors24h'] ) ) ); ?></span>
+				<span class="mobo-admin-badge mobo-admin-badge--<?php echo esc_attr( $summary['errors24h'] > 0 ? 'warning' : 'success' ); ?>"><?php /* UI audit #24: errors24h sums the whole repeat counter of every non-notice entry seen in the last 24h. */ ?><span title="<?php echo esc_attr( 'جمع کل تکرارهای هر خطا یا هشداری که در ۲۴ ساعت اخیر دوباره دیده شده است (شامل تکرارهای قبل از این ۲۴ ساعت).' ); ?>"><?php echo esc_html( sprintf( '%s تکرار خطا/هشدار؛ دیده‌شده در ۲۴ ساعت اخیر', number_format_i18n( absint( $summary['errors24h'] ) ) ) ); ?></span></span>
 			</div>
 
 			<form method="get" action="<?php echo esc_url( admin_url( 'admin.php' ) ); ?>" class="mobo-fields-grid">

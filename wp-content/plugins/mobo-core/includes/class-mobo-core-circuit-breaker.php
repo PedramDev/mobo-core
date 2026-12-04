@@ -53,6 +53,16 @@ final class Mobo_Core_Circuit_Breaker {
 			$open_until     = absint( isset( $old['openUntil'] ) ? $old['openUntil'] : 0 );
 			$critical       = in_array( $stage, array( 'webhookQueue', 'orderSubmissions' ), true );
 
+			// A switched-off feature lane never runs, so its old failure streak
+			// would otherwise stay "open" until the 24h diagnostics window rolls.
+			if ( self::lane_feature_disabled( $stage ) ) {
+				$failure_streak = 0;
+				$fail_permille  = 0;
+				$old_state      = 'closed';
+				$open_count     = 0;
+				$open_until     = 0;
+			}
+
 			$trip = $failure_streak >= 3 || ( $processed >= 3 && $fail_permille >= 600 );
 			$state = 'closed';
 			$reason = 'healthy';
@@ -101,6 +111,89 @@ final class Mobo_Core_Circuit_Breaker {
 		}
 
 		return $result;
+	}
+
+	/** Lanes whose failure can delay sales, orders, prices or stock. */
+	public static function sales_lanes() {
+		return array( 'webhookQueue', 'orderSubmissions', 'parentFinalize', 'productSync', 'repriceQueue' );
+	}
+
+	/** Whether a stage is a sales lane (counted as critical in the admin). */
+	public static function is_sales_lane( $stage ) {
+		return in_array( (string) $stage, self::sales_lanes(), true );
+	}
+
+	/** Whether an optional (non-sales) lane is switched off by its own setting. */
+	public static function lane_feature_disabled( $stage ) {
+		if ( 'cacheWarmup' === $stage && class_exists( 'Mobo_Core_Settings' ) && method_exists( 'Mobo_Core_Settings', 'enabled' ) ) {
+			return ! Mobo_Core_Settings::enabled( 'mobo_core_cache_warmup_enabled', '0' );
+		}
+		return false;
+	}
+
+	/** Persian owner-facing name of a lane. */
+	public static function lane_label( $stage ) {
+		$labels = array(
+			'webhookQueue'      => 'صف وب‌هوک (به‌روزرسانی از موبو)',
+			'orderSubmissions'  => 'ثبت سفارش در موبو',
+			'parentFinalize'    => 'تکمیل محصولات متغیر',
+			'productSync'       => 'همگام‌سازی محصولات',
+			'repriceQueue'      => 'به‌روزرسانی قیمت‌ها',
+			'imageQueue'        => 'صف تصاویر',
+			'imageRefreshQueue' => 'نوسازی تصاویر',
+			'recategorizeQueue' => 'دسته‌بندی دوباره',
+			'cacheWarmup'       => 'گرم‌کردن کش',
+			'maintenance'       => 'نگهداری دوره‌ای',
+		);
+		$stage = (string) $stage;
+		return isset( $labels[ $stage ] ) ? $labels[ $stage ] : $stage;
+	}
+
+	/** Persian label of a circuit state. */
+	public static function state_label( $state ) {
+		$labels = array(
+			'closed'    => 'عادی',
+			'open'      => 'موقتاً متوقف',
+			'degraded'  => 'با ظرفیت کم',
+			'half-open' => 'در حال آزمایش دوباره',
+		);
+		$state = (string) $state;
+		return isset( $labels[ $state ] ) ? $labels[ $state ] : $state;
+	}
+
+	/** Persian label of a circuit reason. */
+	public static function reason_label( $reason ) {
+		$labels = array(
+			'healthy'                => 'سالم',
+			'cooldown-active'        => 'در زمان استراحت پس از خطاهای پیاپی',
+			'probe-after-cooldown'   => 'آزمایش دوباره پس از استراحت',
+			'failure-streak'         => 'چند اجرای پیاپی ناموفق',
+			'high-failure-rate'      => 'نرخ خطای بالا',
+			'half-open-probe-failed' => 'آزمایش دوباره ناموفق بود',
+		);
+		$reason = (string) $reason;
+		return isset( $labels[ $reason ] ) ? $labels[ $reason ] : 'نامشخص';
+	}
+
+	/**
+	 * Split a stored profile into sales and non-critical counts (display only).
+	 *
+	 * @return array{salesOpen:int,salesHalfOpen:int,otherOpen:int,otherHalfOpen:int}
+	 */
+	public static function summarize( $profile ) {
+		$profile = is_array( $profile ) ? $profile : array();
+		$stages  = isset( $profile['stages'] ) && is_array( $profile['stages'] ) ? $profile['stages'] : array();
+		$out     = array( 'salesOpen' => 0, 'salesHalfOpen' => 0, 'otherOpen' => 0, 'otherHalfOpen' => 0 );
+		foreach ( $stages as $stage => $item ) {
+			$state  = is_array( $item ) && isset( $item['state'] ) ? (string) $item['state'] : 'closed';
+			$prefix = self::is_sales_lane( $stage ) ? 'sales' : 'other';
+			if ( 'open' === $state || 'degraded' === $state ) {
+				$out[ $prefix . 'Open' ]++;
+			} elseif ( 'half-open' === $state ) {
+				$out[ $prefix . 'HalfOpen' ]++;
+			}
+		}
+		return $out;
 	}
 
 	/** Whether a non-critical stage must be skipped in this request. */
