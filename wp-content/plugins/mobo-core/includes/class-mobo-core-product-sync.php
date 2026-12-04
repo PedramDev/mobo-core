@@ -3880,22 +3880,25 @@ class Mobo_Core_Product_Sync {
 
 	/**
 	 * 10.34.85: whether a simple product (mapped to its single variant) already applied
-	 * variant data newer than this ProductUpdated. Only the numeric source revision is
-	 * used: the Backend takes it from one global sequence (ProductSyncChange.Revision)
-	 * for product and variant changes, so the two are comparable; generic event
-	 * versions are not (and the delta path does not move the variant version).
+	 * variant data newer than this ProductUpdated, so the event's price/stock must not
+	 * be applied. The Backend takes product and variant revisions from one global
+	 * sequence (ProductSyncChange.Revision), so within one revision epoch they are
+	 * comparable; generic event versions are not used.
 	 *
-	 * A Backend-flagged/admin delivery or a detected Backend reset may legitimately
-	 * carry a lower revision than variant data applied in an older revision epoch, so
-	 * on its FIRST attempt it applies as before, and the variant revision seen at that
-	 * moment is stamped as its baseline. Every later attempt of the same revision
-	 * (local retry during probe backoff, redelivery) only yields to variant data
-	 * applied after that first attempt: variant revision above both the event and the
-	 * baseline. An unflagged delivery (including an unflagged answer to an open
-	 * snapshot request, which never moves a watermark down) yields to any newer
-	 * variant revision. Unknown or equal order = false (apply as before).
+	 * - Retry/redelivery of a revision that already had a first attempt (its baseline
+	 *   is stored): yields only to variant data applied since that first attempt, i.e.
+	 *   the variant revision changed from the baseline AND is above the event. A
+	 *   changed watermark is trusted across Backend reset epochs (it moved because a
+	 *   variant was applied after this event); an older UpdateVariant retried in the
+	 *   meantime (revision below the event) never wins.
+	 * - First attempt of a Backend-flagged/admin delivery or a detected Backend reset:
+	 *   applies as before (it may legitimately be below a variant watermark from an
+	 *   older epoch) and stores its baseline.
+	 * - First attempt of anything else: yields to a higher variant revision, unless
+	 *   that watermark predates a flagged/reset delivery that found it ahead and no
+	 *   variant was applied since (it may belong to an older revision epoch).
 	 *
-	 * @param int $product_id      Product ID.
+	 * @param int $product_id      Product ID (0 = the upsert will create it).
 	 * @param int $source_revision ProductUpdated source revision.
 	 * @return bool
 	 */
@@ -3907,20 +3910,33 @@ class Mobo_Core_Product_Sync {
 			return false;
 		}
 		$variant_revision = $product_id > 0 ? absint( get_post_meta( $product_id, '_mobo_variant_applied_revision', true ) ) : 0;
-		$baseline         = $product_id > 0 ? self::parse_variant_baseline( get_post_meta( $product_id, self::VARIANT_BASELINE_META, true ) ) : null;
-		if ( null !== $baseline && $baseline[0] === $source_revision ) {
-			return $this->is_mapped_simple_variant_product( $product_id ) && $variant_revision > max( $source_revision, $baseline[1] );
+		$baselines        = $product_id > 0 ? self::parse_variant_baselines( get_post_meta( $product_id, self::VARIANT_BASELINE_META, true ) ) : array();
+		if ( isset( $baselines[ $source_revision ] ) ) {
+			return $this->is_mapped_simple_variant_product( $product_id )
+				&& $variant_revision !== $baselines[ $source_revision ]
+				&& $variant_revision > $source_revision;
 		}
 		$ctx    = is_array( $this->revision_recovery ) ? $this->revision_recovery : array();
 		$exempt = ! empty( $ctx['flagged'] ) || ! empty( $ctx['reset'] )
 			|| ( empty( $ctx ) && class_exists( 'Mobo_Core_Revision_Recovery' ) && Mobo_Core_Revision_Recovery::in_admin_scope() );
 		if ( $exempt ) {
-			/* N3: stamped after the upsert (commit_variant_baseline()), also when this
-			 * first attempt creates the product or it is not mapped yet. */
 			$this->pending_variant_baseline = $source_revision . ':' . $variant_revision;
+			if ( $product_id > 0 ) {
+				/* Written before the upsert: a save followed by an exception (or a
+				 * fatal) still leaves the baseline for the retry. */
+				$this->commit_variant_baseline( $product_id );
+			}
 			return false;
 		}
-		return $product_id > 0 && $this->is_mapped_simple_variant_product( $product_id ) && $variant_revision > $source_revision;
+		if ( $product_id <= 0 || ! $this->is_mapped_simple_variant_product( $product_id ) || $variant_revision <= $source_revision ) {
+			return false;
+		}
+		foreach ( $baselines as $rev => $seen ) {
+			if ( $seen === $variant_revision && $seen > $rev ) {
+				return false; /* watermark predates a flagged/reset delivery; not trusted */
+			}
+		}
+		return true;
 	}
 
 	/** 10.34.85: simple product mapped to its single variant. @return bool */
@@ -3934,9 +3950,11 @@ class Mobo_Core_Product_Sync {
 	}
 
 	/**
-	 * 10.34.85: write the baseline of a first attempt once its upsert committed (the
-	 * product may have been created by it). Only simple products need it. Not verified
-	 * on purpose: a lost stamp only means the next attempt is treated as a first
+	 * 10.34.85: store the baseline of a first attempt (existing products: before the
+	 * upsert; created products: right after it, also when it threw). Only simple
+	 * products need it. Keeps the last VARIANT_BASELINE_KEEP revisions, so events of
+	 * different revisions waiting together do not overwrite each other. Not verified
+	 * on purpose: a lost baseline only means the next attempt counts as a first
 	 * attempt again (the behaviour before 10.34.85).
 	 *
 	 * @param int $product_id Product ID.
@@ -3945,28 +3963,41 @@ class Mobo_Core_Product_Sync {
 		$stamp                          = (string) $this->pending_variant_baseline;
 		$this->pending_variant_baseline = '';
 		$product_id                     = absint( $product_id );
-		if ( $product_id <= 0 || '' === $stamp ) {
+		if ( $product_id <= 0 || ! preg_match( '/^([0-9]{1,19}):([0-9]{1,19})$/D', $stamp, $m ) ) {
 			return;
 		}
 		$product = function_exists( 'wc_get_product' ) ? wc_get_product( $product_id ) : false;
-		if ( $product instanceof WC_Product_Simple ) {
-			update_post_meta( $product_id, self::VARIANT_BASELINE_META, $stamp );
+		if ( ! $product instanceof WC_Product_Simple ) {
+			return;
 		}
+		$baselines = self::parse_variant_baselines( get_post_meta( $product_id, self::VARIANT_BASELINE_META, true ) );
+		unset( $baselines[ absint( $m[1] ) ] );
+		$baselines[ absint( $m[1] ) ] = absint( $m[2] );
+		$baselines = array_slice( $baselines, -self::VARIANT_BASELINE_KEEP, null, true );
+		$parts     = array();
+		foreach ( $baselines as $rev => $seen ) {
+			$parts[] = $rev . ':' . $seen;
+		}
+		update_post_meta( $product_id, self::VARIANT_BASELINE_META, implode( ',', $parts ) );
 	}
 
-	/** 10.34.85: "<ProductUpdated revision>:<variant revision at its first attempt>". */
+	/** 10.34.85: "<ProductUpdated revision>:<variant revision at its first attempt>,...". */
 	const VARIANT_BASELINE_META = '_mobo_pu_variant_baseline';
+	const VARIANT_BASELINE_KEEP = 8;
 
 	/**
-	 * @param mixed $raw Stored baseline.
-	 * @return array|null [event revision, variant revision] or null.
+	 * @param mixed $raw Stored baselines.
+	 * @return array event revision => variant revision at its first attempt (oldest first).
 	 */
-	public static function parse_variant_baseline( $raw ) {
-		$raw = trim( (string) $raw );
-		if ( ! preg_match( '/^([0-9]{1,19}):([0-9]{1,19})$/D', $raw, $m ) ) {
-			return null;
+	public static function parse_variant_baselines( $raw ) {
+		$out = array();
+		foreach ( explode( ',', trim( (string) $raw ) ) as $part ) {
+			if ( preg_match( '/^([0-9]{1,19}):([0-9]{1,19})$/D', trim( $part ), $m ) ) {
+				unset( $out[ absint( $m[1] ) ] );
+				$out[ absint( $m[1] ) ] = absint( $m[2] );
+			}
 		}
-		return array( absint( $m[1] ), absint( $m[2] ) );
+		return $out;
 	}
 
 	/**
@@ -4331,14 +4362,20 @@ class Mobo_Core_Product_Sync {
 		 * upsert, so no consumer (WooCommerce props, the Source price meta used by
 		 * reprice and the price-jump guard, the no-op check, the hash) sees them. */
 		$upsert_data = $this->variant_stream_newer ? self::without_price_stock_fields( $product_data ) : $product_data;
+		$upserted_id = 0;
 		try {
 			$product_id = $this->upsert_parent_product( $upsert_data, true );
-			$upsert_hash = $this->last_parent_core_hash;
+			$upserted_id = $product_id;
+			$upsert_hash = self::upsert_done_key( $this->attribute_gate_delivery, $this->last_parent_core_hash );
 		} finally {
 			$this->attribute_gate_delivery = '';
 			$this->variant_stream_newer    = false;
+			if ( '' !== $this->pending_variant_baseline ) {
+				/* N3: the first attempt created the product (also when it threw after
+				 * the product was committed). */
+				$this->commit_variant_baseline( $upserted_id > 0 ? $upserted_id : $this->find_product_id_by_guid( $product_guid ) );
+			}
 		}
-		$this->commit_variant_baseline( $product_id );
 		/* 10.34.79: a deferred Variable -> Simple attribute write changed nothing, so it
 		 * is not a structure change: no rebuild hold (the product stays on sale). */
 		if ( $this->attribute_write_deferred ) {
@@ -7553,6 +7590,7 @@ class Mobo_Core_Product_Sync {
 			$guard_guid = $this->extract_product_guid( $data );
 			if ( '' !== $guard_guid && $this->find_product_id_by_guid( $guard_guid ) <= 0 ) {
 				$this->last_parent_core_noop = false;
+				$this->last_parent_core_hash = '';
 				Mobo_Core_Source_Visibility::log( 'warning', 'Product is not published on the Source; it was not created on this site.', array( 'productGuid' => $guard_guid ) );
 				return 0;
 			}
@@ -7771,7 +7809,7 @@ class Mobo_Core_Product_Sync {
 			 * upsert fully committed waits for the Portal Variant probe (deferred every
 			 * 60 s). When that same payload comes back, the no-op path may run; it keeps
 			 * the marker and the map incomplete until the terminal checkpoint. */
-			$awaiting_probe = '1' === $old_incomplete && self::upsert_done_stamp_matches( get_post_meta( $product_id, self::UPSERT_DONE_META, true ), $incoming_hash );
+			$awaiting_probe = '1' === $old_incomplete && self::upsert_done_stamp_matches( get_post_meta( $product_id, self::UPSERT_DONE_META, true ), self::upsert_done_key( $this->attribute_gate_delivery, $incoming_hash ) );
 			if ( ( '1' !== $old_incomplete || $awaiting_probe ) && $this->product_frontend_state_matches_payload( $product, $data ) ) {
 				if ( ! $this->sync_product_identity_meta_fast( $product_id, $data, $product_guid ) || ! $this->sync_price_source_meta_fast( $product_id, $data ) ) {
 					throw new RuntimeException( 'Could not durably refresh product source bookkeeping on the no-op path.' );
@@ -8075,8 +8113,20 @@ class Mobo_Core_Product_Sync {
 		return $product_id;
 	}
 
-	/** 10.34.85 (N2): "<source hash>" of an upsert that committed before a probe deferral. */
+	/** 10.34.85 (N2): "<delivery syncId>|<source hash>" of an upsert that committed before a probe deferral. */
 	const UPSERT_DONE_META = '_mobo_pu_upsert_done_hash';
+
+	/**
+	 * 10.34.85 (N2): the stamp is bound to one delivery (its retries share the syncId),
+	 * so a later delivery, or a marker set by another writer, never inherits it.
+	 *
+	 * @return string '' when either part is unknown.
+	 */
+	public static function upsert_done_key( $sync_id, $hash ) {
+		$sync_id = (string) $sync_id;
+		$hash    = (string) $hash;
+		return ( '' === $sync_id || '' === $hash ) ? '' : $sync_id . '|' . $hash;
+	}
 
 	/** @return bool */
 	public static function upsert_done_stamp_matches( $stamp, $incoming_hash ) {

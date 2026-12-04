@@ -15,23 +15,39 @@ No schema change. No change to price calculation, order or checkout logic.
   and stock (every alias) are removed before the upsert
   (`without_price_stock_fields()`). So neither the WooCommerce props nor the Source
   price meta used by reprice and the price-jump guard are touched, and the embedded
-  variant is not applied. Only the numeric source revision decides. The Backend
-  takes it from one global sequence (`ProductSyncChange.Revision`) for product and
-  variant changes. A Backend-flagged (`authoritative`) or admin delivery and a
-  detected Backend revision reset may carry a lower revision than variant data from
-  an older revision epoch, so their first attempt applies as before and stamps the
-  variant revision seen at that moment (`_mobo_pu_variant_baseline`, written once the
-  upsert committed, also when that first attempt created the product or found it
-  not yet mapped). A later attempt
-  of the same revision (retry during probe backoff, redelivery) yields only to
-  variant data applied after that first attempt. An unflagged answer to an open
-  full-snapshot request never moves a watermark down, so it yields to any newer
-  variant revision. Not used for variable or unmapped products, for new products,
-  or when a revision is missing. In those cases the event applies as before.
-  (The first staging run of 10.34.85 showed the first draft skipped the check for
-  every flagged delivery and every answer to an open request, which is exactly
-  where the retries happen, and the rebuild did not stamp a product created by the
-  event. Both fixed before release.)
+  variant is not applied. The Backend takes product and variant revisions from one
+  global sequence (`ProductSyncChange.Revision`), so within one revision epoch they
+  are comparable. The rules:
+  - **First attempt of an unflagged delivery:** yields to a higher variant revision.
+    The exception is a variant watermark that predates a flagged/reset delivery which
+    found it ahead, with no variant applied since. That watermark may belong to an
+    older epoch after a Backend reset.
+  - **First attempt of a Backend-flagged (`authoritative`) or admin delivery, or a
+    detected Backend reset:** applies as before, because it may legitimately sit
+    below a variant watermark from an older epoch. It stores its baseline: the
+    variant revision seen at that moment, in `_mobo_pu_variant_baseline`.
+  - **Later attempt of the same revision** (retry during probe backoff,
+    redelivery): yields only when the variant revision changed from the baseline and
+    is above the event. A watermark that moved down because a new-epoch variant was
+    applied still counts. An older UpdateVariant retried meanwhile never wins.
+
+  How the baseline is stored:
+  - It is kept per revision, for the last 8 revisions, so events waiting together do
+    not overwrite each other.
+  - It is written before the upsert for an existing product, so a save followed by
+    an exception still leaves it.
+  - For a product created by the event, it is written right after the upsert in a
+    `finally`.
+  - A lost baseline means the behaviour before 10.34.85.
+
+  Not used for variable or unmapped products, or when a revision is missing.
+
+  The first staging run and the review found, all fixed before release:
+  - the first draft skipped the check for every flagged delivery and every answer to
+    an open request, which is where the retries happen;
+  - a product created by the event got no baseline;
+  - the single-slot, revision-only baseline had gaps (throw after save, reset epochs,
+    two waiting revisions).
 - **F1: category URLs (completes 10.34.84 ISSUE-6).** `get_category_url()` and the
   category refs stored by Product Sync and Recategorize used `sanitize_text_field()`,
   which removed `%XX` octets before the fixed slug code saw the URL. They now use
@@ -59,7 +75,8 @@ No schema change. No change to price calculation, order or checkout logic.
   the wait, and that marker disabled the no-op path, so every retry saved the product
   again with no change. Now the committed upsert stamps its source hash
   (`_mobo_pu_upsert_done_hash`) when it defers on the probe. A retry with the same
-  hash may take the no-op path. That path keeps the marker and the map incomplete
+  hash may take the no-op path. The stamp is bound to the delivery's `syncId`, so a
+  later delivery or a marker set by another writer never inherits it. That path keeps the marker and the map incomplete
   until the terminal checkpoint, and does not run its identity repair; the probe's
   own snapshot apply does that. The stamp is cleared:
   - when a full upsert starts;
@@ -77,11 +94,12 @@ by the next category snapshot from the Portal. Existing category slugs never cha
 
 ## Review and tests
 
-- Independent review: one High was found and fixed before release. In the first
+- Independent reviews: one High was found and fixed before release, and after
+  staging four Mediums in the F4 baseline (fixed as described above). In the first
   draft of F4 the older event still wrote the Source price meta, which a later
   reprice could have put on sale. The stripping above fixes it. One Medium (revision
   recovery) and the Lows (event versions, delta path, docblock) are fixed too.
-- New `tests-dev/save-compare-followup-test.php` (64).
+- New `tests-dev/save-compare-followup-test.php` (73).
 - Test updates: `attribute-guard3` (wider code window) and `attribute-hold-model`
   (the ProductUpdated upsert now receives `$upsert_data`).
 - Full suite on PHP 7.4 and 8.3: 116/116.

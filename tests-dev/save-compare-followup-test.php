@@ -95,68 +95,85 @@ if ( ! class_exists( 'Mobo_Core_Revision_Recovery' ) ) { class Mobo_Core_Revisio
 $B = '_mobo_pu_variant_baseline';
 $cb = new ReflectionMethod( $S, 'commit_variant_baseline' );
 $cb->setAccessible( true );
-$first = function ( $id, $rev, $create_id = 0 ) use ( $nm, $cb, $sync ) { $r = $nm->invoke( $sync, $id, $rev ); $cb->invoke( $sync, $create_id ? $create_id : $id ); return $r; };
-/* Backend reset: first attempt applies (old-epoch variant watermark), stamped. */
-$GLOBALS['t_products'][63] = new WC_Product_Simple();
-$GLOBALS['t_meta'][63] = array( '_mobo_simple_variant_mapped' => '1', '_mobo_variant_applied_revision' => '10589' );
-$rp->setValue( $sync, array( 'authoritative' => true, 'reset' => true ) );
-check( 'Backend reset, first attempt: applied (old-epoch watermark not trusted)', false === $first( 63, 50 ) );
-check( 'the first attempt stamps its baseline', '50:10589' === get_post_meta( 63, $B ) );
-$rp->setValue( $sync, array( 'authoritative' => false ) );
-check( 'Backend reset, retry with no newer variant: still applied', false === $nm->invoke( $sync, 63, 50 ) );
-$GLOBALS['t_meta'][63]['_mobo_variant_applied_revision'] = '10600';
-check( 'Backend reset, retry after a variant applied since the first attempt: yields', true === $nm->invoke( $sync, 63, 50 ) );
+$set_v = function ( $id, $v ) { $GLOBALS['t_meta'][ $id ]['_mobo_variant_applied_revision'] = (string) $v; };
+$simple = function ( $id, $v, $mapped = true ) { $GLOBALS['t_products'][ $id ] = new WC_Product_Simple(); $GLOBALS['t_meta'][ $id ] = array( '_mobo_variant_applied_revision' => (string) $v ); if ( $mapped ) { $GLOBALS['t_meta'][ $id ]['_mobo_simple_variant_mapped'] = '1'; } };
+$FLAG  = array( 'authoritative' => true, 'flagged' => true );
+$RESET = array( 'authoritative' => true, 'reset' => true );
+$ANSW  = array( 'authoritative' => true ); /* unflagged answer to an open request */
+$NONE  = array( 'authoritative' => false );
+/* Backend reset: first attempt applies over an old-epoch watermark and is stamped BEFORE the upsert. */
+$simple( 63, 10589 );
+$rp->setValue( $sync, $RESET );
+check( 'Backend reset, first attempt: applied (old-epoch watermark not trusted)', false === $nm->invoke( $sync, 63, 50 ) );
+check( 'existing product: baseline written before the upsert (M1: survives a throw after the save)', '50:10589' === get_post_meta( 63, $B ) );
+$rp->setValue( $sync, $NONE );
+check( 'reset retry, no variant applied since: still applied', false === $nm->invoke( $sync, 63, 50 ) );
+$set_v( 63, 60 );
+check( 'reset retry after a NEW-epoch UpdateVariant rev 60 lowered the watermark: yields (M2)', true === $nm->invoke( $sync, 63, 50 ) );
+$set_v( 63, 40 );
+check( 'reset retry after an older UpdateVariant rev 40: applied (older variant never wins)', false === $nm->invoke( $sync, 63, 50 ) );
+/* M4: an unflagged ProductUpdated of the new epoch while the variant watermark is still old-epoch. */
+$simple( 74, 10589 );
+$rp->setValue( $sync, $RESET );
+$nm->invoke( $sync, 74, 50 );
+$rp->setValue( $sync, $ANSW );
+check( 'unflagged rev 70 after the reset, watermark still old-epoch: applied (M4)', false === $nm->invoke( $sync, 74, 70 ) );
+$set_v( 74, 65 );
+check( 'once a new-epoch variant (65) applied, a lower unflagged rev 60 yields again', true === $nm->invoke( $sync, 74, 60 ) );
 /* N1 (a): Backend-flagged delivery, then a newer UpdateVariant, then the retry. */
-$GLOBALS['t_products'][64] = new WC_Product_Simple();
-$GLOBALS['t_meta'][64] = array( '_mobo_simple_variant_mapped' => '1', '_mobo_variant_applied_revision' => '90' );
-$rp->setValue( $sync, array( 'authoritative' => true, 'flagged' => true ) );
-check( 'flagged rev 100, first attempt: applied and stamped', false === $first( 64, 100 ) && '100:90' === get_post_meta( 64, $B ) );
-$GLOBALS['t_meta'][64]['_mobo_variant_applied_revision'] = '206';
+$simple( 64, 90 );
+$rp->setValue( $sync, $FLAG );
+check( 'flagged rev 100, first attempt: applied and stamped', false === $nm->invoke( $sync, 64, 100 ) && '100:90' === get_post_meta( 64, $B ) );
+$set_v( 64, 206 );
 check( 'flagged rev 100 retried after UpdateVariant rev 206: yields (staging N1)', true === $nm->invoke( $sync, 64, 100 ) );
 check( 'the retry does not move the baseline', '100:90' === get_post_meta( 64, $B ) );
-check( 'flagged rev 300 (newer than the variant): applied', false === $first( 64, 300 ) && '300:206' === get_post_meta( 64, $B ) );
-/* Flagged delivery that first arrives with the variant already ahead (reset epoch). */
-$GLOBALS['t_products'][65] = new WC_Product_Simple();
-$GLOBALS['t_meta'][65] = array( '_mobo_simple_variant_mapped' => '1', '_mobo_variant_applied_revision' => '500' );
-check( 'flagged delivery with the variant already ahead, first attempt: applied', false === $first( 65, 100 ) );
+/* M3: a second flagged revision waiting at the same time keeps its own baseline. */
+check( 'flagged rev 120, first attempt: applied, both baselines kept', false === $nm->invoke( $sync, 64, 120 ) && '100:90,120:206' === get_post_meta( 64, $B ) );
+$set_v( 64, 230 );
+check( 'both retries yield to UpdateVariant rev 230 (M3: no flip-flop)', true === $nm->invoke( $sync, 64, 100 ) && true === $nm->invoke( $sync, 64, 120 ) );
+check( 'flagged rev 300 (newer than the variant): applied', false === $nm->invoke( $sync, 64, 300 ) );
+for ( $r = 301; $r <= 310; $r++ ) { $nm->invoke( $sync, 64, $r ); }
+check( 'baselines are bounded to the last 8 revisions', 8 === count( $S::parse_variant_baselines( get_post_meta( 64, $B ) ) ) && ! isset( $S::parse_variant_baselines( get_post_meta( 64, $B ) )[100] ) );
+/* Flagged delivery that first arrives with the variant already ahead. */
+$simple( 65, 500 );
+check( 'flagged delivery with the variant already ahead, first attempt: applied', false === $nm->invoke( $sync, 65, 100 ) );
 check( 'same delivery again, nothing newer since: applied', false === $nm->invoke( $sync, 65, 100 ) );
-/* N1 (b): unflagged answer to an open snapshot request (authoritative, not flagged). */
-$GLOBALS['t_products'][66] = new WC_Product_Simple();
-$GLOBALS['t_meta'][66] = array( '_mobo_simple_variant_mapped' => '1', '_mobo_variant_applied_revision' => '1990' );
-$rp->setValue( $sync, array( 'authoritative' => true ) );
-check( 'unflagged answer rev 2000, first attempt: applied, not stamped', false === $first( 66, 2000 ) && '' === get_post_meta( 66, $B ) );
-$GLOBALS['t_meta'][66]['_mobo_variant_applied_revision'] = '2001';
+/* N1 (b): unflagged answer to an open snapshot request. */
+$simple( 66, 1990 );
+$rp->setValue( $sync, $ANSW );
+check( 'unflagged answer rev 2000, first attempt: applied, not stamped', false === $nm->invoke( $sync, 66, 2000 ) && '' === get_post_meta( 66, $B ) );
+$set_v( 66, 2001 );
 check( 'unflagged answer rev 2000 retried after UpdateVariant rev 2001: yields (staging N1)', true === $nm->invoke( $sync, 66, 2000 ) );
 /* Admin scope (no delivery context) is treated like a flagged delivery. */
 $rp->setValue( $sync, null );
 Mobo_Core_Revision_Recovery::$admin = true;
-$GLOBALS['t_products'][67] = new WC_Product_Simple();
-$GLOBALS['t_meta'][67] = array( '_mobo_simple_variant_mapped' => '1', '_mobo_variant_applied_revision' => '205' );
-check( 'admin scope, first attempt: applied and stamped', false === $first( 67, 100 ) && '100:205' === get_post_meta( 67, $B ) );
+$simple( 67, 205 );
+check( 'admin scope, first attempt: applied and stamped', false === $nm->invoke( $sync, 67, 100 ) && '100:205' === get_post_meta( 67, $B ) );
 Mobo_Core_Revision_Recovery::$admin = false;
 /* N3: a flagged ProductUpdated that creates the product (or finds it unmapped). */
-$rp->setValue( $sync, array( 'authoritative' => true, 'flagged' => true ) );
+$rp->setValue( $sync, $FLAG );
+check( 'flagged rev 100 for a new product: applied, baseline pending', false === $nm->invoke( $sync, 0, 100 ) );
 $GLOBALS['t_products'][68] = new WC_Product_Simple();
-check( 'flagged rev 100 creating product 68: applied and stamped after the upsert', false === $first( 0, 100, 68 ) && '100:0' === get_post_meta( 68, $B ) );
-$GLOBALS['t_meta'][68]['_mobo_simple_variant_mapped']    = '1';
-$GLOBALS['t_meta'][68]['_mobo_variant_applied_revision'] = '206';
+$cb->invoke( $sync, 68 );
+check( 'pending baseline committed for the created product', '100:0' === get_post_meta( 68, $B ) );
+$GLOBALS['t_meta'][68]['_mobo_simple_variant_mapped'] = '1';
+$set_v( 68, 206 );
 check( 'its retry after UpdateVariant rev 206: yields (staging N3)', true === $nm->invoke( $sync, 68, 100 ) );
-$GLOBALS['t_products'][69] = new WC_Product_Simple();
-$GLOBALS['t_meta'][69] = array( '_mobo_variant_applied_revision' => '0' );
-check( 'flagged rev 100 on an existing unmapped product: stamped', false === $first( 69, 100 ) && '100:0' === get_post_meta( 69, $B ) );
-$GLOBALS['t_meta'][69]['_mobo_simple_variant_mapped']    = '1';
-$GLOBALS['t_meta'][69]['_mobo_variant_applied_revision'] = '206';
+$simple( 69, 0, false );
+check( 'flagged rev 100 on an existing unmapped product: stamped', false === $nm->invoke( $sync, 69, 100 ) && '100:0' === get_post_meta( 69, $B ) );
+$GLOBALS['t_meta'][69]['_mobo_simple_variant_mapped'] = '1';
+$set_v( 69, 206 );
 check( 'its retry after the mapping UpdateVariant rev 206: yields', true === $nm->invoke( $sync, 69, 100 ) );
 $GLOBALS['t_products'][72] = new WC_Product_Variable();
-check( 'no baseline is written on a variable product', false === $first( 72, 100 ) && '' === get_post_meta( 72, $B ) );
-$nm->invoke( $sync, 73, 100 );
+check( 'no baseline is written on a variable product', false === $nm->invoke( $sync, 72, 100 ) && '' === get_post_meta( 72, $B ) );
+$nm->invoke( $sync, 0, 100 );
 $cb->invoke( $sync, 0 );
-check( 'a failed upsert (no product) writes nothing and drops the pending stamp', '' === get_post_meta( 73, $B ) );
+$pv = new ReflectionProperty( $S, 'pending_variant_baseline' );
+$pv->setAccessible( true );
+check( 'an upsert that created nothing writes nothing and drops the pending stamp', '' === (string) $pv->getValue( $sync ) );
 $rp->setValue( $sync, null );
-check( 'baseline parser rejects junk', null === $S::parse_variant_baseline( '1:2:3' ) && null === $S::parse_variant_baseline( '' ) && array( 7, 9 ) === $S::parse_variant_baseline( '7:9' ) );
-check( 'the baseline is committed right after the upsert', false !== strpos( $src, "			\$this->variant_stream_newer    = false;
-		}
-		\$this->commit_variant_baseline( \$product_id );" ) );
+check( 'baseline parser keeps valid pairs only', array( 7 => 9, 8 => 1 ) === $S::parse_variant_baselines( '7:9,junk,8:1,1:2:3' ) && array() === $S::parse_variant_baselines( '' ) );
+check( 'a created product gets its baseline in finally (also when the upsert threw)', false !== strpos( $src, '$this->commit_variant_baseline( $upserted_id > 0 ? $upserted_id : $this->find_product_id_by_guid( $product_guid ) );' ) );
 check( 'recovery context records whether the delivery was flagged', false !== strpos( $src, "'flagged'       => Mobo_Core_Revision_Recovery::in_admin_scope() || Mobo_Core_Revision_Recovery::payload_flagged_authoritative( \$payload )," ) );
 check( 'back to normal: newer variant detected again', true === $nm->invoke( $sync, 60, 100 ) );
 $GLOBALS['t_meta'][61] = array( '_mobo_variant_applied_revision' => '205' );
@@ -169,13 +186,14 @@ require_once $inc . 'class-mobo-core-payload-field-policy.php';
 $stripped = $S::without_price_stock_fields( array( 'title' => 't', 'price' => 100, 'Price' => 1, 'comparePrice' => 120, 'compare_price' => 1, 'stock' => 4, 'stockQuantity' => 4, 'Inventory' => 4, 'attributes' => array() ) );
 check( 'an older event loses every price/compare/stock alias, keeps the rest', array( 'title' => 't', 'attributes' => array() ) === $stripped );
 check( 'the stripped payload is what the upsert sees (no Source price meta written from it)', false !== strpos( $src, '$upsert_data = $this->variant_stream_newer ? self::without_price_stock_fields( $product_data ) : $product_data;' ) && false !== strpos( $src, '$product_id = $this->upsert_parent_product( $upsert_data, true );' ) );
-check( 'ProductUpdated sets and always resets the flag around the upsert', false !== strpos( $src, '$this->variant_stream_newer     = $this->simple_variant_stream_newer( $was_existing ? $existing_product_id : 0, $source_revision );' ) && false !== strpos( $src, "\t\t\t\$this->variant_stream_newer    = false;\n\t\t}" ) );
+check( 'ProductUpdated sets and always resets the flag around the upsert', false !== strpos( $src, '$this->variant_stream_newer     = $this->simple_variant_stream_newer( $was_existing ? $existing_product_id : 0, $source_revision );' ) && false !== strpos( $src, "\t\t\t\$this->variant_stream_newer    = false;\n\t\t\tif ( '' !== \$this->pending_variant_baseline ) {" ) );
 check( 'parent price and stock writes are skipped when the variant is newer', false !== strpos( $src, '( ! $this->variant_stream_newer && ( $this->rules->should_update_price()' ) && false !== strpos( $src, '( ! $this->variant_stream_newer && $this->rules->should_update_stock() )' ) );
 check( 'embedded variant from an older ProductUpdated is not applied', false !== strpos( $src, 'if ( ! empty( $embedded_variant ) && ! $this->variant_stream_newer ) {' ) );
 check( 'no-op check ignores stock/price the older event does not own', false !== strpos( $src, 'if ( ! $this->variant_stream_newer && $this->rules->should_update_stock() ) {' ) );
 
 echo "[N2] a ProductUpdated waiting on the Portal probe does not save on every retry\n";
 function delete_post_meta( $id, $k ) { unset( $GLOBALS['t_meta'][ $id ][ $k ] ); return true; }
+check( 'stamp key needs both the delivery syncId and the hash', 'sync-1|abc' === $S::upsert_done_key( 'sync-1', 'abc' ) && '' === $S::upsert_done_key( '', 'abc' ) && '' === $S::upsert_done_key( 'sync-1', '' ) );
 check( 'stamp matches only the same non-empty source hash', true === $S::upsert_done_stamp_matches( 'abc', 'abc' ) && false === $S::upsert_done_stamp_matches( 'abc', 'abd' ) && false === $S::upsert_done_stamp_matches( '', '' ) && false === $S::upsert_done_stamp_matches( 'abc', '' ) );
 $GLOBALS['t_meta'][70] = array( '_mobo_pu_upsert_done_hash' => 'h1' );
 $cm = new ReflectionMethod( $S, 'clear_upsert_done_stamp' );
@@ -191,6 +209,7 @@ check( 'no-op path is allowed for a matching stamp while the marker is 1', false
 check( 'awaiting no-op keeps the map incomplete and never runs the marker-clearing repair', false !== strpos( $src, '$this->upsert_product_map( $product_guid, $product_id, $awaiting_probe )' ) && false !== strpos( $src, 'if ( ! $awaiting_probe && ! $this->product_payload_can_have_variants( $data, $product_id ) ) {' ) );
 check( 'all three probe deferrals stamp the committed upsert', 3 === substr_count( $src, '$this->stamp_upsert_done_awaiting_probe( $product_id, $upsert_hash );' ) );
 check( 'the full path, UpdateVariant and the terminal checkpoint clear the stamp', 3 === substr_count( $src, 'self::clear_upsert_done_stamp( $product_id );' ) );
+check( 'stamp and check are both bound to the delivery syncId', false !== strpos( $src, '$upsert_hash = self::upsert_done_key( $this->attribute_gate_delivery, $this->last_parent_core_hash );' ) && false !== strpos( $src, 'self::upsert_done_key( $this->attribute_gate_delivery, $incoming_hash ) );' ) );
 check( 'hash is recorded only at the two committed returns', 2 === substr_count( $src, '$this->last_parent_core_hash = (string) $incoming_hash;' ) );
 
 echo "\n" . $GLOBALS['__pass'] . ' passed, ' . $GLOBALS['__fail'] . " failed\n";
