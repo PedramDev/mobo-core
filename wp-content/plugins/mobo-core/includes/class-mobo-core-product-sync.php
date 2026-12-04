@@ -305,6 +305,8 @@ class Mobo_Core_Product_Sync {
 	private $variant_stream_newer = false;
 	/** 10.34.85 (N3): baseline of a first attempt, written after its upsert. */
 	private $pending_variant_baseline = '';
+	/** 10.34.85 (N4): tagged hash of the delivery as received, while F4 strips it. */
+	private $stripped_noop_hash = '';
 
 	/**
 	 * 10.34.79: parent state captured right before a Variable -> Simple conversion
@@ -4362,6 +4364,8 @@ class Mobo_Core_Product_Sync {
 		 * upsert, so no consumer (WooCommerce props, the Source price meta used by
 		 * reprice and the price-jump guard, the no-op check, the hash) sees them. */
 		$upsert_data = $this->variant_stream_newer ? self::without_price_stock_fields( $product_data ) : $product_data;
+		$received_hash            = $this->variant_stream_newer ? (string) $this->build_product_source_hash( $product_data, $product_guid ) : '';
+		$this->stripped_noop_hash = '' !== $received_hash ? $received_hash . ':f4' : '';
 		$upserted_id = 0;
 		try {
 			$product_id = $this->upsert_parent_product( $upsert_data, true );
@@ -4370,6 +4374,7 @@ class Mobo_Core_Product_Sync {
 		} finally {
 			$this->attribute_gate_delivery = '';
 			$this->variant_stream_newer    = false;
+			$this->stripped_noop_hash      = '';
 			if ( '' !== $this->pending_variant_baseline ) {
 				/* N3: the first attempt created the product (also when it threw after
 				 * the product was committed). */
@@ -7793,11 +7798,17 @@ class Mobo_Core_Product_Sync {
 		 * repaired below without running WC_Product::save(), so no page-cache purge is
 		 * generated for an internal-only change.
 		 */
-		if ( ! $is_new_product && '' !== $incoming_hash ) {
+		/* 10.34.85 (N4): a payload whose price/stock were stripped (F4) has no source
+		 * hash. Its retries while waiting for the Portal probe are identified by the
+		 * hash of the delivery as received, tagged so it never equals a normal hash,
+		 * and it is never stored as the product's source hash. */
+		$stripped_only = '' === $incoming_hash && $this->variant_stream_newer && '' !== (string) $this->stripped_noop_hash;
+		$noop_hash     = $stripped_only ? (string) $this->stripped_noop_hash : $incoming_hash;
+		if ( ! $is_new_product && '' !== $noop_hash ) {
 			$old_hash       = sanitize_text_field( (string) get_post_meta( $product_id, '_mobo_product_source_hash', true ) );
 			$old_incomplete = sanitize_text_field( (string) get_post_meta( $product_id, 'mobo_sync_incomplete', true ) );
 		}
-		if ( ! $is_new_product && '' !== $incoming_hash && $this->noop_fast_path_allowed( $product_id, $old_hash, $incoming_hash, 'product' ) ) {
+		if ( ! $is_new_product && '' !== $noop_hash && $this->noop_fast_path_allowed( $product_id, $old_hash, $noop_hash, 'product' ) ) {
 
 			/*
 			 * Frontend dirty classification: the source hash may change because policy
@@ -7809,8 +7820,8 @@ class Mobo_Core_Product_Sync {
 			 * upsert fully committed waits for the Portal Variant probe (deferred every
 			 * 60 s). When that same payload comes back, the no-op path may run; it keeps
 			 * the marker and the map incomplete until the terminal checkpoint. */
-			$awaiting_probe = '1' === $old_incomplete && self::upsert_done_stamp_matches( get_post_meta( $product_id, self::UPSERT_DONE_META, true ), self::upsert_done_key( $this->attribute_gate_delivery, $incoming_hash ) );
-			if ( ( '1' !== $old_incomplete || $awaiting_probe ) && $this->product_frontend_state_matches_payload( $product, $data ) ) {
+			$awaiting_probe = '1' === $old_incomplete && self::upsert_done_stamp_matches( get_post_meta( $product_id, self::UPSERT_DONE_META, true ), self::upsert_done_key( $this->attribute_gate_delivery, $noop_hash ) );
+			if ( ( ( '1' !== $old_incomplete && ! $stripped_only ) || $awaiting_probe ) && $this->product_frontend_state_matches_payload( $product, $data ) ) {
 				if ( ! $this->sync_product_identity_meta_fast( $product_id, $data, $product_guid ) || ! $this->sync_price_source_meta_fast( $product_id, $data ) ) {
 					throw new RuntimeException( 'Could not durably refresh product source bookkeeping on the no-op path.' );
 				}
@@ -7834,10 +7845,10 @@ class Mobo_Core_Product_Sync {
 						throw new RuntimeException( 'Category assignment failed on product no-op path: ' . sanitize_text_field( (string) $fast_category_assignment['error'] ) );
 					}
 				}
-				if ( ! $this->persist_post_meta_verified( $product_id, '_mobo_product_source_hash', $incoming_hash ) ) {
+				if ( ! $stripped_only && ! $this->persist_post_meta_verified( $product_id, '_mobo_product_source_hash', $incoming_hash ) ) {
 					throw new RuntimeException( 'Could not durably persist the product source hash.' );
 				}
-				if ( $old_hash !== $incoming_hash ) {
+				if ( ! $stripped_only && $old_hash !== $incoming_hash ) {
 					$this->update_post_meta_if_changed( $product_id, '_mobo_product_source_hash_updated_at', gmdate( 'c' ) );
 				}
 				$this->last_parent_core_noop = true;
@@ -7874,7 +7885,7 @@ class Mobo_Core_Product_Sync {
 					}
 				}
 
-				$this->last_parent_core_hash = (string) $incoming_hash;
+				$this->last_parent_core_hash = (string) $noop_hash;
 				return $product_id;
 			}
 		}
@@ -8109,7 +8120,7 @@ class Mobo_Core_Product_Sync {
 			}
 		}
 
-		$this->last_parent_core_hash = (string) $incoming_hash;
+		$this->last_parent_core_hash = (string) $noop_hash;
 		return $product_id;
 	}
 

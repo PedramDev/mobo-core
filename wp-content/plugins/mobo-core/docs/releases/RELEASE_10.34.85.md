@@ -83,7 +83,10 @@ No schema change. No change to price calculation, order or checkout logic.
   - when an UpdateVariant starts;
   - at the terminal checkpoint.
 
-  A lost stamp only means a full save, as before.
+  A lost stamp only means a full save, as before. When F4 removed the event's
+  price/stock, the payload has no source hash; its retries are then identified by
+  the hash of the delivery as received, tagged so it never equals a normal hash and
+  never stored as the product's source hash (staging N4).
 
 ## Upgrade
 
@@ -99,7 +102,7 @@ by the next category snapshot from the Portal. Existing category slugs never cha
   draft of F4 the older event still wrote the Source price meta, which a later
   reprice could have put on sale. The stripping above fixes it. One Medium (revision
   recovery) and the Lows (event versions, delta path, docblock) are fixed too.
-- New `tests-dev/save-compare-followup-test.php` (73).
+- New `tests-dev/save-compare-followup-test.php` (77).
 - Test updates: `attribute-guard3` (wider code window) and `attribute-hold-model`
   (the ProductUpdated upsert now receives `$upsert_data`).
 - Full suite on PHP 7.4 and 8.3: 116/116.
