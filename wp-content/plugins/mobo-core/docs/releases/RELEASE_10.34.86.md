@@ -25,7 +25,8 @@ only texts change, plus one retired background sync.
     - strings that other code matches;
     - the Portal settings labels, which feed `settingsHash`.
   - Shopper safety: `shopper_safe_message()` now also neutralises any enabled
-    Connection's brand and the fallback word.
+    Connection's brand and the fallback word, compared without spaces, zero-width
+  joiners or Arabic ي/ك (staging finding H86-1).
   - Performance:
     - on a single-Connection site no order is inspected to build a label;
     - multi-Connection admin notices read the owner captured on the line items,
@@ -48,6 +49,14 @@ only texts change, plus one retired background sync.
   - Why: no live path read that snapshot. Orders resolve addresses through the
     central Backend resolver (`resolve_*_via_backend`), and checkout city files were
     already retired.
+
+## Staging
+
+8085 (griffinstore copy), report section «Staging 10.34.86»: every check PASS
+(install, 21 admin pages x2 with 0 PHP messages, brand and placeholder fallback,
+checkout texts, runner `addressMapping` skipped, order hold note, shopper filter,
+product webhooks). H86-1 (brand without ZWNJ reached the shopper filter) fixed
+after the run; the fix is unit-tested, not re-staged.
 
 ## Tests
 
