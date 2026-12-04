@@ -12251,22 +12251,15 @@ class Mobo_Core_Product_Sync {
 	}
 
 	/**
-	 * Source product/variation title exactly as it will be stored in
-	 * wp_posts.post_title. On utf8/utf8mb3 tables four-byte characters become
-	 * numeric entities (deterministic), so the stored-vs-Source compare used by
-	 * the change detection is stable and never reports a perpetual change.
-	 *
-	 * @param array $data Payload.
-	 * @return string
-	 */
-	/**
 	 * 10.34.83: whether a stored product/variation title matches the expected source
 	 * title. In a request without a user allowed unfiltered HTML (cron, webhooks,
-	 * REST) WordPress runs kses on title_save_pre and stores "&" as "&amp;" (and
-	 * normalizes other character references), so a raw string compare failed every
-	 * post-write check of a title containing "&" (seen: 541 products/variations on
-	 * a live store, one stuck after 130 attempts). Both sides are compared with
-	 * their HTML character references decoded.
+	 * REST) WordPress runs kses on title_save_pre: it stores "&" as "&amp;", turns
+	 * character references kses does not know (HTML5-only names such as "&period;")
+	 * into "&amp;…", and wp_insert_post/kses remove backslashes. A raw string compare
+	 * then failed every post-write check of such a title (seen: 541 products and
+	 * variations with "&amp;" on a live store, one stuck after 130 attempts).
+	 * Both sides are compared without backslashes and with HTML 4.01 character
+	 * references (the set kses keeps) decoded.
 	 *
 	 * @param mixed  $stored   Title read back from WooCommerce.
 	 * @param string $expected source_post_title() result.
@@ -12278,9 +12271,21 @@ class Mobo_Core_Product_Sync {
 		if ( $stored === $expected ) {
 			return true;
 		}
-		return html_entity_decode( $stored, ENT_QUOTES | ENT_HTML5, 'UTF-8' ) === html_entity_decode( $expected, ENT_QUOTES | ENT_HTML5, 'UTF-8' );
+		$normalize = static function ( $title ) {
+			return html_entity_decode( str_replace( '\\', '', $title ), ENT_QUOTES | ENT_HTML401, 'UTF-8' );
+		};
+		return $normalize( $stored ) === $normalize( $expected );
 	}
 
+	/**
+	 * Source product/variation title exactly as it will be stored in
+	 * wp_posts.post_title. On utf8/utf8mb3 tables four-byte characters become
+	 * numeric entities (deterministic), so the stored-vs-Source compare used by
+	 * the change detection is stable and never reports a perpetual change.
+	 *
+	 * @param array $data Payload.
+	 * @return string
+	 */
 	private function source_post_title( $data ) {
 		$title = sanitize_text_field( (string) $this->get_value( $data, 'title', '' ) );
 		if ( '' === $title || ! class_exists( 'Mobo_Core_Unicode_Guard' ) ) {

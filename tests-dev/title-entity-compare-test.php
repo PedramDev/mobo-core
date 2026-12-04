@@ -29,6 +29,8 @@ check( 'hex references match', $S::stored_title_matches( 'A &#x26; B', 'A & B' )
 check( 'a different title still differs', ! $S::stored_title_matches( 'آویز M&amp;M’s (کدa0168)', 'آویز M&M’s (کدa0167)' ) );
 check( 'an empty stored title differs from a real one', ! $S::stored_title_matches( '', 'قاب' ) );
 check( 'non-string stored value is handled', ! $S::stored_title_matches( null, 'قاب' ) && $S::stored_title_matches( 123, '123' ) );
+check( 'backslashes dropped by WordPress match', $S::stored_title_matches( 'Path AB', 'Path A\\B' ) );
+check( 'an HTML5-only name that kses rejects matches', $S::stored_title_matches( 'x &amp;period; y', 'x &period; y' ) );
 check( 'Persian ی/ي are NOT folded (a real change stays a change)', ! $S::stored_title_matches( 'کاور ايرپاد', 'کاور ایرپاد' ) );
 
 echo "[2] against WordPress kses\n";
@@ -48,17 +50,25 @@ if ( is_file( $root . 'wp-includes/kses.php' ) && is_file( $root . 'wp-includes/
 		'Tom & Jerry & Co (کدX1)',
 		'کاور ایرپاد دونات هلوکیتی (کدa0250)',
 		'Rock &amp; Roll',
+		'x &period; y',
+		'A > B',
+		'R&D; team',
+		'Path A\\B (کد9)',
+		'nb&nbsp;sp',
 		'"quoted" \'single\'',
 	);
 	foreach ( $titles as $t ) {
-		$source = $t;                                      // source title (already plain text)
-		$stored = trim( wp_kses( $source, 'strip' ) );       // what title_save_pre (kses + trim) stores
+		$source = $t;
+		/* title_save_pre: wp_filter_kses = addslashes( wp_kses( stripslashes( x ) ) ), then trim; wp_insert_post unslashes. */
+		$stored = trim( stripslashes( addslashes( wp_kses( stripslashes( $source ), 'strip' ) ) ) );
 		check( 'kses-stored form matches its source: ' . $t . ( $stored !== $source ? '  [stored: ' . $stored . ']' : '' ), $S::stored_title_matches( $stored, $source ) );
 	}
 	$source = 'آویز M&M’s (کدa0167)';
 	check( 'the live case differed under the old raw compare', trim( wp_kses( $source, 'strip' ) ) !== $source );
+} elseif ( getenv( 'MOBO_TEST_WP_ROOT' ) ) {
+	check( 'MOBO_TEST_WP_ROOT is set but holds no WordPress tree: ' . $root, false );
 } else {
-	echo "  skip - no WordPress tree at $root\n";
+	echo "  skip - no WordPress tree at $root (set MOBO_TEST_WP_ROOT)\n";
 }
 
 echo "[3] wiring\n";
