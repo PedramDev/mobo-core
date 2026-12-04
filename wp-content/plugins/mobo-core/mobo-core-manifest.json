@@ -1,7 +1,7 @@
 {
     "version":  "10.34.86",
     "algorithm":  "sha256",
-    "generatedAt":  "2026-12-04T23:12:21Z",
+    "generatedAt":  "2026-12-04T23:12:35Z",
     "files":  {
                   "assets/admin/css/mobo-admin-components.css":  "0a0589e2a37a5eee4e54e2008c41409ea4f9e5d44b6a614fc0409e8e8da360ed",
                   "assets/admin/css/mobo-admin-core.css":  "da27e853a70f179326d3a054d2ea2948afe5922abb79cc01c79910c431af263b",
@@ -238,7 +238,7 @@
                   "docs/releases/RELEASE_10.34.83.md":  "44b97d70fff10c73a94b3c8cf517ef30061ded4f2e9945c8064309ea8ea1e196",
                   "docs/releases/RELEASE_10.34.84.md":  "7ef3e0ed424caf8e7bb36486268891ea47909186d389bf949c553bcc622a02ae",
                   "docs/releases/RELEASE_10.34.85.md":  "4228df79a3737a5c081ba3092a121a188f2c8be8eb9a29a2600f6c7ecf6de941",
-                  "docs/releases/RELEASE_10.34.86.md":  "8ed6640cb941a74ae9f31604e1c7cc99578f73aec1eb0678f91624bb0e2fe11b",
+                  "docs/releases/RELEASE_10.34.86.md":  "1dad478f0482910f2ce672a67353897d8fb947862537054f48cefe4e090c64e7",
                   "FUNCTIONS.MD":  "dda84d52cd9f318da221feff73ec9dbbb1b9642a21ff43e48f3d2d43bbfb4e66",
                   "includes/class-mobo-core-adaptive-budget.php":  "036ddd1742744b4194e9670e1d4517d093e878bd103ebfcf4fffcb3f73e92537",
                   "includes/class-mobo-core-adaptive-tuner.php":  "f972b01cf5dc33a4ec2d02267c0b9149e786a399c36b63f2946a28f6b41ed8d8",
