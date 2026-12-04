@@ -5270,7 +5270,7 @@ type:{mobo_order_type_label}</textarea>
 						<?php $this->status_box( 'فضای خالی Filesystem سرور', isset( $local['filesystemDiskFreePercent'] ) && null !== $local['filesystemDiskFreePercent'] ? $local['filesystemDiskFreePercent'] . '%' : '—' ); ?>
 						<?php $this->status_box( 'وب‌هوک‌های در صف', isset( $local['pendingWebhookJobs'] ) ? absint( $local['pendingWebhookJobs'] ) : 0 ); ?>
 						<?php $this->status_box( 'وب‌هوک‌های ناموفق', isset( $local['failedWebhookJobs'] ) ? absint( $local['failedWebhookJobs'] ) : 0 ); ?>
-						<?php $this->status_box( 'تصویرهای ناموفق', isset( $local['failedImageJobs'] ) ? absint( $local['failedImageJobs'] ) : 0 ); ?>
+						<?php $this->status_box( 'تصویرهای ناموفق (کل، شامل محصولات حذف‌شده)', isset( $local['failedImageJobs'] ) ? absint( $local['failedImageJobs'] ) : 0 ); ?>
 						<?php $this->status_box( 'حالت اجرای کران', isset( $local['cronMode'] ) ? $local['cronMode'] : '—' ); ?>
 					</div>
 					<div class="mobo-help">عدد Filesystem ظرفیت کل Filesystem قابل مشاهده برای PHP است و ممکن است سهمیه واقعی اکانت هاست شما نباشد. برای تصمیم quota فقط فیلد سهمیه اکانت معتبر است.</div>
