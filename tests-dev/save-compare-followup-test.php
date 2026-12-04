@@ -91,12 +91,48 @@ $GLOBALS['t_meta'][60]['_mobo_variant_applied_event_version'] = '2026-12-04T10:0
 check( 'event versions are ignored (only the shared revision counter decides)', true === $nm->invoke( $sync, 60, 100 ) );
 $rp = new ReflectionProperty( $S, 'revision_recovery' );
 $rp->setAccessible( true );
-$rp->setValue( $sync, array( 'reset' => true ) );
-check( 'after a Backend revision reset the old watermark is not trusted', false === $nm->invoke( $sync, 60, 100 ) );
+if ( ! class_exists( 'Mobo_Core_Revision_Recovery' ) ) { class Mobo_Core_Revision_Recovery { public static $admin = false; public static function in_admin_scope() { return self::$admin; } } }
+$B = '_mobo_pu_variant_baseline';
+/* Backend reset: first attempt applies (old-epoch variant watermark), stamped. */
+$GLOBALS['t_products'][63] = new WC_Product_Simple();
+$GLOBALS['t_meta'][63] = array( '_mobo_simple_variant_mapped' => '1', '_mobo_variant_applied_revision' => '10589' );
+$rp->setValue( $sync, array( 'authoritative' => true, 'reset' => true ) );
+check( 'Backend reset, first attempt: applied (old-epoch watermark not trusted)', false === $nm->invoke( $sync, 63, 50 ) );
+check( 'the first attempt stamps its baseline', '50:10589' === get_post_meta( 63, $B ) );
+$rp->setValue( $sync, array( 'authoritative' => false ) );
+check( 'Backend reset, retry with no newer variant: still applied', false === $nm->invoke( $sync, 63, 50 ) );
+$GLOBALS['t_meta'][63]['_mobo_variant_applied_revision'] = '10600';
+check( 'Backend reset, retry after a variant applied since the first attempt: yields', true === $nm->invoke( $sync, 63, 50 ) );
+/* N1 (a): Backend-flagged delivery, then a newer UpdateVariant, then the retry. */
+$GLOBALS['t_products'][64] = new WC_Product_Simple();
+$GLOBALS['t_meta'][64] = array( '_mobo_simple_variant_mapped' => '1', '_mobo_variant_applied_revision' => '90' );
+$rp->setValue( $sync, array( 'authoritative' => true, 'flagged' => true ) );
+check( 'flagged rev 100, first attempt: applied and stamped', false === $nm->invoke( $sync, 64, 100 ) && '100:90' === get_post_meta( 64, $B ) );
+$GLOBALS['t_meta'][64]['_mobo_variant_applied_revision'] = '206';
+check( 'flagged rev 100 retried after UpdateVariant rev 206: yields (staging N1)', true === $nm->invoke( $sync, 64, 100 ) );
+check( 'the retry does not move the baseline', '100:90' === get_post_meta( 64, $B ) );
+check( 'flagged rev 300 (newer than the variant): applied', false === $nm->invoke( $sync, 64, 300 ) && '300:206' === get_post_meta( 64, $B ) );
+/* Flagged delivery that first arrives with the variant already ahead (reset epoch). */
+$GLOBALS['t_products'][65] = new WC_Product_Simple();
+$GLOBALS['t_meta'][65] = array( '_mobo_simple_variant_mapped' => '1', '_mobo_variant_applied_revision' => '500' );
+check( 'flagged delivery with the variant already ahead, first attempt: applied', false === $nm->invoke( $sync, 65, 100 ) );
+check( 'same delivery again, nothing newer since: applied', false === $nm->invoke( $sync, 65, 100 ) );
+/* N1 (b): unflagged answer to an open snapshot request (authoritative, not flagged). */
+$GLOBALS['t_products'][66] = new WC_Product_Simple();
+$GLOBALS['t_meta'][66] = array( '_mobo_simple_variant_mapped' => '1', '_mobo_variant_applied_revision' => '1990' );
 $rp->setValue( $sync, array( 'authoritative' => true ) );
-check( 'during an authoritative resend the old watermark is not trusted', false === $nm->invoke( $sync, 60, 100 ) );
+check( 'unflagged answer rev 2000, first attempt: applied, not stamped', false === $nm->invoke( $sync, 66, 2000 ) && '' === get_post_meta( 66, $B ) );
+$GLOBALS['t_meta'][66]['_mobo_variant_applied_revision'] = '2001';
+check( 'unflagged answer rev 2000 retried after UpdateVariant rev 2001: yields (staging N1)', true === $nm->invoke( $sync, 66, 2000 ) );
+/* Admin scope (no delivery context) is treated like a flagged delivery. */
 $rp->setValue( $sync, null );
-if ( ! class_exists( 'Mobo_Core_Revision_Recovery' ) ) { class Mobo_Core_Revision_Recovery { public static function in_admin_scope() { return false; } } }
+Mobo_Core_Revision_Recovery::$admin = true;
+$GLOBALS['t_products'][67] = new WC_Product_Simple();
+$GLOBALS['t_meta'][67] = array( '_mobo_simple_variant_mapped' => '1', '_mobo_variant_applied_revision' => '205' );
+check( 'admin scope, first attempt: applied and stamped', false === $nm->invoke( $sync, 67, 100 ) && '100:205' === get_post_meta( 67, $B ) );
+Mobo_Core_Revision_Recovery::$admin = false;
+check( 'baseline parser rejects junk', null === $S::parse_variant_baseline( '1:2:3' ) && null === $S::parse_variant_baseline( '' ) && array( 7, 9 ) === $S::parse_variant_baseline( '7:9' ) );
+check( 'recovery context records whether the delivery was flagged', false !== strpos( $src, "'flagged'       => Mobo_Core_Revision_Recovery::in_admin_scope() || Mobo_Core_Revision_Recovery::payload_flagged_authoritative( \$payload )," ) );
 check( 'back to normal: newer variant detected again', true === $nm->invoke( $sync, 60, 100 ) );
 $GLOBALS['t_meta'][61] = array( '_mobo_variant_applied_revision' => '205' );
 $GLOBALS['t_products'][61] = new WC_Product_Simple();

@@ -17,9 +17,18 @@ No schema change. No change to price calculation, order or checkout logic.
   price meta used by reprice and the price-jump guard are touched, and the embedded
   variant is not applied. Only the numeric source revision decides. The Backend
   takes it from one global sequence (`ProductSyncChange.Revision`) for product and
-  variant changes. Not used during revision recovery (authoritative resend, Backend
-  revision reset), for variable or unmapped products, for new products, or when a
-  revision is missing. In all those cases the event applies as before.
+  variant changes. A Backend-flagged (`authoritative`) or admin delivery and a
+  detected Backend revision reset may carry a lower revision than variant data from
+  an older revision epoch, so their first attempt applies as before and stamps the
+  variant revision seen at that moment (`_mobo_pu_variant_baseline`). A later attempt
+  of the same revision (retry during probe backoff, redelivery) yields only to
+  variant data applied after that first attempt. An unflagged answer to an open
+  full-snapshot request never moves a watermark down, so it yields to any newer
+  variant revision. Not used for variable or unmapped products, for new products,
+  or when a revision is missing. In those cases the event applies as before.
+  (The first staging run of 10.34.85 showed the first draft skipped the check for
+  every flagged delivery and every answer to an open request, which is exactly
+  where the retries happen. Fixed before release.)
 - **F1: category URLs (completes 10.34.84 ISSUE-6).** `get_category_url()` and the
   category refs stored by Product Sync and Recategorize used `sanitize_text_field()`,
   which removed `%XX` octets before the fixed slug code saw the URL. They now use
@@ -53,7 +62,7 @@ Expect a one-time rewrite of the category refs and category map URLs.
   draft of F4 the older event still wrote the Source price meta, which a later
   reprice could have put on sale. The stripping above fixes it. One Medium (revision
   recovery) and the Lows (event versions, delta path, docblock) are fixed too.
-- New `tests-dev/save-compare-followup-test.php` (36).
+- New `tests-dev/save-compare-followup-test.php` (49).
 - Test updates: `attribute-guard3` (wider code window) and `attribute-hold-model`
   (the ProductUpdated upsert now receives `$upsert_data`).
 - Full suite on PHP 7.4 and 8.3: 116/116.

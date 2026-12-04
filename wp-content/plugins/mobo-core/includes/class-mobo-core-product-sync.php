@@ -3589,6 +3589,9 @@ class Mobo_Core_Product_Sync {
 		$authoritative = Mobo_Core_Revision_Recovery::is_authoritative( $payload, $guid, null === $incoming ? null : absint( $incoming ), $watermark_now );
 		$this->revision_recovery = array(
 			'authoritative' => $authoritative,
+			/* 10.34.85: Backend-flagged or admin (may move watermarks down), as opposed
+			 * to an unflagged answer to an open snapshot request (never does). */
+			'flagged'       => Mobo_Core_Revision_Recovery::in_admin_scope() || Mobo_Core_Revision_Recovery::payload_flagged_authoritative( $payload ),
 			'reset'         => false,
 			'regression'    => false,
 			'guid'          => $guid,
@@ -3876,9 +3879,17 @@ class Mobo_Core_Product_Sync {
 	 * variant data newer than this ProductUpdated. Only the numeric source revision is
 	 * used: the Backend takes it from one global sequence (ProductSyncChange.Revision)
 	 * for product and variant changes, so the two are comparable; generic event
-	 * versions are not (and the delta path does not move the variant version). During
-	 * revision recovery (authoritative resend, Backend revision reset) the old
-	 * watermarks are not trusted. Unknown or equal order = false (apply as before).
+	 * versions are not (and the delta path does not move the variant version).
+	 *
+	 * A Backend-flagged/admin delivery or a detected Backend reset may legitimately
+	 * carry a lower revision than variant data applied in an older revision epoch, so
+	 * on its FIRST attempt it applies as before, and the variant revision seen at that
+	 * moment is stamped as its baseline. Every later attempt of the same revision
+	 * (local retry during probe backoff, redelivery) only yields to variant data
+	 * applied after that first attempt: variant revision above both the event and the
+	 * baseline. An unflagged delivery (including an unflagged answer to an open
+	 * snapshot request, which never moves a watermark down) yields to any newer
+	 * variant revision. Unknown or equal order = false (apply as before).
 	 *
 	 * @param int $product_id      Product ID.
 	 * @param int $source_revision ProductUpdated source revision.
@@ -3890,9 +3901,6 @@ class Mobo_Core_Product_Sync {
 		if ( $product_id <= 0 || $source_revision <= 0 ) {
 			return false;
 		}
-		if ( $this->revision_recovery_authoritative() || ( is_array( $this->revision_recovery ) && ! empty( $this->revision_recovery['reset'] ) ) ) {
-			return false;
-		}
 		if ( '1' !== (string) get_post_meta( $product_id, '_mobo_simple_variant_mapped', true ) ) {
 			return false;
 		}
@@ -3901,7 +3909,35 @@ class Mobo_Core_Product_Sync {
 			return false;
 		}
 		$variant_revision = absint( get_post_meta( $product_id, '_mobo_variant_applied_revision', true ) );
+		$baseline         = self::parse_variant_baseline( get_post_meta( $product_id, self::VARIANT_BASELINE_META, true ) );
+		if ( null !== $baseline && $baseline[0] === $source_revision ) {
+			return $variant_revision > max( $source_revision, $baseline[1] );
+		}
+		$ctx    = is_array( $this->revision_recovery ) ? $this->revision_recovery : array();
+		$exempt = ! empty( $ctx['flagged'] ) || ! empty( $ctx['reset'] )
+			|| ( empty( $ctx ) && class_exists( 'Mobo_Core_Revision_Recovery' ) && Mobo_Core_Revision_Recovery::in_admin_scope() );
+		if ( $exempt ) {
+			/* Not verified on purpose: a lost stamp only means the next attempt is
+			 * treated as a first attempt again (the behaviour before 10.34.85). */
+			update_post_meta( $product_id, self::VARIANT_BASELINE_META, $source_revision . ':' . $variant_revision );
+			return false;
+		}
 		return $variant_revision > $source_revision;
+	}
+
+	/** 10.34.85: "<ProductUpdated revision>:<variant revision at its first attempt>". */
+	const VARIANT_BASELINE_META = '_mobo_pu_variant_baseline';
+
+	/**
+	 * @param mixed $raw Stored baseline.
+	 * @return array|null [event revision, variant revision] or null.
+	 */
+	public static function parse_variant_baseline( $raw ) {
+		$raw = trim( (string) $raw );
+		if ( ! preg_match( '/^([0-9]{1,19}):([0-9]{1,19})$/D', $raw, $m ) ) {
+			return null;
+		}
+		return array( absint( $m[1] ), absint( $m[2] ) );
 	}
 
 	/**
