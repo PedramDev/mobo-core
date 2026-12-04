@@ -262,16 +262,23 @@ class Mobo_Core_Health_Reporter {
 			 * or another driver); heartbeat-only sites are not reported as "never". */
 			'lastCronHitAt'         => $this->format_timestamp( absint( $cron_activity['lastAt'] ) ),
 			'lastSyncSuccessAt'     => $this->format_timestamp( $last_sync_success ),
+			/* UI audit #6: manual Sync state, so a running/stopped Sync is not shown as "never". */
+			'manualSyncStatus'      => is_array( $sync_status ) ? sanitize_key( (string) ( $sync_status['status'] ?? '' ) ) : '',
+			'lastProductUpdateAt'   => $this->format_timestamp( absint( Mobo_Core_Settings::get( 'mobo_core_last_product_update_at', 0 ) ) ),
 			'lastWebhookSuccessAt'  => $this->format_timestamp( $this->get_last_webhook_success_timestamp( $cron_status ) ),
 
 			'pendingWebhookJobs'    => $queue_stats['pending'],
 			'failedWebhookJobs'     => $queue_stats['failed'],
+			'failedWebhookFallbackFiles'      => isset( $queue_stats['failedFiles'] ) ? absint( $queue_stats['failedFiles'] ) : 0,
+			'failedWebhookFallbackFilesStale' => ! empty( $queue_stats['failedFilesStale'] ),
 			'oldestWebhookPendingAt'=> isset( $queue_stats['oldestPendingAt'] ) ? (string) $queue_stats['oldestPendingAt'] : '',
 			/* Audit-2 G10: desired vs applied Source revision (converged vs queued). */
 			'revisionConvergence'   => class_exists( 'Mobo_Core_Migration_Kick' ) ? Mobo_Core_Migration_Kick::revision_convergence() : array( 'available' => false ),
 			'pendingImageJobs'      => $image_stats['pending'],
 			'attachingImageJobs'    => isset( $image_stats['attaching'] ) ? absint( $image_stats['attaching'] ) : 0,
 			'failedImageJobs'       => $image_stats['failed'],
+			/* UI audit #19: failures of the last 7 days, without deleted-product rows. */
+			'failedImageJobsRecent' => isset( $image_stats['recentFailed'] ) ? absint( $image_stats['recentFailed'] ) : 0,
 			'oldestImagePendingAt'  => isset( $image_stats['oldestPendingAt'] ) ? (string) $image_stats['oldestPendingAt'] : '',
 			'nextImageRetryAt'      => isset( $image_stats['nextRetryAt'] ) ? (string) $image_stats['nextRetryAt'] : '',
 			'pendingSyncJobs'       => $this->get_pending_sync_jobs( $sync_status ),
@@ -968,7 +975,7 @@ class Mobo_Core_Health_Reporter {
 	 * @return array
 	 */
 	private function get_image_queue_stats() {
-		$empty = array( 'pending' => 0, 'attaching' => 0, 'failed' => 0, 'due' => 0, 'nextRetryAt' => '', 'oldestPendingAt' => '' );
+		$empty = array( 'pending' => 0, 'attaching' => 0, 'failed' => 0, 'recentFailed' => 0, 'due' => 0, 'nextRetryAt' => '', 'oldestPendingAt' => '' );
 		if ( ! class_exists( 'Mobo_Core_Image_Queue' ) || ! Mobo_Core_Image_Queue::table_exists() ) {
 			return $empty;
 		}
@@ -1003,6 +1010,7 @@ class Mobo_Core_Health_Reporter {
 			$result['pending']   += absint( isset( $summary['pending'] ) ? $summary['pending'] : 0 );
 			$result['attaching'] += absint( isset( $summary['attaching'] ) ? $summary['attaching'] : 0 );
 			$result['failed']    += absint( isset( $summary['failed'] ) ? $summary['failed'] : 0 );
+			$result['recentFailed'] += absint( isset( $summary['recentFailed'] ) ? $summary['recentFailed'] : 0 );
 			$result['due']       += absint( isset( $summary['due'] ) ? $summary['due'] : 0 );
 
 			$oldest = isset( $summary['oldestPendingAt'] ) ? (string) $summary['oldestPendingAt'] : '';
@@ -1066,15 +1074,23 @@ class Mobo_Core_Health_Reporter {
 		}
 
 		/* MOBO-HEALTH-SYNC-LICENSE-HARDENING-r1: legacy file counts are collected in background. */
+		$failed_files       = 0;
+		$failed_files_stale = false;
 		if ( class_exists( 'Mobo_Core_Health_Read_Cache' ) ) {
 			$mobo_legacy_webhook = Mobo_Core_Health_Read_Cache::get_legacy_webhook_file_stats();
+			$failed_files        = isset( $mobo_legacy_webhook['failed'] ) ? absint( $mobo_legacy_webhook['failed'] ) : 0;
+			$failed_files_stale  = ! empty( $mobo_legacy_webhook['stale'] );
 			$pending += isset( $mobo_legacy_webhook['pending'] ) ? absint( $mobo_legacy_webhook['pending'] ) : 0;
-			$failed  += isset( $mobo_legacy_webhook['failed'] ) ? absint( $mobo_legacy_webhook['failed'] ) : 0;
+			$failed  += $failed_files;
 		}
 
 		return array(
 			'pending'         => $pending,
 			'failed'          => $failed,
+			/* UI audit #20: the part of "failed" that is fallback files kept for
+			 * up to 30 days, so the admin can show it apart from current events. */
+			'failedFiles'      => $failed_files,
+			'failedFilesStale' => $failed_files_stale,
 			'oldestPendingAt' => $oldest_at,
 		);
 	}

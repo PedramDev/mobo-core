@@ -139,6 +139,7 @@ final class Mobo_Core_Connection_Settings {
 			'mobo_core_health_last_report_success_at',
 			'mobo_core_health_last_report_result',
 			'mobo_core_last_sync_success_at',
+			'mobo_core_last_product_update_at',
 			'mobo_core_runtime_diagnostics',
 
 			// Source account / checkout / remote cart.

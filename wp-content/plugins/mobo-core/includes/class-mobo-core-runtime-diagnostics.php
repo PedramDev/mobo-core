@@ -472,8 +472,8 @@ final class Mobo_Core_Runtime_Diagnostics {
 			$recommendations[] = array( 'severity' => 'warning', 'code' => 'webhook-backlog', 'message' => 'Backlog وب‌هوک‌های آماده زیاد است؛ Scheduler تا کاهش فشار، Desired State را در اولویت نگه می‌دارد.' );
 		}
 		$image = isset( $queue['image'] ) && is_array( $queue['image'] ) ? $queue['image'] : array();
-		if ( absint( isset( $image['failed'] ) ? $image['failed'] : 0 ) > 0 ) {
-			$recommendations[] = array( 'severity' => 'warning', 'code' => 'image-failures', 'message' => 'صف تصویر Job ناموفق دارد؛ قبل از افزایش throughput، آخرین خطای تصویر را بررسی کنید.' );
+		if ( absint( isset( $image['recentFailed'] ) ? $image['recentFailed'] : ( isset( $image['failed'] ) ? $image['failed'] : 0 ) ) > 0 ) {
+			$recommendations[] = array( 'severity' => 'warning', 'code' => 'image-failures', 'message' => 'در ۷ روز اخیر دریافت چند تصویر ناموفق بوده است؛ افزایش سرعت صف این مشکل را حل نمی‌کند.' );
 		}
 		$runner = isset( $data['runner'] ) && is_array( $data['runner'] ) ? $data['runner'] : array();
 		$stops  = isset( $runner['stops'] ) && is_array( $runner['stops'] ) ? $runner['stops'] : array();
@@ -489,10 +489,14 @@ final class Mobo_Core_Runtime_Diagnostics {
 		foreach ( $circuits as $stage => $circuit ) {
 			$state = isset( $circuit['state'] ) ? sanitize_key( (string) $circuit['state'] ) : 'closed';
 			if ( in_array( $state, array( 'open', 'degraded', 'half-open' ), true ) ) {
+				$sales_lane = class_exists( 'Mobo_Core_Circuit_Breaker' ) && Mobo_Core_Circuit_Breaker::is_sales_lane( $stage );
+				$lane_name  = class_exists( 'Mobo_Core_Circuit_Breaker' ) ? Mobo_Core_Circuit_Breaker::lane_label( $stage ) : sanitize_key( (string) $stage );
+				$state_name = class_exists( 'Mobo_Core_Circuit_Breaker' ) ? Mobo_Core_Circuit_Breaker::state_label( $state ) : $state;
+				$reason     = class_exists( 'Mobo_Core_Circuit_Breaker' ) ? Mobo_Core_Circuit_Breaker::reason_label( sanitize_key( (string) ( isset( $circuit['reason'] ) ? $circuit['reason'] : '' ) ) ) : '';
 				$recommendations[] = array(
-					'severity' => 'warning',
+					'severity' => $sales_lane ? 'warning' : 'info',
 					'code'     => 'circuit-' . sanitize_key( (string) $stage ),
-					'message'  => 'Circuit Breaker برای ' . sanitize_key( (string) $stage ) . ' در وضعیت ' . $state . ' است؛ علت: ' . sanitize_key( (string) ( isset( $circuit['reason'] ) ? $circuit['reason'] : 'unknown' ) ) . '.',
+					'message'  => ( $sales_lane ? 'مسیر فروش' : 'مسیر غیرحیاتی' ) . ' «' . $lane_name . '» به‌خاطر خطاهای اخیر ' . $state_name . ' است (علت: ' . $reason . ')؛ افزونه پس از چند دقیقه خودکار دوباره امتحان می‌کند.' . ( $sales_lane ? ' اگر ادامه داشت، بخش خطاها را بررسی کنید.' : ' این مسیر روی فروش اثری ندارد.' ),
 				);
 			}
 		}

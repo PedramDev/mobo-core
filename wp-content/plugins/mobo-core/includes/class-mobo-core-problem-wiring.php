@@ -42,6 +42,9 @@ final class Mobo_Core_Problem_Wiring {
 	/** Per-object quarantine items stop here; beyond it one site item carries the count (registry keeps 500 rows). */
 	const QUARANTINE_ITEM_CAP = 50;
 
+	/** Order statuses that will never be bought, so owner-pending is not a problem. */
+	const OWNER_PENDING_CLOSED_STATUSES = array( 'cancelled', 'refunded' );
+
 	/** @return bool */
 	public static function available() {
 		return class_exists( 'Mobo_Core_Problem_Report' );
@@ -596,6 +599,9 @@ final class Mobo_Core_Problem_Wiring {
 			if ( 'yes' === (string) $order->get_meta( '_mobo_order_submitted', true ) || absint( $order->get_meta( '_mobo_order_id', true ) ) > 0 ) {
 				continue; // Bought: owner scope no longer applies (resolved below).
 			}
+			if ( $order->has_status( self::OWNER_PENDING_CLOSED_STATUSES ) ) {
+				continue; // UI audit #24: a cancelled/refunded order needs no purchase (resolved below).
+			}
 			$since = absint( $order->get_meta( '_mobo_order_owner_pending_since', true ) );
 			if ( $since > 0 && ( time() - $since ) >= self::OWNER_PENDING_AFTER ) {
 				$open[ (string) absint( $order_id ) ] = true;
@@ -608,7 +614,7 @@ final class Mobo_Core_Problem_Wiring {
 				continue;
 			}
 			$order = wc_get_order( absint( $id ) );
-			if ( ! $order || 'blocked_owner_pending' !== (string) $order->get_meta( '_mobo_order_submit_status', true ) ) {
+			if ( ! $order || 'blocked_owner_pending' !== (string) $order->get_meta( '_mobo_order_submit_status', true ) || $order->has_status( self::OWNER_PENDING_CLOSED_STATUSES ) ) {
 				self::resolve( 'order_owner_pending_stale', $id );
 			}
 		}

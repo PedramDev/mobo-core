@@ -29,6 +29,12 @@ class Mobo_Core_Image_Queue {
 	 */
 	const PRIORITY_ID_WINDOW = 5000;
 
+	/** Terminal error stored for rows whose WooCommerce product was deleted. */
+	const MISSING_PRODUCT_ERROR = 'Permanent: Product does not exist.';
+
+	/** Failed rows newer than this (seconds) count as recent in Health. */
+	const RECENT_FAILED_WINDOW = 604800;
+
 	/** @var bool|null Request-local table existence cache. */
 	private static $table_exists_cache = null;
 
@@ -749,6 +755,7 @@ class Mobo_Core_Image_Queue {
 			'pending'         => 0,
 			'due'             => 0,
 			'failed'          => 0,
+			'recentFailed'    => 0,
 			'attaching'       => 0,
 			'nextRetryAt'     => '',
 			'oldestPendingAt' => '',
@@ -767,6 +774,10 @@ class Mobo_Core_Image_Queue {
 
 		$table = self::table_name();
 		$now   = current_time( 'mysql', true );
+		/* UI audit #19: "recent actionable" failures exclude rows of deleted
+		 * products and anything older than RECENT_FAILED_WINDOW. Same single
+		 * scan as before; no extra query. */
+		$recent_cut = gmdate( 'Y-m-d H:i:s', time() - self::RECENT_FAILED_WINDOW );
 		$wpdb->last_error = '';
 		$row   = $wpdb->get_row(
 			$wpdb->prepare(
@@ -775,6 +786,7 @@ class Mobo_Core_Image_Queue {
 					SUM(CASE WHEN (status IN ('pending','attaching') AND (next_retry_at IS NULL OR next_retry_at <= %s))
 						OR (status = 'processing' AND locked_until IS NOT NULL AND locked_until < %s) THEN 1 ELSE 0 END) AS due_count,
 					SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed_count,
+					SUM(CASE WHEN status = 'failed' AND updated_at >= %s AND (last_error IS NULL OR last_error <> %s) THEN 1 ELSE 0 END) AS recent_failed_count,
 					SUM(CASE WHEN status = 'attaching' THEN 1 ELSE 0 END) AS attaching_count,
 					MIN(CASE WHEN status IN ('pending','processing','attaching') THEN created_at ELSE NULL END) AS oldest_pending_at,
 					MIN(CASE WHEN status IN ('pending','attaching') AND next_retry_at IS NOT NULL THEN next_retry_at ELSE NULL END) AS next_retry_at
@@ -782,6 +794,8 @@ class Mobo_Core_Image_Queue {
 				WHERE connection_id = %d AND status IN ('pending','processing','attaching','failed')",
 				$now,
 				$now,
+				$recent_cut,
+				self::MISSING_PRODUCT_ERROR,
 				$connection_id
 			),
 			ARRAY_A
@@ -799,6 +813,7 @@ class Mobo_Core_Image_Queue {
 			'pending'         => absint( isset( $row['pending_count'] ) ? $row['pending_count'] : 0 ),
 			'due'             => absint( isset( $row['due_count'] ) ? $row['due_count'] : 0 ),
 			'failed'          => absint( isset( $row['failed_count'] ) ? $row['failed_count'] : 0 ),
+			'recentFailed'    => absint( isset( $row['recent_failed_count'] ) ? $row['recent_failed_count'] : 0 ),
 			'attaching'       => absint( isset( $row['attaching_count'] ) ? $row['attaching_count'] : 0 ),
 			'nextRetryAt'     => isset( $row['next_retry_at'] ) ? (string) $row['next_retry_at'] : '',
 			'oldestPendingAt' => isset( $row['oldest_pending_at'] ) ? (string) $row['oldest_pending_at'] : '',

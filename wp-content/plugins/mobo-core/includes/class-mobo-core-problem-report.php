@@ -196,7 +196,8 @@ final class Mobo_Core_Problem_Report {
 			echo '<p>موردی ثبت نشده است.</p></div>';
 			return;
 		}
-		echo '<table class="widefat striped"><thead><tr><th>مشکل</th><th>کد</th><th>مورد</th><th>تعداد</th><th>آخرین بار</th></tr></thead><tbody>';
+		/* UI audit #26: code is a muted support hint, "attempts" is a repeat count, time is Jalali Tehran. */
+		echo '<table class="widefat striped"><thead><tr><th>مشکل</th><th>مورد</th><th>دفعات تکرار</th><th>آخرین بار (تهران)</th></tr></thead><tbody>';
 		foreach ( $items as $item ) {
 			$link = '';
 			$id   = absint( $item['objectId'] );
@@ -209,9 +210,23 @@ final class Mobo_Core_Problem_Report {
 			} elseif ( '' !== $item['remoteGuid'] ) {
 				$link = esc_html( $item['remoteGuid'] );
 			}
-			echo '<tr><td>' . esc_html( $item['title'] ) . '</td><td><code>' . esc_html( $item['code'] ) . '</code></td><td>' . $link . '</td><td>' . absint( $item['attempts'] ) . '</td><td>' . esc_html( $item['lastSeenAt'] ) . '</td></tr>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- $link built from escaped parts.
+			echo '<tr><td>' . esc_html( $item['title'] ) . '<br><small style="color:#646970" dir="ltr" title="کد برای پشتیبانی">' . esc_html( $item['code'] ) . '</small></td><td>' . $link . '</td><td>' . esc_html( number_format_i18n( absint( $item['attempts'] ) ) ) . '</td><td>' . esc_html( self::last_seen_label( $item['lastSeenAt'] ) ) . '</td></tr>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- $link built from escaped parts.
 		}
 		echo '</tbody></table></div>';
+	}
+
+	/**
+	 * UI audit #26: ISO UTC lastSeenAt as a Jalali Tehran time for the admin.
+	 *
+	 * @param string|null $iso ISO-8601 time.
+	 * @return string
+	 */
+	public static function last_seen_label( $iso ) {
+		$ts = ( null === $iso || '' === (string) $iso ) ? false : strtotime( (string) $iso );
+		if ( false === $ts || $ts <= 0 ) {
+			return '—';
+		}
+		return class_exists( 'Mobo_Core_Iran_Date' ) ? (string) Mobo_Core_Iran_Date::format( 'Y-m-d H:i', $ts ) : gmdate( 'Y-m-d H:i', $ts );
 	}
 
 	/* ------------------------------------------------------------------ */

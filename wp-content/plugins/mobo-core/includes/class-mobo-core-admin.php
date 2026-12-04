@@ -1215,7 +1215,7 @@ class Mobo_Core_Admin {
 		$this->activate_admin_connection_context();
 
 		$product_sync = new Mobo_Core_Product_Sync();
-		$status       = $product_sync->get_manual_sync_status();
+		$status       = self::sync_status_error_for_display( $product_sync->get_manual_sync_status() );
 		$is_running        = ! empty( $status['isRunning'] );
 		$is_waiting        = ! empty( $status['isWaitingForPortal'] );
 		$is_repair_run     = ! empty( $status['repairMode'] );
@@ -1474,13 +1474,17 @@ class Mobo_Core_Admin {
 			? Mobo_Core_Webhook_Auth_Status::get_status()
 			: array( 'status' => 'unknown' );
 		$webhook_code = isset( $webhook_status['status'] ) ? sanitize_key( (string) $webhook_status['status'] ) : 'unknown';
+		$webhook_tile = self::webhook_auth_tile_state( $webhook_code, absint( $webhook_status['checkedAt'] ?? 0 ), time() );
 		if ( '' === $security_code ) {
 			$webhook_summary_label = 'ثبت نشده';
 			$webhook_summary_class = 'is-danger';
-		} elseif ( ! $security_code_valid || in_array( $webhook_code, array( 'invalid', 'misconfigured', 'missing' ), true ) ) {
+		} elseif ( ! $security_code_valid || 'failed' === $webhook_tile ) {
 			$webhook_summary_label = 'نیازمند بررسی';
 			$webhook_summary_class = 'is-danger';
-		} elseif ( 'valid' === $webhook_code ) {
+		} elseif ( 'stale' === $webhook_tile ) {
+			$webhook_summary_label = 'تأیید قدیمی؛ تست تازه ثبت نشده';
+			$webhook_summary_class = 'is-warning';
+		} elseif ( 'valid' === $webhook_tile ) {
 			$webhook_summary_label = 'تأیید شده';
 			$webhook_summary_class = 'is-success';
 		} else {
@@ -2114,7 +2118,7 @@ class Mobo_Core_Admin {
 	 * Health snapshot and must not execute probes, workers or network requests.
 	 *
 	 * @param array $local Health reporter payload.
-	 * @return array{moneyState:string,moneyLabel:string,moneyDetail:string,networkIssues:array,networkIssueCount:int,pendingWork:int,stalled:bool,lastSyncSuccessAt:string,lastSyncLabel:string}
+	 * @return array{moneyState:string,moneyLabel:string,moneyDetail:string,networkIssues:array,networkIssueCount:int,pendingWork:int,stalled:bool,lastSyncSuccessAt:string,lastSyncLabel:string,lastProductUpdateLabel:string}
 	 */
 	private function health_observability_for_display( $local ) {
 		$local = is_array( $local ) ? $local : array();
@@ -2203,17 +2207,30 @@ class Mobo_Core_Admin {
 			+ absint( $local['pendingSyncJobs'] ?? 0 );
 		$cron = isset( $local['cronRunner'] ) && is_array( $local['cronRunner'] ) ? $local['cronRunner'] : array();
 		$stalled = $pending_work > 0 && ! empty( $cron['isOverdue'] );
-		$last_sync_raw = sanitize_text_field( (string) ( $local['lastSyncSuccessAt'] ?? '' ) );
-		$last_sync_label = 'ثبت نشده';
-		if ( '' !== $last_sync_raw ) {
-			if ( is_numeric( $last_sync_raw ) ) {
-				$last_sync_label = Mobo_Core_Iran_Date::format( 'Y-m-d H:i:s', absint( $last_sync_raw ) );
-			} else {
-				$last_sync_timestamp = ( class_exists( 'Mobo_Core_Environment' ) ? Mobo_Core_Environment::utc_strtotime( $last_sync_raw ) : strtotime( $last_sync_raw ) );
-				$last_sync_label = false !== $last_sync_timestamp
-					? Mobo_Core_Iran_Date::format( 'Y-m-d H:i:s', $last_sync_timestamp )
-					: $last_sync_raw;
+		$format_health_time = static function ( $raw ) {
+			if ( '' === $raw ) {
+				return '';
 			}
+			if ( is_numeric( $raw ) ) {
+				return Mobo_Core_Iran_Date::format( 'Y-m-d H:i:s', absint( $raw ) );
+			}
+			$timestamp = ( class_exists( 'Mobo_Core_Environment' ) ? Mobo_Core_Environment::utc_strtotime( $raw ) : strtotime( $raw ) );
+			return false !== $timestamp ? Mobo_Core_Iran_Date::format( 'Y-m-d H:i:s', $timestamp ) : $raw;
+		};
+		/* UI audit #6: "last full Sync" comes from the manual Sync state; updates
+		 * from Mobo (webhooks) are shown separately from their own throttled stamp. */
+		$last_sync_raw   = sanitize_text_field( (string) ( $local['lastSyncSuccessAt'] ?? '' ) );
+		$manual_status   = sanitize_key( (string) ( $local['manualSyncStatus'] ?? '' ) );
+		$last_sync_label = $format_health_time( $last_sync_raw );
+		if ( '' === $last_sync_label ) {
+			$last_sync_label = in_array( $manual_status, array( 'running', 'waiting_for_portal' ), true )
+				? 'Sync کامل در حال اجراست'
+				: 'Sync کاملی ثبت نشده';
+		}
+		$last_update_raw   = sanitize_text_field( (string) ( $local['lastProductUpdateAt'] ?? '' ) );
+		$last_update_label = $format_health_time( $last_update_raw );
+		if ( '' === $last_update_label ) {
+			$last_update_label = 'هنوز ثبت نشده';
 		}
 
 		return array(
@@ -2226,6 +2243,7 @@ class Mobo_Core_Admin {
 			'stalled'           => $stalled,
 			'lastSyncSuccessAt' => $last_sync_raw,
 			'lastSyncLabel'     => $last_sync_label,
+			'lastProductUpdateLabel' => $last_update_label,
 		);
 	}
 
@@ -2378,6 +2396,7 @@ class Mobo_Core_Admin {
 			? Mobo_Core_Webhook_Auth_Status::get_status()
 			: array( 'status' => 'unknown' );
 		$webhook_code = isset( $webhook_status['status'] ) ? sanitize_key( (string) $webhook_status['status'] ) : 'unknown';
+		$webhook_tile = self::webhook_auth_tile_state( $webhook_code, absint( $webhook_status['checkedAt'] ?? 0 ), time() );
 
 		if ( ! $provisioned ) {
 			$webhook_label = $has_security_code ? 'پس از آماده‌سازی قابل تست است' : 'ثبت نشده';
@@ -2388,10 +2407,13 @@ class Mobo_Core_Admin {
 		} elseif ( ! $has_security_code ) {
 			$webhook_label = 'ثبت نشده';
 			$webhook_state = 'danger';
-		} elseif ( ! $security_valid || in_array( $webhook_code, array( 'invalid', 'misconfigured' ), true ) ) {
-			$webhook_label = 'نیاز به بررسی';
+		} elseif ( ! $security_valid || 'failed' === $webhook_tile ) {
+			$webhook_label = 'نیازمند بررسی';
 			$webhook_state = 'danger';
-		} elseif ( 'valid' === $webhook_code ) {
+		} elseif ( 'stale' === $webhook_tile ) {
+			$webhook_label = 'آخرین تأیید بیش از ۷ روز پیش بوده؛ تست تازه‌ای از موبو ثبت نشده';
+			$webhook_state = 'warning';
+		} elseif ( 'valid' === $webhook_tile ) {
 			$webhook_label = 'تأیید شده';
 			$webhook_state = 'success';
 		} else {
@@ -3439,7 +3461,8 @@ class Mobo_Core_Admin {
 				<?php else : ?>
 					<div class="mobo-status-grid">
 						<?php $this->status_box( 'آخرین رویداد', isset( $shipping_report['event'] ) ? $shipping_report['event'] : '—' ); ?>
-						<?php $this->status_box( 'زمان ثبت', ! empty( $shipping_report['capturedat'] ) ? Mobo_Core_Iran_Date::format( 'Y-m-d H:i:s', absint( $shipping_report['capturedat'] ) ) : '—' ); ?>
+						<?php $shipping_captured_at = Mobo_Core_Shipping_Diagnostics::captured_at( $shipping_report ); ?>
+						<?php $this->status_box( 'زمان ثبت', $shipping_captured_at > 0 ? Mobo_Core_Iran_Date::format( 'Y-m-d H:i:s', $shipping_captured_at ) : '—' ); ?>
 						<?php $customer_report = isset( $shipping_report['customer'] ) && is_array( $shipping_report['customer'] ) ? $shipping_report['customer'] : array(); ?>
 						<?php $this->status_box( 'کشور ارسال', isset( $customer_report['shipping_country'] ) ? $customer_report['shipping_country'] : '—' ); ?>
 						<?php $this->status_box( 'استان ارسال', isset( $customer_report['shipping_state'] ) ? $customer_report['shipping_state'] : '—' ); ?>
@@ -3897,8 +3920,11 @@ class Mobo_Core_Admin {
 		$notified = ! empty( $status['notified'] );
 		$uncertain = ! empty( $status['uncertain'] );
 		$has_balance = ! empty( $status['hasBalance'] );
-		$last_balance = $has_balance ? number_format_i18n( (float) $status['lastBalance'], 0 ) : '—';
-		$threshold = isset( $status['threshold'] ) ? number_format_i18n( (float) $status['threshold'], 0 ) : '0';
+		/* UI audit #14: balance and threshold use the Source money unit. */
+		$wallet_unit = class_exists( 'Mobo_Core_Wallet_Alert' ) && method_exists( 'Mobo_Core_Wallet_Alert', 'threshold_unit_label' ) ? Mobo_Core_Wallet_Alert::threshold_unit_label() : '';
+		$wallet_unit_suffix = '' !== $wallet_unit ? ' ' . $wallet_unit : '';
+		$last_balance = $has_balance ? number_format_i18n( (float) $status['lastBalance'], 0 ) . $wallet_unit_suffix : '—';
+		$threshold = ( isset( $status['threshold'] ) ? number_format_i18n( (float) $status['threshold'], 0 ) : '0' ) . $wallet_unit_suffix;
 		$last_checked = ! empty( $status['lastCheckedAt'] ) ? Mobo_Core_Iran_Date::format( 'Y-m-d H:i:s', absint( $status['lastCheckedAt'] ) ) : 'هنوز بررسی نشده';
 		$notified_at = ! empty( $status['notifiedAt'] ) ? Mobo_Core_Iran_Date::format( 'Y-m-d H:i:s', absint( $status['notifiedAt'] ) ) : '—';
 		$sms_last_attempt = ! empty( $status['smsLastAttemptAt'] ) ? Mobo_Core_Iran_Date::format( 'Y-m-d H:i:s', absint( $status['smsLastAttemptAt'] ) ) : '—';
@@ -3909,7 +3935,7 @@ class Mobo_Core_Admin {
 		<div class="mobo-card mobo-card-wide">
 			<div class="mobo-card-head">
 				<h2>موجودی کیف پول موبو</h2>
-				<p>بعد از هر ثبت و پرداخت موفق سفارش موبو، موجودی حساب موبو بررسی و ذخیره می‌شود. هشدار کمبود موجودی فقط یک بار ارسال می‌شود تا زمانی که مدیر آن را دوباره فعال کند.</p>
+				<p>بعد از هر ثبت و پرداخت موفق سفارش موبو، موجودی حساب موبو بررسی و ذخیره می‌شود. هشدار کمبود موجودی در هر دوره کمبود فقط یک بار ارسال می‌شود. وقتی موجودی در بررسی بعدی دوباره از حد هشدار بالاتر برود، هشدار خودکار دوباره آماده می‌شود.</p>
 			</div>
 
 			<div class="mobo-status-grid">
@@ -3935,7 +3961,7 @@ class Mobo_Core_Admin {
 				</form>
 			<?php elseif ( $notified ) : ?>
 				<div class="mobo-message mobo-message-warning">
-					هشدار کمبود موجودی قبلاً ارسال شده است<?php echo '—' !== $notified_at ? ' در ' . esc_html( $notified_at ) : ''; ?>. حتی اگر موجودی موبو افزایش پیدا کند، ارسال خودکار دوباره فعال نمی‌شود تا این دکمه را بزنید.
+					هشدار کمبود موجودی قبلاً ارسال شده است<?php echo '—' !== $notified_at ? ' در ' . esc_html( $notified_at ) : ''; ?>. وقتی موجودی در بررسی بعدی (بعد از یک سفارش موفق موبو) از حد هشدار بالاتر برود، یادآوری خودکار دوباره فعال می‌شود. برای فعال‌سازی فوری، دکمه «فعال‌سازی مجدد یادآوری موجودی» را بزنید.
 				</div>
 				<form method="post" action="<?php echo esc_url( $this->admin_post_url() ); ?>" style="margin-top:12px;">
 					<input type="hidden" name="action" value="mobo_core_rearm_wallet_alert">
@@ -4633,11 +4659,16 @@ type:{mobo_order_type_label}</textarea>
 		$cron_last_executed = absint( isset( $cron_last_run['executedAt'] ) ? $cron_last_run['executedAt'] : 0 );
 		$cron_last_partial = 'partial' === $cron_last_status;
 		$cron_last_failed = $cron_last_executed > 0
-			&& ! in_array( $cron_last_status, array( 'ok', 'paused-for-upgrade', 'baseline-suspended' ), true )
+			&& ! in_array( $cron_last_status, array( 'ok', 'paused-for-upgrade', 'baseline-suspended', 'locked' ), true )
 			&& ( empty( $cron_last_run['success'] ) || $cron_last_partial || 'lock-lost' === $cron_last_status );
-		$failed_webhooks = absint( isset( $local['failedWebhookJobs'] ) ? $local['failedWebhookJobs'] : 0 );
+		/* UI audit #20: fallback files kept for up to 30 days are shown apart
+		 * from current failed events; a stale file count is labelled as such. */
+		$failed_webhook_files = absint( isset( $local['failedWebhookFallbackFiles'] ) ? $local['failedWebhookFallbackFiles'] : 0 );
+		$failed_webhook_files_stale = ! empty( $local['failedWebhookFallbackFilesStale'] );
+		$failed_webhooks = max( 0, absint( isset( $local['failedWebhookJobs'] ) ? $local['failedWebhookJobs'] : 0 ) - $failed_webhook_files );
 		$pending_webhooks = absint( isset( $local['pendingWebhookJobs'] ) ? $local['pendingWebhookJobs'] : 0 );
-		$failed_images = absint( isset( $local['failedImageJobs'] ) ? $local['failedImageJobs'] : 0 );
+		/* UI audit #19: only recent failures of products that were not deleted. */
+		$failed_images = absint( array_key_exists( 'failedImageJobsRecent', $local ) ? $local['failedImageJobsRecent'] : ( isset( $local['failedImageJobs'] ) ? $local['failedImageJobs'] : 0 ) );
 		$image_ok = ! empty( $image['uploadsWritable'] ) && ( ! empty( $image['imagickLoaded'] ) || ! empty( $image['gdLoaded'] ) );
 		list( $database_unicode, $database_unicode_ok, $database_unicode_message, $database_unicode_migration, $database_unicode_migration_status, $database_unicode_migration_active, $database_unicode_migration_label ) = $this->health_database_unicode_view( $local );
 		$schema_ok = ! empty( $local['databaseSchemaReady'] );
@@ -4671,12 +4702,13 @@ type:{mobo_order_type_label}</textarea>
 			: ( $quota_available && null !== $quota_percent ? $quota_percent . '% آزاد' : 'قابل تشخیص نیست' );
 
 		$cron_label = 'آماده';
-		if ( ! $wp_cron_disabled ) {
+		if ( $cron_overdue ) {
+			/* UI audit #24: overdue runs win over the "internal WP-Cron" note. */
+			$cron_label = 'از زمان‌بندی عقب افتاده';
+		} elseif ( ! $wp_cron_disabled ) {
 			$cron_label = 'WP-Cron داخلی فعال است';
 		} elseif ( $cron_last_hit <= 0 ) {
 			$cron_label = 'هنوز اجرا ثبت نشده';
-		} elseif ( $cron_overdue ) {
-			$cron_label = 'از زمان‌بندی عقب افتاده';
 		} elseif ( $cron_last_partial ) {
 			$cron_label = 'آخرین اجرا ناقص';
 		} elseif ( $cron_last_failed && $cron_last_success <= 0 ) {
@@ -4728,8 +4760,15 @@ type:{mobo_order_type_label}</textarea>
 		if ( $failed_webhooks > 0 ) {
 			$danger_notices[] = sprintf( '%s وب‌هوک در وضعیت ناموفق فعلی وجود دارد.', number_format_i18n( $failed_webhooks ) );
 		}
+		if ( $failed_webhook_files > 0 ) {
+			$info_notices[] = sprintf(
+				'%s فایل وب‌هوک ناموفق قدیمی (روش پشتیبان) نگه داشته شده است%s. این فایل‌ها تا ۳۰ روز برای بررسی می‌مانند و جزو خطاهای فعلی شمرده نمی‌شوند.',
+				number_format_i18n( $failed_webhook_files ),
+				$failed_webhook_files_stale ? '؛ این شمارش چند دقیقه پیش گرفته شده و در حال تازه‌شدن است' : ''
+			);
+		}
 		if ( $failed_images > 0 ) {
-			$danger_notices[] = sprintf( '%s کار تصویر در وضعیت ناموفق فعلی وجود دارد.', number_format_i18n( $failed_images ) );
+			$warning_notices[] = sprintf( 'دریافت %s تصویر در ۷ روز اخیر ناموفق بوده است (تصویرهای محصولات حذف‌شده شمرده نمی‌شوند). این مورد فروش را متوقف نمی‌کند؛ جزئیات را در «سرعت و صف‌ها» ببینید.', number_format_i18n( $failed_images ) );
 		}
 		if ( $pending_webhooks > 0 ) {
 			$info_notices[] = sprintf( '%s وب‌هوک در صف انتظار است. Pending به‌تنهایی خطا نیست و باید همراه سن/روند صف تفسیر شود.', number_format_i18n( $pending_webhooks ) );
@@ -4766,12 +4805,27 @@ type:{mobo_order_type_label}</textarea>
 				<?php $this->status_box( 'پیکربندی Health', $health_auth_ready ? 'احراز هویت آماده' : 'نیازمند تنظیم' ); ?>
 				<?php $this->status_box( 'قرارداد پولی', $observability['moneyLabel'] ); ?>
 				<?php $this->status_box( 'خطای وابستگی شبکه', $observability['networkIssueCount'] ); ?>
-				<?php $this->status_box( 'کار در انتظار / Recovery', $observability['pendingWork'] ); ?>
-				<?php $this->status_box( 'آخرین Sync موفق', $observability['lastSyncLabel'] ); ?>
+				<?php
+				/* UI audit #24: the total mixes three kinds of work; show the parts. */
+				$this->status_box(
+					'کار در انتظار (وب‌هوک / تصویر / محصول در Sync)',
+					sprintf(
+						'%s / %s / %s',
+						number_format_i18n( absint( $local['pendingWebhookJobs'] ?? 0 ) ),
+						number_format_i18n( absint( $local['pendingImageJobs'] ?? 0 ) ),
+						number_format_i18n( absint( $local['pendingSyncJobs'] ?? 0 ) )
+					)
+				);
+				?>
+				<?php $this->status_box( 'آخرین Sync کامل موفق', $observability['lastSyncLabel'] ); ?>
+				<?php $this->status_box( 'آخرین به‌روزرسانی موفق از موبو', $observability['lastProductUpdateLabel'] ); ?>
 				<?php $this->status_box( 'Cron / Worker', $cron_label ); ?>
 				<?php $this->status_box( 'پردازش تصویر', $image_ok ? 'آماده' : 'نیازمند بررسی' ); ?>
 				<?php $this->status_box( 'وب‌هوک ناموفق', $failed_webhooks ); ?>
-				<?php $this->status_box( 'تصویر ناموفق', $failed_images ); ?>
+				<?php if ( $failed_webhook_files > 0 ) : ?>
+					<?php $this->status_box( 'فایل وب‌هوک ناموفق (نگهداری ۳۰ روزه)', number_format_i18n( $failed_webhook_files ) . ( $failed_webhook_files_stale ? ' (در حال تازه‌شدن)' : '' ) ); ?>
+				<?php endif; ?>
+				<?php $this->status_box( 'تصویر ناموفق (۷ روز اخیر)', $failed_images ); ?>
 				<?php $this->status_box( 'وب‌هوک در انتظار', $pending_webhooks ); ?>
 				<?php $this->status_box( 'سهمیه خالی اکانت هاست', $quota_label ); ?>
 			</div>
@@ -4935,8 +4989,9 @@ type:{mobo_order_type_label}</textarea>
 						<?php $this->status_box( 'Adaptive Changed', count( isset( $runtime_adaptive_stability['changedStages'] ) && is_array( $runtime_adaptive_stability['changedStages'] ) ? $runtime_adaptive_stability['changedStages'] : array() ) ); ?>
 						<?php $this->status_box( 'Budget Pool', absint( isset( $runtime_budget['distributableMs'] ) ? $runtime_budget['distributableMs'] : 0 ) . ' ms' ); ?>
 						<?php $this->status_box( 'Fair Scheduler Slot', absint( isset( $runtime_scheduler['backgroundCapacity'] ) ? $runtime_scheduler['backgroundCapacity'] : 0 ) ); ?>
-						<?php $this->status_box( 'Circuit Open/Degraded', absint( isset( $runtime_circuits['openCount'] ) ? $runtime_circuits['openCount'] : 0 ) ); ?>
-						<?php $this->status_box( 'Circuit Half-open', absint( isset( $runtime_circuits['halfOpenCount'] ) ? $runtime_circuits['halfOpenCount'] : 0 ) ); ?>
+						<?php $runtime_circuit_summary = class_exists( 'Mobo_Core_Circuit_Breaker' ) ? Mobo_Core_Circuit_Breaker::summarize( $runtime_circuits ) : array( 'salesOpen' => 0, 'salesHalfOpen' => 0, 'otherOpen' => 0, 'otherHalfOpen' => 0 ); ?>
+						<?php $this->status_box( 'مسیر فروش متوقف/کم‌ظرفیت', absint( $runtime_circuit_summary['salesOpen'] ) . ( $runtime_circuit_summary['salesHalfOpen'] > 0 ? ' (+' . absint( $runtime_circuit_summary['salesHalfOpen'] ) . ' در حال آزمایش)' : '' ) ); ?>
+						<?php $this->status_box( 'مسیر غیرحیاتی متوقف', absint( $runtime_circuit_summary['otherOpen'] ) . ( $runtime_circuit_summary['otherHalfOpen'] > 0 ? ' (+' . absint( $runtime_circuit_summary['otherHalfOpen'] ) . ' در حال آزمایش)' : '' ) ); ?>
 					</div>
 
 					<?php if ( ! empty( $runtime_adaptive['limits'] ) && is_array( $runtime_adaptive['limits'] ) ) : ?>
@@ -4984,16 +5039,19 @@ type:{mobo_order_type_label}</textarea>
 					<?php $runtime_circuit_stages = isset( $runtime_circuits['stages'] ) && is_array( $runtime_circuits['stages'] ) ? $runtime_circuits['stages'] : array(); ?>
 					<?php if ( ! empty( $runtime_circuit_stages ) ) : ?>
 						<table class="widefat striped" style="margin-top:16px">
-							<thead><tr><th>Circuit Stage</th><th>State</th><th>Failure Streak</th><th>Fail EWMA</th><th>Open Until</th><th>Reason</th></tr></thead>
+							<thead><tr><th>مسیر</th><th>نوع</th><th>وضعیت</th><th>Failure Streak</th><th>Fail EWMA</th><th>Open Until</th><th>علت</th></tr></thead>
 							<tbody>
 							<?php foreach ( $runtime_circuit_stages as $runtime_circuit_stage => $runtime_circuit ) : ?>
+								<?php $runtime_circuit_state = isset( $runtime_circuit['state'] ) ? (string) $runtime_circuit['state'] : 'closed'; ?>
+								<?php $runtime_circuit_reason = isset( $runtime_circuit['reason'] ) ? (string) $runtime_circuit['reason'] : ''; ?>
 								<tr>
-									<td><code><?php echo esc_html( $runtime_circuit_stage ); ?></code></td>
-									<td><code><?php echo esc_html( isset( $runtime_circuit['state'] ) ? $runtime_circuit['state'] : 'closed' ); ?></code></td>
+									<td><?php echo esc_html( class_exists( 'Mobo_Core_Circuit_Breaker' ) ? Mobo_Core_Circuit_Breaker::lane_label( $runtime_circuit_stage ) : $runtime_circuit_stage ); ?> <small style="color:#646970" dir="ltr"><?php echo esc_html( $runtime_circuit_stage ); ?></small></td>
+									<td><?php echo esc_html( class_exists( 'Mobo_Core_Circuit_Breaker' ) && Mobo_Core_Circuit_Breaker::is_sales_lane( $runtime_circuit_stage ) ? 'فروش' : 'غیرحیاتی' ); ?></td>
+									<td><?php echo esc_html( class_exists( 'Mobo_Core_Circuit_Breaker' ) ? Mobo_Core_Circuit_Breaker::state_label( $runtime_circuit_state ) : $runtime_circuit_state ); ?></td>
 									<td><?php echo esc_html( absint( isset( $runtime_circuit['failureStreak'] ) ? $runtime_circuit['failureStreak'] : 0 ) ); ?></td>
 									<td><?php echo esc_html( absint( isset( $runtime_circuit['failurePermille'] ) ? $runtime_circuit['failurePermille'] : 0 ) ); ?>/1000</td>
 									<td><?php echo esc_html( absint( isset( $runtime_circuit['openUntil'] ) ? $runtime_circuit['openUntil'] : 0 ) > 0 ? wp_date( 'Y-m-d H:i:s', absint( $runtime_circuit['openUntil'] ) ) : '—' ); ?></td>
-									<td><code><?php echo esc_html( isset( $runtime_circuit['reason'] ) ? $runtime_circuit['reason'] : '—' ); ?></code></td>
+									<td title="<?php echo esc_attr( $runtime_circuit_reason ); ?>"><?php echo esc_html( '' === $runtime_circuit_reason ? '—' : ( class_exists( 'Mobo_Core_Circuit_Breaker' ) ? Mobo_Core_Circuit_Breaker::reason_label( $runtime_circuit_reason ) : $runtime_circuit_reason ) ); ?></td>
 								</tr>
 							<?php endforeach; ?>
 							</tbody>
@@ -5266,24 +5324,13 @@ type:{mobo_order_type_label}</textarea>
 		$last_executed_at = absint( isset( $last_result['executedAt'] ) ? $last_result['executedAt'] : 0 );
 		$last_healthy = 'ok' === $last_status && ! empty( $last_result['success'] );
 		$last_partial = 'partial' === $last_status;
+		/* UI audit #22: "locked" only means another worker was already running. */
 		$last_failed = $last_executed_at > 0
-			&& ! in_array( $last_status, array( 'ok', 'paused-for-upgrade', 'baseline-suspended' ), true )
+			&& ! in_array( $last_status, array( 'ok', 'paused-for-upgrade', 'baseline-suspended', 'locked' ), true )
 			&& ( empty( $last_result['success'] ) || $last_partial || 'lock-lost' === $last_status );
+		$driver_active = ! $active && ! empty( $status['driverActive'] );
 
-		$cron_result_label = 'هنوز اجرا ثبت نشده';
-		if ( 'ok' === $last_status ) {
-			$cron_result_label = 'سالم';
-		} elseif ( 'partial' === $last_status ) {
-			$cron_result_label = 'تکمیل با خطای مرحله';
-		} elseif ( 'paused-for-upgrade' === $last_status ) {
-			$cron_result_label = 'موقتاً متوقف برای بروزرسانی';
-		} elseif ( 'baseline-suspended' === $last_status ) {
-			$cron_result_label = 'تست محلی موقتاً متوقف';
-		} elseif ( 'locked' === $last_status ) {
-			$cron_result_label = 'هم‌زمانی / Worker دیگر فعال';
-		} elseif ( '' !== $last_status ) {
-			$cron_result_label = 'نیازمند بررسی (' . $last_status . ')';
-		}
+		$cron_result_label = self::cron_result_label( $last_status );
 
 		$self_enabled = ! empty( $self['enabled'] );
 		$self_kick = isset( $self['lastKickResult'] ) && is_array( $self['lastKickResult'] ) ? $self['lastKickResult'] : array();
@@ -5322,13 +5369,15 @@ type:{mobo_order_type_label}</textarea>
 		<div class="mobo-card mobo-ux-primary-card">
 			<div class="mobo-admin-card-heading"><div><h2 class="mobo-admin-section-title">Cron و Worker MoboCore</h2><p>Cron واقعی MoboCore مسیر اصلی اجرای صف‌هاست. Worker داخلی فقط برای ادامه سریع‌تر صف‌هاست و جای Cron واقعی هاست را نمی‌گیرد.</p></div><span class="mobo-admin-badge mobo-admin-badge--<?php echo esc_attr( $state ); ?>"><?php echo esc_html( $state_label ); ?></span></div>
 			<div class="mobo-ux-summary-grid">
-				<?php $this->status_box( 'Cron واقعی MoboCore', $active ? ( $overdue ? 'اجرای قبلی ثبت شده؛ اکنون عقب افتاده' : 'اجرای اخیر ثبت شده' ) : 'تشخیص داده نشده' ); ?>
+				<?php $this->status_box( 'Cron واقعی MoboCore', $active ? ( $overdue ? 'اجرای قبلی ثبت شده؛ اکنون عقب افتاده' : 'اجرای اخیر ثبت شده' ) : ( $driver_active ? 'Cron سرور تشخیص داده نشد؛ کارها با Heartbeat بک‌اند اجرا می‌شوند' : 'تشخیص داده نشده' ) ); ?>
 				<?php $this->status_box( 'نتیجه آخر پردازش', $cron_result_label ); ?>
 				<?php $this->status_box( 'آخرین اجرای کاملاً سالم', ! empty( $status['lastSuccessAt'] ) ? Mobo_Core_Iran_Date::format( 'Y-m-d H:i:s', absint( $status['lastSuccessAt'] ) ) : 'ثبت نشده' ); ?>
 				<?php $this->status_box( 'WP-Cron داخلی', $wp_cron_disabled ? 'خاموش؛ Job خارجی باید جدا تنظیم شود' : 'روشن / تنظیم نشده' ); ?>
 				<?php $this->status_box( 'Worker داخلی', $self_label ); ?>
 			</div>
-			<?php if ( ! $active ) : ?>
+			<?php if ( $driver_active ) : ?>
+				<div class="mobo-message mobo-message-warning">Cron واقعی هاست دیده نشد، اما کارها در یک ساعت اخیر با Heartbeat بک‌اند اجرا شده‌اند؛ پس صف‌ها متوقف نیستند. برای اجرای سریع‌تر و مطمئن‌تر، دستور Cron هاست را در بخش فنی تنظیم کنید.</div>
+			<?php elseif ( ! $active ) : ?>
 				<div class="mobo-message mobo-message-warning">هیچ اجرای تازه‌ای از Cron واقعی MoboCore ثبت نشده است. دستور هاست را در بخش فنی تنظیم کنید؛ اجرای دستی این صفحه جای Cron هاست نیست.</div>
 			<?php elseif ( $overdue ) : ?>
 				<div class="mobo-message mobo-message-warning">اجرای Cron قبلاً ثبت شده، اما اجرای بعدی از فاصله مورد انتظار عقب افتاده است. Cron Job هاست و مقدار «فاصله مورد انتظار» را با زمان‌بندی واقعی تطبیق دهید.</div>
@@ -5926,6 +5975,8 @@ https://source.example/products/test-product/
 		$image_pending      = absint( isset( $image['pending'] ) ? $image['pending'] : 0 );
 		$image_due          = absint( isset( $image['due'] ) ? $image['due'] : 0 );
 		$image_failed       = absint( isset( $image['failed'] ) ? $image['failed'] : 0 );
+		/* UI audit #19: only recent failures of products that were not deleted are actionable. */
+		$image_failed_recent = absint( array_key_exists( 'recentFailed', $image ) ? $image['recentFailed'] : $image_failed );
 		$parent_pending     = absint( isset( $parent['pendingCount'] ) ? $parent['pendingCount'] : 0 );
 		$parent_due         = absint( isset( $parent['dueCount'] ) ? $parent['dueCount'] : 0 );
 
@@ -5934,7 +5985,7 @@ https://source.example/products/test-product/
 			&& ( $webhook_metrics_available || absint( isset( $webhook['pendingFiles'] ) ? $webhook['pendingFiles'] : 0 ) > 0 )
 			&& ( ! $image_enabled || ( $image_available && ! $image_read_failed ) );
 
-		$actionable_failures = $webhook_actionable + ( $image_enabled ? $image_failed : 0 );
+		$actionable_failures = $webhook_actionable + ( $image_enabled ? $image_failed_recent : 0 );
 		$due_work            = $webhook_due + ( $image_enabled ? $image_due : 0 ) + $parent_due;
 
 		if ( ! $connection_ready ) {
@@ -5971,6 +6022,7 @@ https://source.example/products/test-product/
 			'imagePending'            => $image_pending,
 			'imageDue'                => $image_due,
 			'imageFailed'             => $image_failed,
+			'imageFailedRecent'       => $image_failed_recent,
 			'parent'                  => $parent,
 			'parentPending'           => $parent_pending,
 			'parentDue'               => $parent_due,
@@ -5999,6 +6051,7 @@ https://source.example/products/test-product/
 			'balanced'     => 'متعادل',
 			'conservative' => 'محافظه‌کار',
 			'cautious'     => 'محافظه‌کار',
+			'accelerated'  => 'در حال افزایش ظرفیت',
 			'disabled'     => 'غیرفعال',
 		);
 		$adaptive_label = ! $adaptive_enabled ? 'غیرفعال' : ( isset( $adaptive_labels[ $adaptive_mode ] ) ? $adaptive_labels[ $adaptive_mode ] : 'فعال؛ هنوز نمونه کافی نیست' );
@@ -6023,7 +6076,7 @@ https://source.example/products/test-product/
 			</div>
 
 			<?php if ( 'danger' === $snapshot['state'] ) : ?>
-				<div class="mobo-message mobo-message-error">یک یا چند failure فعلی در صف‌ها نیازمند بررسی است. قبل از افزایش batch size، علت failure را برطرف کنید؛ افزایش ظرفیت معمولاً خطای منطقی/شبکه/رسانه را درمان نمی‌کند.</div>
+				<div class="mobo-message mobo-message-error">خطای اخیر در صف‌ها ثبت شده است (وب‌هوک ناموفق فعلی یا تصویر ناموفق در ۷ روز اخیر؛ تصویرهای محصولات حذف‌شده شمرده نمی‌شوند). وب‌هوک‌های ناموفق را با دکمه «برگرداندن وب‌هوک‌های ناموفق به صف» در تب «سلامت سایت» دوباره به صف بفرستید. افزایش سرعت صف این خطاها را برطرف نمی‌کند.</div>
 			<?php elseif ( 'warning' === $snapshot['state'] ) : ?>
 				<div class="mobo-message mobo-message-warning"><?php echo esc_html( ! empty( $snapshot['connectionReason'] ) ? $snapshot['connectionReason'] : 'وضعیت کامل صف‌ها قابل اثبات نیست. صفرهای ناشی از نبود داده به‌عنوان صف خالی در نظر گرفته نمی‌شوند.' ); ?></div>
 			<?php elseif ( 'info' === $snapshot['state'] ) : ?>
@@ -6043,7 +6096,7 @@ https://source.example/products/test-product/
 			<div class="mobo-admin-details__body">
 				<div class="mobo-status-grid">
 					<?php $this->status_box( 'Webhook failure فعلی / تاریخی', number_format_i18n( absint( $snapshot['webhookActionableFailed'] ) ) . ' / ' . number_format_i18n( absint( $snapshot['webhookHistoricalFailed'] ) ) ); ?>
-					<?php $this->status_box( 'Image failed', ! empty( $snapshot['imageEnabled'] ) ? number_format_i18n( absint( $snapshot['imageFailed'] ) ) : 'صف غیرفعال' ); ?>
+					<?php $this->status_box( 'تصویر ناموفق: ۷ روز اخیر / کل', ! empty( $snapshot['imageEnabled'] ) ? number_format_i18n( absint( $snapshot['imageFailedRecent'] ) ) . ' / ' . number_format_i18n( absint( $snapshot['imageFailed'] ) ) : 'صف غیرفعال' ); ?>
 					<?php $this->status_box( 'Parent Finalize در انتظار / آماده', number_format_i18n( absint( $snapshot['parentPending'] ) ) . ' / ' . number_format_i18n( absint( $snapshot['parentDue'] ) ) ); ?>
 					<?php $this->status_box( 'آخرین فعالیت Webhook', ! empty( $snapshot['webhook']['lastActivityAt'] ) ? Mobo_Core_Iran_Date::format( 'Y-m-d H:i:s', absint( $snapshot['webhook']['lastActivityAt'] ) ) : '—' ); ?>
 				</div>
@@ -6265,10 +6318,12 @@ https://source.example/products/test-product/
 			<div class="mobo-admin-card-heading"><div><h2 class="mobo-admin-section-title">سلامت همگام‌سازی</h2><p>وضعیت فعلی محصولات تحت پایش؛ رکوردهای تاریخی و محصولات مستثنا از خرابی جاری جدا محاسبه می‌شوند.</p></div><span class="mobo-admin-badge mobo-admin-badge--<?php echo esc_attr( $state ); ?>"><?php echo esc_html( $label ); ?></span></div>
 
 			<?php if ( $data_available ) : ?>
-				<div class="mobo-ux-summary-grid mobo-ux-summary-grid--5">
+				<?php /* UI audit #24: the five parts below add up to «محصول تحت پایش». */ ?>
+				<div class="mobo-ux-summary-grid mobo-ux-summary-grid--3">
 					<?php $this->status_box( 'محصول تحت پایش', $monitored ); ?>
 					<?php $this->status_box( 'هماهنگ و سالم', $converged ); ?>
 					<?php $this->status_box( 'در بازیابی خودکار', $retry ); ?>
+					<?php $this->status_box( 'نیازمند راستی‌آزمایی', $verify ); ?>
 					<?php $this->status_box( 'مسدود از سمت منبع', $invalid ); ?>
 					<?php $this->status_box( 'نیازمند اقدام داخلی', $unowned ); ?>
 				</div>
@@ -6309,6 +6364,13 @@ https://source.example/products/test-product/
 			<?php $this->render_sync_health_product_list( 'موارد نیازمند راستی‌آزمایی', isset( $status['verificationRows'] ) && is_array( $status['verificationRows'] ) ? $status['verificationRows'] : array(), 'verification' ); ?>
 			<?php $this->render_sync_health_product_list( 'نمونه‌های در بازیابی خودکار', isset( $status['activeRetryRows'] ) && is_array( $status['activeRetryRows'] ) ? $status['activeRetryRows'] : array(), 'retry' ); ?>
 		<?php endif; ?>
+		<?php
+		/* Products marked (not deleted) during the 10.34.77 storage migration.
+		 * UI audit #21: rendered exactly once on this tab, whatever the buckets hold. */
+		if ( class_exists( 'Mobo_Core_Migration_Quarantine' ) ) {
+			Mobo_Core_Migration_Quarantine::render_admin_list( 50 );
+		}
+		?>
 
 		<details class="mobo-admin-details mobo-ux-secondary-details">
 			<summary>جزئیات و آمار تشخیصی</summary>
@@ -6378,10 +6440,6 @@ https://source.example/products/test-product/
 			</div></div>
 		</details>
 		<?php
-		/* Products marked (not deleted) during the 10.34.77 storage migration. */
-		if ( class_exists( 'Mobo_Core_Migration_Quarantine' ) ) {
-			Mobo_Core_Migration_Quarantine::render_admin_list( 50 );
-		}
 	}
 
 	/**
@@ -11087,6 +11145,7 @@ https://source.example/products/test-product/
 			);
 		}
 
+		$status                         = self::sync_status_error_for_display( $status );
 		$status['statusLabel']          = $this->sync_status_label_for_display( $status );
 		$status['progressPercentLabel'] = $this->format_percent( $status['progressPercent'] );
 		if ( class_exists( 'Mobo_Core_Job_Diagnostics' ) ) {
@@ -13308,9 +13367,88 @@ https://source.example/products/test-product/
 				return 'متوقف شده';
 			case 'idle':
 				return 'شروع نشده';
+			case 'needs_attention':
+				return 'نیازمند بررسی';
 			default:
 				return 'نامشخص';
 		}
+	}
+
+	/**
+	 * UI audit #22: Persian label of the last scheduled Runner status.
+	 *
+	 * @param string $status Runner status code.
+	 * @return string
+	 */
+	public static function cron_result_label( $status ) {
+		$labels = array(
+			''                           => 'هنوز اجرا ثبت نشده',
+			'never-run'                  => 'هنوز اجرا ثبت نشده',
+			'ok'                         => 'سالم',
+			'partial'                    => 'تکمیل با خطای مرحله',
+			'paused-for-upgrade'         => 'موقتاً متوقف برای بروزرسانی',
+			'baseline-suspended'         => 'تست محلی موقتاً متوقف',
+			'locked'                     => 'هم‌زمانی / Worker دیگر فعال',
+			'lock-lost'                  => 'نیازمند بررسی (قفل اجرا وسط کار از دست رفت)',
+			'lock-exception'             => 'نیازمند بررسی (خطا در گرفتن قفل اجرا)',
+			'runner-exception'           => 'نیازمند بررسی (خطای داخلی هنگام اجرا)',
+			'migration-exception'        => 'نیازمند بررسی (خطا در مرحله ارتقای داده)',
+			'exception'                  => 'نیازمند بررسی (خطای داخلی)',
+			'error'                      => 'نیازمند بررسی (خطای داخلی)',
+			'invalid-result'             => 'نیازمند بررسی (نتیجه نامعتبر)',
+			'database-unicode-blocked'   => 'متوقف تا پایان تبدیل utf8mb4 دیتابیس',
+			'connection-missing'         => 'متوقف؛ اتصال فعالی پیدا نشد',
+			'multi-connection-not-ready' => 'متوقف؛ چند اتصالی هنوز آماده نیست',
+			'disabled'                   => 'غیرفعال',
+		);
+		$status = (string) $status;
+		return isset( $labels[ $status ] ) ? $labels[ $status ] : 'نیازمند بررسی';
+	}
+
+	/** A "valid" webhook test older than this (seconds) is shown as stale. */
+	const WEBHOOK_AUTH_STALE_SECONDS = 604800;
+
+	/**
+	 * UI audit #13: one classification of the stored webhook credential test,
+	 * shared by the dashboard tile and the connection tab. Read-only.
+	 *
+	 * @param string $code       Stored status code.
+	 * @param int    $checked_at Unix time of the stored test.
+	 * @param int    $now        Unix time.
+	 * @return string failed|stale|valid|untested
+	 */
+	public static function webhook_auth_tile_state( $code, $checked_at, $now ) {
+		$code = (string) $code;
+		if ( in_array( $code, array( 'invalid', 'misconfigured', 'missing' ), true ) ) {
+			return 'failed';
+		}
+		if ( 'valid' === $code ) {
+			return ( absint( $checked_at ) > 0 && ( (int) $now - absint( $checked_at ) ) >= self::WEBHOOK_AUTH_STALE_SECONDS ) ? 'stale' : 'valid';
+		}
+		return 'untested';
+	}
+
+	/**
+	 * UI audit #12: show the stored English Repair-conflict error in Persian.
+	 * Display only; the stored state is not changed. The original text stays
+	 * in lastErrorCode for support.
+	 *
+	 * @param array $status Manual Sync status.
+	 * @return array
+	 */
+	public static function sync_status_error_for_display( $status ) {
+		if ( ! is_array( $status ) ) {
+			return $status;
+		}
+		$error = isset( $status['lastError'] ) ? (string) $status['lastError'] : '';
+		if ( preg_match( '/^Repair parent identity conflicts: (\d+) unresolved product/', $error, $match ) ) {
+			$status['lastErrorCode'] = $error;
+			$status['lastError']     = sprintf(
+				'ترمیم کامل همه مراحل را پیمود، اما %s محصول تعارض شناسه محصول مادر دارد؛ برای همین تکمیل ترمیم تأیید نشد و این محصولات نیازمند بررسی هستند.',
+				number_format_i18n( absint( $match[1] ) )
+			);
+		}
+		return $status;
 	}
 
 	/**
