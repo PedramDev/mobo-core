@@ -812,12 +812,37 @@ class Mobo_Core_Image_Refresh_Queue {
 			'done'             => $this->count_by_statuses( array( 'done' ) ),
 			'skipped'          => $this->count_by_statuses( array( 'skipped' ) ),
 			'failed'           => $this->count_by_statuses( array( 'failed' ) ),
-			'scanCursor'       => absint( class_exists( 'Mobo_Core_State_Store' ) ? Mobo_Core_State_Store::get( 'mobo_core_image_refresh_scan_cursor', 0 ) : 0 ),
-			'enqueueCursor'    => absint( class_exists( 'Mobo_Core_State_Store' ) ? Mobo_Core_State_Store::get( 'mobo_core_image_refresh_enqueue_cursor', 0 ) : 0 ),
-			'lastResult'       => ( class_exists( 'Mobo_Core_State_Store' ) ? Mobo_Core_State_Store::get( 'mobo_core_image_refresh_last_result', array() ) : array() ),
-			'lastScan'         => ( class_exists( 'Mobo_Core_State_Store' ) ? Mobo_Core_State_Store::get( 'mobo_core_image_refresh_last_scan', array() ) : array() ),
-			'lastEnqueue'      => ( class_exists( 'Mobo_Core_State_Store' ) ? Mobo_Core_State_Store::get( 'mobo_core_image_refresh_last_enqueue', array() ) : array() ),
+			'scanCursor'       => absint( self::read_service_state( 'mobo_core_image_refresh_scan_cursor', 0 ) ),
+			'enqueueCursor'    => absint( self::read_service_state( 'mobo_core_image_refresh_enqueue_cursor', 0 ) ),
+			'lastResult'       => self::read_service_state( 'mobo_core_image_refresh_last_result', array() ),
+			'lastScan'         => self::read_service_state( 'mobo_core_image_refresh_last_scan', array() ),
+			'lastEnqueue'      => self::read_service_state( 'mobo_core_image_refresh_last_enqueue', array() ),
 		);
+	}
+
+	/**
+	 * Read scan/enqueue state where Mobo_Core_Image_Refresh_Service writes it:
+	 * Mobo_Core_Settings (the per-Connection settings table). 10.34.77 switched
+	 * this reader to Mobo_Core_State_Store, which nothing writes, so the
+	 * automation never saw a finished scan and repeated step 1 forever. The
+	 * State Store stays a fallback only for a value that is missing in Settings.
+	 *
+	 * @param string $key      Option key.
+	 * @param mixed  $fallback Default (0 for cursors, array() for results).
+	 * @return mixed
+	 */
+	public static function read_service_state( $key, $fallback ) {
+		$value = class_exists( 'Mobo_Core_Settings' ) ? Mobo_Core_Settings::get( $key, null ) : null;
+		if ( null === $value || '' === $value || array() === $value ) {
+			$value = class_exists( 'Mobo_Core_State_Store' ) ? Mobo_Core_State_Store::get( $key, null ) : null;
+		}
+		if ( null === $value || '' === $value ) {
+			return $fallback;
+		}
+		if ( is_array( $fallback ) && ! is_array( $value ) ) {
+			return $fallback;
+		}
+		return $value;
 	}
 
 	/**
