@@ -3251,9 +3251,6 @@ class Mobo_Core_Admin {
 		$status    = $validator ? $validator->get_last_status() : array();
 		$last      = isset( $status['lastResult'] ) && is_array( $status['lastResult'] ) ? $status['lastResult'] : array();
 		$debug_log = $validator && method_exists( $validator, 'get_mobo_debug_log' ) ? $validator->get_mobo_debug_log() : array();
-		$address_mapping = class_exists( 'Mobo_Core_Address_Mapping' ) ? new Mobo_Core_Address_Mapping() : null;
-		$address_status  = $address_mapping && method_exists( $address_mapping, 'get_status' ) ? $address_mapping->get_status() : array();
-		$address_manual_status = isset( $address_status['manualMapping'] ) && is_array( $address_status['manualMapping'] ) ? $address_status['manualMapping'] : array();
 		$remote_shipping_manager = class_exists( 'Mobo_Core_Remote_Shipping_Methods' ) ? new Mobo_Core_Remote_Shipping_Methods() : null;
 		$remote_shipping_status  = $remote_shipping_manager && method_exists( $remote_shipping_manager, 'get_status' ) ? $remote_shipping_manager->get_status() : array();
 		$remote_shipping_methods = $remote_shipping_manager && method_exists( $remote_shipping_manager, 'get_methods' ) ? $remote_shipping_manager->get_methods() : array();

@@ -997,7 +997,7 @@ class Mobo_Core_Settings {
 	}
 
 	private static function get_portal_setting_label( $key ) {
-		$brand  = Mobo_Core_Source_Brand::name();
+		/* 10.34.86: these labels feed the Portal settingsHash; keep them stable. */
 		$labels = array(
 			'mobo_core_api_base_url' => 'نشانی API پرتال',
 			'mobo_core_only_in_stock' => 'دریافت فقط محصولات موجود',
@@ -1028,8 +1028,8 @@ class Mobo_Core_Settings {
 			'mobo_core_self_runner_enabled' => 'فعال بودن اجراکننده داخلی',
 			'mobo_core_health_report_enabled' => 'Push گزارش سلامت (قدیمی و غیرفعال)',
 			'mobo_core_checkout_validation_enabled' => 'اعتبارسنجی هنگام ثبت سفارش',
-			'mobo_core_mobo_order_submission_enabled' => 'ثبت خودکار سفارش در ' . $brand,
-			'mobo_core_address_mapping_enabled' => 'نگاشت آدرس ' . $brand,
+			'mobo_core_mobo_order_submission_enabled' => 'ثبت خودکار سفارش موبو',
+			'mobo_core_address_mapping_enabled' => 'نگاشت آدرس موبو',
 			'mobo_core_address_mapping_show_all_countries' => 'نمایش همه کشورها در نگاشت',
 			'mobo_core_sms_notifications_enabled' => 'پیامک سفارش',
 			'mobo_core_image_queue_enabled' => 'صف پردازش تصاویر',

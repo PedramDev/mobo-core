@@ -155,6 +155,10 @@ class Mobo_Core_Checkout_Validator {
 	private $active_order_route_connection_id = 0;
 	/** @var array<int,int> 10.34.86: owning Connection id per order id, for admin brand texts (request-local). */
 	private $order_brand_connection_ids = array();
+
+	/** @var array<string,string> 10.34.86: orders_brand() per order-id list. */
+	private $orders_brand_cache = array();
+
 	/** PERF04: a bounded recovery read must never be interpreted as an empty queue on SQL/corruption failure. */
 	private $order_recovery_read_failed = false;
 	/** @var array<int,bool> M9: Store API orders already validated in this request (order id => true). */
@@ -1113,6 +1117,40 @@ class Mobo_Core_Checkout_Validator {
 	 * @param mixed $message Message.
 	 * @return string
 	 */
+	/**
+	 * 10.34.86: admin texts now carry the provisioned Source brand; a shopper
+	 * message must never name it (nor the neutral fallback word).
+	 *
+	 * @param string $probe Message without «product names».
+	 * @return bool
+	 */
+	private static function names_a_source_brand( $probe ) {
+		static $names = null;
+		if ( null === $names ) {
+			$names = array( 'منبع' );
+			if ( class_exists( 'Mobo_Core_Source_Brand' ) && class_exists( 'Mobo_Core_Connection_Repository' ) && method_exists( 'Mobo_Core_Connection_Repository', 'list_enabled' ) ) {
+				try {
+					$rows = Mobo_Core_Connection_Repository::list_enabled();
+					foreach ( is_array( $rows ) ? $rows : array() as $row ) {
+						$name = Mobo_Core_Source_Brand::from_row( $row );
+						if ( ( function_exists( 'mb_strlen' ) ? mb_strlen( $name ) : strlen( $name ) ) >= 2 ) {
+							$names[] = $name;
+						}
+					}
+				} catch ( Throwable $e ) {
+					unset( $e );
+				}
+			}
+			$names = array_values( array_unique( $names ) );
+		}
+		foreach ( $names as $name ) {
+			if ( false !== ( function_exists( 'mb_stripos' ) ? mb_stripos( $probe, $name ) : stripos( $probe, $name ) ) ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
 	public static function shopper_safe_message( $message ) {
 		$message = trim( sanitize_text_field( (string) $message ) );
 		if ( '' === $message ) {
@@ -1124,7 +1162,7 @@ class Mobo_Core_Checkout_Validator {
 		$persian     = '/(موبو|تأمین[\x{200C}\s]?کننده|تامین[\x{200C}\s]?کننده)/u';
 		$latin       = '/\b(mobo|supplier|source|portal|variant\s*#|https?|api|endpoint|webhook|token|x-sec)\b/i';
 		$has_persian = 1 === preg_match( '/[\x{0600}-\x{06FF}]/u', $message );
-		if ( ! $has_persian || 1 === preg_match( $persian, (string) $probe ) || 1 === preg_match( $latin, (string) $probe ) ) {
+		if ( ! $has_persian || 1 === preg_match( $persian, (string) $probe ) || 1 === preg_match( $latin, (string) $probe ) || self::names_a_source_brand( (string) $probe ) ) {
 			if ( class_exists( 'Mobo_Core_Error_Log' ) && method_exists( 'Mobo_Core_Error_Log', 'capture' ) ) {
 				Mobo_Core_Error_Log::capture( 'notice', 'checkout.shopper_message_neutralized', 'A technical checkout message was replaced by the neutral shopper text.', array( 'original' => function_exists( 'mb_substr' ) ? mb_substr( $message, 0, 300 ) : substr( $message, 0, 300 ) ) );
 			}
@@ -8794,14 +8832,20 @@ class Mobo_Core_Checkout_Validator {
 	 * @return string
 	 */
 	private function order_brand( $order = null ) {
-		if ( ! $order instanceof WC_Order ) {
+		if ( ! $order instanceof WC_Order || self::is_single_source_site() ) {
 			return self::owner_brand( 0 );
 		}
 		$order_id = absint( $order->get_id() );
 		if ( $order_id > 0 && isset( $this->order_brand_connection_ids[ $order_id ] ) ) {
 			return self::owner_brand( $this->order_brand_connection_ids[ $order_id ] );
 		}
-		$owner = self::scope_brand_owner( $this->get_order_mobo_item_scope( $order ) );
+		/* A label must never break the caller (some run after a Source payment). */
+		try {
+			$owner = self::scope_brand_owner( $this->get_order_mobo_item_scope( $order ) );
+		} catch ( Throwable $e ) {
+			unset( $e );
+			return self::owner_brand( 0 );
+		}
 		if ( $order_id > 0 && 0 !== $owner ) {
 			$this->order_brand_connection_ids[ $order_id ] = $owner;
 		}
@@ -8856,15 +8900,49 @@ class Mobo_Core_Checkout_Validator {
 	 * @return string
 	 */
 	private function orders_brand( $order_ids ) {
+		if ( self::is_single_source_site() ) {
+			return self::owner_brand( 0 );
+		}
+		$order_ids = array_slice( array_map( 'absint', (array) $order_ids ), 0, 20 );
+		$key       = implode( ',', $order_ids );
+		if ( isset( $this->orders_brand_cache[ $key ] ) ) {
+			return $this->orders_brand_cache[ $key ];
+		}
+		/* Captured line-item owners only: an admin notice must not run the full
+		 * order scope walk for every listed order on every admin page. */
 		$owners = array();
-		foreach ( array_slice( array_map( 'absint', (array) $order_ids ), 0, 50 ) as $order_id ) {
+		foreach ( $order_ids as $order_id ) {
 			$order = ( $order_id > 0 && function_exists( 'wc_get_order' ) ) ? wc_get_order( $order_id ) : null;
 			if ( ! $order instanceof WC_Order ) {
 				continue;
 			}
-			$owners[ self::scope_brand_owner( $this->get_order_mobo_item_scope( $order ) ) ] = true;
+			$owners[ $this->captured_order_owner( $order ) ] = true;
 		}
-		return 1 === count( $owners ) ? self::owner_brand( (int) key( $owners ) ) : self::owner_brand( empty( $owners ) ? 0 : -1 );
+		$brand = 1 === count( $owners ) ? self::owner_brand( (int) key( $owners ) ) : self::owner_brand( empty( $owners ) ? 0 : -1 );
+		$this->orders_brand_cache[ $key ] = $brand;
+		return $brand;
+	}
+
+	/**
+	 * 10.34.86: true when at most one Connection is enabled, so every admin label
+	 * names the same Source and no order needs to be inspected for it.
+	 *
+	 * @return bool
+	 */
+	private static function is_single_source_site() {
+		static $single = null;
+		if ( null === $single ) {
+			$single = true;
+			if ( class_exists( 'Mobo_Core_Connection_Repository' ) && method_exists( 'Mobo_Core_Connection_Repository', 'list_enabled' ) ) {
+				try {
+					$rows   = Mobo_Core_Connection_Repository::list_enabled();
+					$single = ! is_array( $rows ) || count( $rows ) <= 1;
+				} catch ( Throwable $e ) {
+					unset( $e );
+				}
+			}
+		}
+		return $single;
 	}
 
 	/**
@@ -8897,6 +8975,19 @@ class Mobo_Core_Checkout_Validator {
 	 * @return string
 	 */
 	private function captured_order_brand( $order ) {
+		if ( self::is_single_source_site() ) {
+			return self::owner_brand( 0 );
+		}
+		return self::owner_brand( $this->captured_order_owner( $order ) );
+	}
+
+	/**
+	 * Owner Connection captured on an order's line items: id, -1 for several, 0 unknown.
+	 *
+	 * @param WC_Order $order Order.
+	 * @return int
+	 */
+	private function captured_order_owner( $order ) {
 		$owners = array();
 		if ( $order instanceof WC_Order ) {
 			foreach ( $order->get_items( 'line_item' ) as $line_item ) {
@@ -8906,7 +8997,7 @@ class Mobo_Core_Checkout_Validator {
 				}
 			}
 		}
-		return 1 === count( $owners ) ? self::source_brand( (int) key( $owners ) ) : self::owner_brand( empty( $owners ) ? 0 : -1 );
+		return 1 === count( $owners ) ? (int) key( $owners ) : ( empty( $owners ) ? 0 : -1 );
 	}
 
 	/**

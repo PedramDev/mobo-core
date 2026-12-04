@@ -109,7 +109,7 @@ $fn_body = function ( $src, $name ) {
 };
 foreach ( array( 'validate_cart_notices', 'validate_checkout_errors', 'shopper_safe_message', 'throw_store_api_checkout_error', 'compare_mobo_snapshot_with_items', 'validate_mobo_cart_api', 'validate_current_cart_in_connection' ) as $shopper_fn ) {
 	$body = $fn_body( $cv_src, $shopper_fn );
-	check( '' !== $body && false === strpos( $body, '_brand(' ), "shopper path $shopper_fn() never calls a brand helper" );
+	check( '' !== $body && false === strpos( str_replace( 'names_a_source_brand(', '', $body ), '_brand(' ), "shopper path $shopper_fn() never calls a brand helper" );
 }
 check( false !== strpos( $cv_src, "const SHOPPER_NEUTRAL_MESSAGE = 'این کالا در حال حاضر قابل سفارش نیست. لطفاً کمی بعد دوباره تلاش کنید یا با فروشگاه تماس بگیرید.';" ), 'neutral shopper message unchanged' );
 check( false !== strpos( $pr_src, 'private static function orders_brand( $orders )' ) && false !== strpos( $pr_src, "\$subject = sprintf( '[%1\$s] سفارش #%2\$s نیازمند بررسی: اختلاف قیمت %3\$s', \$site, \$order->get_order_number(), \$brand );" ) && false !== strpos( $pr_src, "'» دکمه «بررسی کردم؛ خرید با قیمت فعلی Source» را بزنید.' )" ), 'price review: e-mail and notice use the orders\' brand' );
@@ -125,7 +125,7 @@ final class Mobo_Core_Source_Brand {
 	public static function from_row( $row ) { return is_array( $row ) && '' !== (string) ( $row['display_name'] ?? '' ) ? (string) $row['display_name'] : self::FALLBACK; }
 }
 final class Mobo_Core_Connection_Repository {
-	public static function list_enabled() { return array( array( 'id' => 8, 'display_name' => 'کالاسرا' ) ); }
+	public static function list_enabled() { return array( array( 'id' => 7, 'display_name' => 'دیجی‌شاپ' ), array( 'id' => 8, 'display_name' => 'کالاسرا' ) ); }
 }
 class WC_Order {
 	public $id; public $items;
@@ -152,7 +152,10 @@ check( 'دیجی‌شاپ' === $call( 'source_brand', 7 ), 'source_brand(7): tha
 check( 'منبع' === $call( 'source_brand', -1 ), 'source_brand(-1): neutral word' );
 check( 'دیجی‌شاپ' === $call( 'scope_brand', array( 'connectionId' => 7, 'connectionIds' => array( 7 ) ) ), 'scope of one Connection -> its brand' );
 check( 'منبع' === $call( 'scope_brand', array( 'connectionId' => 0, 'connectionIds' => array( 7, 8 ) ) ), 'multi-Connection scope -> neutral word (never one Source\'s name)' );
-check( 'کالاسرا' === $call( 'scope_brand', array( 'connectionId' => 0, 'connectionIds' => array() ) ), 'unknown owner -> the only enabled Connection\'s brand (site_brand)' );
+check( 'منبع' === $call( 'scope_brand', array( 'connectionId' => 0, 'connectionIds' => array() ) ), 'unknown owner with two enabled Connections -> neutral word (site_brand)' );
+check( false === $call( 'is_single_source_site' ), 'two enabled Connections: labels inspect the order owner' );
+check( $V::SHOPPER_NEUTRAL_MESSAGE === $V::shopper_safe_message( 'سبد کالاسرا با سفارش یکی نیست.' ) && $V::SHOPPER_NEUTRAL_MESSAGE === $V::shopper_safe_message( 'خطای منبع در ثبت سبد.' ), 'shopper never sees a provisioned brand name or the fallback word' );
+check( 'سبد خرید شما به‌روز شد.' === $V::shopper_safe_message( 'سبد خرید شما به‌روز شد.' ), 'a neutral Persian shopper text passes unchanged' );
 $p = $rc->getProperty( 'order_brand_connection_ids' );
 $p->setAccessible( true );
 $p->setValue( $cv, array( 55 => 7 ) );
