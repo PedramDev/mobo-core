@@ -418,8 +418,17 @@ class Mobo_Core_Upgrade_Coordinator {
 		if ( ! function_exists( 'current_user_can' ) || ! current_user_can( 'manage_options' ) ) {
 			return;
 		}
+		/* The hold means plugin files may be incomplete: never let the brand lookup break the notice. */
+		$brand = 'منبع';
+		try {
+			if ( class_exists( 'Mobo_Core_Source_Brand' ) ) {
+				$brand = Mobo_Core_Source_Brand::name();
+			}
+		} catch ( Throwable $e ) {
+			unset( $e );
+		}
 		if ( isset( $_GET['mobo_recovery_hold_released'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- display only.
-			echo '<div class="notice notice-success"><p>توقف ایمنی به‌روزرسانی آزاد شد؛ صف‌ها و ثبت سفارش در موبو از اجرای بعدی ادامه پیدا می‌کنند.</p></div>';
+			echo '<div class="notice notice-success"><p>توقف ایمنی به‌روزرسانی آزاد شد؛ صف‌ها و ثبت سفارش در ' . esc_html( $brand ) . ' از اجرای بعدی ادامه پیدا می‌کنند.</p></div>';
 		}
 		$hold = get_option( self::RECOVERY_HOLD_OPTION, false );
 		if ( false === $hold ) {
@@ -430,8 +439,8 @@ class Mobo_Core_Upgrade_Coordinator {
 			? Mobo_Core_Remote_Updater::get_build_integrity_status()
 			: array();
 		$ok        = ! empty( $integrity['ready'] );
-		echo '<div class="notice notice-error"><p><strong>موبو: همگام‌سازی و ثبت سفارش در موبو متوقف است.</strong></p>';
-		echo '<p>به‌روزرسانی قبلی افزونه ناموفق بود و بازگردانی خودکار (Rollback) آن تأیید نشد' . ( $since > 0 ? ' (' . esc_html( function_exists( 'wp_date' ) ? wp_date( 'Y-m-d H:i', $since ) : gmdate( 'Y-m-d H:i', $since ) ) . ')' : '' ) . '. برای جلوگیری از کار با فایل‌های ناقص، افزونه همه صف‌ها و خرید خودکار از موبو را متوقف کرده است؛ سفارش‌های پرداخت‌شده تا آزادسازی در موبو ثبت نمی‌شوند.</p>';
+		echo '<div class="notice notice-error"><p><strong>موبو: همگام‌سازی و ثبت سفارش در ' . esc_html( $brand ) . ' متوقف است.</strong></p>';
+		echo '<p>به‌روزرسانی قبلی افزونه ناموفق بود و بازگردانی خودکار (Rollback) آن تأیید نشد' . ( $since > 0 ? ' (' . esc_html( function_exists( 'wp_date' ) ? wp_date( 'Y-m-d H:i', $since ) : gmdate( 'Y-m-d H:i', $since ) ) . ')' : '' ) . '. برای جلوگیری از کار با فایل‌های ناقص، افزونه همه صف‌ها و خرید خودکار از ' . esc_html( $brand ) . ' را متوقف کرده است؛ سفارش‌های پرداخت‌شده تا آزادسازی در ' . esc_html( $brand ) . ' ثبت نمی‌شوند.</p>';
 		echo '<p>' . ( $ok
 			? 'بررسی فعلی فایل‌ها: <strong>فایل‌های نصب‌شده با فهرست امضاشده این نسخه مطابقت دارد.</strong>'
 			: 'بررسی فعلی فایل‌ها: <strong style="color:#b32d2e">سالم بودن فایل‌های نصب‌شده تأیید نشد.</strong> بهتر است ابتدا افزونه را دستی دوباره نصب کنید یا با پشتیبانی موبو تماس بگیرید.' ) . '</p>';

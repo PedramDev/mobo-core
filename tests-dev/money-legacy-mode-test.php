@@ -63,6 +63,7 @@ require $inc . 'class-mobo-core-money-converter.php';
 require $inc . 'class-mobo-core-money-target-settings.php';
 require $inc . 'class-mobo-core-money-policy.php';
 require $inc . 'class-mobo-core-money-legacy-mode.php';
+require_once $inc . 'class-mobo-core-source-brand.php';
 require $inc . 'class-mobo-core-migration.php';
 
 $P = 'Mobo_Core_Money_Policy';
@@ -169,14 +170,14 @@ t_check( false === strpos( $admin, 'فقط پیش‌نمایش' ) && false === s
 echo "\n[4] Persian notices when currency stops price sync or auto-ordering\n";
 reset_site( 'IRR', '' );
 $n = $L::notices();
-t_check( 1 === count( $n ) && 'error' === $n[0]['type'] && false !== strpos( $n[0]['text'], 'همگام‌سازی قیمت و ثبت خودکار سفارش موبو متوقف است' ), 'mismatch without conversion: error notice (sync + ordering stopped)' );
+t_check( 1 === count( $n ) && 'error' === $n[0]['type'] && false !== strpos( $n[0]['text'], 'همگام‌سازی قیمت و ثبت خودکار سفارش در Default متوقف است' ), 'mismatch without conversion: error notice (sync + ordering stopped)' );
 update_option( 'mobo_core_money_target_preference', 'store' );
 update_option( $L::SAVED_AT_OPTION, time() );
 $n = $L::notices();
 t_check( 1 === count( $n ) && false !== strpos( $n[0]['text'], 'ثبت خودکار سفارش در منبع' ) && false === strpos( $n[0]['text'], 'همگام‌سازی قیمت و' ), 'conversion enabled: notice says only auto-ordering is stopped' );
 reset_site( 'IRR' );
 $n = $L::notices();
-t_check( 1 === count( $n ) && 'info' === $n[0]['type'] && false !== strpos( $n[0]['text'], '10.33.67' ) && false !== strpos( $n[0]['text'], 'پنل موبو' ) && false === strpos( $n[0]['text'], 'IRR' ) && false === strpos( $n[0]['text'], 'تبدیل ارز' ), 'pass-through active: neutral info notice (Persian unit names, compare with the Mobo panel, no push to enable conversion)' );
+t_check( 1 === count( $n ) && 'info' === $n[0]['type'] && false !== strpos( $n[0]['text'], '10.33.67' ) && false !== strpos( $n[0]['text'], 'پنل Default' ) && false === strpos( $n[0]['text'], 'IRR' ) && false === strpos( $n[0]['text'], 'تبدیل ارز' ), 'pass-through active: neutral info notice (Persian unit names, compare with the Mobo panel, no push to enable conversion)' );
 reset_site( 'IRT' );
 t_same( array(), $L::notices(), 'IRT store: no notice' );
 $h = $L::health_payload();

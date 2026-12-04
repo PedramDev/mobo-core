@@ -173,7 +173,7 @@ final class Mobo_Core_Data_Health_Admin {
 	/** @return array<string,string> */
 	private static function group_labels() {
 		return array(
-			'identity' => 'شناسه و نگاشت محصولات موبو',
+			'identity' => 'شناسه و نگاشت محصولات ' . Mobo_Core_Source_Brand::name(),
 			'topology' => 'ساختار محصول و تنوع',
 			'index'    => 'جدول‌های کمکی ووکامرس',
 			'media'    => 'تصاویر',

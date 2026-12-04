@@ -28,6 +28,7 @@ require_once $t_inc . 'class-mobo-core-reprice-queue.php';
 require_once $t_inc . 'class-mobo-core-recategorize-queue.php';
 require_once $t_inc . 'class-mobo-core-storage-backfill.php';
 require_once $t_inc . 'class-mobo-core-money-legacy-mode.php';
+require_once $t_inc . 'class-mobo-core-source-brand.php';
 require_once $t_inc . 'class-mobo-core-image-refresh-automation.php';
 
 $A     = 'Mobo_Core_Admin';
@@ -172,7 +173,7 @@ $l_src = (string) file_get_contents( $t_inc . 'class-mobo-core-money-legacy-mode
 preg_match( "/legacyPassthrough'\\] \\) \\) \\{(.*?)continue;/s", $l_src, $pt );
 $pt = isset( $pt[1] ) ? $pt[1] : '';
 t_check( '' !== $pt && false !== strpos( $pt, "'type' => 'info'" ), 'M5: passthrough notice is neutral info again' );
-t_check( false !== strpos( $pt, 'پنل موبو' ) && false !== strpos( $pt, 'پشتیبانی موبو' ) && false !== strpos( $pt, 'self::unit_label(' ), 'M5: compare with the Mobo panel, contact support if unsure, Persian unit names' );
+t_check( false !== strpos( $pt, 'پنل %4$s' ) && false !== strpos( $pt, 'پشتیبانی موبو' ) && false !== strpos( $pt, 'self::unit_label(' ), 'M5: compare with the Mobo panel, contact support if unsure, Persian unit names' );
 t_check( false === strpos( $pt, 'تبدیل ارز' ) && false === strpos( $pt, 'اشتباه' ) && ! method_exists( $L, 'expected_price_hint' ), 'M5: does not tell the owner to enable conversion or call prices wrong' );
 
 echo "\n[29] product-pricing messages in Persian\n";

@@ -247,12 +247,13 @@ final class Mobo_Core_Money_Legacy_Mode {
 			$id     = absint( $row['id'] ?? 0 );
 			$status = Mobo_Core_Money_Policy::compatibility_status( $id, true );
 			$name   = '' !== (string) ( $row['display_name'] ?? '' ) ? (string) $row['display_name'] : 'اتصال #' . $id;
+			$brand  = Mobo_Core_Source_Brand::from_row( $row );
 			if ( ! empty( $status['legacyPassthrough'] ) ) {
 				/* Neutral info: this is the 10.33.67 behaviour the store has been selling
 				 * with. The store number always equals the number the Source API sends,
 				 * so it is never a reason on its own to enable conversion (doing so on a
 				 * store that already sells at correct prices would make them 10x wrong). */
-				$out[] = array( 'type' => 'info', 'text' => sprintf( '%1$s: واحد پول فروشگاه «%2$s» و واحد اعلام‌شده‌ی منبع «%3$s» است. مثل نسخه 10.33.67، عدد قیمتی که منبع می‌فرستد بدون تبدیل به‌عنوان قیمت پایه در فروشگاه نوشته می‌شود و سفارش‌ها مثل قبل ارسال می‌شوند. برای اطمینان، قیمت یک محصول را در فروشگاه با قیمت همان محصول در پنل موبو مقایسه کنید. اگر مطمئن نیستید، پیش از تغییر هر تنظیمی با پشتیبانی موبو تماس بگیرید.', $name, self::unit_label( (string) $status['storeUnit'] ), self::unit_label( (string) $status['sourceUnit'] ) ) );
+				$out[] = array( 'type' => 'info', 'text' => sprintf( '%1$s: واحد پول فروشگاه «%2$s» و واحد اعلام‌شده‌ی منبع «%3$s» است. مثل نسخه 10.33.67، عدد قیمتی که منبع می‌فرستد بدون تبدیل به‌عنوان قیمت پایه در فروشگاه نوشته می‌شود و سفارش‌ها مثل قبل ارسال می‌شوند. برای اطمینان، قیمت یک محصول را در فروشگاه با قیمت همان محصول در پنل %4$s مقایسه کنید. اگر مطمئن نیستید، پیش از تغییر هر تنظیمی با پشتیبانی موبو تماس بگیرید.', $name, self::unit_label( (string) $status['storeUnit'] ), self::unit_label( (string) $status['sourceUnit'] ), $brand ) );
 				continue;
 			}
 			if ( ! empty( $status['compatible'] ) || ! in_array( (string) $status['code'], array( 'money_unit_mismatch', 'store_money_unit_unknown' ), true ) ) {
@@ -265,7 +266,7 @@ final class Mobo_Core_Money_Legacy_Mode {
 				'type' => 'error',
 				'text' => $pricing_ok
 					? sprintf( '%s: قیمت‌ها با تبدیل ارز (%s به %s) همگام می‌شوند، اما ثبت خودکار سفارش در منبع به‌دلیل یکسان نبودن واحد پول متوقف است.', $name, $source_label, $store_label )
-					: sprintf( '%s: همگام‌سازی قیمت و ثبت خودکار سفارش موبو متوقف است، چون واحد پول فروشگاه (%s) با واحد منبع (%s) یکسان نیست. واحد پول WooCommerce را %s کنید یا در صفحه «اتصال و لایسنس» تبدیل ارز را صریحاً فعال کنید (قیمت‌ها تغییر می‌کنند؛ قواعد قیمت خود را بازبینی کنید).', $name, $store_label, $source_label, $source_label ),
+					: sprintf( '%1$s: همگام‌سازی قیمت و ثبت خودکار سفارش در %5$s متوقف است، چون واحد پول فروشگاه (%2$s) با واحد منبع (%3$s) یکسان نیست. واحد پول WooCommerce را %4$s کنید یا در صفحه «اتصال و لایسنس» تبدیل ارز را صریحاً فعال کنید (قیمت‌ها تغییر می‌کنند؛ قواعد قیمت خود را بازبینی کنید).', $name, $store_label, $source_label, $source_label, $brand ),
 			);
 		}
 		return $out;

@@ -1026,19 +1026,20 @@ final class Mobo_Core_Migration_Quarantine {
 
 	/** @return array<string,string> */
 	public static function reason_labels() {
+		$brand = Mobo_Core_Source_Brand::name();
 		return array(
 			'duplicate_meta_conflict'            => 'چند ردیف از یک فیلد با مقدار متفاوت',
-			'identity_conflict'                  => 'شناسه موبوی ناسازگار',
-			'malformed_identity'                 => 'شناسه موبوی نامعتبر',
+			'identity_conflict'                  => 'شناسه ' . $brand . ' ناسازگار',
+			'malformed_identity'                 => 'شناسه ' . $brand . ' نامعتبر',
 			'missing_identity'                   => 'شناسه محصول موجود نیست',
 			'parent_identity_missing'            => 'شناسه محصول مادر موجود نیست',
 			'parent_identity_conflict'           => 'شناسه محصول مادر ناسازگار است',
 			'parent_quarantined'                 => 'محصول مادر علامت‌گذاری شده است',
 			'identity_owned_by_other_object'     => 'این شناسه متعلق به محصول دیگری است (مثلاً محصول کپی‌شده)',
 			'translation_of_other_object'        => 'ترجمهٔ همین محصول (WPML/Polylang)؛ کپی نیست و از فروش خارج نمی‌شود',
-			'identity_duplicate'                 => 'چند محصول با یک شناسه موبو',
+			'identity_duplicate'                 => 'چند محصول با یک شناسه ' . $brand,
 			'map_conflict'                       => 'تعارض در نگاشت محصول',
-			'autodraft_with_identity'            => 'پیش‌نویس خودکار دارای شناسه موبو',
+			'autodraft_with_identity'            => 'پیش‌نویس خودکار دارای شناسه ' . $brand,
 			'invalid_map_guid'                   => 'شناسه نامعتبر در جدول نگاشت',
 			'mirror_failed'                      => 'انتقال داده پس از چند تلاش ناموفق ماند',
 			'duplicate_map_object'               => 'نگاشت تکراری برای یک محصول',

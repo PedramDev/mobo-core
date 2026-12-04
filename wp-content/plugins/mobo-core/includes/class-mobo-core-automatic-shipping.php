@@ -82,8 +82,9 @@ class Mobo_Core_Automatic_Shipping {
 		}
 		delete_option( self::OPTION_RETIRED_NOTICE );
 		$text = sprintf(
-			'Mobo Core %d روش ارسال قدیمی خود را یک‌بار غیرفعال کرد (ارسال اکنون فقط از نگاشت روش‌های ارسال موبو استفاده می‌کند). اگر یکی از آن‌ها را دوباره فعال کنید، دیگر تغییری داده نمی‌شود.',
-			absint( $notice['count'] )
+			'Mobo Core %1$d روش ارسال قدیمی خود را یک‌بار غیرفعال کرد (ارسال اکنون فقط از نگاشت روش‌های ارسال %2$s استفاده می‌کند). اگر یکی از آن‌ها را دوباره فعال کنید، دیگر تغییری داده نمی‌شود.',
+			absint( $notice['count'] ),
+			Mobo_Core_Source_Brand::name()
 		);
 		echo '<div class="notice notice-info is-dismissible"><p>' . esc_html( $text ) . '</p></div>';
 	}

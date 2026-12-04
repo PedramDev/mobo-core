@@ -116,6 +116,7 @@ final class Mobo_Core_Problem_Report {
 /* "Release residue repairs pending" includes this build's auto re-queue not having run yet. */
 final class Mobo_Core_Migration { public static function release_repairs_pending() { return ! array_key_exists( Mobo_Core_Stuck_Variable_Detector::AUTO_REQUEUE_OPTION, $GLOBALS['o'] ); } }
 require dirname( __DIR__ ) . '/wp-content/plugins/mobo-core/includes/class-mobo-core-stuck-variable-detector.php';
+require_once dirname( __DIR__ ) . '/wp-content/plugins/mobo-core/includes/class-mobo-core-source-brand.php';
 $D = 'Mobo_Core_Stuck_Variable_Detector';
 $now = time();
 function fseen( $key ) { $v = $GLOBALS['o'][ Mobo_Core_Stuck_Variable_Detector::FIRST_SEEN_OPTION ][ $key ] ?? null; return is_array( $v ) ? $v['f'] : $v; }

@@ -141,7 +141,7 @@ final class Mobo_Core_Revision_Recovery_Admin {
 	public static function register_page() {
 		add_submenu_page(
 			class_exists( 'Mobo_Core_Admin' ) ? Mobo_Core_Admin::MENU_SLUG : 'mobo-core',
-			'بازیابی Revision محصولات موبو',
+			'بازیابی Revision محصولات ' . Mobo_Core_Source_Brand::name(),
 			'بازیابی Revision',
 			'manage_options',
 			self::PAGE_SLUG,
@@ -165,7 +165,7 @@ final class Mobo_Core_Revision_Recovery_Admin {
 		}
 		$guid = Mobo_Core_Revision_Recovery::product_guid( $product_id );
 		if ( '' === $guid ) {
-			return array( 'success' => false, 'message' => 'این محصول به موبو متصل نیست (شناسه موبو ندارد).' );
+			return array( 'success' => false, 'message' => sprintf( 'این محصول به %1$s متصل نیست (شناسه %1$s ندارد).', Mobo_Core_Source_Brand::name() ) );
 		}
 		$ok = self::reset_watermarks( $product_id );
 		Mobo_Core_Revision_Recovery::request_full_snapshot( $guid, $product_id, 'admin_resync' );

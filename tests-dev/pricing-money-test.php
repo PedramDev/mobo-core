@@ -18,6 +18,7 @@
 
 require __DIR__ . '/pricing-test-stubs.php';
 require_once $t_inc . 'class-mobo-core-revenue-ledger.php';
+require_once $t_inc . 'class-mobo-core-source-brand.php';
 require_once $t_inc . 'class-mobo-core-admin.php';
 
 function calc() {

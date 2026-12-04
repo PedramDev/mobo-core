@@ -144,6 +144,7 @@ if ( ! defined( 'ARRAY_A' ) ) { define( 'ARRAY_A', 'ARRAY_A' ); }
 if ( ! defined( 'MOBO_CORE_VERSION' ) ) { define( 'MOBO_CORE_VERSION', '10.34.77' ); }
 $inc = dirname( __DIR__ ) . '/wp-content/plugins/mobo-core/includes/';
 require $inc . 'class-mobo-core-order-price-review.php';
+require_once $inc . 'class-mobo-core-source-brand.php';
 require $inc . 'class-mobo-core-checkout-validator.php';
 require $inc . 'class-mobo-core-upgrade-coordinator.php';
 require $inc . 'class-mobo-core-post-upgrade-catchup.php';

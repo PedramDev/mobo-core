@@ -47,6 +47,7 @@ class T_Wpdb {
 $GLOBALS['wpdb'] = new T_Wpdb();
 
 require __DIR__ . '/../wp-content/plugins/mobo-core/includes/class-mobo-core-store-currency-guard.php';
+require_once __DIR__ . '/../wp-content/plugins/mobo-core/includes/class-mobo-core-source-brand.php';
 
 $failures = 0;
 $checks   = 0;

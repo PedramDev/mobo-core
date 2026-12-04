@@ -406,15 +406,15 @@ class Mobo_Core_Remote_Shipping_Methods {
 	public function resolve_shipping_id_for_order( $order, $available_shippings = array() ) {
 		$scenario = $this->classify_order( $order );
 		if ( 'non_mobo_only' === $scenario ) {
-			return new WP_Error( 'mobo_core_shipping_not_needed', 'این سفارش محصول موبو ندارد و نیازی به روش ارسال موبو نیست.' );
+			return new WP_Error( 'mobo_core_shipping_not_needed', sprintf( 'این سفارش محصول %1$s ندارد و نیازی به روش ارسال %1$s نیست.', Mobo_Core_Source_Brand::name() ) );
 		}
 		if ( 'mixed' === $scenario ) {
-			return new WP_Error( 'mobo_core_shipping_mixed_order_blocked', 'سفارش ترکیبی طبق سیاست Fail-Closed قابل ارسال به موبو نیست و نباید shipping_id موبو برای آن resolve شود.' );
+			return new WP_Error( 'mobo_core_shipping_mixed_order_blocked', sprintf( 'سفارش ترکیبی طبق سیاست Fail-Closed قابل ارسال به %1$s نیست و نباید shipping_id %1$s برای آن resolve شود.', Mobo_Core_Source_Brand::name() ) );
 		}
 
 		$available = $this->normalize_methods( $available_shippings );
 		if ( empty( $available ) ) {
-			return new WP_Error( 'mobo_core_shipping_methods_not_available', 'موبو برای این سبد خرید هیچ روش ارسالی برنگرداند.' );
+			return new WP_Error( 'mobo_core_shipping_methods_not_available', sprintf( '%s برای این سبد خرید هیچ روش ارسالی برنگرداند.', Mobo_Core_Source_Brand::name() ) );
 		}
 		$available_by_id = array();
 		foreach ( $available as $method ) {
@@ -444,9 +444,10 @@ class Mobo_Core_Remote_Shipping_Methods {
 			return new WP_Error(
 				'mobo_core_shipping_method_mapping_missing',
 				sprintf(
-					'برای روش ارسال ووکامرس «%s» در منطقه ارسال #%s هیچ روش ارسال موبویی نگاشت نشده است.',
+					'برای روش ارسال ووکامرس «%1$s» در منطقه ارسال #%2$s هیچ روش ارسال %3$s نگاشت نشده است.',
 					isset( $wc_method['title'] ) ? $wc_method['title'] : $wc_method['methodId'],
-					$zone_id
+					$zone_id,
+					Mobo_Core_Source_Brand::name()
 				)
 			);
 		}
@@ -456,7 +457,7 @@ class Mobo_Core_Remote_Shipping_Methods {
 		}
 		return new WP_Error(
 			'mobo_core_shipping_config_not_available',
-			'روش ارسال موبوی نگاشت‌شده برای روش ارسال انتخابی ووکامرس، در لیست روش‌های ارسال فعلی موبو موجود نیست: ' . $id
+			sprintf( 'روش ارسال %1$s نگاشت‌شده برای روش ارسال انتخابی ووکامرس، در لیست روش‌های ارسال فعلی %1$s موجود نیست: %2$d', Mobo_Core_Source_Brand::name(), $id )
 		);
 	}
 
@@ -490,7 +491,7 @@ class Mobo_Core_Remote_Shipping_Methods {
 			$mapped  = $this->get_mapped_mobo_shipping_id_for_wc_method( $zone_id, $method_id, $instance_id );
 			if ( absint( isset( $mapped['shippingId'] ) ? $mapped['shippingId'] : 0 ) <= 0 ) {
 				$title = method_exists( $rate, 'get_label' ) ? sanitize_text_field( (string) $rate->get_label() ) : $method_id;
-				return new WP_Error( 'mobo_core_shipping_method_mapping_missing', sprintf( 'برای روش ارسال ووکامرس «%s» در منطقه ارسال #%s هیچ روش ارسال موبویی نگاشت نشده است.', $title, $zone_id ) );
+				return new WP_Error( 'mobo_core_shipping_method_mapping_missing', sprintf( 'برای روش ارسال ووکامرس «%1$s» در منطقه ارسال #%2$s هیچ روش ارسال %3$s نگاشت نشده است.', $title, $zone_id, Mobo_Core_Source_Brand::name() ) );
 			}
 		}
 		return true;
@@ -512,7 +513,7 @@ class Mobo_Core_Remote_Shipping_Methods {
 		$zone_id = $this->determine_order_shipping_zone_id( $order );
 		$mapped  = $this->get_mapped_mobo_shipping_id_for_wc_method( $zone_id, $wc_method['methodId'], $wc_method['instanceId'] );
 		if ( absint( isset( $mapped['shippingId'] ) ? $mapped['shippingId'] : 0 ) <= 0 ) {
-			return new WP_Error( 'mobo_core_shipping_method_mapping_missing', sprintf( 'برای روش ارسال ووکامرس «%s» در منطقه ارسال #%s هیچ روش ارسال موبویی نگاشت نشده است.', $wc_method['title'], absint( $zone_id ) ) );
+			return new WP_Error( 'mobo_core_shipping_method_mapping_missing', sprintf( 'برای روش ارسال ووکامرس «%1$s» در منطقه ارسال #%2$s هیچ روش ارسال %3$s نگاشت نشده است.', $wc_method['title'], absint( $zone_id ), Mobo_Core_Source_Brand::name() ) );
 		}
 		return true;
 	}
@@ -538,7 +539,7 @@ class Mobo_Core_Remote_Shipping_Methods {
 			$mapped  = $this->get_mapped_mobo_shipping_id_for_wc_method( $zone_id, $wc_method['methodId'], $wc_method['instanceId'] );
 			$id      = absint( isset( $mapped['shippingId'] ) ? $mapped['shippingId'] : 0 );
 			if ( $id <= 0 ) {
-				return new WP_Error( 'mobo_core_shipping_method_mapping_missing', sprintf( 'برای روش ارسال ووکامرس «%s» در منطقه ارسال #%s هیچ روش ارسال موبویی نگاشت نشده است.', $wc_method['title'], absint( $zone_id ) ) );
+				return new WP_Error( 'mobo_core_shipping_method_mapping_missing', sprintf( 'برای روش ارسال ووکامرس «%1$s» در منطقه ارسال #%2$s هیچ روش ارسال %3$s نگاشت نشده است.', $wc_method['title'], absint( $zone_id ), Mobo_Core_Source_Brand::name() ) );
 			}
 		}
 		$known = $this->get_methods();
@@ -548,7 +549,7 @@ class Mobo_Core_Remote_Shipping_Methods {
 					return true;
 				}
 			}
-			return new WP_Error( 'mobo_core_shipping_config_not_available', sprintf( 'روش ارسال موبوی نگاشت‌شده (#%d) برای روش ارسال «%s» در فهرست فعلی روش‌های ارسال منبع وجود ندارد؛ نگاشت ارسال را به‌روز کنید.', $id, $wc_method['title'] ) );
+			return new WP_Error( 'mobo_core_shipping_config_not_available', sprintf( 'روش ارسال %3$s نگاشت‌شده (#%1$d) برای روش ارسال «%2$s» در فهرست فعلی روش‌های ارسال %3$s وجود ندارد؛ نگاشت ارسال را به‌روز کنید.', $id, $wc_method['title'], Mobo_Core_Source_Brand::name() ) );
 		}
 		return true;
 	}
@@ -613,9 +614,10 @@ class Mobo_Core_Remote_Shipping_Methods {
 	 */
 	public function get_scenarios() {
 		// Kept only for reading legacy saved options from pre-10.33.0 builds.
+		$brand = Mobo_Core_Source_Brand::name();
 		return array(
-			'mobo_only' => 'سفارش فقط محصولات موبو',
-			'mixed'     => 'سفارش ترکیبی موبو و غیرموبو',
+			'mobo_only' => 'سفارش فقط محصولات ' . $brand,
+			'mixed'     => 'سفارش ترکیبی ' . $brand . ' و غیر ' . $brand,
 		);
 	}
 
@@ -851,7 +853,7 @@ class Mobo_Core_Remote_Shipping_Methods {
 			return new WP_Error( 'mobo_core_invalid_order', 'Invalid WooCommerce order.' );
 		}
 		if ( ! class_exists( 'Mobo_Core_Address_Mapping' ) ) {
-			return new WP_Error( 'mobo_core_address_mapping_missing', 'ماژول نگاشت آدرس موبو در دسترس نیست.' );
+			return new WP_Error( 'mobo_core_address_mapping_missing', 'ماژول نگاشت آدرس ' . Mobo_Core_Source_Brand::name() . ' در دسترس نیست.' );
 		}
 
 		$group = $this->get_order_address_group_for_mobo( $order );
@@ -870,7 +872,7 @@ class Mobo_Core_Remote_Shipping_Methods {
 		$city_id    = absint( isset( $resolved['cityId'] ) ? $resolved['cityId'] : 0 );
 
 		if ( $country_id <= 0 || $state_id <= 0 || $city_id <= 0 ) {
-			return new WP_Error( 'mobo_core_address_mapping_incomplete', 'شناسه کشور، استان یا شهر موبو برای این سفارش کامل نیست. نگاشت کشور و استان و وضعیت فایل شهرهای موبو را بررسی کنید. ثبت سفارش در موبو متوقف شد.' );
+			return new WP_Error( 'mobo_core_address_mapping_incomplete', sprintf( 'شناسه کشور، استان یا شهر %1$s برای این سفارش کامل نیست. نگاشت کشور و استان و وضعیت فایل شهرهای %1$s را بررسی کنید. ثبت سفارش در %1$s متوقف شد.', Mobo_Core_Source_Brand::name() ) );
 		}
 
 		return array(
@@ -941,19 +943,19 @@ class Mobo_Core_Remote_Shipping_Methods {
 		/* Mobo accepts one shipping_id for the whole remote order. Silently choosing the
 		 * first WooCommerce package would buy the order with an arbitrary delivery mode. */
 		if ( count( $real_methods ) > 1 ) {
-			return new WP_Error( 'mobo_core_wc_shipping_method_ambiguous', 'این سفارش بیش از یک روش ارسال WooCommerce دارد و نمی‌توان یک shipping_id واحد موبو را با اطمینان انتخاب کرد.' );
+			return new WP_Error( 'mobo_core_wc_shipping_method_ambiguous', 'این سفارش بیش از یک روش ارسال WooCommerce دارد و نمی‌توان یک shipping_id واحد ' . Mobo_Core_Source_Brand::name() . ' را با اطمینان انتخاب کرد.' );
 		}
 		if ( 1 === count( $real_methods ) ) {
 			return reset( $real_methods );
 		}
 		if ( count( $legacy_methods ) > 1 ) {
-			return new WP_Error( 'mobo_core_wc_shipping_method_ambiguous', 'سفارش قدیمی بیش از یک روش ارسال موبو دارد و انتخاب خودکار امن نیست.' );
+			return new WP_Error( 'mobo_core_wc_shipping_method_ambiguous', 'سفارش قدیمی بیش از یک روش ارسال ' . Mobo_Core_Source_Brand::name() . ' دارد و انتخاب خودکار امن نیست.' );
 		}
 		if ( 1 === count( $legacy_methods ) ) {
 			return reset( $legacy_methods );
 		}
 
-		return new WP_Error( 'mobo_core_wc_shipping_method_missing', 'در سفارش ووکامرس هیچ روش ارسالی ثبت نشده است؛ بنابراین shipping_id موبو قابل انتخاب نیست.' );
+		return new WP_Error( 'mobo_core_wc_shipping_method_missing', 'در سفارش ووکامرس هیچ روش ارسالی ثبت نشده است؛ بنابراین shipping_id ' . Mobo_Core_Source_Brand::name() . ' قابل انتخاب نیست.' );
 	}
 
 	/**
