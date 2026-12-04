@@ -278,6 +278,8 @@ class Mobo_Core_Product_Sync {
 	private $product_map;
 	private $repair_mode = false;
 	private $last_parent_core_noop    = false;
+	/** 10.34.85 (N2): source hash of the last fully committed parent upsert ('' = none). */
+	private $last_parent_core_hash    = '';
 
 	/** Q2: request-local authorization for exactly one newly saved parent ID. */
 	private $q2_new_parent_authorizations = array();
@@ -4304,6 +4306,7 @@ class Mobo_Core_Product_Sync {
 		$upsert_data = $this->variant_stream_newer ? self::without_price_stock_fields( $product_data ) : $product_data;
 		try {
 			$product_id = $this->upsert_parent_product( $upsert_data, true );
+			$upsert_hash = $this->last_parent_core_hash;
 		} finally {
 			$this->attribute_gate_delivery = '';
 			$this->variant_stream_newer    = false;
@@ -4474,6 +4477,7 @@ class Mobo_Core_Product_Sync {
 						'message' => $simple_snapshot->get_error_message(),
 					);
 				} else {
+					$this->stamp_upsert_done_awaiting_probe( $product_id, $upsert_hash );
 					return $this->result(
 						true,
 						'ProductUpdated منتظر دریافت topology قابل اتکای Variant است.',
@@ -4518,6 +4522,7 @@ class Mobo_Core_Product_Sync {
 				);
 
 				if ( is_wp_error( $simple_variant ) ) {
+					$this->stamp_upsert_done_awaiting_probe( $product_id, $upsert_hash );
 					return $this->result(
 						true,
 						'ProductUpdated منتظر commit امن topology محصول ساده است.',
@@ -4540,6 +4545,7 @@ class Mobo_Core_Product_Sync {
 				$message = isset( $simple_snapshot['message'] )
 					? sanitize_text_field( (string) $simple_snapshot['message'] )
 					: 'Simple product Variant snapshot is ambiguous.';
+				$this->stamp_upsert_done_awaiting_probe( $product_id, $upsert_hash );
 				return $this->result(
 					true,
 					'ProductUpdated منتظر رفع ابهام topology محصول ساده است.',
@@ -4561,6 +4567,7 @@ class Mobo_Core_Product_Sync {
 				$this->update_post_meta_if_changed( $product_id, 'mobo_sync_incomplete', '1' );
 				return $this->result( true, 'ProductUpdated منتظر ثبت پایدار Product Map است.', array( 'deleteFile' => false, 'deferSeconds' => 60, 'productGuid' => $product_guid, 'productId' => $product_id ) );
 			}
+			self::clear_upsert_done_stamp( $product_id );
 			if ( ! $this->persist_post_meta_verified( $product_id, 'mobo_sync_incomplete', '0' ) ) {
 				$this->upsert_product_map( $product_guid, $product_id, true );
 				return $this->result( true, 'ProductUpdated منتظر ثبت پایدار completion marker است.', array( 'deleteFile' => false, 'deferSeconds' => 60, 'productGuid' => $product_guid, 'productId' => $product_id ) );
@@ -5320,6 +5327,7 @@ class Mobo_Core_Product_Sync {
 			Mobo_Core_Attribute_Hold::clean_event( $product_id );
 		}
 		$completion_marker_before = (string) get_post_meta( $product_id, 'mobo_sync_incomplete', true );
+		self::clear_upsert_done_stamp( $product_id ); /* N2: a later ProductUpdated re-proves itself */
 
 		if ( $topology_authoritative ) {
 			if ( ! $this->persist_post_meta_verified( $product_id, 'mobo_sync_incomplete', '1' ) || ! $this->upsert_product_map( $product_guid, $product_id, true ) ) {
@@ -7608,6 +7616,7 @@ class Mobo_Core_Product_Sync {
 
 	private function upsert_parent_product_core( $data, $skip_images ) {
 		$this->last_parent_core_noop    = false;
+		$this->last_parent_core_hash    = '';
 		$this->maybe_adopt_creation_orphans();
 
 		$product_guid = $this->extract_product_guid( $data );
@@ -7730,7 +7739,12 @@ class Mobo_Core_Product_Sync {
 			 * WooCommerce state is already identical. In that case refresh internal
 			 * convergence metadata directly and avoid WC CRUD/cache hooks entirely.
 			 */
-			if ( '1' !== $old_incomplete && $this->product_frontend_state_matches_payload( $product, $data ) ) {
+			/* 10.34.85 (N2): the marker is also left at 1 while a ProductUpdated whose
+			 * upsert fully committed waits for the Portal Variant probe (deferred every
+			 * 60 s). When that same payload comes back, the no-op path may run; it keeps
+			 * the marker and the map incomplete until the terminal checkpoint. */
+			$awaiting_probe = '1' === $old_incomplete && self::upsert_done_stamp_matches( get_post_meta( $product_id, self::UPSERT_DONE_META, true ), $incoming_hash );
+			if ( ( '1' !== $old_incomplete || $awaiting_probe ) && $this->product_frontend_state_matches_payload( $product, $data ) ) {
 				if ( ! $this->sync_product_identity_meta_fast( $product_id, $data, $product_guid ) || ! $this->sync_price_source_meta_fast( $product_id, $data ) ) {
 					throw new RuntimeException( 'Could not durably refresh product source bookkeeping on the no-op path.' );
 				}
@@ -7764,13 +7778,14 @@ class Mobo_Core_Product_Sync {
 				if ( class_exists( 'Mobo_Core_Runtime_Diagnostics' ) ) {
 					Mobo_Core_Runtime_Diagnostics::increment( 'product_noop' );
 				}
-				if ( ! $this->upsert_product_map( $product_guid, $product_id, false ) ) {
+				if ( ! $this->upsert_product_map( $product_guid, $product_id, $awaiting_probe ) ) {
 					$this->update_post_meta_if_changed( $product_id, 'mobo_sync_incomplete', '1' );
 					throw new RuntimeException( 'Could not refresh product mapping metadata.' );
 				}
 
-				/* A missing simple-product storefront identity must still be repairable. */
-				if ( ! $this->product_payload_can_have_variants( $data, $product_id ) ) {
+				/* A missing simple-product storefront identity must still be repairable
+				 * (while awaiting the probe, the probe's own snapshot apply does that). */
+				if ( ! $awaiting_probe && ! $this->product_payload_can_have_variants( $data, $product_id ) ) {
 					$embedded_variant = $this->extract_embedded_simple_variant_data( $data );
 					if ( ! empty( $embedded_variant ) && ! $this->has_stored_simple_variant_identity( $product_id ) ) {
 						if ( ! $this->persist_post_meta_verified( $product_id, 'mobo_sync_incomplete', '1' ) || ! $this->upsert_product_map( $product_guid, $product_id, true ) ) {
@@ -7793,6 +7808,7 @@ class Mobo_Core_Product_Sync {
 					}
 				}
 
+				$this->last_parent_core_hash = (string) $incoming_hash;
 				return $product_id;
 			}
 		}
@@ -7825,6 +7841,7 @@ class Mobo_Core_Product_Sync {
 			if ( ! $this->persist_post_meta_verified( $product_id, 'mobo_sync_incomplete', '1' ) ) {
 				throw new RuntimeException( 'Could not durably persist the product crash marker before mutation.' );
 			}
+			self::clear_upsert_done_stamp( $product_id );
 		}
 
 		if ( $is_new_product || $this->rules->should_update_title() ) {
@@ -8026,7 +8043,39 @@ class Mobo_Core_Product_Sync {
 			}
 		}
 
+		$this->last_parent_core_hash = (string) $incoming_hash;
 		return $product_id;
+	}
+
+	/** 10.34.85 (N2): "<source hash>" of an upsert that committed before a probe deferral. */
+	const UPSERT_DONE_META = '_mobo_pu_upsert_done_hash';
+
+	/** @return bool */
+	public static function upsert_done_stamp_matches( $stamp, $incoming_hash ) {
+		$stamp         = (string) $stamp;
+		$incoming_hash = (string) $incoming_hash;
+		return '' !== $stamp && '' !== $incoming_hash && hash_equals( $stamp, $incoming_hash );
+	}
+
+	/** @param int $product_id Product ID. */
+	private static function clear_upsert_done_stamp( $product_id ) {
+		if ( absint( $product_id ) > 0 && '' !== (string) get_post_meta( absint( $product_id ), self::UPSERT_DONE_META, true ) ) {
+			delete_post_meta( absint( $product_id ), self::UPSERT_DONE_META );
+		}
+	}
+
+	/**
+	 * 10.34.85 (N2): the parent upsert of this ProductUpdated committed and the event
+	 * now waits for the Portal Variant probe. Not verified on purpose: a lost stamp
+	 * only means the next retry takes the full path (the behaviour before).
+	 *
+	 * @param int    $product_id Product ID.
+	 * @param string $hash       Source hash of the committed upsert.
+	 */
+	private function stamp_upsert_done_awaiting_probe( $product_id, $hash ) {
+		if ( absint( $product_id ) > 0 && '' !== (string) $hash ) {
+			update_post_meta( absint( $product_id ), self::UPSERT_DONE_META, (string) $hash );
+		}
 	}
 
 	/**

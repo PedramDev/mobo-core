@@ -149,5 +149,24 @@ check( 'parent price and stock writes are skipped when the variant is newer', fa
 check( 'embedded variant from an older ProductUpdated is not applied', false !== strpos( $src, 'if ( ! empty( $embedded_variant ) && ! $this->variant_stream_newer ) {' ) );
 check( 'no-op check ignores stock/price the older event does not own', false !== strpos( $src, 'if ( ! $this->variant_stream_newer && $this->rules->should_update_stock() ) {' ) );
 
+echo "[N2] a ProductUpdated waiting on the Portal probe does not save on every retry\n";
+function delete_post_meta( $id, $k ) { unset( $GLOBALS['t_meta'][ $id ][ $k ] ); return true; }
+check( 'stamp matches only the same non-empty source hash', true === $S::upsert_done_stamp_matches( 'abc', 'abc' ) && false === $S::upsert_done_stamp_matches( 'abc', 'abd' ) && false === $S::upsert_done_stamp_matches( '', '' ) && false === $S::upsert_done_stamp_matches( 'abc', '' ) );
+$GLOBALS['t_meta'][70] = array( '_mobo_pu_upsert_done_hash' => 'h1' );
+$cm = new ReflectionMethod( $S, 'clear_upsert_done_stamp' );
+$cm->setAccessible( true );
+$cm->invoke( null, 70 );
+check( 'clear removes the stamp', '' === get_post_meta( 70, '_mobo_pu_upsert_done_hash' ) );
+$sm = new ReflectionMethod( $S, 'stamp_upsert_done_awaiting_probe' );
+$sm->setAccessible( true );
+$sm->invoke( $sync, 70, 'h2' );
+$sm->invoke( $sync, 71, '' );
+check( 'stamp is written for a committed upsert, never for an empty hash', 'h2' === get_post_meta( 70, '_mobo_pu_upsert_done_hash' ) && '' === get_post_meta( 71, '_mobo_pu_upsert_done_hash' ) );
+check( 'no-op path is allowed for a matching stamp while the marker is 1', false !== strpos( $src, "if ( ( '1' !== \$old_incomplete || \$awaiting_probe ) && \$this->product_frontend_state_matches_payload( \$product, \$data ) ) {" ) );
+check( 'awaiting no-op keeps the map incomplete and never runs the marker-clearing repair', false !== strpos( $src, '$this->upsert_product_map( $product_guid, $product_id, $awaiting_probe )' ) && false !== strpos( $src, 'if ( ! $awaiting_probe && ! $this->product_payload_can_have_variants( $data, $product_id ) ) {' ) );
+check( 'all three probe deferrals stamp the committed upsert', 3 === substr_count( $src, '$this->stamp_upsert_done_awaiting_probe( $product_id, $upsert_hash );' ) );
+check( 'the full path, UpdateVariant and the terminal checkpoint clear the stamp', 3 === substr_count( $src, 'self::clear_upsert_done_stamp( $product_id );' ) );
+check( 'hash is recorded only at the two committed returns', 2 === substr_count( $src, '$this->last_parent_core_hash = (string) $incoming_hash;' ) );
+
 echo "\n" . $GLOBALS['__pass'] . ' passed, ' . $GLOBALS['__fail'] . " failed\n";
 exit( $GLOBALS['__fail'] > 0 ? 1 : 0 );

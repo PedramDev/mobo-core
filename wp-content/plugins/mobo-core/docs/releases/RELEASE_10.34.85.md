@@ -50,11 +50,27 @@ No schema change. No change to price calculation, order or checkout logic.
   A value with a backslash, such as category refs JSON whose title contains a quote,
   was stored without it, and the read-back check failed every time. Recategorize
   stores the refs JSON slashed.
+- **N2: no save on every retry while waiting for the Portal probe (Low).** A simple
+  ProductUpdated commits its product, then waits for the Portal Variant probe; while
+  the probe is in backoff it is retried every 60 s. The crash marker stays set during
+  the wait, and that marker disabled the no-op path, so every retry saved the product
+  again with no change. Now the committed upsert stamps its source hash
+  (`_mobo_pu_upsert_done_hash`) when it defers on the probe. A retry with the same
+  hash may take the no-op path. That path keeps the marker and the map incomplete
+  until the terminal checkpoint, and does not run its identity repair; the probe's
+  own snapshot apply does that. The stamp is cleared:
+  - when a full upsert starts;
+  - when an UpdateVariant starts;
+  - at the terminal checkpoint.
+
+  A lost stamp only means a full save, as before.
 
 ## Upgrade
 
-From 10.34.84: the database version is re-stamped by the normal migration slice.
-Expect a one-time rewrite of the category refs and category map URLs.
+From 10.34.84: the database version is re-stamped by the normal migration slice. No
+data is rewritten on upgrade. A product's category refs keep `%XX` from its next
+ProductUpdated. The category map and term URL of an existing category are corrected
+by the next category snapshot from the Portal. Existing category slugs never change.
 
 ## Review and tests
 
@@ -62,7 +78,7 @@ Expect a one-time rewrite of the category refs and category map URLs.
   draft of F4 the older event still wrote the Source price meta, which a later
   reprice could have put on sale. The stripping above fixes it. One Medium (revision
   recovery) and the Lows (event versions, delta path, docblock) are fixed too.
-- New `tests-dev/save-compare-followup-test.php` (49).
+- New `tests-dev/save-compare-followup-test.php` (57).
 - Test updates: `attribute-guard3` (wider code window) and `attribute-hold-model`
   (the ProductUpdated upsert now receives `$upsert_data`).
 - Full suite on PHP 7.4 and 8.3: 116/116.
