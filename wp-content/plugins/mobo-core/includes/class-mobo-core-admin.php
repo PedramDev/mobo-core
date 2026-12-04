@@ -4818,7 +4818,7 @@ type:{mobo_order_type_label}</textarea>
 				);
 				?>
 				<?php $this->status_box( 'آخرین Sync کامل موفق', $observability['lastSyncLabel'] ); ?>
-				<?php $this->status_box( 'آخرین به‌روزرسانی موفق از موبو', $observability['lastProductUpdateLabel'] ); ?>
+				<?php $this->status_box( 'آخرین تغییر موبو که کامل اعمال شد', $observability['lastProductUpdateLabel'] ); ?>
 				<?php $this->status_box( 'Cron / Worker', $cron_label ); ?>
 				<?php $this->status_box( 'پردازش تصویر', $image_ok ? 'آماده' : 'نیازمند بررسی' ); ?>
 				<?php $this->status_box( 'وب‌هوک ناموفق', $failed_webhooks ); ?>
