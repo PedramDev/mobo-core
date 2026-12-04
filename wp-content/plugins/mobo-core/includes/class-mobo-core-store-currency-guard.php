@@ -150,6 +150,23 @@ final class Mobo_Core_Store_Currency_Guard {
 		return sprintf( 'MoboCore: ارز فروشگاه بعد از همگام‌سازی به «%s» تغییر کرده است — این واحد قابل تبدیل نیست؛ ارز فروشگاه را به «%s» برگردانید.', self::unit_label( $to ), self::unit_label( $from ) );
 	}
 
+	/**
+	 * Follow-up line when a Reprice after the change skipped products.
+	 *
+	 * @param array $event Event.
+	 * @return string Empty when nothing was skipped.
+	 */
+	public static function skipped_note_fa( $event ) {
+		$total = 0;
+		foreach ( ( is_array( $event ) && isset( $event['repriceSkipped'] ) && is_array( $event['repriceSkipped'] ) ) ? $event['repriceSkipped'] : array() as $count ) {
+			$total += absint( $count );
+		}
+		if ( $total <= 0 ) {
+			return '';
+		}
+		return sprintf( 'قیمت‌گذاری مجدد اجرا شد، اما %d محصول بدون اعمال قیمت جدید رد شد و هنوز قیمت ارز قبلی را دارد؛ به همین دلیل این هشدار باز مانده است. فهرست را در «موبو ← قیمت‌گذاری» زیر «محصولات ردشده بدون اعمال قیمت» ببینید، قیمت آن‌ها را اصلاح کنید یا اجرا را دوباره بزنید.', $total );
+	}
+
 	/** @return array|null Active event. */
 	public static function current_event() {
 		$event = get_option( self::OPTION_EVENT, null );
@@ -236,7 +253,7 @@ final class Mobo_Core_Store_Currency_Guard {
 	 * cleared once every enabled Connection completed a Reprice started after the
 	 * change was detected.
 	 */
-	public static function note_reprice_completed( $connection_id, $started_at ) {
+	public static function note_reprice_completed( $connection_id, $started_at, $skipped_no_price = 0 ) {
 		$event = self::current_event();
 		if ( null === $event ) {
 			return;
@@ -245,6 +262,21 @@ final class Mobo_Core_Store_Currency_Guard {
 		if ( $connection_id <= 0 || absint( $started_at ) < absint( $event['detectedAt'] ) ) {
 			return;
 		}
+		/* A run that skipped products left them at the old-currency price. An open
+		 * event only notifies (notice, email, health) and lets pricing follow the
+		 * WooCommerce currency; it blocks neither price updates nor sales. So keep
+		 * it open for this Connection and name the skipped count in the notice. */
+		$skipped_no_price = absint( $skipped_no_price );
+		if ( ! isset( $event['repriceSkipped'] ) || ! is_array( $event['repriceSkipped'] ) ) {
+			$event['repriceSkipped'] = array();
+		}
+		if ( $skipped_no_price > 0 ) {
+			$event['repriceSkipped'][ (string) $connection_id ] = $skipped_no_price;
+			unset( $event['repricedConnections'][ (string) $connection_id ] );
+			update_option( self::OPTION_EVENT, $event, false );
+			return;
+		}
+		unset( $event['repriceSkipped'][ (string) $connection_id ] );
 		$event['repricedConnections'][ (string) $connection_id ] = time();
 		$required = array();
 		if ( class_exists( 'Mobo_Core_Connection_Repository' ) && method_exists( 'Mobo_Core_Connection_Repository', 'list_enabled' ) ) {
@@ -302,6 +334,10 @@ final class Mobo_Core_Store_Currency_Guard {
 			: array( admin_url( 'admin.php?page=wc-settings&tab=general' ), 'رفتن به تنظیمات ارز WooCommerce' );
 		echo '<div class="notice notice-error"><p><strong>' . esc_html( self::headline_fa( $event ) ) . '</strong></p>';
 		echo '<p>' . esc_html( self::message_fa( $event ) ) . '</p>';
+		$skipped_note = self::skipped_note_fa( $event );
+		if ( '' !== $skipped_note ) {
+			echo '<p><strong>' . esc_html( $skipped_note ) . '</strong></p>';
+		}
 		echo '<p><a class="button button-primary" href="' . esc_url( $primary[0] ) . '">' . esc_html( $primary[1] ) . '</a> ';
 		echo '<a class="button" href="' . esc_url( $dismiss ) . '">' . esc_html( 'قیمت‌ها را دستی اصلاح کرده‌ام؛ این هشدار را ببند' ) . '</a></p></div>';
 	}

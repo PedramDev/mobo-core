@@ -52,6 +52,20 @@ class Mobo_Core_Image_Refresh_Automation {
 	const OPTION_DELETE_APPROVED         = 'mobo_core_image_refresh_automation_delete_approved';
 
 	/**
+	 * 10.34.85 one-time pause. Until 10.34.85 the workflow never left step 1
+	 * (it read its scan state from the wrong store), so on a site that left it
+	 * on, fixing that would silently start re-downloading and converting every
+	 * catalogue image weeks after the owner enabled it. The first time this
+	 * build sees an enabled workflow it pauses it (the normal Stop switch) and
+	 * asks the owner. DONE is written once per Connection, so a workflow the
+	 * owner starts or resumes afterwards is never paused again.
+	 */
+	const OPTION_103485_PAUSE_DONE       = 'mobo_core_image_refresh_103485_pause_done';
+	/** Set when the one-time pause stopped a running workflow (drives the notice). */
+	const OPTION_103485_PAUSED_AT        = 'mobo_core_image_refresh_103485_paused_at';
+	const ACTION_103485_DISMISS          = 'mobo_core_dismiss_image_refresh_103485_notice';
+
+	/**
 	 * Read one Source-scoped automation flag from durable storage, bypassing the
 	 * request-local settings cache, so a Stop pressed in another request is seen
 	 * between two units of work of a long-running worker request.
@@ -161,6 +175,10 @@ class Mobo_Core_Image_Refresh_Automation {
 	 * @return array
 	 */
 	public function start( $approve_delete = false ) {
+		/* An owner's Start/Resume is the decision the 10.34.85 pause asked for:
+		 * mark it done first so this workflow is never paused by it later. */
+		self::mark_103485_decided();
+
 		$previous = self::get_status();
 
 		/*
@@ -322,6 +340,143 @@ class Mobo_Core_Image_Refresh_Automation {
 	}
 
 	/**
+	 * 10.34.85 one-time pause for the current Connection (see OPTION_103485_*).
+	 * Uses the normal Stop switch (pause()): progress is kept and «ادامه نوسازی
+	 * تصاویر» resumes it. Runs at most once per Connection.
+	 *
+	 * @return bool True when this call paused a running workflow.
+	 */
+	public static function maybe_apply_103485_pause() {
+		/* Cheap cached read first (admin pages call this); fresh read only before acting. */
+		if ( '' !== (string) Mobo_Core_Settings::get( self::OPTION_103485_PAUSE_DONE, '' )
+			|| '' !== (string) self::fresh_setting( self::OPTION_103485_PAUSE_DONE, '' ) ) {
+			return false;
+		}
+		$enabled = in_array( strtolower( trim( (string) self::fresh_setting( self::OPTION_ENABLED, '0' ) ) ), array( '1', 'true', 'yes', 'on' ), true );
+		/* Mark first: even if pausing fails half-way, a later Start is never undone. */
+		Mobo_Core_Settings::update( self::OPTION_103485_PAUSE_DONE, (string) time(), false );
+		if ( ! $enabled ) {
+			return false;
+		}
+		( new self() )->pause( 'mobo-core-10.34.85-one-time-pause' );
+		Mobo_Core_Settings::update( self::OPTION_103485_PAUSED_AT, time(), false );
+		return true;
+	}
+
+	/** The owner decided (Start/Resume or dismiss): never pause again, hide the notice. @return void */
+	public static function mark_103485_decided() {
+		if ( '' === (string) self::fresh_setting( self::OPTION_103485_PAUSE_DONE, '' ) ) {
+			Mobo_Core_Settings::update( self::OPTION_103485_PAUSE_DONE, (string) time(), false );
+		}
+		if ( absint( self::fresh_setting( self::OPTION_103485_PAUSED_AT, 0 ) ) > 0 ) {
+			Mobo_Core_Settings::delete( self::OPTION_103485_PAUSED_AT );
+		}
+	}
+
+	/** @return void */
+	public static function register_hooks() {
+		add_action( 'admin_notices', array( __CLASS__, 'render_103485_notice' ) );
+		add_action( 'admin_post_' . self::ACTION_103485_DISMISS, array( __CLASS__, 'handle_103485_dismiss' ) );
+	}
+
+	/**
+	 * Run $callback once per enabled Connection (or once without Connections).
+	 *
+	 * @param callable $callback Receives the Connection row (or array()).
+	 * @return array<int,mixed> Results keyed by Connection id (0 = no repository).
+	 */
+	private static function for_each_connection( $callback ) {
+		$out = array();
+		if ( ! class_exists( 'Mobo_Core_Connection_Repository' ) || ! class_exists( 'Mobo_Core_Connection_Context' ) ) {
+			$out[0] = call_user_func( $callback, array() );
+			return $out;
+		}
+		foreach ( (array) Mobo_Core_Connection_Repository::list_enabled() as $row ) {
+			$id = is_array( $row ) ? absint( $row['id'] ?? 0 ) : 0;
+			if ( $id <= 0 ) {
+				continue;
+			}
+			$out[ $id ] = Mobo_Core_Connection_Context::run(
+				$id,
+				static function () use ( $callback, $row ) {
+					return call_user_func( $callback, $row );
+				}
+			);
+		}
+		return $out;
+	}
+
+	/**
+	 * Connections whose workflow the 10.34.85 pause stopped and that still await
+	 * the owner's decision. Also applies the pause on the first admin page view
+	 * after the upgrade, so the notice is there before the next cron tick.
+	 *
+	 * @return array<int,string> Connection display names.
+	 */
+	public static function connections_paused_by_103485() {
+		$names = array();
+		foreach ( self::for_each_connection(
+			static function ( $row ) {
+				self::maybe_apply_103485_pause();
+				if ( absint( Mobo_Core_Settings::get( self::OPTION_103485_PAUSED_AT, 0 ) ) <= 0 ) {
+					return null;
+				}
+				$id = is_array( $row ) ? absint( $row['id'] ?? 0 ) : 0;
+				return is_array( $row ) && '' !== trim( (string) ( $row['display_name'] ?? '' ) ) ? trim( (string) $row['display_name'] ) : ( $id > 0 ? 'اتصال #' . $id : '' );
+			}
+		) as $id => $name ) {
+			if ( null !== $name ) {
+				$names[ $id ] = (string) $name;
+			}
+		}
+		return $names;
+	}
+
+	/**
+	 * Owner-facing notice text (testable without output).
+	 *
+	 * @param array<int,string> $names Connection names.
+	 * @return string
+	 */
+	public static function notice_103485_text( $names ) {
+		$names = array_filter( array_map( 'strval', (array) $names ) );
+		$scope = count( $names ) > 1 ? ' (اتصال‌ها: ' . implode( '، ', $names ) . ')' : '';
+		return 'نوسازی خودکار تصاویر متوقف شد' . $scope . '؛ در این نسخه خطایی رفع شد که این فرایند را در مرحله‌ی اول نگه می‌داشت. با فعال‌سازی دوباره، تصاویر محصولات از ابتدا دوباره از منبع دانلود و به WebP تبدیل می‌شوند و فضای دیسک تا تأیید حذف تصاویر قدیمی موقتاً بیشتر می‌شود. تصمیم با شماست: برای ادامه، در «موبو ← تنظیمات پیشرفته ← نوسازی تصاویر» دکمه «ادامه نوسازی تصاویر» را بزنید؛ اگر فعلاً لازم نیست، این پیام را ببندید.';
+	}
+
+	/** admin_notices callback. @return void */
+	public static function render_103485_notice() {
+		if ( ! function_exists( 'current_user_can' ) || ! current_user_can( 'manage_options' ) ) {
+			return;
+		}
+		$names = self::connections_paused_by_103485();
+		if ( empty( $names ) ) {
+			return;
+		}
+		$tab     = admin_url( 'admin.php?page=mobo-core&view=advanced&tab=image-refresh' );
+		$dismiss = wp_nonce_url( admin_url( 'admin-post.php?action=' . self::ACTION_103485_DISMISS ), self::ACTION_103485_DISMISS );
+		echo '<div class="notice notice-warning"><p><strong>' . esc_html( 'موبو:' ) . '</strong> ' . esc_html( self::notice_103485_text( $names ) ) . '</p>';
+		echo '<p><a class="button button-primary" href="' . esc_url( $tab ) . '">' . esc_html( 'رفتن به «نوسازی تصاویر»' ) . '</a> ';
+		echo '<a class="button" href="' . esc_url( $dismiss ) . '">' . esc_html( 'فعلاً متوقف بماند؛ این پیام را ببند' ) . '</a></p></div>';
+	}
+
+	/** admin-post: hide the notice; the workflow stays paused until the owner resumes it. @return void */
+	public static function handle_103485_dismiss() {
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_die( esc_html__( 'شما دسترسی لازم را ندارید.', 'mobo-core' ) );
+		}
+		check_admin_referer( self::ACTION_103485_DISMISS );
+		self::for_each_connection(
+			static function () {
+				self::mark_103485_decided();
+				return true;
+			}
+		);
+		wp_safe_redirect( wp_get_referer() ? wp_get_referer() : admin_url() );
+		exit;
+	}
+
+	/**
 	 * Explicit administrator approval for permanent deletion of proven old
 	 * attachments/files in the CURRENT generation only.
 	 *
@@ -457,6 +612,9 @@ class Mobo_Core_Image_Refresh_Automation {
 		if ( class_exists( 'Mobo_Core_Upgrade_Coordinator' ) && Mobo_Core_Upgrade_Coordinator::is_active() ) {
 			return array_merge( Mobo_Core_Upgrade_Coordinator::paused_result( 'image-refresh-automation' ), array( 'progressed' => false, 'needsContinuation' => false ) );
 		}
+
+		/* 10.34.85: before any work, the one-time pause of a workflow left on. */
+		self::maybe_apply_103485_pause();
 
 		if ( self::is_paused( true ) ) {
 			return array(

@@ -6,10 +6,12 @@
  *  [10] image-refresh status reads scan state where the service writes it,
  *  [11] Reprice counts products skipped without the new price,
  *  [27] storage-migration notice: product title + Persian reason,
- *  [28] money-mode notice: تومان/ریال, warning tone, price check hint,
+ *  [28] money-mode notice: تومان/ریال, neutral info, no push to conversion,
  *  [29] product-pricing policy messages shown in Persian,
  *  [30] fixed-profit summary has a unit,
  *  [31] Reprice/Recategorize texts and counts.
+ * Review follow-ups: M4 one-time image-refresh pause, L4 Array.isArray,
+ * L8 currency event stays open while a Reprice skipped products.
  *
  * Run: php tests-dev/ui-audit-c-test.php
  * PHP 7.4 compatible.
@@ -26,6 +28,7 @@ require_once $t_inc . 'class-mobo-core-reprice-queue.php';
 require_once $t_inc . 'class-mobo-core-recategorize-queue.php';
 require_once $t_inc . 'class-mobo-core-storage-backfill.php';
 require_once $t_inc . 'class-mobo-core-money-legacy-mode.php';
+require_once $t_inc . 'class-mobo-core-image-refresh-automation.php';
 
 $A     = 'Mobo_Core_Admin';
 $G     = 'Mobo_Core_Store_Currency_Guard';
@@ -86,6 +89,38 @@ t_check( false === strpos( $q_src, "Mobo_Core_State_Store::get( 'mobo_core_image
 $auto_src = (string) file_get_contents( $t_inc . 'class-mobo-core-image-refresh-automation.php' );
 t_check( false !== strpos( $auto_src, "\$limit     = Mobo_Core_Settings::get_int( 'mobo_core_image_refresh_per_run', 2, 1, 20 );" ) && false !== strpos( $auto_src, "\$operation = \$service->enqueue_legacy_images( \$scan_limit );" ), 'automation keeps its throttles: enqueue per scan_limit, downloads per per_run (<= 20)' );
 
+echo "\n[M4] one-time image-refresh pause on 10.34.85\n";
+$IA = 'Mobo_Core_Image_Refresh_Automation';
+t_reset();
+Mobo_Core_Connection_Repository::$rows[2] = t_connection_row( 2, 'IRT' );
+t_setting( $IA::OPTION_ENABLED, '1', 2 ); // Connection 2 left the workflow on; Connection 1 never enabled it.
+$tick = Mobo_Core_Connection_Context::run( 2, function () { return ( new Mobo_Core_Image_Refresh_Automation() )->run_tick( 'test' ); } );
+$c2 = function ( $key, $fallback = '' ) { return Mobo_Core_Connection_Context::run( 2, function () use ( $key, $fallback ) { return Mobo_Core_Settings::get( $key, $fallback ); } ); };
+t_check( 'paused' === $tick['status'] && empty( $tick['progressed'] ), 'first tick on 10.34.85 pauses before doing any work' );
+t_check( '0' === (string) $c2( $IA::OPTION_ENABLED, '' ) && '1' === (string) $c2( $IA::OPTION_PAUSED, '' ), 'uses the normal Stop switch (enabled off, paused on)' );
+t_check( absint( $c2( $IA::OPTION_103485_PAUSED_AT, 0 ) ) > 0 && '' !== (string) $c2( $IA::OPTION_103485_PAUSE_DONE, '' ), 'pause recorded once, notice flag set' );
+$names = $IA::connections_paused_by_103485();
+t_same( array( 2 => 'اتصال #2' ), $names, 'notice lists only the Connection that was paused' );
+t_check( '' !== (string) Mobo_Core_Connection_Context::run( 1, function () { return Mobo_Core_Settings::get( 'mobo_core_image_refresh_103485_pause_done', '' ); } ) && '1' !== (string) Mobo_Core_Connection_Context::run( 1, function () { return Mobo_Core_Settings::get( 'mobo_core_image_refresh_automation_paused', '' ); } ), 'a Connection that never enabled it is only marked, not paused' );
+$text = $IA::notice_103485_text( $names );
+t_check( false !== strpos( $text, 'نوسازی خودکار تصاویر متوقف شد' ) && false !== strpos( $text, 'از ابتدا دوباره از منبع دانلود و به WebP تبدیل می‌شوند' ) && false !== strpos( $text, 'فضای دیسک' ) && false !== strpos( $text, '«ادامه نوسازی تصاویر»' ), 'notice explains the re-download, disk use and the real resume button' );
+t_check( false !== strpos( $admin, "( \$automation_paused ? 'ادامه نوسازی تصاویر' :" ) && false !== strpos( $admin, "'image-refresh' => 'نوسازی تصاویر'," ), 'quoted button and tab labels are real' );
+/* Owner resumes: start() marks the decision before anything else. */
+Mobo_Core_Connection_Context::run( 2, function () { return ( new Mobo_Core_Image_Refresh_Automation() )->start(); } );
+t_same( 0, absint( $c2( $IA::OPTION_103485_PAUSED_AT, 0 ) ), 'Start/Resume hides the notice' );
+t_setting( $IA::OPTION_ENABLED, '1', 2 );
+t_setting( $IA::OPTION_PAUSED, '0', 2 );
+t_same( false, Mobo_Core_Connection_Context::run( 2, function () { return Mobo_Core_Image_Refresh_Automation::maybe_apply_103485_pause(); } ), 'after the owner re-enabled it, it is never paused again' );
+t_check( '1' === (string) $c2( $IA::OPTION_ENABLED, '' ) && '0' === (string) $c2( $IA::OPTION_PAUSED, '' ), '... and stays enabled' );
+t_same( array(), $IA::connections_paused_by_103485(), 'no notice afterwards' );
+/* Fresh 10.34.85 site: the owner starts it before any tick; the first tick must not pause it. */
+t_reset();
+Mobo_Core_Connection_Context::run( 1, function () { return ( new Mobo_Core_Image_Refresh_Automation() )->start(); } );
+t_setting( $IA::OPTION_ENABLED, '1', 1 );
+t_same( false, $IA::maybe_apply_103485_pause(), 'a workflow started on 10.34.85 is not paused by the upgrade step' );
+$ia_src = (string) file_get_contents( $t_inc . 'class-mobo-core-image-refresh-automation.php' );
+t_check( false !== strpos( $ia_src, "/* 10.34.85: before any work, the one-time pause of a workflow left on. */\n\t\tself::maybe_apply_103485_pause();" ) && false !== strpos( $admin, 'Mobo_Core_Image_Refresh_Automation::register_hooks();' ), 'pause runs at the top of run_tick(); notice hooks registered' );
+
 echo "\n[11] Reprice: skipped without new price\n";
 $R = 'Mobo_Core_Reprice_Queue';
 $st = array( 'status' => 'running' );
@@ -103,6 +138,21 @@ t_check( false !== strpos( $r_src, "'skippedNoPrice'    => \$skipped_no_price," 
 t_check( false !== strpos( $admin, "sprintf( 'محصولات ردشده بدون اعمال قیمت: %d', \$skipped_no_price )" ), 'card shows «محصولات ردشده بدون اعمال قیمت: N»' );
 t_check( false !== strpos( $admin, 'Mobo_Core_Reprice_Queue::COMPLETED_WITH_SKIPS_LABEL' ) && false !== strpos( $admin, "\$this->reprice_status_label( \$state, \$skipped_no_price )" ) && false !== strpos( $admin, "isset( \$status['skippedNoPrice'] ) ? absint( \$status['skippedNoPrice'] ) : 0 );" ), 'status label (page and AJAX) says completed with skipped products' );
 t_check( false === strpos( $admin, 'لزوماً خطای حل‌نشده نیست' ), 'misleading failed-count note replaced' );
+t_check( false === strpos( $admin, '$.isArray(' ) && false !== strpos( $admin, 'Array.isArray(status.skippedNoPriceIds)' ), 'L4: polling uses Array.isArray (jQuery 4 has no $.isArray)' );
+
+echo "\n[L8] currency event stays open while a Reprice skipped products\n";
+t_reset();
+$GLOBALS['t_currency'] = 'IRR';
+update_option( $G::OPTION_EVENT, $G::evaluate_change( 'IRT', 'IRR', null, 1000 ) );
+$G::note_reprice_completed( 1, 2000, 3 );
+$ev = $G::current_event();
+t_check( is_array( $ev ) && 3 === $ev['repriceSkipped']['1'] && empty( $ev['repricedConnections']['1'] ), 'a run that skipped 3 products keeps the event open' );
+t_check( false !== strpos( $G::skipped_note_fa( $ev ), '3 محصول بدون اعمال قیمت جدید رد شد' ), 'notice names the skipped count' );
+t_check( $G::implicit_follow_store_allowed(), 'open event keeps pricing following the store currency (nothing blocked)' );
+$G::note_reprice_completed( 1, 2500, 0 );
+t_same( null, $G::current_event(), 'a later clean run closes it' );
+t_check( false !== strpos( $r_src, "absint( isset( \$state['skippedNoPrice'] ) ? \$state['skippedNoPrice'] : 0 )" ), 'Reprice passes its skipped count to the guard' );
+t_check( false !== strpos( $guard_src = (string) file_get_contents( $t_inc . 'class-mobo-core-store-currency-guard.php' ), '$skipped_note = self::skipped_note_fa( $event );' ), 'notice renders the follow-up line' );
 
 echo "\n[27] storage-migration notice\n";
 $B = 'Mobo_Core_Storage_Backfill';
@@ -118,11 +168,12 @@ echo "\n[28] money-mode notice\n";
 $L = 'Mobo_Core_Money_Legacy_Mode';
 t_same( 'تومان', $L::unit_label( 'IRT' ), 'IRT -> تومان' );
 t_same( 'ریال', $L::unit_label( 'irr' ), 'IRR -> ریال' );
-t_check( false !== strpos( $L::expected_price_hint( 'IRR', 'IRT' ), 'به ریال) تقسیم بر 10' ), 'IRR source, IRT store: source price / 10' );
-t_check( false !== strpos( $L::expected_price_hint( 'IRT', 'IRR' ), 'ضرب در 10' ), 'IRT source, IRR store: source price x 10' );
 $l_src = (string) file_get_contents( $t_inc . 'class-mobo-core-money-legacy-mode.php' );
-t_check( false !== strpos( $l_src, "\$out[] = array( 'type' => 'warning'," ) && false !== strpos( $l_src, '«فعال‌سازی تبدیل ارز با ارز مقصد بالا»' ), 'warning tone and the real checkbox label' );
-t_check( false !== strpos( $admin, 'فعال‌سازی تبدیل ارز با ارز مقصد بالا (قیمت‌ها تغییر می‌کنند)' ), 'quoted checkbox label exists' );
+preg_match( "/legacyPassthrough'\\] \\) \\) \\{(.*?)continue;/s", $l_src, $pt );
+$pt = isset( $pt[1] ) ? $pt[1] : '';
+t_check( '' !== $pt && false !== strpos( $pt, "'type' => 'info'" ), 'M5: passthrough notice is neutral info again' );
+t_check( false !== strpos( $pt, 'پنل موبو' ) && false !== strpos( $pt, 'پشتیبانی موبو' ) && false !== strpos( $pt, 'self::unit_label(' ), 'M5: compare with the Mobo panel, contact support if unsure, Persian unit names' );
+t_check( false === strpos( $pt, 'تبدیل ارز' ) && false === strpos( $pt, 'اشتباه' ) && ! method_exists( $L, 'expected_price_hint' ), 'M5: does not tell the owner to enable conversion or call prices wrong' );
 
 echo "\n[29] product-pricing messages in Persian\n";
 $m = $A::pricing_policy_message_fa( 'Pricing override request could not be persisted durably.' );

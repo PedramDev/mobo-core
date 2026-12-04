@@ -81,6 +81,10 @@ class Mobo_Core_Admin {
 		if ( class_exists( 'Mobo_Core_Storage_Backfill' ) && method_exists( 'Mobo_Core_Storage_Backfill', 'register_hooks' ) ) {
 			Mobo_Core_Storage_Backfill::register_hooks();
 		}
+		/* 10.34.85: one-time image-refresh pause notice (owner decides to resume). */
+		if ( class_exists( 'Mobo_Core_Image_Refresh_Automation' ) && method_exists( 'Mobo_Core_Image_Refresh_Automation', 'register_hooks' ) ) {
+			Mobo_Core_Image_Refresh_Automation::register_hooks();
+		}
 		/* Data health: "سلامت داده" tab handlers, AJAX slices, hourly tick schedule. */
 		Mobo_Core_Data_Health_Admin::register_hooks();
 		add_action( 'admin_menu', array( $this, 'register_menu' ) );
@@ -14090,7 +14094,7 @@ https://source.example/products/test-product/
 							if (skippedNoPrice > 0) {
 								$skippedSummary.find('strong').text('محصولات ردشده بدون اعمال قیمت: ' + skippedNoPrice);
 								$skippedSummary.find('[data-mobo-reprice-skipped-text]').text(' قیمت جدید روی این محصولات اعمال نشد (خطای تکراری یا قفل همگام‌سازی که آزاد نشد). قیمت آن‌ها را بررسی کنید و در صورت نیاز اجرای جدید را شروع کنید.');
-								var skippedIds = $.isArray(status.skippedNoPriceIds) ? status.skippedNoPriceIds : [];
+								var skippedIds = Array.isArray(status.skippedNoPriceIds) ? status.skippedNoPriceIds : [];
 								$skippedSummary.find('[data-mobo-reprice-skipped-ids]').text(skippedIds.length ? 'شناسه‌ها: ' + skippedIds.join('، ') + (skippedNoPrice > skippedIds.length ? ' …' : '') : '').toggle(skippedIds.length > 0);
 								$skippedSummary.show();
 							} else {
