@@ -147,6 +147,7 @@ Mobo Core always clears WooCommerce product transients, WordPress post/object ca
 
 = 10.34.86 =
 * Admin pages, order notes and admin e-mails now name the Source by the brand name the Backend provisions for each Connection, instead of a fixed «موبو». Texts shoppers see are unchanged, and shopper messages never show a Source brand.
+* The plugin's own name in the admin is now neutral: the menu is «همگام‌سازی منبع», notice prefixes «موبو:» are gone, and the vendor team is «پشتیبانی پلاگین».
 * Checkout tab: corrected help texts (the pre-payment Source cart check is not forced by automatic ordering; external validation outages never stop checkout; the Source shipping method comes from the WooCommerce method mapping).
 * Removed the legacy "update addresses and build checkout city files" tool and its weekly background sync; orders already resolve addresses through the central Backend.
 

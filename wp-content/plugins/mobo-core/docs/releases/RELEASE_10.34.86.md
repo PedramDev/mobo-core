@@ -20,8 +20,6 @@ only texts change, plus one retired background sync.
     - admin pages use the selected Connection.
   - Left unchanged on purpose:
     - texts shoppers see;
-    - «موبو» as the plugin's own name (admin menu, «موبو:» notice prefixes, vendor
-      support);
     - strings that other code matches;
     - the Portal settings labels, which feed `settingsHash`.
   - Shopper safety: `shopper_safe_message()` now also neutralises any enabled
@@ -31,6 +29,22 @@ only texts change, plus one retired background sync.
     - on a single-Connection site no order is inspected to build a label;
     - multi-Connection admin notices read the owner captured on the line items,
       cached per order list.
+- **The plugin's own name is neutral (owner decision).**
+  - Admin menu, submenu and admin bar: «همگام‌سازی منبع». Menu paths in texts follow
+    the same name.
+  - Page titles are the tab label.
+  - The «موبو:» / «موبوکور:» prefixes on notices, order notes and admin e-mail
+    subjects are removed.
+  - Plugin internals say «پلاگین» or «افزونه».
+  - The vendor team is «پشتیبانی پلاگین».
+  - The orders-list column header is «منبع».
+  - Still «موبو», with the reason for each:
+    - strings that code matches: the shopper filter, «غیرموبو», the stored legacy
+      zone/class names and the old mixed-cart default;
+    - the two Portal settings labels;
+    - the customer cart-compare messages and the SMS order-type labels, which wait
+      for the owner;
+    - dead legacy shipping code.
 - **Checkout tab help texts corrected:**
   - Automatic ordering does not force the pre-payment Source cart check. It checks
     the Source cart only when it submits the order
