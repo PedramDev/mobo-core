@@ -1494,7 +1494,11 @@ class Mobo_Core_Admin {
 		$webhook_checked_label = $this->dashboard_checked_label( $webhook_checked_at );
 		$wallet_supported      = ! empty( $wallet_status['supported'] );
 		$wallet_runtime_ready  = ! empty( $wallet_status['runtimeReady'] );
-		$wallet_has_issue      = $wallet_runtime_ready && ( ! empty( $wallet_status['lastError'] ) || ( ! empty( $wallet_status['enabled'] ) && ! empty( $wallet_status['smsLastError'] ) ) );
+		/* UI audit 4: a stored balance at or below the alert threshold is an issue
+		 * (last saved reading only; no wallet API call on page load). */
+		$wallet_low            = $wallet_runtime_ready && ! empty( $wallet_status['enabled'] ) && ! empty( $wallet_status['hasBalance'] )
+			&& is_numeric( $wallet_status['lastBalance'] ?? null ) && (float) $wallet_status['lastBalance'] <= (float) ( $wallet_status['threshold'] ?? 0 );
+		$wallet_has_issue      = $wallet_runtime_ready && ( ! empty( $wallet_status['lastError'] ) || ( ! empty( $wallet_status['enabled'] ) && ! empty( $wallet_status['smsLastError'] ) ) || $wallet_low );
 		$sync_has_issue        = ! empty( $status['lastError'] ) || ! empty( $status['lastTransientError'] );
 		$dashboard_has_active_issue = $legacy_repair_required
 			|| 'is-success' !== $service_summary_class

@@ -666,7 +666,7 @@ final class Mobo_Core_Order_Price_Review {
 		}
 
 		echo '<div class="notice notice-warning"><p><strong>' . esc_html( 'موبو: سفارش‌های زیر به‌دلیل اختلاف قیمت Source نیازمند بررسی دستی هستند.' ) . '</strong> ';
-		echo esc_html( 'خرید خودکار و پرداخت از کیف پول برای این سفارش‌ها انجام نشد. پس از بررسی، از کادر «ثبت سفارش در موبو» در صفحه سفارش، ارسال مجدد را انجام دهید.' ) . '</p><ul style="list-style:disc;margin-right:20px;">';
+		echo esc_html( 'خرید خودکار و پرداخت از کیف پول برای این سفارش‌ها انجام نشد. پس از بررسی، در صفحه سفارش و در کادر «ثبت سفارش در موبو» دکمه «بررسی کردم؛ خرید با قیمت فعلی Source» را بزنید.' ) . '</p><ul style="list-style:disc;margin-right:20px;">';
 		foreach ( $rows as $order ) {
 			$order_id    = absint( $order->get_id() );
 			$dismiss_url = wp_nonce_url(
@@ -727,7 +727,7 @@ final class Mobo_Core_Order_Price_Review {
 		$lines   = array_merge( $lines, self::describe_mismatches( $mismatches, $unit ) );
 		$lines[] = '';
 		$lines[] = 'پرداخت از کیف پول موبو انجام نشد و سفارشی در موبو ثبت نشده است. سایر سفارش‌ها به‌صورت عادی ادامه پیدا می‌کنند.';
-		$lines[] = 'پس از بررسی قیمت‌ها، در صفحه سفارش و در کادر «ثبت سفارش در موبو» می‌توانید ارسال مجدد را انجام دهید:';
+		$lines[] = 'پس از بررسی قیمت‌ها، در صفحه سفارش و در کادر «ثبت سفارش در موبو» دکمه «بررسی کردم؛ خرید با قیمت فعلی Source» را بزنید:';
 		$lines[] = $order->get_edit_order_url();
 		$lines[] = '';
 		$lines[] = 'این ایمیل فقط یک بار برای این سفارش ارسال می‌شود.';

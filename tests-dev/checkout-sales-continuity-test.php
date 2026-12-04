@@ -455,10 +455,10 @@ check( strpos( $src, "'cart_snapshot_failed', 'خواندن" ) < strpos( $src, "
 check( false !== strpos( $src, "if ( ! empty( \$money_status['requiresReprovision'] ) ) {" ), 'item 6: only a not-yet-provisioned contract defers; a real unit incompatibility still fails for the administrator' );
 
 $m = call( $cv, 'persian_submission_message', 'login_failed', 'Mobo storefront HTTP transport failed.' );
-check( 'ورود به حساب موبو انجام نشد (login_failed)' === $m, 'admin text: Persian label + code, English detail kept out of the note (' . $m . ')' );
+check( 'ورود به حساب موبو انجام نشد' === $m, 'admin text: Persian label only (UI audit 2: raw code stays in the technical details), English detail kept out of the note (' . $m . ')' );
 $m = call( $cv, 'persian_submission_message', 'order_currency_mismatch', 'ارز ثبت‌شده روی سفارش با ارز فعلی فروشگاه یکسان نیست؛ خرید موبو متوقف شد.' );
-check( false !== strpos( $m, '(order_currency_mismatch)' ) && false !== strpos( $m, ' — ' ), 'a Persian detail is appended' );
-check( false !== strpos( call( $cv, 'persian_submission_message', 'something_new', '' ), '(something_new)' ), 'unknown codes still get a Persian label and the code' );
+check( false === strpos( $m, 'order_currency_mismatch' ) && false !== strpos( $m, ' — ' ), 'a Persian detail is appended' );
+check( 'خطا در ثبت سفارش موبو' === call( $cv, 'persian_submission_message', 'something_new', '' ), 'unknown codes still get a Persian label (no raw code)' );
 
 /* B2-4 post-Checkout verification */
 $items_v = array( array( 'portalVariantId' => 77, 'quantity' => 2 ), array( 'portalVariantId' => 78, 'quantity' => 1 ) );
