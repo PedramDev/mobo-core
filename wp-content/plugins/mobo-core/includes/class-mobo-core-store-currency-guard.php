@@ -115,15 +115,39 @@ final class Mobo_Core_Store_Currency_Guard {
 		$to_label   = self::unit_label( $to );
 		$base = sprintf( 'ارز فروشگاه WooCommerce از «%1$s» به «%2$s» تغییر کرده است، اما قیمت محصولات موبو با «%1$s» نوشته شده‌اند.', $from_label, $to_label );
 		$factor = self::factor( $from, $to );
+		if ( null === $factor ) {
+			/* Unsupported pair: Reprice cannot convert, so the only fix is reverting the
+			 * WooCommerce currency (the event then clears itself). */
+			$detail = 'MoboCore این دو واحد پول را نمی‌تواند به هم تبدیل کند؛ بنابراین قیمت‌گذاری مجدد (Reprice) هم قیمت‌ها را درست نمی‌کند و به‌روزرسانی قیمت محصولات تا اصلاح ارز فروشگاه متوقف می‌ماند.';
+			$action = sprintf( 'MoboCore فروش را متوقف نمی‌کند و قیمت‌ها را خودکار تغییر نمی‌دهد. همین حالا در تنظیمات عمومی WooCommerce (بخش «واحد پول») ارز فروشگاه را به «%s» برگردانید؛ پس از آن این هشدار خودکار بسته می‌شود. اگر واقعاً ارز دیگری لازم دارید، قیمت محصولات را دستی اصلاح کنید.', $from_label );
+			return $base . ' ' . $detail . ' ' . $action;
+		}
 		if ( 10.0 === $factor ) {
 			$detail = sprintf( 'هر قیمت فعلی اکنون به‌عنوان %s خوانده می‌شود؛ یعنی همه قیمت‌ها ۱۰ برابر ارزان‌تر از مقدار واقعی نمایش و فروخته می‌شوند (مثلاً ۱۲٬۰۰۰٬۰۰۰ %s اکنون فقط ۱٬۲۰۰٬۰۰۰ %s ارزش دارد).', $to_label, $to_label, $from_label );
-		} elseif ( 0.1 === $factor ) {
-			$detail = sprintf( 'هر قیمت فعلی اکنون به‌عنوان %s خوانده می‌شود؛ یعنی همه قیمت‌ها ۱۰ برابر گران‌تر از مقدار واقعی نمایش داده می‌شوند.', $to_label );
 		} else {
-			$detail = 'این جفت ارز توسط MoboCore قابل تبدیل نیست؛ تا اصلاح ارز فروشگاه، به‌روزرسانی قیمت محصولات متوقف (fail-closed) می‌ماند.';
+			$detail = sprintf( 'هر قیمت فعلی اکنون به‌عنوان %s خوانده می‌شود؛ یعنی همه قیمت‌ها ۱۰ برابر گران‌تر از مقدار واقعی نمایش داده می‌شوند.', $to_label );
 		}
-		$action = 'MoboCore فروش را متوقف نمی‌کند و قیمت‌ها را خودکار تغییر نمی‌دهد. همین حالا از «تنظیمات MoboCore ← قیمت‌گذاری» گزینه «اعمال قیمت روی همه کاندیداها از ابتدا» (Reprice) را برای هر اتصال اجرا کنید تا قیمت‌ها با ارز جدید دوباره محاسبه شوند.';
+		$action = sprintf( 'MoboCore فروش را متوقف نمی‌کند و قیمت‌ها را خودکار تغییر نمی‌دهد. همین حالا در «موبو ← قیمت‌گذاری»، بخش «اعمال قیمت جدید روی محصولات موجود»، دکمه «اعمال قیمت روی همه کاندیداها از ابتدا» را برای هر اتصال بزنید تا قیمت‌ها با ارز جدید دوباره محاسبه شوند. اگر در «موبو ← تنظیمات محصول» هر دو گزینه «بروزرسانی قیمت از منبع» و «اعمال قیمت تخفیف منبع» خاموش باشند، این دکمه قیمت‌ها را تغییر نمی‌دهد؛ در آن صورت یکی از آن‌ها را روشن کنید یا قیمت‌ها را دستی اصلاح کنید. راه دیگر: ارز فروشگاه را در WooCommerce به «%s» برگردانید.', $from_label );
 		return $base . ' ' . $detail . ' ' . $action;
+	}
+
+	/**
+	 * Notice headline that matches the actual case.
+	 *
+	 * @param array $event Event.
+	 * @return string
+	 */
+	public static function headline_fa( $event ) {
+		$from   = self::unit( isset( $event['from'] ) ? $event['from'] : '' );
+		$to     = self::unit( isset( $event['to'] ) ? $event['to'] : '' );
+		$factor = self::factor( $from, $to );
+		if ( 10.0 === $factor ) {
+			return 'MoboCore: ارز فروشگاه بعد از همگام‌سازی تغییر کرده است — قیمت‌ها اکنون ۱۰ برابر ارزان‌تر از مقدار واقعی‌اند.';
+		}
+		if ( 0.1 === $factor ) {
+			return 'MoboCore: ارز فروشگاه بعد از همگام‌سازی تغییر کرده است — قیمت‌ها اکنون ۱۰ برابر گران‌تر از مقدار واقعی‌اند.';
+		}
+		return sprintf( 'MoboCore: ارز فروشگاه بعد از همگام‌سازی به «%s» تغییر کرده است — این واحد قابل تبدیل نیست؛ ارز فروشگاه را به «%s» برگردانید.', self::unit_label( $to ), self::unit_label( $from ) );
 	}
 
 	/** @return array|null Active event. */
@@ -272,10 +296,13 @@ final class Mobo_Core_Store_Currency_Guard {
 			return;
 		}
 		$dismiss = wp_nonce_url( admin_url( 'admin-post.php?action=mobo_core_dismiss_currency_change' ), 'mobo_core_dismiss_currency_change' );
-		$pricing = admin_url( 'admin.php?page=mobo-core&tab=pricing' );
-		echo '<div class="notice notice-error"><p><strong>' . esc_html( 'MoboCore: ارز فروشگاه بعد از همگام‌سازی تغییر کرده است — قیمت‌ها اشتباه‌اند.' ) . '</strong></p>';
+		$supported = null !== self::factor( isset( $event['from'] ) ? $event['from'] : '', isset( $event['to'] ) ? $event['to'] : '' );
+		$primary   = $supported
+			? array( admin_url( 'admin.php?page=mobo-core&tab=pricing' ), 'رفتن به «موبو ← قیمت‌گذاری»' )
+			: array( admin_url( 'admin.php?page=wc-settings&tab=general' ), 'رفتن به تنظیمات ارز WooCommerce' );
+		echo '<div class="notice notice-error"><p><strong>' . esc_html( self::headline_fa( $event ) ) . '</strong></p>';
 		echo '<p>' . esc_html( self::message_fa( $event ) ) . '</p>';
-		echo '<p><a class="button button-primary" href="' . esc_url( $pricing ) . '">' . esc_html( 'رفتن به قیمت‌گذاری و اجرای Reprice' ) . '</a> ';
+		echo '<p><a class="button button-primary" href="' . esc_url( $primary[0] ) . '">' . esc_html( $primary[1] ) . '</a> ';
 		echo '<a class="button" href="' . esc_url( $dismiss ) . '">' . esc_html( 'قیمت‌ها را دستی اصلاح کرده‌ام؛ این هشدار را ببند' ) . '</a></p></div>';
 	}
 
@@ -314,7 +341,9 @@ final class Mobo_Core_Store_Currency_Guard {
 		if ( '' === $to ) {
 			return;
 		}
-		$subject = '[MoboCore] ارز فروشگاه تغییر کرد — قیمت‌ها نیاز به Reprice دارند';
+		$subject = null !== self::factor( isset( $event['from'] ) ? $event['from'] : '', isset( $event['to'] ) ? $event['to'] : '' )
+			? '[MoboCore] ارز فروشگاه تغییر کرد — قیمت‌ها باید دوباره محاسبه شوند'
+			: '[MoboCore] ارز فروشگاه تغییر کرد — ارز فروشگاه را برگردانید';
 		$body = self::message_fa( $event ) . "\n\n" . 'سایت: ' . home_url( '/' );
 		$sent = wp_mail( $to, $subject, $body );
 		if ( $sent ) {

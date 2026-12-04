@@ -248,21 +248,62 @@ final class Mobo_Core_Money_Legacy_Mode {
 			$status = Mobo_Core_Money_Policy::compatibility_status( $id, true );
 			$name   = '' !== (string) ( $row['display_name'] ?? '' ) ? (string) $row['display_name'] : 'اتصال #' . $id;
 			if ( ! empty( $status['legacyPassthrough'] ) ) {
-				$out[] = array( 'type' => 'info', 'text' => sprintf( '%s: واحد پول فروشگاه (%s) با واحد منبع (%s) یکسان نیست؛ مثل نسخه 10.33.67 قیمت خام منبع بدون تبدیل نوشته می‌شود و سفارش‌ها ارسال می‌شوند. تغییر این رفتار فقط با فعال‌سازی صریح «تبدیل ارز» در صفحه اتصال انجام می‌شود.', $name, (string) $status['storeUnit'], (string) $status['sourceUnit'] ) );
+				/* Raw Source prices are written without conversion while the units differ:
+				 * a price-unit mismatch, so a warning with a concrete check for the owner. */
+				$store_unit  = (string) $status['storeUnit'];
+				$source_unit = (string) $status['sourceUnit'];
+				$out[] = array( 'type' => 'warning', 'text' => sprintf( '%1$s: واحد پول فروشگاه (%2$s) با واحد قیمت‌های منبع (%3$s) یکسان نیست، اما مثل نسخه 10.33.67 قیمت خام منبع بدون تبدیل نوشته می‌شود و سفارش‌ها ارسال می‌شوند. قیمت چند محصول را کنترل کنید: قیمت پایه‌ی محصول در فروشگاه (پیش از سود) باید برابر %4$s باشد. اگر عدد قیمت فروشگاه با عدد قیمت منبع یکی است، قیمت‌ها اشتباه نمایش داده می‌شوند؛ در این صورت در صفحه «اتصال و لایسنس» گزینه «فعال‌سازی تبدیل ارز با ارز مقصد بالا» را فعال کنید (قیمت‌ها تغییر می‌کنند).', $name, self::unit_label( $store_unit ), self::unit_label( $source_unit ), self::expected_price_hint( $source_unit, $store_unit ) ) );
 				continue;
 			}
 			if ( ! empty( $status['compatible'] ) || ! in_array( (string) $status['code'], array( 'money_unit_mismatch', 'store_money_unit_unknown' ), true ) ) {
 				continue;
 			}
-			$store_label = '' !== (string) $status['storeUnit'] ? (string) $status['storeUnit'] : strtoupper( self::raw_store_currency() );
-			$pricing_ok  = ! is_wp_error( Mobo_Core_Money_Policy::pricing_conversion_context( $id ) );
+			$store_label  = self::unit_label( '' !== (string) $status['storeUnit'] ? (string) $status['storeUnit'] : strtoupper( self::raw_store_currency() ) );
+			$source_label = self::unit_label( (string) $status['sourceUnit'] );
+			$pricing_ok   = ! is_wp_error( Mobo_Core_Money_Policy::pricing_conversion_context( $id ) );
 			$out[] = array(
 				'type' => 'error',
 				'text' => $pricing_ok
-					? sprintf( '%s: قیمت‌ها با تبدیل ارز (%s به %s) همگام می‌شوند، اما ثبت خودکار سفارش در منبع به‌دلیل یکسان نبودن واحد پول متوقف است.', $name, (string) $status['sourceUnit'], $store_label )
-					: sprintf( '%s: همگام‌سازی قیمت و ثبت خودکار سفارش موبو متوقف است، چون واحد پول فروشگاه (%s) با واحد منبع (%s) یکسان نیست. واحد پول WooCommerce را %s کنید یا در صفحه «اتصال و لایسنس» تبدیل ارز را صریحاً فعال کنید (قیمت‌ها تغییر می‌کنند؛ قواعد قیمت خود را بازبینی کنید).', $name, $store_label, (string) $status['sourceUnit'], (string) $status['sourceUnit'] ),
+					? sprintf( '%s: قیمت‌ها با تبدیل ارز (%s به %s) همگام می‌شوند، اما ثبت خودکار سفارش در منبع به‌دلیل یکسان نبودن واحد پول متوقف است.', $name, $source_label, $store_label )
+					: sprintf( '%s: همگام‌سازی قیمت و ثبت خودکار سفارش موبو متوقف است، چون واحد پول فروشگاه (%s) با واحد منبع (%s) یکسان نیست. واحد پول WooCommerce را %s کنید یا در صفحه «اتصال و لایسنس» تبدیل ارز را صریحاً فعال کنید (قیمت‌ها تغییر می‌کنند؛ قواعد قیمت خود را بازبینی کنید).', $name, $store_label, $source_label, $source_label ),
 			);
 		}
 		return $out;
+	}
+
+	/** IRR multiple of each known Iranian unit. @var array<string,int> */
+	private static $irr_multiple = array( 'IRR' => 1, 'IRT' => 10, 'IRHR' => 1000, 'IRHT' => 10000 );
+
+	/**
+	 * Persian unit name (تومان/ریال …); an unknown code is returned as is.
+	 *
+	 * @param string $unit Unit code.
+	 * @return string
+	 */
+	public static function unit_label( $unit ) {
+		$unit   = strtoupper( trim( (string) $unit ) );
+		$labels = array( 'IRT' => 'تومان', 'IRR' => 'ریال', 'IRHT' => 'هزار تومان', 'IRHR' => 'هزار ریال' );
+		return isset( $labels[ $unit ] ) ? $labels[ $unit ] : $unit;
+	}
+
+	/**
+	 * "Source price × factor" hint for the owner's manual price check.
+	 *
+	 * @param string $source_unit Source unit code.
+	 * @param string $store_unit  Store unit code.
+	 * @return string
+	 */
+	public static function expected_price_hint( $source_unit, $store_unit ) {
+		$source_unit = strtoupper( trim( (string) $source_unit ) );
+		$store_unit  = strtoupper( trim( (string) $store_unit ) );
+		$source      = self::unit_label( $source_unit );
+		if ( ! isset( self::$irr_multiple[ $source_unit ], self::$irr_multiple[ $store_unit ] ) ) {
+			return sprintf( 'قیمت همان محصول در منبع (به %s) پس از تبدیل به واحد فروشگاه', $source );
+		}
+		$factor = self::$irr_multiple[ $source_unit ] / self::$irr_multiple[ $store_unit ];
+		if ( $factor >= 1 ) {
+			return sprintf( 'قیمت همان محصول در منبع (به %s) ضرب در %s', $source, number_format( $factor, 0, '.', ',' ) );
+		}
+		return sprintf( 'قیمت همان محصول در منبع (به %s) تقسیم بر %s', $source, number_format( 1 / $factor, 0, '.', ',' ) );
 	}
 }

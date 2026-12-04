@@ -857,7 +857,9 @@ class Mobo_Core_Admin {
 		if ( isset( $this->product_list_pricing_summary_cache[ $connection_id ] ) ) {
 			return $this->product_list_pricing_summary_cache[ $connection_id ];
 		}
-		$reader = static function () {
+		/* Same unit label as the «مبلغ سود ثابت» settings field (store currency). */
+		$unit_label = $this->store_currency_label();
+		$reader = static function () use ( $unit_label ) {
 			$type = sanitize_key( (string) Mobo_Core_Settings::get( 'mobo_price_type', 'static-price' ) );
 			if ( 'static-percentage' === $type ) {
 				return 'سیاست عمومی این اتصال: سود درصدی ' . (string) Mobo_Core_Settings::get( 'global_additional_percentage', '0' ) . '%';
@@ -872,7 +874,7 @@ class Mobo_Core_Admin {
 				}
 				return 'سیاست عمومی این اتصال: قیمت‌گذاری پویا (' . $active . ' بازه فعال)';
 			}
-			return 'سیاست عمومی این اتصال: سود مبلغ ثابت +' . (string) Mobo_Core_Settings::get( 'global_additional_price', '0' );
+			return 'سیاست عمومی این اتصال: سود مبلغ ثابت +' . (string) Mobo_Core_Settings::get( 'global_additional_price', '0' ) . ' ' . $unit_label;
 		};
 		$summary = $connection_id > 0 && class_exists( 'Mobo_Core_Connection_Context' )
 			? Mobo_Core_Connection_Context::run( $connection_id, $reader )
@@ -915,12 +917,15 @@ class Mobo_Core_Admin {
 			$post_states['mobo_core_pricing_override'] = '<span class="mobo-pricing-state" title="سود اختصاصی این محصول">سود اختصاصی +' . esc_html( (string) ( $pricing['value'] ?? '' ) ) . '%</span>';
 		}
 		if ( ! empty( $pricing['error'] ) ) {
-			$post_states['mobo_core_pricing_error'] = '<span class="mobo-pricing-error-state" title="' . esc_attr( $pricing['error'] ) . '">خطای سیاست قیمت</span>';
+			$error_fa    = self::pricing_policy_message_fa( (string) $pricing['error'] );
+			$error_title = $error_fa['text'] . ( '' !== $error_fa['technical'] ? ' | متن فنی: ' . $error_fa['technical'] : '' );
+			$post_states['mobo_core_pricing_error'] = '<span class="mobo-pricing-error-state" title="' . esc_attr( $error_title ) . '">خطای سیاست قیمت</span>';
 		}
 		if ( ! empty( $pricing['pending'] ) ) {
 			$pending_title = 'درخواست قیمت‌گذاری منتظر اجرای امن است';
 			if ( '' !== (string) ( $pricing['pendingError'] ?? '' ) ) {
-				$pending_title .= ' — آخرین خطا: ' . (string) $pricing['pendingError'];
+				$pending_fa     = self::pricing_policy_message_fa( (string) $pricing['pendingError'] );
+				$pending_title .= ' — آخرین خطا: ' . $pending_fa['text'] . ( '' !== $pending_fa['technical'] ? ' | متن فنی: ' . $pending_fa['technical'] : '' );
 			}
 			$post_states['mobo_core_pricing_pending'] = '<span class="mobo-pricing-pending-state" title="' . esc_attr( $pending_title ) . '">قیمت‌گذاری در صف</span>';
 		}
@@ -1039,10 +1044,64 @@ class Mobo_Core_Admin {
 			document.getElementById('mobo-pricing-cancel').addEventListener('click',closeModal);
 			modal.addEventListener('click',function(e){if(e.target===modal)closeModal();});
 			document.addEventListener('keydown',function(e){if(e.key==='Escape'&&modal.style.display!=='none'){e.preventDefault();closeModal();}});
-			save.addEventListener('click',function(){var m=mode(), v=value.value;if(m==='custom'&&(v===''||isNaN(Number(v))||Number(v)<0||Number(v)>10000)){msg.textContent='درصد سود باید عددی بین ۰ تا ۱۰۰۰۰ باشد.';msg.style.cssText='display:block;margin:10px 0;padding:8px 10px;border-radius:6px;background:#fcf0f1;color:#8a2424';return;}save.disabled=true;msg.textContent='در حال ذخیره و قیمت‌گذاری…';msg.style.cssText='display:block;margin:10px 0;padding:8px 10px;border-radius:6px;background:#f0f6fc;color:#135e96';var body=new URLSearchParams({action:'mobo_core_save_product_pricing_override',nonce:'<?php echo esc_js( $nonce ); ?>',product_id:String(pid),mode:m,value:v});fetch(ajaxurl,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/x-www-form-urlencoded; charset=UTF-8'},body:body.toString()}).then(function(r){return r.json();}).then(function(r){if(!r||!r.success)throw new Error(r&&r.data&&r.data.message?r.data.message:'ذخیره انجام نشد.');msg.textContent=r.data.message||'ذخیره شد.';msg.style.cssText='display:block;margin:10px 0;padding:8px 10px;border-radius:6px;background:#edfaef;color:#166534';setTimeout(function(){window.location.reload();},650);}).catch(function(err){msg.textContent=err.message||'خطا در ذخیره.';msg.style.cssText='display:block;margin:10px 0;padding:8px 10px;border-radius:6px;background:#fcf0f1;color:#8a2424';save.disabled=false;});});
+			save.addEventListener('click',function(){var m=mode(), v=value.value;if(m==='custom'&&(v===''||isNaN(Number(v))||Number(v)<0||Number(v)>10000)){msg.textContent='درصد سود باید عددی بین ۰ تا ۱۰۰۰۰ باشد.';msg.style.cssText='display:block;margin:10px 0;padding:8px 10px;border-radius:6px;background:#fcf0f1;color:#8a2424';return;}save.disabled=true;msg.textContent='در حال ذخیره و قیمت‌گذاری…';msg.style.cssText='display:block;margin:10px 0;padding:8px 10px;border-radius:6px;background:#f0f6fc;color:#135e96';var body=new URLSearchParams({action:'mobo_core_save_product_pricing_override',nonce:'<?php echo esc_js( $nonce ); ?>',product_id:String(pid),mode:m,value:v});fetch(ajaxurl,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/x-www-form-urlencoded; charset=UTF-8'},body:body.toString()}).then(function(r){return r.json();}).then(function(r){if(!r||!r.success){var fe=new Error(r&&r.data&&r.data.message?r.data.message:'ذخیره انجام نشد.');fe.code=r&&r.data?[r.data.code||'',r.data.technical||''].filter(Boolean).join(' — '):'';throw fe;}msg.textContent=r.data.message||'ذخیره شد.';msg.style.cssText='display:block;margin:10px 0;padding:8px 10px;border-radius:6px;background:#edfaef;color:#166534';setTimeout(function(){window.location.reload();},650);}).catch(function(err){msg.textContent=err.message||'خطا در ذخیره.';if(err.code){var fc=document.createElement('small');fc.style.cssText='display:block;margin-top:4px;color:#646970';fc.textContent='کد پشتیبانی: '+err.code;msg.appendChild(fc);}msg.style.cssText='display:block;margin:10px 0;padding:8px 10px;border-radius:6px;background:#fcf0f1;color:#8a2424';save.disabled=false;});});
 		})();
 		</script>
 		<?php
+	}
+
+	/**
+	 * Persian display text for a product-pricing policy message
+	 * (Mobo_Core_Product_Pricing_Policy keeps English internal messages). Display
+	 * only; the policy logic is unchanged. Known sentences are translated in
+	 * place; a message that still has no Persian text gets a generic Persian line
+	 * and the original goes to 'technical' (title attribute / muted support code).
+	 *
+	 * @param string $message Policy message (may join several sentences).
+	 * @return array{text:string,technical:string}
+	 */
+	public static function pricing_policy_message_fa( $message ) {
+		$message = trim( (string) $message );
+		if ( '' === $message ) {
+			return array( 'text' => '', 'technical' => '' );
+		}
+		$retry_save = 'سود اختصاصی را دوباره ذخیره کنید.';
+		$map = array(
+			'Product pricing override enabled flag is malformed.'   => 'اطلاعات ذخیره‌شده‌ی سود اختصاصی این محصول خراب است (وضعیت فعال/غیرفعال نامعتبر).',
+			'Product pricing override metadata is malformed.'       => 'اطلاعات ذخیره‌شده‌ی سود اختصاصی این محصول خراب است.',
+			'Product is invalid.'                                   => 'محصول نامعتبر است.',
+			'Excluded Mobo products cannot be repriced.'            => 'محصول مستثنا از همگام‌سازی قابل قیمت‌گذاری نیست.',
+			'Only Mobo-owned products can use this pricing override.' => 'سود اختصاصی فقط برای محصولات موبویی قابل استفاده است.',
+			'Pricing override mode is invalid.'                     => 'نوع قیمت‌گذاری انتخاب‌شده نامعتبر است.',
+			'Product Connection ownership is unavailable; pricing override was not queued.' => 'اتصال مالک این محصول مشخص نیست؛ درخواست قیمت‌گذاری ثبت نشد.',
+			'Product Connection ownership is unavailable; pending pricing override cannot run.' => 'اتصال مالک این محصول مشخص نیست؛ درخواست قیمت‌گذاری در صف اجرا نشد.',
+			'The selected Connection does not own this product; pricing override was blocked.' => 'این محصول متعلق به اتصال انتخاب‌شده نیست؛ قیمت‌گذاری انجام نشد.',
+			'Custom profit percentage must be a number between 0 and 10000.' => 'درصد سود باید عددی بین ۰ تا ۱۰۰۰۰ باشد.',
+			'Pricing override request could not be encoded durably.' => 'درخواست قیمت‌گذاری ذخیره نشد؛ دوباره تلاش کنید.',
+			'Pricing override request could not be persisted durably.' => 'درخواست قیمت‌گذاری ذخیره نشد؛ دوباره تلاش کنید.',
+			'Pending product pricing request identity or mode is malformed.' => 'درخواست در صف قیمت‌گذاری این محصول خراب است؛ ' . $retry_save,
+			'Pending product pricing request is malformed.'         => 'درخواست در صف قیمت‌گذاری این محصول خراب است؛ ' . $retry_save,
+			'Pending product pricing percentage is malformed.'      => 'درصد سود درخواست در صف خراب است؛ ' . $retry_save,
+			'Pending product pricing request does not match durable Connection ownership.' => 'درخواست در صف با اتصال مالک فعلی محصول نمی‌خواند؛ ' . $retry_save,
+			'Product pricing override could not be cleared durably.' => 'حذف سود اختصاصی ذخیره نشد؛ دوباره تلاش کنید.',
+			'Pending product pricing override is invalid.'          => 'درخواست در صف قیمت‌گذاری نامعتبر است؛ ' . $retry_save,
+			'Product pricing override could not be persisted durably.' => 'سود اختصاصی ذخیره نشد؛ دوباره تلاش کنید.',
+			'Shared product lock identity is unavailable.'          => 'شناسه‌ی قفل محصول در دسترس نیست؛ دوباره خودکار تلاش می‌شود.',
+			'Product lock is busy.'                                 => 'محصول در حال همگام‌سازی است؛ پس از آزاد شدن دوباره خودکار تلاش می‌شود.',
+			'Pending request cleanup could not be verified.'        => 'پاک شدن درخواست قبلی تأیید نشد.',
+			'Scheduled pricing override Connection ownership does not match the durable product owner.' => 'اتصال درخواست زمان‌بندی‌شده با اتصال مالک محصول یکی نیست.',
+			'Pricing override attempt limit reached.'               => 'تعداد تلاش‌های اعمال سود اختصاصی به حد مجاز رسید.',
+			'Product repricing failed.'                             => 'قیمت‌گذاری مجدد محصول انجام نشد.',
+			'Active pricing policy rollback could not be verified.' => 'بازگردانی سیاست قیمت قبلی تأیید نشد.',
+		);
+		$text = strtr( $message, $map );
+		/* Reprice family failure for a product without a valid stored Source price. */
+		$text = (string) preg_replace( '/Stored Mobo source price is invalid for object (\d+)(?::[^\x{0600}-\x{06FF}]*)?/u', 'قیمت منبع ذخیره‌شده برای مورد $1 نامعتبر است یا وجود ندارد. ', $text );
+		$text = trim( $text );
+		if ( ! preg_match( '/[\x{0600}-\x{06FF}]/u', $text ) ) {
+			return array( 'text' => 'خطای داخلی در سیاست قیمت این محصول؛ برای پشتیبانی، متن فنی را ارسال کنید.', 'technical' => $message );
+		}
+		return array( 'text' => $text, 'technical' => $text !== $message ? $message : '' );
 	}
 
 	/** Secure AJAX endpoint for the durable parent-level pricing request. */
@@ -1075,16 +1134,21 @@ class Mobo_Core_Admin {
 			return Mobo_Core_Product_Pricing_Policy::request( $product_id, $mode, $value );
 		};
 		$result = class_exists( 'Mobo_Core_Connection_Context' ) ? Mobo_Core_Connection_Context::run( $owner_id, $runner ) : call_user_func( $runner );
-		if ( is_wp_error( $result ) ) { wp_send_json_error( array( 'message' => $result->get_error_message() ), 400 ); }
+		if ( is_wp_error( $result ) ) {
+			$fa = self::pricing_policy_message_fa( $result->get_error_message() );
+			wp_send_json_error( array( 'message' => $fa['text'], 'code' => sanitize_key( (string) $result->get_error_code() ), 'technical' => $fa['technical'] ), 400 );
+		}
 		$result = is_array( $result ) ? $result : array();
 		/* A failed apply is reported as a failure (it was shown as "applied to 0" or
 		 * "queued"): with a retry scheduled it says so, otherwise nothing will retry it. */
 		if ( empty( $result['success'] ) ) {
-			$reason = sanitize_text_field( (string) ( $result['message'] ?? $result['status'] ?? '' ) );
+			$status_code = sanitize_key( (string) ( $result['status'] ?? 'failed' ) );
+			$fa          = self::pricing_policy_message_fa( sanitize_text_field( (string) ( $result['message'] ?? '' ) ) );
+			$reason      = $fa['text'];
 			$message = ! empty( $result['queued'] )
 				? 'قیمت‌گذاری این محصول اکنون انجام نشد و دوباره خودکار تلاش می‌شود' . ( '' !== $reason ? ': ' . $reason : '.' )
 				: 'قیمت‌گذاری این محصول انجام نشد' . ( '' !== $reason ? ': ' . $reason : '.' );
-			wp_send_json_error( array( 'status' => sanitize_key( (string) ( $result['status'] ?? 'failed' ) ), 'message' => $message ), ! empty( $result['queued'] ) ? 409 : 500 );
+			wp_send_json_error( array( 'status' => $status_code, 'code' => $status_code, 'technical' => $fa['technical'], 'message' => $message ), ! empty( $result['queued'] ) ? 409 : 500 );
 		}
 		if ( ! empty( $result['queued'] ) ) {
 			wp_send_json_success( array( 'status' => 'queued', 'message' => 'درخواست ذخیره شد و برای اجرای امن پس از آزاد شدن قفل محصول در صف قرار گرفت.' ) );
@@ -5705,6 +5769,34 @@ type:{mobo_order_type_label}</textarea>
 	}
 
 	/**
+	 * Pricing-tab precedence texts. They follow the same flag as
+	 * Mobo_Core_Price_Calculator and the product-list modal: under the legacy
+	 * (10.33.67) precedence a parent percentage override wins over a variation's
+	 * fixed add-on. Text only; pricing itself is unchanged.
+	 *
+	 * @param bool $legacy_precedence Mobo_Core_Pricing_Legacy_Semantics::legacy_markup_precedence().
+	 * @return array<string,string>
+	 */
+	public static function pricing_precedence_texts( $legacy_precedence ) {
+		if ( $legacy_precedence ) {
+			return array(
+				'head'                  => 'یک روش قیمت‌گذاری عمومی انتخاب کنید. این فروشگاه در حالت سازگار با نسخه‌ی قبلی است: سود اختصاصی درصدی محصول/والد بالاترین اولویت را دارد و پس از آن سود اختصاصی هر واریانت اعمال می‌شود.',
+				'order'                 => 'ترتیب اعمال قیمت (حالت سازگار با نسخه‌ی قبلی): سود اختصاصی درصدی محصول/والد ← سود اختصاصی واریانت ← سیاست عمومی این صفحه.',
+				'guide_variation_title' => 'اولویت سود اختصاصی (حالت سازگار با نسخه‌ی قبلی)',
+				'guide_variation'       => 'اگر برای محصول/والد سود اختصاصی درصدی ذخیره شده باشد، همان درصد روی همه‌ی واریانت‌های موبویی آن اعمال می‌شود و سود اختصاصی واریانت‌ها نادیده گرفته می‌شود. سود اختصاصی واریانت فقط وقتی اعمال می‌شود که والد سود اختصاصی درصدی نداشته باشد؛ در این حالت قانون عمومی برای همان واریانت نادیده گرفته می‌شود.',
+				'guide_product'         => 'درصد اختصاصی سطح محصول روی خود محصول و همه‌ی واریانت‌های موبویی آن اعمال می‌شود، حتی واریانتی که سود اختصاصی خودش را دارد.',
+			);
+		}
+		return array(
+			'head'                  => 'یک روش قیمت‌گذاری عمومی انتخاب کنید. سود اختصاصی هر واریانت، در صورت وجود، همیشه بالاترین اولویت را دارد.',
+			'order'                 => 'ترتیب اعمال قیمت: سود اختصاصی واریانت ← سود اختصاصی درصدی محصول/والد ← سیاست عمومی این صفحه.',
+			'guide_variation_title' => 'اولویت سود اختصاصی واریانت',
+			'guide_variation'       => 'اگر روی یک واریانت سود اختصاصی ذخیره شده باشد، هم سود اختصاصی درصدی والد و هم قانون عمومی برای همان واریانت نادیده گرفته می‌شوند.',
+			'guide_product'         => 'درصد اختصاصی سطح محصول روی خود محصول و واریانت‌های موبویی آن اعمال می‌شود، مگر واریانتی که سود اختصاصی خودش را داشته باشد.',
+		);
+	}
+
+	/**
 	 * Render pricing tab.
 	 *
 	 * @return void
@@ -5716,13 +5808,15 @@ type:{mobo_order_type_label}</textarea>
 		$reprice_running = 'running' === $reprice_state;
 		$reprice_cancelled = 'cancelled' === $reprice_state;
 		$reprice_invalidated = 'invalidated' === $reprice_state;
+		$legacy_precedence = class_exists( 'Mobo_Core_Pricing_Legacy_Semantics' ) && Mobo_Core_Pricing_Legacy_Semantics::legacy_markup_precedence();
+		$precedence_texts  = self::pricing_precedence_texts( $legacy_precedence );
 		?>
 		<form method="post" action="<?php echo esc_url( $this->admin_post_url() ); ?>" class="mobo-settings-form">
 			<input type="hidden" name="action" value="mobo_core_save_settings">
 			<input type="hidden" name="mobo_active_tab" value="pricing">
 			<?php wp_nonce_field( 'mobo_core_save_settings', 'mobo_core_nonce' ); ?>
 			<div class="mobo-card">
-				<div class="mobo-card-head"><h2>سیاست قیمت فروش</h2><p>یک روش قیمت‌گذاری عمومی انتخاب کنید. سود اختصاصی هر واریانت، در صورت وجود، همیشه بالاترین اولویت را دارد.</p></div>
+				<div class="mobo-card-head"><h2>سیاست قیمت فروش</h2><p><?php echo esc_html( $precedence_texts['head'] ); ?></p></div>
 				<?php if ( $reprice_running ) : ?>
 					<div class="mobo-message mobo-message-warning"><strong>سیاست قیمت موقتاً قفل است.</strong> اعمال قیمت روی کاتالوگ در حال اجراست؛ برای جلوگیری از قیمت‌گذاری یک اجرا با دو فرمول متفاوت، ابتدا عملیات را کامل یا متوقف کنید.</div>
 				<?php elseif ( $reprice_cancelled ) : ?>
@@ -5734,10 +5828,10 @@ type:{mobo_order_type_label}</textarea>
 					<?php $pricing_warning = $this->get_pricing_health_warning(); ?>
 					<?php if ( '' !== $pricing_warning ) : ?><div class="mobo-message mobo-message-warning"><strong>نیاز به بررسی:</strong> <?php echo esc_html( $pricing_warning ); ?></div><?php endif; ?>
 					<?php if ( $reprice_queue && ! $reprice_queue->price_updates_enabled() ) : ?>
-						<div class="mobo-message mobo-message-info"><strong>به‌روزرسانی قیمت از منبع خاموش است.</strong> سوئیچ‌های «بروزرسانی قیمت» و «قیمت مقایسه‌ای» در تب محصول خاموش‌اند؛ Reprice عمومی قیمت‌های دستی را تغییر نمی‌دهد. فقط سود اختصاصی که صریحاً برای یک محصول/واریانت ذخیره کنید اعمال می‌شود.</div>
+						<div class="mobo-message mobo-message-info"><strong>به‌روزرسانی قیمت از منبع خاموش است.</strong> گزینه‌های «بروزرسانی قیمت از منبع» و «اعمال قیمت تخفیف منبع» در تب «تنظیمات محصول» خاموش‌اند؛ Reprice عمومی قیمت‌های دستی را تغییر نمی‌دهد. فقط سود اختصاصی که صریحاً برای یک محصول/واریانت ذخیره کنید اعمال می‌شود.</div>
 					<?php endif; ?>
 					<?php $this->pricing_rules_ui(); ?>
-					<div class="mobo-note">ترتیب اعمال قیمت: سود اختصاصی واریانت ← سود اختصاصی درصدی محصول/والد ← سیاست عمومی این صفحه. بعد از تغییر سیاست عمومی، برای اعمال روی قیمت‌های موجود از بخش «اعمال قیمت جدید روی محصولات موجود» استفاده کنید.</div>
+					<div class="mobo-note"><?php echo esc_html( $precedence_texts['order'] ); ?> بعد از تغییر سیاست عمومی، برای اعمال روی قیمت‌های موجود از بخش «اعمال قیمت جدید روی محصولات موجود» استفاده کنید.</div>
 					<?php $this->save_button( 'ذخیره سیاست قیمت' ); ?>
 				</fieldset>
 			</div>
@@ -5752,8 +5846,8 @@ type:{mobo_order_type_label}</textarea>
 			<div class="mobo-admin-details__body">
 				<?php
 				$this->guide_box( 'راهنمای قیمت‌گذاری', array(
-					array( 'title' => 'اولویت سود اختصاصی واریانت', 'text' => 'اگر mobo_additional_price روی یک واریانت وجود داشته باشد، هم سود اختصاصی درصدی والد و هم قانون عمومی برای همان واریانت نادیده گرفته می‌شوند.' ),
-					array( 'title' => 'سود اختصاصی محصول', 'text' => 'درصد اختصاصی سطح محصول روی خود محصول و واریانت‌های موبویی آن اعمال می‌شود، مگر واریانتی که سود اختصاصی خودش را داشته باشد.' ),
+					array( 'title' => $precedence_texts['guide_variation_title'], 'text' => $precedence_texts['guide_variation'] ),
+					array( 'title' => 'سود اختصاصی محصول', 'text' => $precedence_texts['guide_product'] ),
 					array( 'title' => 'قوانین داینامیک', 'text' => 'بازه بر اساس price خام منبع انتخاب می‌شود، نه comparePrice. اولین قانون فعالِ منطبق اعمال می‌شود.' ),
 					array( 'title' => 'اعمال مجدد قیمت', 'text' => 'برای تغییر سود لازم نیست کل محصول دوباره از منبع دریافت شود؛ Reprice از قیمت خام ذخیره‌شده استفاده می‌کند.' ),
 				), 'قبل از اجرای عمومی، یک محصول ساده و یک محصول متغیر دارای سود اختصاصی واریانت را کنترل کنید.' );
@@ -8466,6 +8560,8 @@ https://source.example/products/test-product/
 		$total_available = ! isset( $status['totalAvailable'] ) || ! empty( $status['totalAvailable'] );
 		$total_label = $total_available ? number_format_i18n( isset( $status['total'] ) ? absint( $status['total'] ) : 0 ) : '—';
 		$failed_attempts = isset( $status['failed'] ) ? absint( $status['failed'] ) : 0;
+		$skipped_no_price = isset( $status['skippedNoPrice'] ) ? absint( $status['skippedNoPrice'] ) : 0;
+		$skipped_ids      = isset( $status['skippedNoPriceIds'] ) && is_array( $status['skippedNoPriceIds'] ) ? array_filter( array_map( 'absint', $status['skippedNoPriceIds'] ) ) : array();
 		?>
 		<div class="mobo-card" id="mobo-reprice-status-card" data-ajax-url="<?php echo esc_url( $this->admin_ajax_url() ); ?>" data-nonce="<?php echo esc_attr( wp_create_nonce( 'mobo_core_reprice_status' ) ); ?>" data-auto-refresh="<?php echo $is_running ? '1' : '0'; ?>">
 			<div class="mobo-card-head">
@@ -8488,7 +8584,7 @@ https://source.example/products/test-product/
 			<?php endif; ?>
 
 			<div class="mobo-status-grid">
-				<div class="mobo-status-box"><span>وضعیت</span><strong data-mobo-reprice-field="statusLabel"><?php echo esc_html( $this->reprice_status_label( $state ) ); ?></strong></div>
+				<div class="mobo-status-box"><span>وضعیت</span><strong data-mobo-reprice-field="statusLabel"><?php echo esc_html( $this->reprice_status_label( $state, $skipped_no_price ) ); ?></strong></div>
 				<div class="mobo-status-box"><span>کاندیدای اولیه</span><strong data-mobo-reprice-field="total"><?php echo esc_html( $total_label ); ?></strong></div>
 				<div class="mobo-status-box"><span>بررسی‌شده</span><strong data-mobo-reprice-field="processed"><?php echo esc_html( isset( $status['processed'] ) ? absint( $status['processed'] ) : 0 ); ?></strong></div>
 				<div class="mobo-status-box"><span>قیمت تغییرکرده</span><strong data-mobo-reprice-field="updated"><?php echo esc_html( isset( $status['updated'] ) ? absint( $status['updated'] ) : 0 ); ?></strong></div>
@@ -8529,8 +8625,14 @@ https://source.example/products/test-product/
 				<?php echo esc_html( isset( $status['lastMessage'] ) ? $status['lastMessage'] : '' ); ?>
 			</div>
 
+			<div class="mobo-message mobo-message-warning" data-mobo-reprice-skipped-summary style="<?php echo $skipped_no_price > 0 ? '' : 'display:none;'; ?>">
+				<strong><?php echo esc_html( sprintf( 'محصولات ردشده بدون اعمال قیمت: %d', $skipped_no_price ) ); ?></strong>
+				<span data-mobo-reprice-skipped-text><?php echo esc_html( $skipped_no_price > 0 ? ' قیمت جدید روی این محصولات اعمال نشد (خطای تکراری یا قفل همگام‌سازی که آزاد نشد). قیمت آن‌ها را بررسی کنید و در صورت نیاز اجرای جدید را شروع کنید.' : '' ); ?></span>
+				<small class="mobo-help" data-mobo-reprice-skipped-ids style="<?php echo empty( $skipped_ids ) ? 'display:none;' : ''; ?>"><?php echo esc_html( empty( $skipped_ids ) ? '' : 'شناسه‌ها: ' . implode( '، ', $skipped_ids ) . ( $skipped_no_price > count( $skipped_ids ) ? ' …' : '' ) ); ?></small>
+			</div>
+
 			<div class="mobo-message mobo-message-warning" data-mobo-reprice-failure-summary style="<?php echo $failed_attempts > 0 ? '' : 'display:none;'; ?>">
-				<?php echo esc_html( $failed_attempts > 0 ? sprintf( '%d تلاش ناموفق در این اجرا ثبت شده است. این شمارنده تاریخچه تلاش‌هاست و لزوماً خطای حل‌نشده نیست؛ جزئیات فنی را در بخش پایین ببینید.', $failed_attempts ) : '' ); ?>
+				<?php echo esc_html( $failed_attempts > 0 ? sprintf( '%d تلاش ناموفق در این اجرا ثبت شده است. هر محصول تا چند بار دوباره تلاش می‌شود؛ محصولاتی که در نهایت قیمت جدید نگرفتند در «محصولات ردشده بدون اعمال قیمت» شمرده می‌شوند. جزئیات فنی را در بخش پایین ببینید.', $failed_attempts ) : '' ); ?>
 			</div>
 
 			<?php if ( $is_running ) : ?>
@@ -8602,15 +8704,16 @@ https://source.example/products/test-product/
 	/**
 	 * Reprice status label.
 	 *
-	 * @param string $status Status.
+	 * @param string $status  Status.
+	 * @param int    $skipped Products skipped without the new price.
 	 * @return string
 	 */
-	private function reprice_status_label( $status ) {
+	private function reprice_status_label( $status, $skipped = 0 ) {
 		switch ( (string) $status ) {
 			case 'running':
 				return 'در حال اعمال قیمت';
 			case 'done':
-				return 'کامل شده';
+				return absint( $skipped ) > 0 && class_exists( 'Mobo_Core_Reprice_Queue' ) ? Mobo_Core_Reprice_Queue::COMPLETED_WITH_SKIPS_LABEL : 'کامل شده';
 			case 'cancelled':
 				return 'متوقف شده';
 			case 'invalidated':
@@ -11193,7 +11296,7 @@ https://source.example/products/test-product/
 			Mobo_Core_Self_Runner::kick( 'admin-reprice-status', false );
 		}
 
-		$status['statusLabel']  = $this->reprice_status_label( isset( $status['status'] ) ? $status['status'] : 'idle' );
+		$status['statusLabel']  = $this->reprice_status_label( isset( $status['status'] ) ? $status['status'] : 'idle', isset( $status['skippedNoPrice'] ) ? absint( $status['skippedNoPrice'] ) : 0 );
 		$status['percentLabel'] = $this->format_percent( isset( $status['percent'] ) ? (float) $status['percent'] : 0 );
 		$status['serverTime']   = Mobo_Core_Iran_Date::format( 'Y-m-d H:i:s' );
 
@@ -13833,9 +13936,23 @@ https://source.example/products/test-product/
 						var $failureSummary = $('[data-mobo-reprice-failure-summary]');
 						if ($failureSummary.length) {
 							if (failed > 0) {
-								$failureSummary.text(failed + ' تلاش ناموفق در این اجرا ثبت شده است. این شمارنده تاریخچه تلاش‌هاست و لزوماً خطای حل‌نشده نیست.').show();
+								$failureSummary.text(failed + ' تلاش ناموفق در این اجرا ثبت شده است. هر محصول تا چند بار دوباره تلاش می‌شود؛ محصولاتی که در نهایت قیمت جدید نگرفتند در «محصولات ردشده بدون اعمال قیمت» شمرده می‌شوند.').show();
 							} else {
 								$failureSummary.hide().text('');
+							}
+						}
+
+						var skippedNoPrice = parseInt(status.skippedNoPrice || 0, 10);
+						var $skippedSummary = $('[data-mobo-reprice-skipped-summary]');
+						if ($skippedSummary.length) {
+							if (skippedNoPrice > 0) {
+								$skippedSummary.find('strong').text('محصولات ردشده بدون اعمال قیمت: ' + skippedNoPrice);
+								$skippedSummary.find('[data-mobo-reprice-skipped-text]').text(' قیمت جدید روی این محصولات اعمال نشد (خطای تکراری یا قفل همگام‌سازی که آزاد نشد). قیمت آن‌ها را بررسی کنید و در صورت نیاز اجرای جدید را شروع کنید.');
+								var skippedIds = $.isArray(status.skippedNoPriceIds) ? status.skippedNoPriceIds : [];
+								$skippedSummary.find('[data-mobo-reprice-skipped-ids]').text(skippedIds.length ? 'شناسه‌ها: ' + skippedIds.join('، ') + (skippedNoPrice > skippedIds.length ? ' …' : '') : '').toggle(skippedIds.length > 0);
+								$skippedSummary.show();
+							} else {
+								$skippedSummary.hide();
 							}
 						}
 

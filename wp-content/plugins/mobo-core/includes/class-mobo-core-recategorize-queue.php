@@ -292,9 +292,12 @@ class Mobo_Core_Recategorize_Queue {
 
 		if ( empty( $ids ) ) {
 			$state['status']      = 'done';
-			$state['lastMessage'] = 'اعمال مجدد دسته‌بندی‌ها کامل شد.';
+			$state['lastMessage'] = self::done_message( $state );
 			$state['updatedAt']   = time();
 			$state['completedAt'] = time();
+			if ( absint( $state['failedProducts'] ) <= 0 ) {
+				$state['lastError'] = '';
+			}
 			if ( ! $this->persist_state_verified( $state ) ) {
 				return array( 'processed' => 0, 'updated' => 0, 'failed' => 0, 'remaining' => true, 'status' => 'checkpoint-failed', 'checkpointFailed' => true );
 			}
@@ -358,7 +361,7 @@ class Mobo_Core_Recategorize_Queue {
 				}
 			} catch ( Throwable $e ) {
 				$failed++;
-				$state['lastError'] = 'Recategorize internal exception (' . sanitize_key( get_class( $e ) ) . ').';
+				$state['lastError'] = sprintf( 'دسته‌بندی محصول %d با خطای داخلی ناموفق بود (کد: %s).', $post_id, sanitize_key( get_class( $e ) ) );
 				Mobo_Core_Logger::error( 'Mobo Core recategorize failed for product ' . $post_id . ': internal exception (' . sanitize_key( get_class( $e ) ) . ').' );
 				if ( class_exists( 'Mobo_Core_Error_Log' ) ) {
 					Mobo_Core_Error_Log::capture_exception( 'job.recategorize', $e, array( 'itemId' => $post_id ) );
@@ -373,6 +376,9 @@ class Mobo_Core_Recategorize_Queue {
 					break;
 				}
 				unset( $state['failureAttempts'][ $key ] );
+				/* "failed" counts attempts (up to max_attempts per product); this counts
+				 * products that were given up, which is what the admin card shows. */
+				$state['failedProducts'] = absint( $state['failedProducts'] ) + 1;
 				$processed++;
 				$state['lastPostId'] = max( absint( $state['lastPostId'] ), $post_id );
 			}
@@ -389,7 +395,7 @@ class Mobo_Core_Recategorize_Queue {
 				$checkpoint['lastMessage'] = sprintf( 'در حال اعمال مجدد دسته‌بندی؛ آخرین محصول بررسی‌شده: %d', $post_id );
 				if ( ! $this->persist_state_verified( $checkpoint ) ) {
 					$checkpoint_failed = true;
-					$state['lastError'] = 'Queue checkpoint could not be persisted durably.';
+					$state['lastError'] = 'وضعیت صف به‌صورت پایدار ذخیره نشد؛ در اجرای بعد دوباره تلاش می‌شود.';
 					break;
 				}
 				$last_checkpoint_at = microtime( true );
@@ -401,14 +407,17 @@ class Mobo_Core_Recategorize_Queue {
 		$state['skipped']     = absint( $state['skipped'] ) + $skipped;
 		$state['failed']      = absint( $state['failed'] ) + $failed;
 		$state['updatedAt']   = time();
-		$state['lastMessage'] = sprintf( 'در این مرحله %d محصول بررسی شد؛ %d محصول تغییر کرد، %d محصول رد شد.', $processed, $updated, $skipped );
+		$state['lastMessage'] = sprintf( 'در این مرحله %d محصول بررسی شد؛ %d محصول تغییر کرد، %d محصول بدون تغییر ماند.', $processed, $updated, $skipped );
 
 		$remaining = $paused_for_upgrade || $budget_exhausted || $retry_blocked || $checkpoint_failed || count( $ids ) >= $limit;
 
 		if ( ! $remaining ) {
 			$state['status']      = 'done';
-			$state['lastMessage'] = 'اعمال مجدد دسته‌بندی‌ها کامل شد.';
+			$state['lastMessage'] = self::done_message( $state );
 			$state['completedAt'] = time();
+			if ( absint( $state['failedProducts'] ) <= 0 ) {
+				$state['lastError'] = ''; // A clean run must not keep showing an old error.
+			}
 		}
 
 		if ( ! $this->persist_state_verified( $state ) ) {
@@ -534,7 +543,10 @@ class Mobo_Core_Recategorize_Queue {
 			'processed'      => $processed,
 			'updated'        => absint( $state['updated'] ),
 			'skipped'        => absint( $state['skipped'] ),
-			'failed'         => absint( $state['failed'] ),
+			/* Products given up after the retry limit (the card's «ناموفق»); the raw
+			 * attempt counter stays available as failedAttempts. */
+			'failed'         => absint( $state['failedProducts'] ),
+			'failedAttempts' => absint( $state['failed'] ),
 			'lastPostId'     => absint( $state['lastPostId'] ),
 			'percent'        => $percent,
 			'lastMessage'    => (string) $state['lastMessage'],
@@ -1302,6 +1314,7 @@ class Mobo_Core_Recategorize_Queue {
 			'updated'     => 0,
 			'skipped'     => 0,
 			'failed'      => 0,
+			'failedProducts' => 0,
 			'total'       => 0,
 			'lastError'   => '',
 			'lastMessage' => '',
@@ -1313,6 +1326,20 @@ class Mobo_Core_Recategorize_Queue {
 		);
 
 		return array_merge( $defaults, $state );
+	}
+
+	/**
+	 * Final Persian message of a run.
+	 *
+	 * @param array $state State.
+	 * @return string
+	 */
+	public static function done_message( $state ) {
+		$failed_products = absint( isset( $state['failedProducts'] ) ? $state['failedProducts'] : 0 );
+		if ( $failed_products > 0 ) {
+			return sprintf( 'اعمال مجدد دسته‌بندی‌ها تمام شد، اما دسته‌بندی %d محصول پس از چند تلاش ناموفق ماند و تغییر نکرد.', $failed_products );
+		}
+		return 'اعمال مجدد دسته‌بندی‌ها کامل شد.';
 	}
 
 	/**

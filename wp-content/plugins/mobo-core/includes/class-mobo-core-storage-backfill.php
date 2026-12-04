@@ -572,6 +572,67 @@ final class Mobo_Core_Storage_Backfill {
 		return 'mirror_failed';
 	}
 
+	/**
+	 * Plain Persian explanation of a stored reason code (the code itself stays
+	 * available for support in a muted spot).
+	 *
+	 * @param string $code Reason code.
+	 * @return string
+	 */
+	public static function reason_fa( $code ) {
+		$code = sanitize_key( (string) $code );
+		$map  = array(
+			'invalid_identity'             => 'شناسه‌ی منبع این مورد ناقص یا نامعتبر است',
+			'repository_write_failed'      => 'نوشتن در جدول ذخیره‌سازی جدید انجام نشد',
+			'internal_exception'           => 'خطای داخلی هنگام انتقال',
+			'mirror_failed'                => 'انتقال به ذخیره‌سازی جدید انجام نشد',
+			'quarantined_by_earlier_build' => 'نسخه‌ی قبلی افزونه این مورد را کنار گذاشته بود',
+		);
+		return isset( $map[ $code ] ) ? $map[ $code ] : 'انتقال به ذخیره‌سازی جدید انجام نشد';
+	}
+
+	/**
+	 * Product title for owner-facing text (a variation's parent title is used by
+	 * get_the_title). Falls back to the supplier identifier, then the post ID.
+	 *
+	 * @param int    $post_id Product/variation ID.
+	 * @param string $guid    Supplier identifier.
+	 * @return string
+	 */
+	public static function object_title( $post_id, $guid = '' ) {
+		$post_id = absint( $post_id );
+		$title   = $post_id > 0 && function_exists( 'get_the_title' ) ? trim( html_entity_decode( strip_tags( (string) get_the_title( $post_id ) ), ENT_QUOTES, 'UTF-8' ) ) : '';
+		if ( '' !== $title ) {
+			return $title;
+		}
+		return '' !== (string) $guid ? (string) $guid : sprintf( 'شناسه %d', $post_id );
+	}
+
+	/**
+	 * HTML: product title linked to its edit screen (the parent for a variation),
+	 * with the reason code muted. Everything is escaped here.
+	 *
+	 * @param array $entry Blocked/excluded entry.
+	 * @return string
+	 */
+	private static function object_html( $entry ) {
+		$post_id = absint( $entry['postId'] ?? 0 );
+		$title   = self::object_title( $post_id, (string) ( $entry['guid'] ?? '' ) );
+		$edit_id = $post_id;
+		if ( 'variation' === ( $entry['kind'] ?? '' ) && function_exists( 'wp_get_post_parent_id' ) ) {
+			$parent  = absint( wp_get_post_parent_id( $post_id ) );
+			$edit_id = $parent > 0 ? $parent : $post_id;
+		}
+		$link = $edit_id > 0 && function_exists( 'get_edit_post_link' ) ? (string) get_edit_post_link( $edit_id, 'raw' ) : '';
+		$html = '«' . esc_html( $title ) . '»';
+		return '' !== $link ? '<a href="' . esc_url( $link ) . '">' . $html . '</a>' : $html;
+	}
+
+	/** Muted support details (IDs and reason code). @return string HTML. */
+	private static function support_html( $entry ) {
+		return ' <small style="color:#646970">' . esc_html( sprintf( '(شناسه %d، شناسه منبع %s، کد: %s)', absint( $entry['postId'] ?? 0 ), (string) ( $entry['guid'] ?? '' ), (string) ( $entry['reason'] ?? '' ) ) ) . '</small>';
+	}
+
 	/** @return string Per-Connection option name. */
 	private static function scoped_option( $base ) {
 		return $base . '_' . ( null !== self::$scope_override ? self::$scope_override : self::connection_id() );
@@ -614,7 +675,7 @@ final class Mobo_Core_Storage_Backfill {
 					'object_type' => 'site',
 					'object_id'   => 'backfill_blocked',
 					'origin'      => 'migration',
-					'title'       => sprintf( 'ارتقای پایگاه داده منتظر یک %s است: «%s» (شناسه %d) پس از %d تلاش به ذخیره‌سازی جدید منتقل نمی‌شود (علت: %s). فروشگاه عادی کار می‌کند؛ از اعلان مدیریت «تلاش دوباره» یا «کنار گذاشتن» را بزنید', 'variation' === $entry['kind'] ? 'تنوع' : 'محصول', $entry['guid'], $entry['postId'], $entry['attempts'], $entry['reason'] ),
+					'title'       => sprintf( 'ارتقای پایگاه داده منتظر یک %s است: «%s» (شناسه %d) پس از %d تلاش به ذخیره‌سازی جدید منتقل نمی‌شود (علت: %s). فروشگاه عادی کار می‌کند؛ از اعلان مدیریت «تلاش دوباره همین حالا» یا «کنار گذاشتن این محصول از ارتقا» را بزنید', 'variation' === $entry['kind'] ? 'تنوع' : 'محصول', self::object_title( $entry['postId'], $entry['guid'] ), $entry['postId'], $entry['attempts'], self::reason_fa( $entry['reason'] ) ),
 					'detail'      => 'Custom-storage backfill is blocked on one legacy map row; it keeps retrying with backoff (<= 10 min). An administrator can retry it now or exclude it.',
 					'data'        => $entry,
 				)
@@ -686,7 +747,7 @@ final class Mobo_Core_Storage_Backfill {
 					'object_type' => 'variation' === ( $entry['kind'] ?? '' ) ? 'variation' : 'product',
 					'object_id'   => (string) absint( $entry['postId'] ?? 0 ),
 					'origin'      => 'migration',
-					'title'       => sprintf( 'این محصول از انتقال داده کنار گذاشته شده و تا رفع مشکل فروخته نمی‌شود: «%s» (شناسه %d، علت: %s)', (string) ( $entry['guid'] ?? '' ), absint( $entry['postId'] ?? 0 ), (string) ( $entry['reason'] ?? '' ) ),
+					'title'       => sprintf( 'این محصول از انتقال داده کنار گذاشته شده و تا رفع مشکل فروخته نمی‌شود: «%s» (شناسه %d، علت: %s)', self::object_title( absint( $entry['postId'] ?? 0 ), (string) ( $entry['guid'] ?? '' ) ), absint( $entry['postId'] ?? 0 ), self::reason_fa( (string) ( $entry['reason'] ?? '' ) ) ),
 					'detail'      => 'Excluded from the custom-storage migration by an administrator; kept off sale (no Source order is possible) until a retry mirrors it.',
 					'data'        => $entry,
 				)
@@ -1573,13 +1634,19 @@ final class Mobo_Core_Storage_Backfill {
 		}
 		echo '<div class="notice notice-error"><p><strong>' . esc_html( 'موبو: انتقال محصولات به ذخیره‌سازی جدید' ) . '</strong></p>';
 		if ( is_array( $blocked ) ) {
-			echo '<p>' . esc_html( sprintf( 'ارتقای پایگاه داده منتظر %s «%s» (شناسه %d) است که پس از %d تلاش منتقل نمی‌شود (علت: %s). فروشگاه، سفارش‌ها و همگام‌سازی عادی کار می‌کنند و انتقال هر چند دقیقه خودکار دوباره امتحان می‌شود.', 'variation' === ( $blocked['kind'] ?? '' ) ? 'تنوع' : 'محصول', (string) ( $blocked['guid'] ?? '' ), absint( $blocked['postId'] ?? 0 ), absint( $blocked['attempts'] ?? 0 ), (string) ( $blocked['reason'] ?? '' ) ) ) . '</p>';
+			echo '<p>' . esc_html( sprintf( 'ارتقای پایگاه داده منتظر این %s است که پس از %d تلاش منتقل نمی‌شود: ', 'variation' === ( $blocked['kind'] ?? '' ) ? 'تنوع' : 'محصول', absint( $blocked['attempts'] ?? 0 ) ) )
+				. self::object_html( $blocked ) // Escaped inside.
+				. esc_html( sprintf( ' — علت: %s. فروشگاه، سفارش‌ها و همگام‌سازی عادی کار می‌کنند و انتقال هر چند دقیقه خودکار دوباره امتحان می‌شود.', self::reason_fa( (string) ( $blocked['reason'] ?? '' ) ) ) )
+				. self::support_html( $blocked ) . '</p>';
 			self::action_button( self::ACTION_RETRY, absint( $blocked['mapId'] ?? 0 ), 'تلاش دوباره همین حالا', true );
 			self::action_button( self::ACTION_EXCLUDE, absint( $blocked['mapId'] ?? 0 ), 'کنار گذاشتن این محصول از ارتقا' );
 			echo '<p class="description">' . esc_html( 'کنار گذاشتن: داده‌های فعلی این محصول نگه داشته می‌شود و ارتقا کامل می‌شود، ولی این محصول تا رفع مشکل از فروش خارج می‌شود (موجودی تغییر نمی‌کند) تا هیچ سفارشی بدون خرید از منبع ثبت نشود.' ) . '</p>';
 		}
 		foreach ( array_slice( $excluded, 0, 20, true ) as $map_id => $entry ) {
-			echo '<p>' . esc_html( sprintf( 'این محصول از انتقال داده کنار گذاشته شده و تا رفع مشکل فروخته نمی‌شود: «%s» (شناسه %d، علت: %s).', (string) ( $entry['guid'] ?? '' ), absint( $entry['postId'] ?? 0 ), (string) ( $entry['reason'] ?? '' ) ) ) . ' ';
+			echo '<p>' . esc_html( 'این محصول از انتقال داده کنار گذاشته شده و تا رفع مشکل فروخته نمی‌شود: ' )
+				. self::object_html( $entry ) // Escaped inside.
+				. esc_html( sprintf( ' — علت: %s.', self::reason_fa( (string) ( $entry['reason'] ?? '' ) ) ) )
+				. self::support_html( $entry ) . ' ';
 			self::action_button( self::ACTION_RETRY_EXCLUDED, absint( $map_id ), 'تلاش دوباره' );
 			echo '</p>';
 		}

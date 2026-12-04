@@ -30,6 +30,9 @@ class Mobo_Core_Reprice_Queue {
 	/** Consecutive "product busy" defers on one item before it is skipped. */
 	const BLOCKED_SKIP_LIMIT = 20;
 
+	/** Status label for a finished generation that skipped products without the new price. */
+	const COMPLETED_WITH_SKIPS_LABEL = 'کامل شده با محصولات ردشده';
+
 	/** Diagnostics job key. */
 	const DIAG_JOB = 'reprice';
 
@@ -187,6 +190,8 @@ class Mobo_Core_Reprice_Queue {
 			'budgetZeroStreak' => 0,
 			'batchLimitOverride' => 0,
 			'stalledReason'    => '',
+			'skippedNoPrice'   => 0,
+			'skippedNoPriceIds' => array(),
 		);
 
 		if ( ! $this->persist_state_verified( $state ) ) {
@@ -450,7 +455,7 @@ class Mobo_Core_Reprice_Queue {
 
 		if ( empty( $ids ) ) {
 			$state['status']      = 'done';
-			$state['lastMessage'] = 'اعمال مجدد سیاست قیمت‌گذاری کامل شد.';
+			$state['lastMessage'] = self::done_message( $state );
 			$state['updatedAt']   = time();
 			$state['completedAt'] = time();
 			if ( ! $this->persist_state_verified( $state ) ) {
@@ -519,6 +524,7 @@ class Mobo_Core_Reprice_Queue {
 					if ( $diag ) {
 						$diag->poison( $post_id, 'product-busy:' . $reason, absint( $state['blockedCount'] ) );
 					}
+					self::note_skipped_without_price( $state, $post_id );
 					$state['blockedItem']  = 0;
 					$state['blockedCount'] = 0;
 					$processed++;
@@ -546,7 +552,7 @@ class Mobo_Core_Reprice_Queue {
 				}
 			} catch ( Throwable $e ) {
 				$failed++;
-				$state['lastError'] = 'Reprice item ' . $post_id . ' failed (' . sanitize_key( get_class( $e ) ) . ').';
+				$state['lastError'] = sprintf( 'قیمت‌گذاری محصول %d با خطای داخلی ناموفق بود (کد: %s).', $post_id, sanitize_key( get_class( $e ) ) );
 				if ( $diag ) {
 					$diag->error( $e->getMessage(), $post_id, $e );
 				}
@@ -564,6 +570,7 @@ class Mobo_Core_Reprice_Queue {
 				if ( $diag ) {
 					$diag->poison( $post_id, 'exception:' . sanitize_key( get_class( $e ) ), $attempts );
 				}
+				self::note_skipped_without_price( $state, $post_id );
 				unset( $state['failureAttempts'][ $key ] );
 				$processed++;
 				$state['lastPostId'] = max( absint( $state['lastPostId'] ), $post_id );
@@ -587,7 +594,7 @@ class Mobo_Core_Reprice_Queue {
 				$checkpoint['lastMessage'] = sprintf( 'در حال اعمال مجدد قیمت؛ آخرین شناسه بررسی‌شده: %d', $post_id );
 				if ( ! $this->persist_state_verified( $checkpoint ) ) {
 					$checkpoint_failed = true;
-					$state['lastError'] = 'Queue checkpoint could not be persisted durably.';
+					$state['lastError'] = 'وضعیت صف به‌صورت پایدار ذخیره نشد؛ در اجرای بعد دوباره تلاش می‌شود.';
 					break;
 				}
 				$last_checkpoint_at = microtime( true );
@@ -627,12 +634,12 @@ class Mobo_Core_Reprice_Queue {
 
 		if ( $policy_changed_mid_batch && ! $checkpoint_failed && empty( $state['pendingParentIds'] ) ) {
 			$state['status'] = 'invalidated';
-			$state['lastMessage'] = 'The Reprice policy changed during this batch; begin a new generation.';
+			$state['lastMessage'] = 'سیاست قیمت‌گذاری در میانه‌ی این اجرا تغییر کرد؛ با دکمه «اعمال قیمت روی همه کاندیداها از ابتدا» اجرای جدید را شروع کنید.';
 			$state['completedAt'] = 0;
 			$remaining = false;
 		} elseif ( ! $remaining ) {
 			$state['status']      = 'done';
-			$state['lastMessage'] = 'اعمال مجدد سیاست قیمت‌گذاری کامل شد.';
+			$state['lastMessage'] = self::done_message( $state );
 			$state['completedAt'] = time();
 		}
 
@@ -691,31 +698,31 @@ class Mobo_Core_Reprice_Queue {
 		foreach ( $pending as $key => $pending_id ) {
 			$parent_id = absint( $pending_id );
 			if ( $parent_id <= 0 || ! function_exists( 'wc_get_product' ) || ! is_callable( array( 'WC_Product_Variable', 'sync' ) ) ) {
-				$state['lastError'] = 'Reprice pending parent finalization is unavailable.';
-				$state['lastMessage'] = 'Parent finalization remains pending; an operator must check the parent target.';
+				$state['lastError'] = 'به‌روزرسانی قیمت محصول متغیر (والد) فعلاً ممکن نیست؛ WooCommerce در دسترس نیست.';
+				$state['lastMessage'] = 'به‌روزرسانی قیمت یک محصول متغیر (والد) در انتظار مانده است؛ آن محصول را بررسی کنید.';
 				return false;
 			}
 			/* Never reconcile an object re-owned by another Source. */
 			$post = get_post( $parent_id );
 			if ( ! $post || ! $this->is_owned_by_current_connection( $post ) ) {
-				$state['lastError'] = 'Reprice parent ' . $parent_id . ' no longer belongs to this Connection.';
-				$state['lastMessage'] = 'Parent owner mismatch; pending result was preserved.';
+				$state['lastError'] = sprintf( 'محصول متغیر %d دیگر متعلق به این اتصال نیست؛ قیمت آن تغییر داده نشد.', $parent_id );
+				$state['lastMessage'] = 'مالک یک محصول متغیر عوض شده است؛ نتیجه‌ی در انتظار حفظ شد و قیمت آن تغییر داده نشد.';
 				return false;
 			}
 			$product_guid = $this->get_product_guid_for_lock( $parent_id );
 			/* A missing GUID/lock service must not downgrade this parent to an
 			 * unprotected WC sync that could race an active product/stock writer. */
 			if ( '' === $product_guid || ! class_exists( 'Mobo_Core_Product_Concurrency' ) ) {
-				$state['lastMessage'] = 'Parent lock identity is unavailable; durable finalization remains pending.';
+				$state['lastMessage'] = 'شناسه‌ی قفل یک محصول متغیر در دسترس نیست؛ به‌روزرسانی قیمت آن در انتظار می‌ماند.';
 				return false;
 			}
 			if ( Mobo_Core_Product_Concurrency::is_manual_sync_busy_for_product( $product_guid ) ) {
-				$state['lastMessage'] = 'Parent finalization deferred for an active product sync.';
+				$state['lastMessage'] = 'به‌روزرسانی قیمت یک محصول متغیر به دلیل همگام‌سازی هم‌زمان به اجرای بعد موکول شد.';
 				return false;
 			}
 			$lock = Mobo_Core_Product_Concurrency::acquire_product_lock( $product_guid, 0, 120 );
 			if ( false === $lock ) {
-				$state['lastMessage'] = 'Parent finalization awaits the shared product lock.';
+				$state['lastMessage'] = 'به‌روزرسانی قیمت یک محصول متغیر منتظر آزاد شدن قفل محصول است.';
 				return false;
 			}
 			try {
@@ -723,8 +730,8 @@ class Mobo_Core_Reprice_Queue {
 				wc_delete_product_transients( $parent_id );
 				unset( $state['pendingParentIds'][ $key ] );
 			} catch ( Throwable $e ) {
-				$state['lastError'] = 'Parent ' . $parent_id . ' finalization failed (' . sanitize_key( get_class( $e ) ) . ').';
-				$state['lastMessage'] = 'A durable parent finalization remains pending.';
+				$state['lastError'] = sprintf( 'به‌روزرسانی قیمت محصول متغیر %d با خطای داخلی ناموفق بود (کد: %s).', $parent_id, sanitize_key( get_class( $e ) ) );
+				$state['lastMessage'] = 'به‌روزرسانی قیمت یک محصول متغیر در انتظار مانده است و در اجرای بعد دوباره تلاش می‌شود.';
 				Mobo_Core_Logger::error( 'Mobo Core reprice parent finalization failed for product ' . $parent_id . ' (' . sanitize_key( get_class( $e ) ) . ').' );
 				return false;
 			} finally {
@@ -776,18 +783,25 @@ class Mobo_Core_Reprice_Queue {
 		if ( $problem_item <= 0 ) {
 			$problem_item = $this->current_problem_item( $state );
 		}
+		$skipped_no_price     = absint( $state['skippedNoPrice'] );
+		$completed_with_skips = ! $policy_changed && 'done' === $state['status'] && $skipped_no_price > 0;
 
 		return array(
 			'lastProgressAt'  => absint( $state['lastProgressAt'] ),
 			'stalledReason'   => 'stalled' === $diagnosis['health'] ? (string) $diagnosis['reason'] : '',
 			'health'          => (string) $diagnosis['health'],
 			'diagnosis'       => $diagnosis,
-			'statusLine'      => class_exists( 'Mobo_Core_Job_Diagnostics' )
-				? Mobo_Core_Job_Diagnostics::status_line_fa( $policy_changed ? 'invalidated' : $state['status'], $percent, $diagnosis )
-				: '',
+			'statusLine'      => $completed_with_skips
+				? self::COMPLETED_WITH_SKIPS_LABEL
+				: ( class_exists( 'Mobo_Core_Job_Diagnostics' )
+					? Mobo_Core_Job_Diagnostics::status_line_fa( $policy_changed ? 'invalidated' : $state['status'], $percent, $diagnosis )
+					: '' ),
 			'problemItemId'   => $problem_item,
 			'lastErrorDetail' => $last_error_detail,
 			'poisonCount'     => isset( $diag_data['poisonItems'] ) && is_array( $diag_data['poisonItems'] ) ? count( $diag_data['poisonItems'] ) : 0,
+			'skippedNoPrice'    => $skipped_no_price,
+			'skippedNoPriceIds' => is_array( $state['skippedNoPriceIds'] ) ? array_values( array_map( 'absint', $state['skippedNoPriceIds'] ) ) : array(),
+			'completedWithSkips' => $completed_with_skips,
 			'priceUpdatesEnabled' => $this->price_updates_enabled(),
 			'status'          => $policy_changed ? 'invalidated' : $state['status'],
 			'total'           => $total,
@@ -993,9 +1007,46 @@ class Mobo_Core_Reprice_Queue {
 		$state['lastPostId'] = max( absint( $state['lastPostId'] ), $item );
 		$state['processed']  = absint( $state['processed'] ) + 1;
 		$state['lastProgressAt'] = time();
+		self::note_skipped_without_price( $state, $item );
 		if ( $diag ) {
 			$diag->poison( $item, (string) $reason, $attempts );
 		}
+	}
+
+	/** Most product IDs kept in the state for the "skipped without new price" note. */
+	const SKIPPED_IDS_LIMIT = 10;
+
+	/**
+	 * Record a product the cursor moved past WITHOUT applying the new price
+	 * (repeated failure, a product lock that never cleared, watchdog or admin skip).
+	 * Display bookkeeping only: which products get repriced is unchanged.
+	 *
+	 * @param array $state   State (by reference).
+	 * @param int   $post_id Product/variation ID.
+	 * @return void
+	 */
+	public static function note_skipped_without_price( &$state, $post_id ) {
+		$post_id = absint( $post_id );
+		$state['skippedNoPrice'] = absint( isset( $state['skippedNoPrice'] ) ? $state['skippedNoPrice'] : 0 ) + 1;
+		$ids = isset( $state['skippedNoPriceIds'] ) && is_array( $state['skippedNoPriceIds'] ) ? array_values( array_map( 'absint', $state['skippedNoPriceIds'] ) ) : array();
+		if ( $post_id > 0 && ! in_array( $post_id, $ids, true ) && count( $ids ) < self::SKIPPED_IDS_LIMIT ) {
+			$ids[] = $post_id;
+		}
+		$state['skippedNoPriceIds'] = $ids;
+	}
+
+	/**
+	 * Final Persian message of a generation.
+	 *
+	 * @param array $state State.
+	 * @return string
+	 */
+	public static function done_message( $state ) {
+		$skipped = absint( isset( $state['skippedNoPrice'] ) ? $state['skippedNoPrice'] : 0 );
+		if ( $skipped > 0 ) {
+			return sprintf( 'اعمال مجدد سیاست قیمت‌گذاری تمام شد، اما %d محصول بدون اعمال قیمت جدید رد شد؛ قیمت این محصولات را بررسی کنید.', $skipped );
+		}
+		return 'اعمال مجدد سیاست قیمت‌گذاری کامل شد.';
 	}
 
 	/**
@@ -1918,6 +1969,8 @@ class Mobo_Core_Reprice_Queue {
 			'budgetZeroStreak' => 0,
 			'batchLimitOverride' => 0,
 			'stalledReason'    => '',
+			'skippedNoPrice'   => 0,
+			'skippedNoPriceIds' => array(),
 		);
 
 		return array_merge( $defaults, $state );
