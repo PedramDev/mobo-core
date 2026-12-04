@@ -839,7 +839,8 @@ class Mobo_Core_Reprice_Queue {
 		if ( class_exists( 'Mobo_Core_Store_Currency_Guard' ) && class_exists( 'Mobo_Core_Connection_Context' ) ) {
 			Mobo_Core_Store_Currency_Guard::note_reprice_completed(
 				absint( Mobo_Core_Connection_Context::get_effective_connection_id() ),
-				absint( $state['startedAt'] )
+				absint( $state['startedAt'] ),
+				absint( isset( $state['skippedNoPrice'] ) ? $state['skippedNoPrice'] : 0 )
 			);
 		}
 	}

@@ -248,11 +248,11 @@ final class Mobo_Core_Money_Legacy_Mode {
 			$status = Mobo_Core_Money_Policy::compatibility_status( $id, true );
 			$name   = '' !== (string) ( $row['display_name'] ?? '' ) ? (string) $row['display_name'] : 'اتصال #' . $id;
 			if ( ! empty( $status['legacyPassthrough'] ) ) {
-				/* Raw Source prices are written without conversion while the units differ:
-				 * a price-unit mismatch, so a warning with a concrete check for the owner. */
-				$store_unit  = (string) $status['storeUnit'];
-				$source_unit = (string) $status['sourceUnit'];
-				$out[] = array( 'type' => 'warning', 'text' => sprintf( '%1$s: واحد پول فروشگاه (%2$s) با واحد قیمت‌های منبع (%3$s) یکسان نیست، اما مثل نسخه 10.33.67 قیمت خام منبع بدون تبدیل نوشته می‌شود و سفارش‌ها ارسال می‌شوند. قیمت چند محصول را کنترل کنید: قیمت پایه‌ی محصول در فروشگاه (پیش از سود) باید برابر %4$s باشد. اگر عدد قیمت فروشگاه با عدد قیمت منبع یکی است، قیمت‌ها اشتباه نمایش داده می‌شوند؛ در این صورت در صفحه «اتصال و لایسنس» گزینه «فعال‌سازی تبدیل ارز با ارز مقصد بالا» را فعال کنید (قیمت‌ها تغییر می‌کنند).', $name, self::unit_label( $store_unit ), self::unit_label( $source_unit ), self::expected_price_hint( $source_unit, $store_unit ) ) );
+				/* Neutral info: this is the 10.33.67 behaviour the store has been selling
+				 * with. The store number always equals the number the Source API sends,
+				 * so it is never a reason on its own to enable conversion (doing so on a
+				 * store that already sells at correct prices would make them 10x wrong). */
+				$out[] = array( 'type' => 'info', 'text' => sprintf( '%1$s: واحد پول فروشگاه «%2$s» و واحد اعلام‌شده‌ی منبع «%3$s» است. مثل نسخه 10.33.67، عدد قیمتی که منبع می‌فرستد بدون تبدیل به‌عنوان قیمت پایه در فروشگاه نوشته می‌شود و سفارش‌ها مثل قبل ارسال می‌شوند. برای اطمینان، قیمت یک محصول را در فروشگاه با قیمت همان محصول در پنل موبو مقایسه کنید. اگر مطمئن نیستید، پیش از تغییر هر تنظیمی با پشتیبانی موبو تماس بگیرید.', $name, self::unit_label( (string) $status['storeUnit'] ), self::unit_label( (string) $status['sourceUnit'] ) ) );
 				continue;
 			}
 			if ( ! empty( $status['compatible'] ) || ! in_array( (string) $status['code'], array( 'money_unit_mismatch', 'store_money_unit_unknown' ), true ) ) {
@@ -271,9 +271,6 @@ final class Mobo_Core_Money_Legacy_Mode {
 		return $out;
 	}
 
-	/** IRR multiple of each known Iranian unit. @var array<string,int> */
-	private static $irr_multiple = array( 'IRR' => 1, 'IRT' => 10, 'IRHR' => 1000, 'IRHT' => 10000 );
-
 	/**
 	 * Persian unit name (تومان/ریال …); an unknown code is returned as is.
 	 *
@@ -284,26 +281,5 @@ final class Mobo_Core_Money_Legacy_Mode {
 		$unit   = strtoupper( trim( (string) $unit ) );
 		$labels = array( 'IRT' => 'تومان', 'IRR' => 'ریال', 'IRHT' => 'هزار تومان', 'IRHR' => 'هزار ریال' );
 		return isset( $labels[ $unit ] ) ? $labels[ $unit ] : $unit;
-	}
-
-	/**
-	 * "Source price × factor" hint for the owner's manual price check.
-	 *
-	 * @param string $source_unit Source unit code.
-	 * @param string $store_unit  Store unit code.
-	 * @return string
-	 */
-	public static function expected_price_hint( $source_unit, $store_unit ) {
-		$source_unit = strtoupper( trim( (string) $source_unit ) );
-		$store_unit  = strtoupper( trim( (string) $store_unit ) );
-		$source      = self::unit_label( $source_unit );
-		if ( ! isset( self::$irr_multiple[ $source_unit ], self::$irr_multiple[ $store_unit ] ) ) {
-			return sprintf( 'قیمت همان محصول در منبع (به %s) پس از تبدیل به واحد فروشگاه', $source );
-		}
-		$factor = self::$irr_multiple[ $source_unit ] / self::$irr_multiple[ $store_unit ];
-		if ( $factor >= 1 ) {
-			return sprintf( 'قیمت همان محصول در منبع (به %s) ضرب در %s', $source, number_format( $factor, 0, '.', ',' ) );
-		}
-		return sprintf( 'قیمت همان محصول در منبع (به %s) تقسیم بر %s', $source, number_format( 1 / $factor, 0, '.', ',' ) );
 	}
 }
