@@ -7706,7 +7706,7 @@ class Mobo_Core_Product_Sync {
 		if ( $is_new_product || $this->rules->should_update_title() ) {
 			$title = $this->source_post_title( $data );
 
-			if ( '' !== $title && (string) $product->get_name( 'edit' ) !== $title ) {
+			if ( '' !== $title && ! self::stored_title_matches( $product->get_name( 'edit' ), $title ) ) {
 				$product->set_name( $title );
 			}
 		}
@@ -8140,7 +8140,7 @@ class Mobo_Core_Product_Sync {
 		if ( $is_new_variation || $this->rules->should_update_title() ) {
 			$title = $this->source_post_title( $data );
 
-			if ( '' !== $title && (string) $variation->get_name( 'edit' ) !== $title ) {
+			if ( '' !== $title && ! self::stored_title_matches( $variation->get_name( 'edit' ), $title ) ) {
 				$variation->set_name( $title );
 			}
 		}
@@ -9035,7 +9035,7 @@ class Mobo_Core_Product_Sync {
 
 		if ( $this->rules->should_update_title() ) {
 			$title = $this->source_post_title( $data );
-			if ( '' !== $title && (string) $product->get_name() !== $title ) {
+			if ( '' !== $title && ! self::stored_title_matches( $product->get_name(), $title ) ) {
 				return false;
 			}
 		}
@@ -9828,7 +9828,7 @@ class Mobo_Core_Product_Sync {
 
 		if ( $this->rules->should_update_title() ) {
 			$title = $this->source_post_title( $data );
-			if ( '' !== $title && (string) $variation->get_name() !== $title ) {
+			if ( '' !== $title && ! self::stored_title_matches( $variation->get_name(), $title ) ) {
 				return false;
 			}
 		}
@@ -10677,7 +10677,7 @@ class Mobo_Core_Product_Sync {
 		}
 		if ( $this->rules->should_update_title() ) {
 			$title = $this->source_post_title( $data );
-			if ( '' !== $title && (string) $product->get_name() !== $title ) {
+			if ( '' !== $title && ! self::stored_title_matches( $product->get_name(), $title ) ) {
 				return false;
 			}
 		}
@@ -12259,6 +12259,28 @@ class Mobo_Core_Product_Sync {
 	 * @param array $data Payload.
 	 * @return string
 	 */
+	/**
+	 * 10.34.83: whether a stored product/variation title matches the expected source
+	 * title. In a request without a user allowed unfiltered HTML (cron, webhooks,
+	 * REST) WordPress runs kses on title_save_pre and stores "&" as "&amp;" (and
+	 * normalizes other character references), so a raw string compare failed every
+	 * post-write check of a title containing "&" (seen: 541 products/variations on
+	 * a live store, one stuck after 130 attempts). Both sides are compared with
+	 * their HTML character references decoded.
+	 *
+	 * @param mixed  $stored   Title read back from WooCommerce.
+	 * @param string $expected source_post_title() result.
+	 * @return bool
+	 */
+	public static function stored_title_matches( $stored, $expected ) {
+		$stored   = (string) $stored;
+		$expected = (string) $expected;
+		if ( $stored === $expected ) {
+			return true;
+		}
+		return html_entity_decode( $stored, ENT_QUOTES | ENT_HTML5, 'UTF-8' ) === html_entity_decode( $expected, ENT_QUOTES | ENT_HTML5, 'UTF-8' );
+	}
+
 	private function source_post_title( $data ) {
 		$title = sanitize_text_field( (string) $this->get_value( $data, 'title', '' ) );
 		if ( '' === $title || ! class_exists( 'Mobo_Core_Unicode_Guard' ) ) {
