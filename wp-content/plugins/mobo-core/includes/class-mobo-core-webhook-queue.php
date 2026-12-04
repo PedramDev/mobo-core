@@ -539,7 +539,9 @@ class Mobo_Core_Webhook_Queue {
 			Mobo_Core_Settings::update( 'mobo_core_webhook_queue_last_activity_at', time(), false );
 		}
 
-		if ( $processed > 0 ) {
+		/* UI audit L5: only fully applied events move the stamp; retired
+		 * (parent-wait timeout), deferred or partial-progress events do not. */
+		if ( isset( $result['applied'] ) && absint( $result['applied'] ) > 0 ) {
 			self::note_product_update_success();
 		}
 	}
@@ -748,6 +750,8 @@ class Mobo_Core_Webhook_Queue {
 			: max( 1, min( 10, absint( $max_items ) ) );
 
 		$processed = 0;
+		/* UI audit L5: events fully applied (not retired, deferred or partial). */
+		$applied   = 0;
 		$failed    = 0;
 		$messages  = array();
 		$remaining_table     = false;
@@ -758,6 +762,7 @@ class Mobo_Core_Webhook_Queue {
 			$table_result = $this->process_table_events( $started_at, $budget, $max_files );
 
 			$processed += isset( $table_result['processed'] ) ? absint( $table_result['processed'] ) : 0;
+			$applied   += isset( $table_result['applied'] ) ? absint( $table_result['applied'] ) : 0;
 			$failed    += isset( $table_result['failed'] ) ? absint( $table_result['failed'] ) : 0;
 			$remaining_table     = ! empty( $table_result['remainingTable'] );
 			$remaining_due_table = ! empty( $table_result['remainingDueTable'] );
@@ -773,6 +778,7 @@ class Mobo_Core_Webhook_Queue {
 					'success'        => true,
 					'status'         => 'processed',
 					'processed'      => $processed,
+					'applied'        => $applied,
 					'failed'         => $failed,
 					'remainingFile'     => $remaining_table || ! empty( $this->get_queue_files() ),
 					'remainingTable'    => $remaining_table,
@@ -790,6 +796,7 @@ class Mobo_Core_Webhook_Queue {
 					'success'        => true,
 					'status'         => $processed > 0 || $failed > 0 ? 'processed' : 'empty',
 					'processed'      => $processed,
+					'applied'        => $applied,
 					'failed'         => $failed,
 					'remainingFile'     => $remaining_table,
 					'remainingTable'    => $remaining_table,
@@ -948,6 +955,7 @@ class Mobo_Core_Webhook_Queue {
 						$messages[] = 'side-effect وب‌هوک موفق بود، اما خروج durable فایل از صف تأیید نشد؛ envelope terminal شد و اجرای دوباره متوقف شد.';
 						break;
 					}
+					$applied++;
 				} else {
 					$item['try']       = absint( $item['try'] );
 					$item['updatedAt'] = time();
@@ -1048,6 +1056,7 @@ class Mobo_Core_Webhook_Queue {
 			'success'       => true,
 			'status'        => 'processed',
 			'processed'     => $processed,
+			'applied'       => $applied,
 			'failed'        => $failed,
 			'remainingFile'     => $remaining_table || ! empty( $this->get_queue_files() ),
 			'remainingTable'    => $remaining_table,
@@ -1170,6 +1179,7 @@ class Mobo_Core_Webhook_Queue {
 		$store = new Mobo_Core_Sync_Event_Store();
 
 		$processed = 0;
+		$applied   = 0;
 		$failed    = 0;
 		$messages  = array();
 		$busy_products = array();
@@ -1446,6 +1456,9 @@ class Mobo_Core_Webhook_Queue {
 						break;
 					}
 
+					if ( $delete_file ) {
+						$applied++;
+					}
 					$processed++;
 					$messages[] = isset( $result['message'] ) ? sanitize_text_field( (string) $result['message'] ) : 'event وب‌هوک پردازش شد.';
 					continue;
@@ -1528,6 +1541,7 @@ class Mobo_Core_Webhook_Queue {
 
 		return array(
 			'processed'         => $processed,
+			'applied'           => $applied,
 			'failed'            => $failed,
 			'remainingTable'    => $pending > 0,
 			'remainingDueTable' => $due > 0,

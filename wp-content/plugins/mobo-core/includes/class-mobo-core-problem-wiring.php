@@ -45,6 +45,9 @@ final class Mobo_Core_Problem_Wiring {
 	/** Order statuses that will never be bought, so owner-pending is not a problem. */
 	const OWNER_PENDING_CLOSED_STATUSES = array( 'cancelled', 'refunded' );
 
+	/** Order statuses the owner-pending sweep reads (same set as the held-order scans). */
+	const OWNER_PENDING_OPEN_STATUSES = array( 'processing', 'on-hold', 'pending' );
+
 	/** @return bool */
 	public static function available() {
 		return class_exists( 'Mobo_Core_Problem_Report' );
@@ -589,7 +592,9 @@ final class Mobo_Core_Problem_Wiring {
 		if ( ! function_exists( 'wc_get_orders' ) ) {
 			return;
 		}
-		$orders = wc_get_orders( array( 'limit' => self::SWEEP_LIMIT, 'return' => 'ids', 'meta_key' => '_mobo_order_submit_status', 'meta_value' => 'blocked_owner_pending' ) );
+		/* UI audit L7: only orders that can still be bought, so cancelled/refunded
+		 * orders never use up SWEEP_LIMIT slots (open items for them are resolved below). */
+		$orders = wc_get_orders( array( 'limit' => self::SWEEP_LIMIT, 'return' => 'ids', 'status' => self::OWNER_PENDING_OPEN_STATUSES, 'meta_key' => '_mobo_order_submit_status', 'meta_value' => 'blocked_owner_pending' ) );
 		$open   = array();
 		foreach ( (array) $orders as $order_id ) {
 			$order = wc_get_order( $order_id );

@@ -87,10 +87,19 @@ check( 'a success within 5 minutes is not written', false === $Q::note_product_u
 check( 'after 5 minutes it is written again', true === $Q::note_product_update_success( 1000000 + 300 ) && 2 === Mobo_Core_Settings::$writes );
 check( 'a stored value from the future is corrected', true === $Q::note_product_update_success( 5 ) && 5 === Mobo_Core_Settings::$o['mobo_core_last_product_update_at'] );
 $wq = file_get_contents( $inc . 'class-mobo-core-webhook-queue.php' );
-check( 'written from the per-batch result save, only when events were processed', false !== strpos( $wq, "if ( \$processed > 0 ) {\n\t\t\tself::note_product_update_success();" ) );
+check( 'written from the per-batch result save, only when events were fully applied', false !== strpos( $wq, "if ( isset( \$result['applied'] ) && absint( \$result['applied'] ) > 0 ) {\n\t\t\tself::note_product_update_success();" ) );
+check( 'retired parent-wait events are not counted as applied', 2 === substr_count( $wq, '$applied++;' ) && false !== strpos( $wq, "if ( \$delete_file ) {\n\t\t\t\t\t\t\$applied++;\n\t\t\t\t\t}\n\t\t\t\t\t\$processed++;" ) );
+$sv = new ReflectionMethod( $Q, 'save_process_result' );
+$sv->setAccessible( true );
+$qi = ( new ReflectionClass( $Q ) )->newInstanceWithoutConstructor();
+Mobo_Core_Settings::$o = array();
+$sv->invoke( $qi, array( 'success' => true, 'processed' => 3, 'applied' => 0, 'failed' => 0 ) );
+check( 'a batch of only retired/deferred events does not move the stamp', ! isset( Mobo_Core_Settings::$o['mobo_core_last_product_update_at'] ) );
+$sv->invoke( $qi, array( 'success' => true, 'processed' => 3, 'applied' => 1, 'failed' => 0 ) );
+check( 'a batch with an applied event moves the stamp', isset( Mobo_Core_Settings::$o['mobo_core_last_product_update_at'] ) );
 $hr = file_get_contents( $inc . 'class-mobo-core-health-reporter.php' );
 check( 'health report carries lastProductUpdateAt and manualSyncStatus', false !== strpos( $hr, "'lastProductUpdateAt'" ) && false !== strpos( $hr, "'manualSyncStatus'" ) );
-check( 'admin shows two honest values', false !== strpos( $adm, "'آخرین Sync کامل موفق'" ) && false !== strpos( $adm, "'آخرین به‌روزرسانی موفق از موبو'" ) && false !== strpos( $adm, "'Sync کامل در حال اجراست'" ) );
+check( 'admin shows two honest values', false !== strpos( $adm, "'آخرین Sync کامل موفق'" ) && false !== strpos( $adm, "'آخرین تغییر موبو که کامل اعمال شد'" ) && false !== strpos( $adm, "'Sync کامل در حال اجراست'" ) );
 check( 'option cleared on connection reset and uninstall', false !== strpos( file_get_contents( $inc . 'class-mobo-core-connection-settings.php' ), "'mobo_core_last_product_update_at'," ) && false !== strpos( file_get_contents( dirname( $inc ) . '/uninstall.php' ), "delete_option( 'mobo_core_last_product_update_at' );" ) );
 
 echo "[7] shipping diagnostics report survives lowercased keys\n";
@@ -154,6 +163,7 @@ check( 'overdue cron wins over the internal WP-Cron note', strpos( $adm, "if ( \
 $da = file_get_contents( $inc . 'class-mobo-core-diagnostics-admin.php' );
 check( 'error badge says what it counts', false === strpos( $da, "'%d خطا در ۲۴ ساعت'" ) && false !== strpos( $da, 'تکرار خطا/هشدار؛ دیده‌شده در ۲۴ ساعت اخیر' ) );
 $pw = file_get_contents( $inc . 'class-mobo-core-problem-wiring.php' );
+check( 'owner-pending sweep reads only open order statuses', false !== strpos( $pw, "'status' => self::OWNER_PENDING_OPEN_STATUSES," ) && false !== strpos( $pw, "const OWNER_PENDING_OPEN_STATUSES = array( 'processing', 'on-hold', 'pending' );" ) );
 check( 'owner-pending skips and resolves cancelled/refunded orders', 2 === substr_count( $pw, '$order->has_status( self::OWNER_PENDING_CLOSED_STATUSES )' ) && false !== strpos( $pw, "const OWNER_PENDING_CLOSED_STATUSES = array( 'cancelled', 'refunded' );" ) );
 
 echo "[25] data-health unscanned detectors\n";
