@@ -153,7 +153,7 @@ $m_clean  = false !== $m_upsert ? strpos( $ps, 'Mobo_Core_Attribute_Hold::produc
 check( false !== $m_hold && false !== $m_upsert && false !== $m_clean && $m_upsert - $m_hold < 3000, 'Manual Sync / Repair parent: checked before the parent write, released after it (D4)' );
 $pu_rev  = strpos( $ps, "'Product revision watermark could not be persisted; mutation was deferred.'" );
 $pu_hold = strpos( $ps, "\$this->hold_attribute_problems( \$existing_product_id, \$product_guid, \$attribute_problems, 'product', '', \$source_revision ) )" );
-$pu_up   = false !== $pu_hold ? strpos( $ps, '$product_id = $this->upsert_parent_product( $product_data, true );', $pu_hold ) : false;
+$pu_up   = false !== $pu_hold ? strpos( $ps, '$product_id = $this->upsert_parent_product( $upsert_data, true );' /* 10.34.85 */, $pu_hold ) : false;
 $pu_rel  = false !== $pu_up ? strpos( $ps, 'Mobo_Core_Attribute_Hold::product_clean( $product_id, $product_guid );', $pu_up ) : false;
 check( false !== $pu_rev && false !== $pu_hold && $pu_rev < $pu_hold && false !== $pu_rel, 'ProductUpdated: checked AFTER the stale/ordering checks, released after the product write (D4)' );
 $d_stale = strpos( $ps, '$delta_stale = $this->delta_variant_payload_is_fully_stale( $product_id, $variants, $source_version, $source_revision );' );

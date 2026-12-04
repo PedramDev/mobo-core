@@ -70,7 +70,7 @@ $collision = array( array( 'reason' => 'delimiter', 'attribute' => 'a', 'values'
 $src = (string) file_get_contents( $inc . 'class-mobo-core-product-sync.php' );
 
 echo "1 simple-product path\n";
-$simple_block = substr( $src, strpos( $src, '$authoritative_simple_snapshot = $topology_authoritative' ), 9000 );
+$simple_block = substr( $src, strpos( $src, '$authoritative_simple_snapshot = $topology_authoritative' ), 12000 ); /* 10.34.85: wider window */
 $clear  = strpos( $simple_block, 'if ( ! $this->clear_seen_variants( $product_guid, $sync_id ) ) {' );
 $pend   = strpos( $simple_block, "Mobo_Core_Attribute_Hold::generation_completed( \$product_id, array( 'syncId' => \$sync_id, 'tainted' => false, 'retirementHeld' => false, 'revision' => \$source_revision, 'evidence' => 'ok', 'adminScope' =>" );
 $marker = strpos( $simple_block, "persist_post_meta_verified( \$product_id, 'mobo_sync_incomplete', '0' )" );

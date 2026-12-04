@@ -299,6 +299,8 @@ class Mobo_Core_Product_Sync {
 
 	/** @var bool 10.34.79: the parent attribute write of this upsert was deferred by the switch gate. */
 	private $attribute_write_deferred = false;
+	/** 10.34.85: the running ProductUpdated is older than the variant data already applied to this simple product. */
+	private $variant_stream_newer = false;
 
 	/**
 	 * 10.34.79: parent state captured right before a Variable -> Simple conversion
@@ -3870,6 +3872,56 @@ class Mobo_Core_Product_Sync {
 	}
 
 	/**
+	 * 10.34.85: whether a simple product (mapped to its single variant) already applied
+	 * variant data newer than this ProductUpdated. Only the numeric source revision is
+	 * used: the Backend takes it from one global sequence (ProductSyncChange.Revision)
+	 * for product and variant changes, so the two are comparable; generic event
+	 * versions are not (and the delta path does not move the variant version). During
+	 * revision recovery (authoritative resend, Backend revision reset) the old
+	 * watermarks are not trusted. Unknown or equal order = false (apply as before).
+	 *
+	 * @param int $product_id      Product ID.
+	 * @param int $source_revision ProductUpdated source revision.
+	 * @return bool
+	 */
+	private function simple_variant_stream_newer( $product_id, $source_revision ) {
+		$product_id      = absint( $product_id );
+		$source_revision = absint( $source_revision );
+		if ( $product_id <= 0 || $source_revision <= 0 ) {
+			return false;
+		}
+		if ( $this->revision_recovery_authoritative() || ( is_array( $this->revision_recovery ) && ! empty( $this->revision_recovery['reset'] ) ) ) {
+			return false;
+		}
+		if ( '1' !== (string) get_post_meta( $product_id, '_mobo_simple_variant_mapped', true ) ) {
+			return false;
+		}
+		$product = function_exists( 'wc_get_product' ) ? wc_get_product( $product_id ) : false;
+		if ( ! $product instanceof WC_Product_Simple ) {
+			return false;
+		}
+		$variant_revision = absint( get_post_meta( $product_id, '_mobo_variant_applied_revision', true ) );
+		return $variant_revision > $source_revision;
+	}
+
+	/**
+	 * 10.34.85: payload without price, compare price and stock (every alias).
+	 *
+	 * @param array $data Payload.
+	 * @return array
+	 */
+	public static function without_price_stock_fields( $data ) {
+		if ( ! is_array( $data ) ) {
+			return $data;
+		}
+		$keys = array_merge( Mobo_Core_Payload_Field_Policy::price_aliases(), Mobo_Core_Payload_Field_Policy::compare_price_aliases(), Mobo_Core_Payload_Field_Policy::stock_aliases() );
+		foreach ( $keys as $key ) {
+			unset( $data[ $key ] );
+		}
+		return $data;
+	}
+
+	/**
 	 * Process ProductUpdated after entering the Mobo cache mutation scope.
 	 *
 	 * @param array $payload Payload, by reference.
@@ -4209,10 +4261,16 @@ class Mobo_Core_Product_Sync {
 		 * when the follow-up variant event is delayed or lost. */
 		$this->attribute_gate_delivery = sanitize_text_field( (string) $this->get_value( $payload, 'syncId', '' ) );
 		$this->attribute_write_deferred = false;
+		$this->variant_stream_newer     = $was_existing && $this->simple_variant_stream_newer( $existing_product_id, $source_revision );
+		/* 10.34.85: the older event's price/compare price/stock are removed before the
+		 * upsert, so no consumer (WooCommerce props, the Source price meta used by
+		 * reprice and the price-jump guard, the no-op check, the hash) sees them. */
+		$upsert_data = $this->variant_stream_newer ? self::without_price_stock_fields( $product_data ) : $product_data;
 		try {
-			$product_id = $this->upsert_parent_product( $product_data, true );
+			$product_id = $this->upsert_parent_product( $upsert_data, true );
 		} finally {
 			$this->attribute_gate_delivery = '';
+			$this->variant_stream_newer    = false;
 		}
 		/* 10.34.79: a deferred Variable -> Simple attribute write changed nothing, so it
 		 * is not a structure change: no rebuild hold (the product stays on sale). */
@@ -5368,7 +5426,7 @@ class Mobo_Core_Product_Sync {
 			if ( ! $this->upsert_product_map( $product_guid, $product_id, true ) ) {
 				return $this->result( false, 'ثبت Product Map پیش از تغییر محصول ساده ناموفق بود.', array( 'deleteFile' => false, 'productGuid' => $product_guid, 'retryable' => true ) );
 			}
-			$simple_result = $this->apply_simple_variant_to_product( $product_id, $variants[0], $product_guid );
+			$simple_result = $this->apply_simple_variant_to_product( $product_id, $variants[0], $product_guid, $completion_marker_before );
 
 			if ( is_wp_error( $simple_result ) && 'mobo_core_simple_conversion_unconfirmed' === $simple_result->get_error_code() && ! is_array( $this->simple_conversion_rollback ) ) {
 				/* A delta (or any unconfirmed page) never switches a Variable product:
@@ -7743,11 +7801,14 @@ class Mobo_Core_Product_Sync {
 
 		$price_field_present   = $this->product_price_field_present( $data );
 		$compare_field_present = $this->product_compare_price_field_present( $data );
-		if ( $is_new_product || ( ( $this->rules->should_update_price() || $this->rules->should_update_compare_price() ) && ( $price_field_present || $compare_field_present ) ) ) {
+		/* 10.34.85: price and stock of a simple product come from its variant; an older
+		 * ProductUpdated (e.g. retried while the Portal probe backs off) must not put
+		 * back the values a newer UpdateVariant replaced. */
+		if ( $is_new_product || ( ! $this->variant_stream_newer && ( $this->rules->should_update_price() || $this->rules->should_update_compare_price() ) && ( $price_field_present || $compare_field_present ) ) ) {
 			$this->apply_price_to_product( $product, $data, 'product', $is_new_product );
 		}
 
-		if ( $is_new_product || $this->rules->should_update_stock() ) {
+		if ( $is_new_product || ( ! $this->variant_stream_newer && $this->rules->should_update_stock() ) ) {
 			$stock_present = false;
 			$stock_value   = $this->get_stock_value_from_payload( $data, $stock_present );
 
@@ -7916,7 +7977,7 @@ class Mobo_Core_Product_Sync {
 		if ( ! $this->product_payload_can_have_variants( $data, $product_id ) ) {
 			$embedded_variant = $this->extract_embedded_simple_variant_data( $data );
 
-			if ( ! empty( $embedded_variant ) ) {
+			if ( ! empty( $embedded_variant ) && ! $this->variant_stream_newer ) {
 				$embedded_result = $this->apply_simple_variant_to_product( $product_id, $embedded_variant, $product_guid );
 				if ( is_wp_error( $embedded_result ) && 'mobo_core_simple_conversion_unconfirmed' === $embedded_result->get_error_code() ) {
 					return $product_id; /* 10.34.79: an unconfirmed Variable -> Simple switch changes nothing */
@@ -9044,6 +9105,9 @@ class Mobo_Core_Product_Sync {
 		if ( ! $object instanceof WC_Product || ! is_array( $pair ) ) {
 			return false;
 		}
+		if ( $object->is_type( 'variable' ) ) {
+			return $this->variable_parent_price_matches( $object, $pair );
+		}
 		if ( ! empty( $pair['unavailable'] ) ) {
 			return '' === (string) $object->get_regular_price( 'edit' )
 				&& '' === (string) $object->get_sale_price( 'edit' )
@@ -9053,6 +9117,38 @@ class Mobo_Core_Product_Sync {
 			return false;
 		}
 		if ( isset( $pair['sale_price'] ) && wc_format_decimal( $object->get_sale_price( 'edit' ) ) !== wc_format_decimal( $pair['sale_price'] ) ) {
+			return false;
+		}
+		return true;
+	}
+
+	/**
+	 * 10.34.85: WooCommerce never keeps a variable parent's own prices (its data store
+	 * reads them as '' and recalculates _price from the variations on save), so the
+	 * parent's WooCommerce price props are not compared or written. The parent's Mobo
+	 * price bookkeeping is what a full apply would change.
+	 *
+	 * @param WC_Product $product Variable parent.
+	 * @param array      $pair    Calculator result.
+	 * @return bool
+	 */
+	private function variable_parent_price_matches( $product, $pair ) {
+		$id = absint( $product->get_id() );
+		if ( $id <= 0 ) {
+			return false;
+		}
+		$regular = (string) get_post_meta( $id, 'mobo_calculated_regular_price', true );
+		$sale    = (string) get_post_meta( $id, 'mobo_calculated_sale_price', true );
+		if ( ! empty( $pair['unavailable'] ) ) {
+			return '' !== (string) get_post_meta( $id, Mobo_Core_Reprice_Queue::META_PRICE_UNAVAILABLE, true ) && '' === $regular && '' === $sale;
+		}
+		if ( '' !== (string) get_post_meta( $id, Mobo_Core_Reprice_Queue::META_PRICE_UNAVAILABLE, true ) ) {
+			return false;
+		}
+		if ( null !== $pair['regular_price'] && '' !== $pair['regular_price'] && wc_format_decimal( $regular ) !== wc_format_decimal( $pair['regular_price'] ) ) {
+			return false;
+		}
+		if ( isset( $pair['sale_price'] ) && wc_format_decimal( $sale ) !== wc_format_decimal( $pair['sale_price'] ) ) {
 			return false;
 		}
 		return true;
@@ -9077,7 +9173,9 @@ class Mobo_Core_Product_Sync {
 			}
 		}
 
-		if ( $this->rules->should_update_stock() ) {
+		/* 10.34.85: an older ProductUpdated does not own a simple product's stock/price
+		 * (see simple_variant_stream_newer()); they are not compared either. */
+		if ( ! $this->variant_stream_newer && $this->rules->should_update_stock() ) {
 			$present = false;
 			$stock   = $this->get_stock_value_from_payload( $data, $present );
 			if ( $present && ! $this->product_stock_matches_value( $product, $stock ) ) {
@@ -9085,7 +9183,7 @@ class Mobo_Core_Product_Sync {
 			}
 		}
 
-		if ( ( $this->rules->should_update_price() || $this->rules->should_update_compare_price() ) && ( $this->product_price_field_present( $data ) || $this->product_compare_price_field_present( $data ) ) ) {
+		if ( ! $this->variant_stream_newer && ( $this->rules->should_update_price() || $this->rules->should_update_compare_price() ) && ( $this->product_price_field_present( $data ) || $this->product_compare_price_field_present( $data ) ) ) {
 			$product_id      = absint( $product->get_id() );
 			$raw_price       = $this->product_price_field_present( $data ) ? $this->get_value( $data, 'price', null ) : get_post_meta( $product_id, 'mobo_api_price', true );
 			$raw_compare     = $this->product_compare_price_field_present( $data ) ? $this->get_compare_price_field_value( $data, null ) : get_post_meta( $product_id, 'mobo_api_compare_price', true );
@@ -10456,20 +10554,22 @@ class Mobo_Core_Product_Sync {
 	/**
 	 * Simple-product single-variant apply plus the Source inactive-variant overlay.
 	 *
-	 * @param int    $product_id Product ID.
-	 * @param array  $variant_data Variant payload.
-	 * @param string $product_guid Product GUID.
+	 * @param int         $product_id    Product ID.
+	 * @param array       $variant_data  Variant payload.
+	 * @param string      $product_guid  Product GUID.
+	 * @param string|null $marker_before 10.34.85: the completion marker as it was before
+	 *                                   the caller wrote its own crash marker; null = read now.
 	 * @return array|WP_Error
 	 */
-	private function apply_simple_variant_to_product( $product_id, $variant_data, $product_guid = '' ) {
-		$result = $this->apply_simple_variant_to_product_core( $product_id, $variant_data, $product_guid );
+	private function apply_simple_variant_to_product( $product_id, $variant_data, $product_guid = '', $marker_before = null ) {
+		$result = $this->apply_simple_variant_to_product_core( $product_id, $variant_data, $product_guid, $marker_before );
 		if ( ! is_wp_error( $result ) && is_array( $variant_data ) ) {
 			Mobo_Core_Source_Visibility::apply_inactive_flag( absint( $product_id ), Mobo_Core_Source_Visibility::payload_variant_purchasable( $variant_data ) );
 		}
 		return $result;
 	}
 
-	private function apply_simple_variant_to_product_core( $product_id, $variant_data, $product_guid = '' ) {
+	private function apply_simple_variant_to_product_core( $product_id, $variant_data, $product_guid = '', $marker_before = null ) {
 		$product_id   = absint( $product_id );
 		$product_guid = sanitize_text_field( (string) $product_guid );
 
@@ -10500,7 +10600,9 @@ class Mobo_Core_Product_Sync {
 		$current       = wc_get_product( $product_id );
 		$old_hash      = sanitize_text_field( (string) get_post_meta( $product_id, '_mobo_simple_variant_source_hash', true ) );
 		$old_mapped    = '1' === sanitize_text_field( (string) get_post_meta( $product_id, '_mobo_simple_variant_mapped', true ) );
-		$old_incomplete = sanitize_text_field( (string) get_post_meta( $product_id, 'mobo_sync_incomplete', true ) );
+		/* 10.34.85: UpdateVariant writes its crash marker before calling here; reading it
+		 * back made the fast path impossible (a save on every delivery). */
+		$old_incomplete = null !== $marker_before ? sanitize_text_field( (string) $marker_before ) : sanitize_text_field( (string) get_post_meta( $product_id, 'mobo_sync_incomplete', true ) );
 
 		if ( $old_mapped && '1' !== $old_incomplete && '' !== $incoming_hash && $old_hash === $incoming_hash && $this->noop_fast_path_allowed( $product_id, $old_hash, $incoming_hash, 'product' ) && $current instanceof WC_Product_Simple && $this->simple_product_matches_variant_payload( $current, $variant_data ) ) {
 			$this->store_simple_variant_identity_meta_fast( $product_id, $variant_data, $product_guid );
@@ -11969,14 +12071,18 @@ class Mobo_Core_Product_Sync {
 		/* B2/B15: the Source says "no price" (null/empty/0/negative). Clear every
 		 * WooCommerce price so the object stays visible but is NOT purchasable
 		 * until a valid price arrives; never keep a stale or zero price. */
+		/* 10.34.85: WooCommerce discards a variable parent's own prices; setting them only
+		 * forced a save on every sync. The parent keeps the Mobo bookkeeping below. */
+		$variable_parent = $product->is_type( 'variable' );
+
 		if ( ! empty( $pair['unavailable'] ) ) {
-			if ( '' !== (string) $product->get_regular_price( 'edit' ) ) {
+			if ( ! $variable_parent && '' !== (string) $product->get_regular_price( 'edit' ) ) {
 				$product->set_regular_price( '' );
 			}
-			if ( '' !== (string) $product->get_sale_price( 'edit' ) ) {
+			if ( ! $variable_parent && '' !== (string) $product->get_sale_price( 'edit' ) ) {
 				$product->set_sale_price( '' );
 			}
-			if ( '' !== (string) $product->get_price( 'edit' ) ) {
+			if ( ! $variable_parent && '' !== (string) $product->get_price( 'edit' ) ) {
 				$product->set_price( '' );
 			}
 			$source_changed = $this->update_product_meta_if_changed( $product, 'mobo_calculated_regular_price', '' ) || $source_changed;
@@ -11991,7 +12097,7 @@ class Mobo_Core_Product_Sync {
 
 		if ( null !== $pair['regular_price'] && '' !== $pair['regular_price'] ) {
 			$desired_regular = wc_format_decimal( $pair['regular_price'] );
-			if ( wc_format_decimal( $product->get_regular_price( 'edit' ) ) !== $desired_regular ) {
+			if ( ! $variable_parent && wc_format_decimal( $product->get_regular_price( 'edit' ) ) !== $desired_regular ) {
 				$product->set_regular_price( $pair['regular_price'] );
 			}
 			$source_changed = $this->update_product_meta_if_changed( $product, 'mobo_calculated_regular_price', $pair['regular_price'] ) || $source_changed;
@@ -11999,7 +12105,7 @@ class Mobo_Core_Product_Sync {
 
 		if ( isset( $pair['sale_price'] ) ) {
 			$desired_sale = wc_format_decimal( $pair['sale_price'] );
-			if ( wc_format_decimal( $product->get_sale_price( 'edit' ) ) !== $desired_sale ) {
+			if ( ! $variable_parent && wc_format_decimal( $product->get_sale_price( 'edit' ) ) !== $desired_sale ) {
 				$product->set_sale_price( $pair['sale_price'] );
 			}
 			$source_changed = $this->update_product_meta_if_changed( $product, 'mobo_calculated_sale_price', $pair['sale_price'] ) || $source_changed;
@@ -14245,7 +14351,7 @@ private function store_product_category_refs( $product_id, $category_refs ) {
 		$normalized[] = array(
 			'id'       => $guid,
 			'title'    => sanitize_text_field( (string) $this->get_value( $ref, 'title', '' ) ),
-			'url'      => sanitize_text_field( (string) $this->get_value( $ref, 'url', '' ) ),
+			'url'      => Mobo_Core_Product_Exclusions::sanitize_source_url( $this->get_value( $ref, 'url', '' ) ), /* 10.34.85 */
 			'parentId' => sanitize_text_field( (string) $this->get_value( $ref, 'parentId', '' ) ),
 		);
 		$guids[] = $guid;

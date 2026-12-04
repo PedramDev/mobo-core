@@ -1853,7 +1853,7 @@ class Mobo_Core_Category_Sync {
 	 */
 	private function get_category_url( $category_data ) {
 		foreach ( array( 'url', 'path', 'categoryUrl', 'categoryPath' ) as $key ) {
-			$value = trim( sanitize_text_field( (string) $this->get_value( $category_data, $key, '' ) ) );
+			$value = Mobo_Core_Product_Exclusions::sanitize_source_url( $this->get_value( $category_data, $key, '' ) ); /* 10.34.85: keeps %XX octets */
 
 			if ( '' !== $value ) {
 				return $value;

@@ -1049,7 +1049,7 @@ class Mobo_Core_Recategorize_Queue {
 			$normalized[] = array(
 				'id'       => $guid,
 				'title'    => sanitize_text_field( (string) $this->get_value( $ref, 'title', '' ) ),
-				'url'      => sanitize_text_field( (string) $this->get_value( $ref, 'url', '' ) ),
+				'url'      => Mobo_Core_Product_Exclusions::sanitize_source_url( $this->get_value( $ref, 'url', '' ) ), /* 10.34.85 */
 				'parentId' => sanitize_text_field( (string) $this->get_value( $ref, 'parentId', '' ) ),
 			);
 		}
@@ -1102,7 +1102,7 @@ class Mobo_Core_Recategorize_Queue {
 		$json = class_exists( 'Mobo_Core_Unicode_Guard' )
 			? Mobo_Core_Unicode_Guard::json_for_meta( $refs, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES, 'category-refs' )
 			: wp_json_encode( $refs, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES );
-		update_post_meta( $post_id, 'mobo_product_category_refs_json', $json );
+		update_post_meta( $post_id, 'mobo_product_category_refs_json', wp_slash( $json ) ); /* 10.34.85: JSON keeps its escapes */
 		update_post_meta( $post_id, 'mobo_product_category_guids', array_values( array_unique( $guids ) ) );
 		update_post_meta( $post_id, '_mobo_product_category_refs_authoritative', '1' );
 	}

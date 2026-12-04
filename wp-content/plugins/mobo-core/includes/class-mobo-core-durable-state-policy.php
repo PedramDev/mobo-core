@@ -98,6 +98,18 @@ final class Mobo_Core_Durable_State_Policy {
 		return $value;
 	}
 
+	/**
+	 * 10.34.85: update_post_meta()/update_term_meta() unslash the value, so a value
+	 * containing a backslash (JSON escapes such as \" or ا, Windows-like paths)
+	 * was stored without it and the read-back check failed every time.
+	 *
+	 * @param mixed $value Value.
+	 * @return mixed
+	 */
+	private static function slashed( $value ) {
+		return function_exists( 'wp_slash' ) ? wp_slash( $value ) : $value;
+	}
+
 	/** Persist post metadata and verify WordPress-normalized read-back. */
 	public static function update_post_meta_verified( $post_id, $key, $value ) {
 		$post_id = absint( $post_id );
@@ -109,7 +121,7 @@ final class Mobo_Core_Durable_State_Policy {
 		$expected = self::canonical_meta_value( $value );
 		$current  = self::canonical_meta_value( get_post_meta( $post_id, $key, true ) );
 		if ( maybe_serialize( $current ) !== maybe_serialize( $expected ) ) {
-			update_post_meta( $post_id, $key, $expected );
+			update_post_meta( $post_id, $key, self::slashed( $expected ) );
 		}
 		self::invalidate_post_meta_read_caches( $post_id, array( $key ) );
 		$stored = self::canonical_meta_value( get_post_meta( $post_id, $key, true ) );
@@ -181,7 +193,7 @@ final class Mobo_Core_Durable_State_Policy {
 		foreach ( $expected as $key => $value ) {
 			$current = self::canonical_meta_value( get_post_meta( $post_id, $key, true ) );
 			if ( maybe_serialize( $current ) !== maybe_serialize( $value ) ) {
-				update_post_meta( $post_id, $key, $value );
+				update_post_meta( $post_id, $key, self::slashed( $value ) );
 			}
 		}
 		/* WordPress update_post_meta() may have invalidated the cache while writing.
@@ -207,7 +219,7 @@ final class Mobo_Core_Durable_State_Policy {
 		$expected = self::canonical_meta_value( $value );
 		$current  = self::canonical_meta_value( get_term_meta( $term_id, $key, true ) );
 		if ( maybe_serialize( $current ) !== maybe_serialize( $expected ) ) {
-			update_term_meta( $term_id, $key, $expected );
+			update_term_meta( $term_id, $key, self::slashed( $expected ) );
 		}
 		wp_cache_delete( $term_id, 'term_meta' );
 		$stored = self::canonical_meta_value( get_term_meta( $term_id, $key, true ) );

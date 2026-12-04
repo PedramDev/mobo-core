@@ -1,0 +1,117 @@
+<?php
+/**
+ * 10.34.85: staging findings on 10.34.84 (F1-F4) plus durable meta slashing (F5).
+ *
+ * Run: php tests-dev/save-compare-followup-test.php
+ */
+define( 'ABSPATH', __DIR__ . '/' );
+$GLOBALS['__pass'] = 0;
+$GLOBALS['__fail'] = 0;
+function check( $label, $ok ) {
+	if ( $ok ) { $GLOBALS['__pass']++; echo "  ok   - $label\n"; } else { $GLOBALS['__fail']++; echo "  FAIL - $label\n"; }
+}
+
+/* Minimal WordPress meta API with WordPress's slashing rules. */
+$GLOBALS['t_meta'] = array();
+function absint( $v ) { return abs( (int) $v ); }
+function sanitize_key( $v ) { return preg_replace( '/[^a-z0-9_\-]/', '', strtolower( (string) $v ) ); }
+function sanitize_text_field( $v ) { return trim( strip_tags( (string) $v ) ); }
+function wp_slash( $v ) { return is_array( $v ) ? array_map( 'wp_slash', $v ) : ( is_string( $v ) ? addslashes( $v ) : $v ); }
+function wp_unslash( $v ) { return is_array( $v ) ? array_map( 'wp_unslash', $v ) : ( is_string( $v ) ? stripslashes( $v ) : $v ); }
+function maybe_serialize( $v ) { return is_array( $v ) || is_object( $v ) ? serialize( $v ) : $v; }
+function get_post_meta( $id, $k, $single = false ) { return $GLOBALS['t_meta'][ $id ][ $k ] ?? ''; }
+function update_post_meta( $id, $k, $v ) { $GLOBALS['t_meta'][ $id ][ $k ] = wp_unslash( $v ); return true; }
+function get_term_meta( $id, $k, $single = false ) { return $GLOBALS['t_term'][ $id ][ $k ] ?? ''; }
+function update_term_meta( $id, $k, $v ) { $GLOBALS['t_term'][ $id ][ $k ] = wp_unslash( $v ); return true; }
+function wp_cache_delete( $id, $g = '' ) { return true; }
+function wc_format_decimal( $v ) { return '' === (string) $v ? '' : rtrim( rtrim( number_format( (float) $v, 4, '.', '' ), '0' ), '.' ); }
+
+$inc = dirname( __DIR__ ) . '/wp-content/plugins/mobo-core/includes/';
+require $inc . 'class-mobo-core-durable-state-policy.php';
+require $inc . 'class-mobo-core-ordering-policy.php';
+require $inc . 'class-mobo-core-product-sync.php';
+$D = 'Mobo_Core_Durable_State_Policy';
+$S = 'Mobo_Core_Product_Sync';
+$src = file_get_contents( $inc . 'class-mobo-core-product-sync.php' );
+
+echo "[F5] verified meta writes keep backslashes\n";
+$json = '{"title":"قاب \"ویژه\"","url":"a\\\\b"}';
+check( 'JSON with \\" and \\\\ is stored and verified', true === $D::update_post_meta_verified( 7, 'mobo_product_category_refs_json', $json ) && $json === get_post_meta( 7, 'mobo_product_category_refs_json' ) );
+check( 'batch write keeps backslashes and verifies', true === $D::update_post_meta_verified_batch( 7, array( 'k1' => 'x\\y', 'k2' => '12' ) ) && 'x\\y' === get_post_meta( 7, 'k1' ) );
+check( 'term meta keeps backslashes and verifies', true === $D::update_term_meta_verified( 3, 'mobo_category_url', 'https://s.ir/%D9%85\\x' ) && 'https://s.ir/%D9%85\\x' === get_term_meta( 3, 'mobo_category_url' ) );
+check( 'arrays are slashed deep', true === $D::update_post_meta_verified( 7, 'arr', array( 'a' => 'p\\q' ) ) && array( 'a' => 'p\\q' ) === get_post_meta( 7, 'arr' ) );
+check( 'plain values unchanged', true === $D::update_post_meta_verified( 7, 'plain', 'abc' ) && 'abc' === get_post_meta( 7, 'plain' ) );
+$rq = file_get_contents( $inc . 'class-mobo-core-recategorize-queue.php' );
+check( 'Recategorize stores refs JSON slashed', false !== strpos( $rq, "update_post_meta( \$post_id, 'mobo_product_category_refs_json', wp_slash( \$json ) );" ) );
+
+echo "[F1] category URL keeps %XX on every path\n";
+$cs = file_get_contents( $inc . 'class-mobo-core-category-sync.php' );
+check( 'get_category_url uses sanitize_source_url', false !== strpos( $cs, "\$value = Mobo_Core_Product_Exclusions::sanitize_source_url( \$this->get_value( \$category_data, \$key, '' ) );" ) );
+check( 'product category refs keep the URL', false !== strpos( $src, "'url'      => Mobo_Core_Product_Exclusions::sanitize_source_url( \$this->get_value( \$ref, 'url', '' ) )," ) );
+check( 'Recategorize refs keep the URL', false !== strpos( $rq, "'url'      => Mobo_Core_Product_Exclusions::sanitize_source_url( \$this->get_value( \$ref, 'url', '' ) )," ) );
+$all = $cs . $rq . file_get_contents( $inc . 'class-mobo-core-category-map.php' ) . $src;
+check( 'no category/ref URL read through sanitize_text_field', 0 === preg_match( "/'url'\\s*=>\\s*sanitize_text_field/", $all ) );
+
+echo "[F2] variable parent price uses Mobo bookkeeping\n";
+class Mobo_Core_Reprice_Queue { const META_PRICE_UNAVAILABLE = '_mobo_price_unavailable'; }
+class Fake_Product { public $id; public $type; function __construct( $id, $type ) { $this->id = $id; $this->type = $type; } function get_id() { return $this->id; } function is_type( $t ) { return $t === $this->type; } }
+$sync = ( new ReflectionClass( $S ) )->newInstanceWithoutConstructor();
+$vm = new ReflectionMethod( $S, 'variable_parent_price_matches' );
+$vm->setAccessible( true );
+$GLOBALS['t_meta'][50] = array( 'mobo_calculated_regular_price' => '120000', 'mobo_calculated_sale_price' => '' );
+$parent = new Fake_Product( 50, 'variable' );
+check( 'same calculated prices: no change (no save on every sync)', true === $vm->invoke( $sync, $parent, array( 'regular_price' => '120000', 'sale_price' => '' ) ) );
+check( 'a new regular price is a change', false === $vm->invoke( $sync, $parent, array( 'regular_price' => '130000', 'sale_price' => '' ) ) );
+check( 'a new sale price is a change', false === $vm->invoke( $sync, $parent, array( 'regular_price' => '120000', 'sale_price' => '99000' ) ) );
+check( 'unavailable pair needs the unavailable marker', false === $vm->invoke( $sync, $parent, array( 'unavailable' => true, 'regular_price' => null ) ) );
+$GLOBALS['t_meta'][51] = array( 'mobo_calculated_regular_price' => '', 'mobo_calculated_sale_price' => '', '_mobo_price_unavailable' => 'source-price-missing' );
+check( 'unavailable parent with marker matches', true === $vm->invoke( $sync, new Fake_Product( 51, 'variable' ), array( 'unavailable' => true, 'regular_price' => null ) ) );
+check( 'priced pair on an unavailable parent is a change', false === $vm->invoke( $sync, new Fake_Product( 51, 'variable' ), array( 'regular_price' => '1000' ) ) );
+check( 'price_pair_matches_object routes variable parents to the bookkeeping check', false !== strpos( $src, "if ( \$object->is_type( 'variable' ) ) {\n\t\t\treturn \$this->variable_parent_price_matches( \$object, \$pair );" ) );
+check( 'write path does not set WooCommerce prices on a variable parent (3 unavailable + regular + sale)', 5 === substr_count( $src, '! $variable_parent && ' ) && false !== strpos( $src, "\$variable_parent = \$product->is_type( 'variable' );" ) );
+
+echo "[F3] UpdateVariant simple fast path uses the marker from before the event\n";
+check( 'UpdateVariant passes $completion_marker_before', false !== strpos( $src, '$this->apply_simple_variant_to_product( $product_id, $variants[0], $product_guid, $completion_marker_before );' ) );
+check( 'fast path reads the passed marker', false !== strpos( $src, '$old_incomplete = null !== $marker_before ? sanitize_text_field( (string) $marker_before )' ) );
+
+echo "[F4] an older ProductUpdated does not overwrite newer variant stock/price\n";
+class WC_Product_Simple {}
+class WC_Product_Variable {}
+$GLOBALS['t_products'] = array();
+function wc_get_product( $id ) { return $GLOBALS['t_products'][ $id ] ?? false; }
+$nm = new ReflectionMethod( $S, 'simple_variant_stream_newer' );
+$nm->setAccessible( true );
+$GLOBALS['t_products'][60] = new WC_Product_Simple();
+$GLOBALS['t_meta'][60] = array( '_mobo_simple_variant_mapped' => '1', '_mobo_variant_applied_revision' => '205' );
+check( 'variant rev 205 applied, ProductUpdated rev 100: newer variant (skip stock/price)', true === $nm->invoke( $sync, 60, 100 ) );
+check( 'ProductUpdated rev 300 is newer: applied as before', false === $nm->invoke( $sync, 60, 300 ) );
+check( 'no revision on the event: applied as before', false === $nm->invoke( $sync, 60, 0 ) );
+check( 'equal revision is not "newer"', false === $nm->invoke( $sync, 60, 205 ) );
+$GLOBALS['t_meta'][60]['_mobo_variant_applied_event_version'] = '2026-12-04T10:00:00Z';
+check( 'event versions are ignored (only the shared revision counter decides)', true === $nm->invoke( $sync, 60, 100 ) );
+$rp = new ReflectionProperty( $S, 'revision_recovery' );
+$rp->setAccessible( true );
+$rp->setValue( $sync, array( 'reset' => true ) );
+check( 'after a Backend revision reset the old watermark is not trusted', false === $nm->invoke( $sync, 60, 100 ) );
+$rp->setValue( $sync, array( 'authoritative' => true ) );
+check( 'during an authoritative resend the old watermark is not trusted', false === $nm->invoke( $sync, 60, 100 ) );
+$rp->setValue( $sync, null );
+if ( ! class_exists( 'Mobo_Core_Revision_Recovery' ) ) { class Mobo_Core_Revision_Recovery { public static function in_admin_scope() { return false; } } }
+check( 'back to normal: newer variant detected again', true === $nm->invoke( $sync, 60, 100 ) );
+$GLOBALS['t_meta'][61] = array( '_mobo_variant_applied_revision' => '205' );
+$GLOBALS['t_products'][61] = new WC_Product_Simple();
+check( 'unmapped simple product: applied as before', false === $nm->invoke( $sync, 61, 100 ) );
+$GLOBALS['t_meta'][62] = array( '_mobo_simple_variant_mapped' => '1', '_mobo_variant_applied_revision' => '205' );
+$GLOBALS['t_products'][62] = new WC_Product_Variable();
+check( 'variable product: applied as before', false === $nm->invoke( $sync, 62, 100 ) );
+require_once $inc . 'class-mobo-core-payload-field-policy.php';
+$stripped = $S::without_price_stock_fields( array( 'title' => 't', 'price' => 100, 'Price' => 1, 'comparePrice' => 120, 'compare_price' => 1, 'stock' => 4, 'stockQuantity' => 4, 'Inventory' => 4, 'attributes' => array() ) );
+check( 'an older event loses every price/compare/stock alias, keeps the rest', array( 'title' => 't', 'attributes' => array() ) === $stripped );
+check( 'the stripped payload is what the upsert sees (no Source price meta written from it)', false !== strpos( $src, '$upsert_data = $this->variant_stream_newer ? self::without_price_stock_fields( $product_data ) : $product_data;' ) && false !== strpos( $src, '$product_id = $this->upsert_parent_product( $upsert_data, true );' ) );
+check( 'ProductUpdated sets and always resets the flag around the upsert', false !== strpos( $src, '$this->variant_stream_newer     = $was_existing && $this->simple_variant_stream_newer( $existing_product_id, $source_revision );' ) && false !== strpos( $src, "\t\t\t\$this->variant_stream_newer    = false;\n\t\t}" ) );
+check( 'parent price and stock writes are skipped when the variant is newer', false !== strpos( $src, '( ! $this->variant_stream_newer && ( $this->rules->should_update_price()' ) && false !== strpos( $src, '( ! $this->variant_stream_newer && $this->rules->should_update_stock() )' ) );
+check( 'embedded variant from an older ProductUpdated is not applied', false !== strpos( $src, 'if ( ! empty( $embedded_variant ) && ! $this->variant_stream_newer ) {' ) );
+check( 'no-op check ignores stock/price the older event does not own', false !== strpos( $src, 'if ( ! $this->variant_stream_newer && $this->rules->should_update_stock() ) {' ) );
+
+echo "\n" . $GLOBALS['__pass'] . ' passed, ' . $GLOBALS['__fail'] . " failed\n";
+exit( $GLOBALS['__fail'] > 0 ? 1 : 0 );
