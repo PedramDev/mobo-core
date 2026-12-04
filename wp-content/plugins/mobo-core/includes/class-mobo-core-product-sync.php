@@ -303,6 +303,8 @@ class Mobo_Core_Product_Sync {
 	private $attribute_write_deferred = false;
 	/** 10.34.85: the running ProductUpdated is older than the variant data already applied to this simple product. */
 	private $variant_stream_newer = false;
+	/** 10.34.85 (N3): baseline of a first attempt, written after its upsert. */
+	private $pending_variant_baseline = '';
 
 	/**
 	 * 10.34.79: parent state captured right before a Variable -> Simple conversion
@@ -3898,33 +3900,58 @@ class Mobo_Core_Product_Sync {
 	 * @return bool
 	 */
 	private function simple_variant_stream_newer( $product_id, $source_revision ) {
+		$this->pending_variant_baseline = '';
 		$product_id      = absint( $product_id );
 		$source_revision = absint( $source_revision );
-		if ( $product_id <= 0 || $source_revision <= 0 ) {
+		if ( $source_revision <= 0 ) {
 			return false;
 		}
-		if ( '1' !== (string) get_post_meta( $product_id, '_mobo_simple_variant_mapped', true ) ) {
-			return false;
-		}
-		$product = function_exists( 'wc_get_product' ) ? wc_get_product( $product_id ) : false;
-		if ( ! $product instanceof WC_Product_Simple ) {
-			return false;
-		}
-		$variant_revision = absint( get_post_meta( $product_id, '_mobo_variant_applied_revision', true ) );
-		$baseline         = self::parse_variant_baseline( get_post_meta( $product_id, self::VARIANT_BASELINE_META, true ) );
+		$variant_revision = $product_id > 0 ? absint( get_post_meta( $product_id, '_mobo_variant_applied_revision', true ) ) : 0;
+		$baseline         = $product_id > 0 ? self::parse_variant_baseline( get_post_meta( $product_id, self::VARIANT_BASELINE_META, true ) ) : null;
 		if ( null !== $baseline && $baseline[0] === $source_revision ) {
-			return $variant_revision > max( $source_revision, $baseline[1] );
+			return $this->is_mapped_simple_variant_product( $product_id ) && $variant_revision > max( $source_revision, $baseline[1] );
 		}
 		$ctx    = is_array( $this->revision_recovery ) ? $this->revision_recovery : array();
 		$exempt = ! empty( $ctx['flagged'] ) || ! empty( $ctx['reset'] )
 			|| ( empty( $ctx ) && class_exists( 'Mobo_Core_Revision_Recovery' ) && Mobo_Core_Revision_Recovery::in_admin_scope() );
 		if ( $exempt ) {
-			/* Not verified on purpose: a lost stamp only means the next attempt is
-			 * treated as a first attempt again (the behaviour before 10.34.85). */
-			update_post_meta( $product_id, self::VARIANT_BASELINE_META, $source_revision . ':' . $variant_revision );
+			/* N3: stamped after the upsert (commit_variant_baseline()), also when this
+			 * first attempt creates the product or it is not mapped yet. */
+			$this->pending_variant_baseline = $source_revision . ':' . $variant_revision;
 			return false;
 		}
-		return $variant_revision > $source_revision;
+		return $product_id > 0 && $this->is_mapped_simple_variant_product( $product_id ) && $variant_revision > $source_revision;
+	}
+
+	/** 10.34.85: simple product mapped to its single variant. @return bool */
+	private function is_mapped_simple_variant_product( $product_id ) {
+		$product_id = absint( $product_id );
+		if ( $product_id <= 0 || '1' !== (string) get_post_meta( $product_id, '_mobo_simple_variant_mapped', true ) ) {
+			return false;
+		}
+		$product = function_exists( 'wc_get_product' ) ? wc_get_product( $product_id ) : false;
+		return $product instanceof WC_Product_Simple;
+	}
+
+	/**
+	 * 10.34.85: write the baseline of a first attempt once its upsert committed (the
+	 * product may have been created by it). Only simple products need it. Not verified
+	 * on purpose: a lost stamp only means the next attempt is treated as a first
+	 * attempt again (the behaviour before 10.34.85).
+	 *
+	 * @param int $product_id Product ID.
+	 */
+	private function commit_variant_baseline( $product_id ) {
+		$stamp                          = (string) $this->pending_variant_baseline;
+		$this->pending_variant_baseline = '';
+		$product_id                     = absint( $product_id );
+		if ( $product_id <= 0 || '' === $stamp ) {
+			return;
+		}
+		$product = function_exists( 'wc_get_product' ) ? wc_get_product( $product_id ) : false;
+		if ( $product instanceof WC_Product_Simple ) {
+			update_post_meta( $product_id, self::VARIANT_BASELINE_META, $stamp );
+		}
 	}
 
 	/** 10.34.85: "<ProductUpdated revision>:<variant revision at its first attempt>". */
@@ -4299,7 +4326,7 @@ class Mobo_Core_Product_Sync {
 		 * when the follow-up variant event is delayed or lost. */
 		$this->attribute_gate_delivery = sanitize_text_field( (string) $this->get_value( $payload, 'syncId', '' ) );
 		$this->attribute_write_deferred = false;
-		$this->variant_stream_newer     = $was_existing && $this->simple_variant_stream_newer( $existing_product_id, $source_revision );
+		$this->variant_stream_newer     = $this->simple_variant_stream_newer( $was_existing ? $existing_product_id : 0, $source_revision );
 		/* 10.34.85: the older event's price/compare price/stock are removed before the
 		 * upsert, so no consumer (WooCommerce props, the Source price meta used by
 		 * reprice and the price-jump guard, the no-op check, the hash) sees them. */
@@ -4311,6 +4338,7 @@ class Mobo_Core_Product_Sync {
 			$this->attribute_gate_delivery = '';
 			$this->variant_stream_newer    = false;
 		}
+		$this->commit_variant_baseline( $product_id );
 		/* 10.34.79: a deferred Variable -> Simple attribute write changed nothing, so it
 		 * is not a structure change: no rebuild hold (the product stays on sale). */
 		if ( $this->attribute_write_deferred ) {

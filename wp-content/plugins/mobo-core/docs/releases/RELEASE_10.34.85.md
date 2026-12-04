@@ -20,7 +20,9 @@ No schema change. No change to price calculation, order or checkout logic.
   variant changes. A Backend-flagged (`authoritative`) or admin delivery and a
   detected Backend revision reset may carry a lower revision than variant data from
   an older revision epoch, so their first attempt applies as before and stamps the
-  variant revision seen at that moment (`_mobo_pu_variant_baseline`). A later attempt
+  variant revision seen at that moment (`_mobo_pu_variant_baseline`, written once the
+  upsert committed, also when that first attempt created the product or found it
+  not yet mapped). A later attempt
   of the same revision (retry during probe backoff, redelivery) yields only to
   variant data applied after that first attempt. An unflagged answer to an open
   full-snapshot request never moves a watermark down, so it yields to any newer
@@ -28,7 +30,8 @@ No schema change. No change to price calculation, order or checkout logic.
   or when a revision is missing. In those cases the event applies as before.
   (The first staging run of 10.34.85 showed the first draft skipped the check for
   every flagged delivery and every answer to an open request, which is exactly
-  where the retries happen. Fixed before release.)
+  where the retries happen, and the rebuild did not stamp a product created by the
+  event. Both fixed before release.)
 - **F1: category URLs (completes 10.34.84 ISSUE-6).** `get_category_url()` and the
   category refs stored by Product Sync and Recategorize used `sanitize_text_field()`,
   which removed `%XX` octets before the fixed slug code saw the URL. They now use
@@ -78,7 +81,7 @@ by the next category snapshot from the Portal. Existing category slugs never cha
   draft of F4 the older event still wrote the Source price meta, which a later
   reprice could have put on sale. The stripping above fixes it. One Medium (revision
   recovery) and the Lows (event versions, delta path, docblock) are fixed too.
-- New `tests-dev/save-compare-followup-test.php` (57).
+- New `tests-dev/save-compare-followup-test.php` (64).
 - Test updates: `attribute-guard3` (wider code window) and `attribute-hold-model`
   (the ProductUpdated upsert now receives `$upsert_data`).
 - Full suite on PHP 7.4 and 8.3: 116/116.
