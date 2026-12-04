@@ -274,7 +274,7 @@ $GLOBALS['orders'][7001] = $f;
 $h = box_html( $cv, $f );
 $first_box = $h;
 check( false === stripos( $h, '<form' ), 'failed order box: no <form> (WooCommerce wraps the box in its own order form on HPOS and legacy screens)' );
-check( false !== strpos( $h, 'data-mobo-action="mobo_core_retry_mobo_order_submission"' ) && false !== strpos( $h, 'data-mobo-nonce="nonce:mobo_core_retry_mobo_order_submission_7001"' ) && false !== strpos( $h, '<button type="button" class="button button-primary" data-mobo-submit="1">ارسال مجدد به موبو</button>' ), 'Retry: action, per-order nonce (same as check_admin_referer), type=button' );
+check( false !== strpos( $h, 'data-mobo-action="mobo_core_retry_mobo_order_submission"' ) && false !== strpos( $h, 'data-mobo-nonce="nonce:mobo_core_retry_mobo_order_submission_7001"' ) && false !== strpos( $h, '<button type="button" class="button button-primary" data-mobo-submit="1">ارسال مجدد به منبع</button>' ), 'Retry: action, per-order nonce (same as check_admin_referer), type=button' );
 check( false !== strpos( $h, 'data-mobo-action="mobo_core_clear_mobo_order_log"' ) && false !== strpos( $h, 'data-mobo-nonce="nonce:mobo_core_clear_mobo_order_log_7001"' ), 'clear technical log: same pattern' );
 check( 1 === substr_count( $h, '<script>' ), 'the submit script is printed once per page (two actions here)' );
 check( false !== strpos( $h, 'document.body.appendChild(f);f.submit();' ) && false !== strpos( $h, 'b.disabled=true' ) && false !== strpos( $h, 'add("_wpnonce",box.getAttribute("data-mobo-nonce"))' ) && false !== strpos( $h, 'f.action="http:\/\/shop.test\/wp-admin\/admin-post.php"' ), 'script: temporary form on <body> (outside the order form), nonce + referer, POST to admin-post.php, button disabled after the first click' );
