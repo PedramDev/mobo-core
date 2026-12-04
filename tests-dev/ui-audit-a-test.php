@@ -290,10 +290,17 @@ check( 'ورود به حساب موبو انجام نشد' === call( $cv, 'persi
 $m = call( $cv, 'persian_submission_message', 'mobo_core_order_not_processing', 'Order is not processing.' );
 check( false === strpos( $m, 'Order is not processing' ) && false !== strpos( $m, 'در حال انجام' ), 'release note no longer prints "Order is not processing." (' . $m . ')' );
 $note = call( $cv, 'admin_retry_outcome_note', new WP_Error( 'mobo_core_order_submission_superseded', 'این سفارش هم‌زمان توسط اجرای دیگری در موبو ثبت شد.', array( 'reason' => 'already_sent' ) ) );
-check( false === strpos( $note, 'ارسال دستی به موبو انجام نشد' ) && false === strpos( $note, 'خطا' ) && false !== strpos( $note, 'در موبو ثبت شده است' ), 'superseded (bought by a concurrent run): non-failure note' );
+check( false === strpos( $note, 'ارسال دستی به موبو انجام نشد' ) && false === strpos( $note, 'خطا' ) && false !== strpos( $note, 'داده‌ی خرید موبو برای این سفارش ثبت شده است' ) && false === strpos( $note, 'اجرای دیگری' ), 'superseded/already_sent: non-failure note that only claims purchase data exists (L3)' );
 $note = call( $cv, 'admin_retry_outcome_note', new WP_Error( 'mobo_core_order_submission_superseded', 'The order submission state changed while this request was waiting; stale retry was suppressed.' ) );
 check( false === strpos( $note, 'suppressed' ) && false !== strpos( $note, 'هم‌زمان تغییر کرد' ), 'superseded (state changed): Persian, no English' );
-check( '' === call( $cv, 'admin_retry_outcome_note', new WP_Error( 'mobo_core_order_submission_deferred', 'x', array( 'reason' => 'cart_lock_busy' ) ) ), 'deferred: no extra "failed" note (the deferral wrote its own)' );
+$dn = time() + 600;
+$dfo = order_at( 8020, 600, array( '_mobo_order_submit_defer_count' => 1 ) );
+check( '' === call( $cv, 'admin_retry_outcome_note', new WP_Error( 'mobo_core_order_submission_deferred', 'x', array( 'reason' => 'cart_lock_busy', 'nextAttemptAt' => $dn ) ), $dfo ), 'deferred for a new reason: no extra note (the deferral wrote its own)' );
+$dfo->meta['_mobo_order_submit_defer_count'] = 2;
+$note = call( $cv, 'admin_retry_outcome_note', new WP_Error( 'mobo_core_order_submission_deferred', 'x', array( 'reason' => 'cart_lock_busy', 'nextAttemptAt' => $dn ) ), $dfo );
+check( false !== strpos( $note, 'به تعویق افتاد' ) && false !== strpos( $note, 'سبد مشترک موبو در حال استفاده بود' ) && false !== strpos( $note, Mobo_Core_Iran_Date::format( 'Y/m/d H:i', $dn ) ) && false === strpos( $note, 'انجام نشد' ), 'L2: repeated deferral after a manual Send gets a short Persian note (reason + Jalali time)' );
+$note = call( $cv, 'admin_retry_outcome_note', new WP_Error( 'mobo_core_order_submission_deferred', 'Processing exception; retried later with backoff.' ), $dfo );
+check( false !== strpos( $note, 'به تعویق افتاد' ) && false === strpos( $note, 'Processing' ), 'L2: exception deferral (no defer note written) gets a Persian note' );
 check( '' === call( $cv, 'admin_retry_outcome_note', new WP_Error( 'mobo_core_order_submission_price_review', 'x' ) ), 'price review: no extra "failed" note' );
 $note = call( $cv, 'admin_retry_outcome_note', new WP_Error( 'mobo_core_order_submission_busy', 'Another request already owns this WooCommerce order submission.' ) );
 check( 0 === strpos( $note, 'ارسال دستی به موبو انجام نشد: ' ) && false === strpos( $note, 'mobo_core' ) && false === strpos( $note, '(' ), 'real refusal: Persian note without the raw code' );
@@ -311,14 +318,14 @@ $w = order_at( 8004, 600, array(
 	'_mobo_order_submit_status' => 'queued', '_mobo_order_submit_next_attempt_at' => time() + 600,
 	'_mobo_order_submit_defer_reason' => 'wallet_balance_insufficient', '_mobo_order_submit_defer_count' => 3,
 	'_mobo_order_last_error' => 'موجودی کیف پول موبو برای این سفارش کافی نیست.',
-	'_mobo_order_submission_log' => array( array( 'time' => time(), 'action' => 'wallet_balance_precheck', 'context' => array( 'checked' => true, 'short' => true, 'balance' => '1200000', 'carttotal' => '3500000' ) ) ),
+	'_mobo_order_submission_log' => array( array( 'time' => time(), 'action' => 'wallet_balance_precheck', 'context' => array( 'checked' => true, 'short' => true, 'balance' => '120000', 'carttotal' => '3500000' ) ) ),
 ) );
 $s = $state( $w );
 check( 'منتظر شارژ کیف پول موبو' === $s['label'] && 'warning' === $s['tone'] && empty( $s['canRetry'] ), 'wallet deferral: "waiting for a Mobo wallet top-up", warning (was blue "queued; automatic retry")' );
-check( false !== strpos( $s['message'], '1,200,000 تومان' ) && false !== strpos( $s['message'], '3,500,000 تومان' ) && false === strpos( $s['message'], 'wallet_balance_insufficient' ), 'balance and needed amount with unit, no raw key' );
+check( false !== strpos( $s['message'], '3,500,000 تومان' ) && false === strpos( $s['message'], '120,000' ) && false === strpos( $s['message'], '1,200,000' ) && false === strpos( $s['message'], 'wallet_balance_insufficient' ), 'M3: order amount with its unit; the unverified-unit balance is not printed (fixture: 120,000 x 10 < 3,500,000), no raw key' );
 unset( $w->meta['_mobo_order_submission_log'] );
 $s = $state( $w );
-check( 'منتظر شارژ کیف پول موبو' === $s['label'] && false === strpos( $s['message'], 'آخرین موجودی' ), 'no pre-check entry: label kept, amounts left out' );
+check( 'منتظر شارژ کیف پول موبو' === $s['label'] && false === strpos( $s['message'], 'مبلغ این سفارش' ), 'no pre-check entry: label kept, amounts left out' );
 check( false !== strpos( $adm, '$wallet_low            = $wallet_runtime_ready && ! empty( $wallet_status[\'enabled\'] ) && ! empty( $wallet_status[\'hasBalance\'] )' ) && false !== strpos( $adm, "|| \$wallet_low );" ), 'dashboard "nothing needs review": stored balance <= alert threshold is an issue (saved status, no API call)' );
 
 echo "\n[15] texts quote the real button labels\n";
@@ -363,7 +370,7 @@ call( $cv, 'forget_held_order_indexes', 8007 );
 check( array() === $AA::get_list(), 'cancel/refund path (forget_held_order_indexes) clears the address notice' );
 check( false !== strpos( $src, "\$this->resolve_order_problems( \$order );\n\t\tif ( class_exists( 'Mobo_Core_Address_Attention' ) ) {\n\t\t\tMobo_Core_Address_Attention::clear( absint( \$order->get_id() ) ); // UI audit 17: refused" ) && false !== strpos( $src, 'Mobo_Core_Address_Attention::clear( absint( $order_id ) ); // UI audit 17: address resolved.' ), 'Dismiss and the resolved re-check clear it too' );
 
-echo "\n[18] owner-cancelled Mobo order: neutral, not in the unbought notice; no failed e-mail while identity auto-retries\n";
+echo "\n[18] owner-cancelled Mobo order: neutral and listed apart; identity e-mail sent at failure time, worded truthfully\n";
 $x = order_at( 8012, 600, array( '_mobo_order_submit_status' => 'failed', '_mobo_order_last_error_code' => 'remote_order_cancelled_by_admin', '_mobo_order_last_error' => 'مدیر تأیید کرد سفارش موبو #55 در موبو لغو شده است. برای خرید دوباره «ارسال مجدد به موبو» را بزنید.' ) );
 $GLOBALS['orders'][8012] = $x;
 $s = $state( $x );
@@ -372,23 +379,44 @@ $f = order_at( 8013, 600, array( '_mobo_order_submit_status' => 'failed', '_mobo
 $GLOBALS['orders'][8013] = $f;
 update_option( 'mobo_core_order_attention_index', array( 8012 => array( 'kind' => 'uncertain' ), 8013 => array( 'kind' => 'failed' ) ) );
 ob_start(); call( $cv, 'render_order_attention_notice' ); $notice = ob_get_clean();
-check( false !== strpos( $notice, '#8013' ) && false === strpos( $notice, '#8012' ) && array( 8013 ) === array_keys( get_option( 'mobo_core_order_attention_index' ) ), 'red "unbought" notice: real failure listed, owner-cancelled order dropped' );
+$parts = explode( '<div class="notice notice-warning">', $notice );
+check( 2 === count( $parts ) && false !== strpos( $parts[0], '#8013' ) && false === strpos( $parts[0], '#8012' ), 'red "unbought" notice lists the real failure only' );
+check( false !== strpos( $parts[1], '#8012' ) && false !== strpos( $parts[1], 'لغو شد' ) && false !== strpos( $parts[1], 'سفارش ووکامرس را لغو کنید' ), 'M2: owner-cancelled order stays listed, in a separate softer notice' );
+check( array( 8012, 8013 ) === array_keys( get_option( 'mobo_core_order_attention_index' ) ), '...and stays in the index' );
+$x->status = 'cancelled';
+ob_start(); call( $cv, 'render_order_attention_notice' ); $notice = ob_get_clean();
+check( false === strpos( $notice, '#8012' ) && array( 8013 ) === array_keys( get_option( 'mobo_core_order_attention_index' ) ), '...until the WooCommerce order is cancelled (or bought / refunded)' );
 update_option( 'admin_email', 'owner@shop.test' );
 $i = order_at( 8014, 600, array( '_mobo_order_submit_status' => 'failed', '_mobo_order_last_error_code' => 'mobo_identity_incomplete' ) );
 $GLOBALS['mails'] = array();
 call( $cv, 'record_order_outcome', $i, 'failed', 'mobo_identity_incomplete', 'شناسه موبوی اقلام هنوز همگام نشده است' );
-check( array() === $GLOBALS['mails'] && '' === $i->get_meta( '_mobo_order_alert_mailed' ), 'identity incomplete, still auto-retrying: no "failed" e-mail (and the one-mail marker stays unset)' );
-check( 'منتظر همگام‌سازی محصول؛ تلاش خودکار' === $state( $i )['label'], '...box: "waiting for product sync; automatic retry" instead of red "failed"' );
+check( 1 === count( $GLOBALS['mails'] ) && '' !== $i->get_meta( '_mobo_order_alert_mailed' ), 'M1: identity incomplete: the one e-mail is sent at failure time (not suppressed)' );
+check( false !== strpos( $GLOBALS['mails'][0][2], 'همگام‌سازی محصول' ) && false !== strpos( $GLOBALS['mails'][0][2], 'خودکار دوباره تلاش می‌کند' ) && false !== strpos( $GLOBALS['mails'][0][2], 'ساعت دیگر خریده نشد' ) && false === strpos( $GLOBALS['mails'][0][2], 'ناموفق بود' ), '...worded "waiting for product sync; retried automatically; check if not bought within N hours"' );
+$win = 3600 * Mobo_Core_Settings::get_int( Mobo_Core_Checkout_Validator::OPTION_MAX_AUTO_AGE_HOURS, Mobo_Core_Checkout_Validator::DEFAULT_MAX_AUTO_AGE_HOURS, 1, 720 );
+$win = min( 14 * 86400, $win );
+check( false !== strpos( $GLOBALS['mails'][0][2], call( $cv, 'persian_duration_label', $win - 600 ) ), '...with the real remaining sweep window (' . call( $cv, 'persian_duration_label', $win - 600 ) . ')' );
+$s = $state( $i );
+check( 'منتظر همگام‌سازی محصول؛ تلاش خودکار' === $s['label'] && false !== strpos( $s['message'], call( $cv, 'persian_duration_label', $win - 600 ) ), 'box: "waiting for product sync; automatic retry" with the deadline' );
 $i->meta['_mobo_order_auto_recheck_count'] = 3;
-call( $cv, 'record_order_outcome', $i, 'failed', 'mobo_identity_incomplete', 'شناسه موبوی اقلام هنوز همگام نشده است' );
-check( 1 === count( $GLOBALS['mails'] ) && 'ارسال ناموفق' === $state( $i )['label'], 'auto-retries used up: e-mail sent, "failed" label' );
+check( 'ارسال ناموفق' === $state( $i )['label'], 'auto-retries used up: no auto-retry promise ("failed")' );
+$i->meta['_mobo_order_auto_recheck_count'] = 0;
+$i->created = 0;
+check( 'ارسال ناموفق' === $state( $i )['label'], 'unknown creation date: not retrying (sweep queries date_created)' );
+$i->created = time() - 600; $i->paid = time() - 30 * 86400;
+check( 'منتظر همگام‌سازی محصول؛ تلاش خودکار' === $state( $i )['label'], 'window counted from date_created, not the paid date' );
+$GLOBALS['auto_off'] = true;
+check( 'ارسال ناموفق' === $state( $i )['label'], 'automatic ordering off for the order\'s Connection: not retrying' );
+$GLOBALS['auto_off'] = false;
+update_option( Mobo_Core_Checkout_Validator::RESTORE_HOLD_OPTION, array( 'at' => time() ) );
+check( 'ارسال ناموفق' === $state( $i )['label'], 'restore hold active: not retrying' );
+delete_option( Mobo_Core_Checkout_Validator::RESTORE_HOLD_OPTION );
 $o = order_at( 8015, 30 * 86400, array( '_mobo_order_submit_status' => 'failed' ) );
 $GLOBALS['mails'] = array();
 call( $cv, 'record_order_outcome', $o, 'failed', 'mobo_identity_incomplete', 'x' );
-check( 1 === count( $GLOBALS['mails'] ), 'order older than the recovery window: e-mail sent' );
+check( 1 === count( $GLOBALS['mails'] ) && false !== strpos( $GLOBALS['mails'][0][2], 'ناموفق بود' ), 'order older than the recovery window: plain "failed" e-mail' );
 $GLOBALS['mails'] = array();
 call( $cv, 'record_order_outcome', order_at( 8016, 600, array() ), 'failed', 'login_failed', 'x' );
-check( 1 === count( $GLOBALS['mails'] ), 'other failures still e-mail' );
+check( 1 === count( $GLOBALS['mails'] ) && false !== strpos( $GLOBALS['mails'][0][2], 'ناموفق بود' ), 'other failures: unchanged "failed" e-mail' );
 
 echo PHP_EOL . ( $failures ? "FAILED: $failures of $checks" : "ALL $checks CHECKS PASSED" ) . PHP_EOL;
 exit( $failures ? 1 : 0 );
