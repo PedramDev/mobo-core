@@ -7,7 +7,7 @@ Requires PHP: 7.4
 Requires Plugins: woocommerce
 WC requires at least: 8.2
 WC tested up to: 10.9
-Stable tag: 10.34.84
+Stable tag: 10.34.85
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -144,6 +144,12 @@ Yes. Legacy installations should run one full Repair so product maps, image queu
 Mobo Core always clears WooCommerce product transients, WordPress post/object caches, and the changed product URL. The site administrator can configure deferred archive cache invalidation for product-category/tag archives, Shop, and Home from the Product settings tab. New installations default to a 15-minute batching window; archive invalidation can still be disabled explicitly. LiteSpeed Cache, WP Rocket, W3 Total Cache, and WP Super Cache are handled through their targeted APIs when available; custom integrations can opt in through the warmup filter. Mobo Core does not call wp_cache_flush(), rocket_clean_domain(), litespeed_purge_all, or another full-site purge. Since 10.33.16.2, after a successful targeted page-cache purge, only the current product permalink is queued for an anonymous GET warmup by the real Mobo cron. Category, tag, Shop, Home, and old permalinks are not preloaded by this warmup queue.
 
 == Changelog ==
+
+= 10.34.85 =
+* A retried older product update no longer puts back the stock or price of a simple product that a newer variant update already changed (seen when the Source API was briefly unreachable).
+* Category slugs from percent-encoded Source URLs are now correct on every path for new categories (completes 10.34.84; existing category slugs are not changed).
+* Fewer needless saves: a variable product's parent and a simple product's variant update now take the "nothing changed" path when nothing changed.
+* Internal verified metadata that contains a backslash (for example a category title with a quote) is stored and verified correctly.
 
 = 10.34.84 =
 * Values that WordPress or WooCommerce store differently from what the sync wrote no longer make a product look changed on every sync or fail its after-save check: the store's "Out of stock threshold" (a quantity at or below it is saved out of stock, as WooCommerce does), price/title/stock checks that read display-filtered values (currency or multilingual plugins), WooCommerce's own variation titles, descriptions with backslashes or special references, long Persian slugs that WordPress shortened to make unique, and number-like metadata ("0012" is no longer equal to "12").
