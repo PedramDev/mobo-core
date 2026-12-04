@@ -156,6 +156,8 @@ check( 'منبع' === $call( 'scope_brand', array( 'connectionId' => 0, 'connect
 check( false === $call( 'is_single_source_site' ), 'two enabled Connections: labels inspect the order owner' );
 check( $V::SHOPPER_NEUTRAL_MESSAGE === $V::shopper_safe_message( 'سبد کالاسرا با سفارش یکی نیست.' ) && $V::SHOPPER_NEUTRAL_MESSAGE === $V::shopper_safe_message( 'خطای منبع در ثبت سبد.' ), 'shopper never sees a provisioned brand name or the fallback word' );
 check( 'سبد خرید شما به‌روز شد.' === $V::shopper_safe_message( 'سبد خرید شما به‌روز شد.' ), 'a neutral Persian shopper text passes unchanged' );
+check( $V::SHOPPER_NEUTRAL_MESSAGE === $V::shopper_safe_message( 'سبد دیجیشاپ خالی است.' ) && $V::SHOPPER_NEUTRAL_MESSAGE === $V::shopper_safe_message( 'سبد دیجی شاپ خالی است.' ) && $V::SHOPPER_NEUTRAL_MESSAGE === $V::shopper_safe_message( 'سبد ديجي‌شاپ خالی است.' ), 'H86-1: brand without ZWNJ, with a space, or with Arabic ي is still neutralised' );
+check( 'محصول «دیجی‌شاپ پرو» موجود شد.' === $V::shopper_safe_message( 'محصول «دیجی‌شاپ پرو» موجود شد.' ), 'a brand-like product name inside «» is not inspected' );
 $p = $rc->getProperty( 'order_brand_connection_ids' );
 $p->setAccessible( true );
 $p->setValue( $cv, array( 55 => 7 ) );

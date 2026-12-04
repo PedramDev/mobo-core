@@ -1109,15 +1109,6 @@ class Mobo_Core_Checkout_Validator {
 	const SHOPPER_NEUTRAL_MESSAGE = 'این کالا در حال حاضر قابل سفارش نیست. لطفاً کمی بعد دوباره تلاش کنید یا با فروشگاه تماس بگیرید.';
 
 	/**
-	 * Coverage audit 6: a message that reaches the shopper never names the
-	 * supplier (موبو / Mobo / تأمین‌کننده / supplier / Source / Portal), never
-	 * shows raw English or technical text (variant ids, HTTP, API). Such text is
-	 * replaced by the neutral message; the original stays in the debug log.
-	 *
-	 * @param mixed $message Message.
-	 * @return string
-	 */
-	/**
 	 * 10.34.86: admin texts now carry the provisioned Source brand; a shopper
 	 * message must never name it (nor the neutral fallback word).
 	 *
@@ -1141,16 +1132,47 @@ class Mobo_Core_Checkout_Validator {
 					unset( $e );
 				}
 			}
-			$names = array_values( array_unique( $names ) );
+			$squashed = array();
+			foreach ( $names as $name ) {
+				$key = self::squash_brand_text( $name );
+				if ( ( function_exists( 'mb_strlen' ) ? mb_strlen( $key ) : strlen( $key ) ) >= 2 ) {
+					$squashed[ $key ] = true;
+				}
+			}
+			$names = array_keys( $squashed );
 		}
+		$probe = self::squash_brand_text( $probe );
 		foreach ( $names as $name ) {
-			if ( false !== ( function_exists( 'mb_stripos' ) ? mb_stripos( $probe, $name ) : stripos( $probe, $name ) ) ) {
+			if ( false !== strpos( $probe, $name ) ) {
 				return true;
 			}
 		}
 		return false;
 	}
 
+	/**
+	 * Spelling-insensitive form for brand matching: lower case, no spaces,
+	 * zero-width (non-)joiners or tatweel, Arabic ي/ك/ى as Persian ی/ک
+	 * (H86-1: «گریفینتست» must match «گریفین‌تست»).
+	 *
+	 * @param string $text Text.
+	 * @return string
+	 */
+	private static function squash_brand_text( $text ) {
+		$text = function_exists( 'mb_strtolower' ) ? mb_strtolower( (string) $text, 'UTF-8' ) : strtolower( (string) $text );
+		$text = strtr( $text, array( 'ي' => 'ی', 'ى' => 'ی', 'ك' => 'ک' ) );
+		return (string) preg_replace( '/[\s\x{200B}-\x{200F}\x{0640}\x{FEFF}]+/u', '', $text );
+	}
+
+	/**
+	 * Coverage audit 6: a message that reaches the shopper never names the
+	 * supplier (موبو / Mobo / تأمین‌کننده / supplier / Source / Portal), never
+	 * shows raw English or technical text (variant ids, HTTP, API). Such text is
+	 * replaced by the neutral message; the original stays in the debug log.
+	 *
+	 * @param mixed $message Message.
+	 * @return string
+	 */
 	public static function shopper_safe_message( $message ) {
 		$message = trim( sanitize_text_field( (string) $message ) );
 		if ( '' === $message ) {
