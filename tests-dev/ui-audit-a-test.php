@@ -269,11 +269,11 @@ echo "\n[1] dismissed_stale / held_no_send: own label, no send button, server-si
 $d = order_at( 8001, 600, array( '_mobo_order_submit_status' => 'dismissed_stale' ) );
 $GLOBALS['orders'][8001] = $d;
 $s = $state( $d );
-check( 'رد شده توسط مدیر؛ به موبو ارسال نمی‌شود' === $s['label'] && empty( $s['canRetry'] ), 'dismissed: "refused by the administrator; not sent", canRetry off (was "ready to send" + send button)' );
+check( 'رد شده توسط مدیر؛ به منبع ارسال نمی‌شود' === $s['label'] && empty( $s['canRetry'] ), 'dismissed: "refused by the administrator; not sent", canRetry off (was "ready to send" + send button)' );
 $h = box_html( $cv, $d );
 check( false === strpos( $h, $retry_btn ) && false === strpos( $h, 'mobo_core_stale_order_send' ) && false === strpos( $h, 'آماده ارسال' ), 'dismissed box: no send / retry / held buttons, no "ready to send"' );
 $d->status = 'completed';
-check( 'رد شده توسط مدیر؛ به موبو ارسال نمی‌شود' === $state( $d )['label'], 'dismissed completed order: same label (not "out of submission status")' );
+check( 'رد شده توسط مدیر؛ به منبع ارسال نمی‌شود' === $state( $d )['label'], 'dismissed completed order: same label (not "out of submission status")' );
 $n = order_at( 8002, 600, array( '_mobo_order_submit_status' => 'held_no_send' ) );
 $s = $state( $n );
 check( false !== strpos( $s['label'], 'نسخه آزمایشی' ) && empty( $s['canRetry'] ) && 'warning' === $s['tone'], 'held_no_send: own "test build" label, warning, no send button' );
@@ -281,16 +281,16 @@ $hp = strpos( $src, 'public function handle_admin_retry_mobo_order_submission()'
 $rf = strpos( $src, "'admin_manual_retry_refused_dismissed'", $hp );
 $sb = strpos( $src, '$result = $this->submit_order_to_mobo( $order, $retry_context );', $hp );
 check( false !== $rf && false !== $sb && $rf < $sb && false !== strpos( substr( $src, $hp, $rf - $hp ), "if ( 'dismissed_stale' === sanitize_key( (string) \$order->get_meta( '_mobo_order_submit_status', true ) ) ) {" ), 'manual send handler refuses dismissed_stale before any purchase call' );
-check( false !== strpos( $src, "'ارسال به موبو انجام نشد: این سفارش قبلاً با «رد (ارسال نشود)» رد شده است" ), '...with a Persian order note' );
+check( false !== strpos( $src, "'ارسال به ' . \$brand . ' انجام نشد: این سفارش قبلاً با «رد (ارسال نشود)» رد شده است" ), '...with a Persian order note' );
 check( false !== strpos( $src, "'dismissed_stale', 'held_refunded'" ), 'automatic queue still skips dismissed_stale (unchanged)' );
 
 echo "\n[2] mobo_core_ prefix normalised; no failure note for concurrent purchase / deferral / price review\n";
 check( 'یک تلاش دیگر هم‌زمان در حال ثبت همین سفارش است' === call( $cv, 'persian_submission_message', 'mobo_core_order_submission_busy', 'Another request already owns this WooCommerce order submission.' ), 'prefixed WP_Error code finds its Persian label (was the generic fallback); English detail dropped' );
-check( 'ورود به حساب موبو انجام نشد' === call( $cv, 'persian_submission_message', 'mobo_core_login_failed', '' ), 'prefix stripped for table keys too' );
+check( 'ورود به حساب منبع انجام نشد' === call( $cv, 'persian_submission_message', 'mobo_core_login_failed', '' ), 'prefix stripped for table keys too' );
 $m = call( $cv, 'persian_submission_message', 'mobo_core_order_not_processing', 'Order is not processing.' );
 check( false === strpos( $m, 'Order is not processing' ) && false !== strpos( $m, 'در حال انجام' ), 'release note no longer prints "Order is not processing." (' . $m . ')' );
 $note = call( $cv, 'admin_retry_outcome_note', new WP_Error( 'mobo_core_order_submission_superseded', 'این سفارش هم‌زمان توسط اجرای دیگری در موبو ثبت شد.', array( 'reason' => 'already_sent' ) ) );
-check( false === strpos( $note, 'ارسال دستی به موبو انجام نشد' ) && false === strpos( $note, 'خطا' ) && false !== strpos( $note, 'داده‌ی خرید موبو برای این سفارش ثبت شده است' ) && false === strpos( $note, 'اجرای دیگری' ), 'superseded/already_sent: non-failure note that only claims purchase data exists (L3)' );
+check( false === strpos( $note, 'ارسال دستی به منبع انجام نشد' ) && false === strpos( $note, 'خطا' ) && false !== strpos( $note, 'داده‌ی خرید منبع برای این سفارش ثبت شده است' ) && false === strpos( $note, 'اجرای دیگری' ), 'superseded/already_sent: non-failure note that only claims purchase data exists (L3)' );
 $note = call( $cv, 'admin_retry_outcome_note', new WP_Error( 'mobo_core_order_submission_superseded', 'The order submission state changed while this request was waiting; stale retry was suppressed.' ) );
 check( false === strpos( $note, 'suppressed' ) && false !== strpos( $note, 'هم‌زمان تغییر کرد' ), 'superseded (state changed): Persian, no English' );
 $dn = time() + 600;
@@ -298,12 +298,12 @@ $dfo = order_at( 8020, 600, array( '_mobo_order_submit_defer_count' => 1 ) );
 check( '' === call( $cv, 'admin_retry_outcome_note', new WP_Error( 'mobo_core_order_submission_deferred', 'x', array( 'reason' => 'cart_lock_busy', 'nextAttemptAt' => $dn ) ), $dfo ), 'deferred for a new reason: no extra note (the deferral wrote its own)' );
 $dfo->meta['_mobo_order_submit_defer_count'] = 2;
 $note = call( $cv, 'admin_retry_outcome_note', new WP_Error( 'mobo_core_order_submission_deferred', 'x', array( 'reason' => 'cart_lock_busy', 'nextAttemptAt' => $dn ) ), $dfo );
-check( false !== strpos( $note, 'به تعویق افتاد' ) && false !== strpos( $note, 'سبد مشترک موبو در حال استفاده بود' ) && false !== strpos( $note, Mobo_Core_Iran_Date::format( 'Y/m/d H:i', $dn ) ) && false === strpos( $note, 'انجام نشد' ), 'L2: repeated deferral after a manual Send gets a short Persian note (reason + Jalali time)' );
+check( false !== strpos( $note, 'به تعویق افتاد' ) && false !== strpos( $note, 'سبد مشترک منبع در حال استفاده بود' ) && false !== strpos( $note, Mobo_Core_Iran_Date::format( 'Y/m/d H:i', $dn ) ) && false === strpos( $note, 'انجام نشد' ), 'L2: repeated deferral after a manual Send gets a short Persian note (reason + Jalali time)' );
 $note = call( $cv, 'admin_retry_outcome_note', new WP_Error( 'mobo_core_order_submission_deferred', 'Processing exception; retried later with backoff.' ), $dfo );
 check( false !== strpos( $note, 'به تعویق افتاد' ) && false === strpos( $note, 'Processing' ), 'L2: exception deferral (no defer note written) gets a Persian note' );
 check( '' === call( $cv, 'admin_retry_outcome_note', new WP_Error( 'mobo_core_order_submission_price_review', 'x' ) ), 'price review: no extra "failed" note' );
 $note = call( $cv, 'admin_retry_outcome_note', new WP_Error( 'mobo_core_order_submission_busy', 'Another request already owns this WooCommerce order submission.' ) );
-check( 0 === strpos( $note, 'ارسال دستی به موبو انجام نشد: ' ) && false === strpos( $note, 'mobo_core' ) && false === strpos( $note, '(' ), 'real refusal: Persian note without the raw code' );
+check( 0 === strpos( $note, 'ارسال دستی به منبع انجام نشد: ' ) && false === strpos( $note, 'mobo_core' ) && false === strpos( $note, '(' ), 'real refusal: Persian note without the raw code' );
 
 echo "\n[3] unproven purchase data: error label in list column and box\n";
 $u = order_at( 8003, 600, array( '_mobo_order_submitted' => 'yes', '_mobo_order_id' => 9100, '_mobo_order_requires_review' => 'yes', '_mobo_order_bought_unproven' => 'unproven' ) );
@@ -321,11 +321,11 @@ $w = order_at( 8004, 600, array(
 	'_mobo_order_submission_log' => array( array( 'time' => time(), 'action' => 'wallet_balance_precheck', 'context' => array( 'checked' => true, 'short' => true, 'balance' => '120000', 'carttotal' => '3500000' ) ) ),
 ) );
 $s = $state( $w );
-check( 'منتظر شارژ کیف پول موبو' === $s['label'] && 'warning' === $s['tone'] && empty( $s['canRetry'] ), 'wallet deferral: "waiting for a Mobo wallet top-up", warning (was blue "queued; automatic retry")' );
+check( 'منتظر شارژ کیف پول منبع' === $s['label'] && 'warning' === $s['tone'] && empty( $s['canRetry'] ), 'wallet deferral: "waiting for a Mobo wallet top-up", warning (was blue "queued; automatic retry")' );
 check( false !== strpos( $s['message'], '3,500,000 تومان' ) && false === strpos( $s['message'], '120,000' ) && false === strpos( $s['message'], '1,200,000' ) && false === strpos( $s['message'], 'wallet_balance_insufficient' ), 'M3: order amount with its unit; the unverified-unit balance is not printed (fixture: 120,000 x 10 < 3,500,000), no raw key' );
 unset( $w->meta['_mobo_order_submission_log'] );
 $s = $state( $w );
-check( 'منتظر شارژ کیف پول موبو' === $s['label'] && false === strpos( $s['message'], 'مبلغ این سفارش' ), 'no pre-check entry: label kept, amounts left out' );
+check( 'منتظر شارژ کیف پول منبع' === $s['label'] && false === strpos( $s['message'], 'مبلغ این سفارش' ), 'no pre-check entry: label kept, amounts left out' );
 check( false !== strpos( $adm, '$wallet_low            = $wallet_runtime_ready && ! empty( $wallet_status[\'enabled\'] ) && ! empty( $wallet_status[\'hasBalance\'] )' ) && false !== strpos( $adm, "|| \$wallet_low );" ), 'dashboard "nothing needs review": stored balance <= alert threshold is an issue (saved status, no API call)' );
 
 echo "\n[15] texts quote the real button labels\n";
@@ -342,19 +342,19 @@ echo "\n[16] Persian reason / status labels and Jalali Tehran time\n";
 $next = time() + 900;
 $q = order_at( 8006, 600, array( '_mobo_order_submit_status' => 'queued', '_mobo_order_submit_next_attempt_at' => $next, '_mobo_order_submit_defer_reason' => 'cart_lock_busy', '_mobo_order_submit_defer_count' => 2, '_mobo_order_last_error' => 'Shared cart busy' ) );
 $s = $state( $q );
-check( 'در صف؛ تلاش مجدد خودکار' === $s['label'] && false !== strpos( $s['message'], 'سبد مشترک موبو در حال استفاده بود' ) && false === strpos( $s['message'], 'cart_lock_busy' ) && false === strpos( $s['message'], 'Shared cart busy' ), 'deferral reason in Persian, no raw key / English detail' );
+check( 'در صف؛ تلاش مجدد خودکار' === $s['label'] && false !== strpos( $s['message'], 'سبد مشترک منبع در حال استفاده بود' ) && false === strpos( $s['message'], 'cart_lock_busy' ) && false === strpos( $s['message'], 'Shared cart busy' ), 'deferral reason in Persian, no raw key / English detail' );
 check( false !== strpos( $s['message'], Mobo_Core_Iran_Date::format( 'Y/m/d H:i', $next ) ) && false === strpos( $s['message'], gmdate( 'Y-m-d', $next ) ), 'next attempt time is Jalali/Tehran (Mobo_Core_Iran_Date)' );
 $q->meta['_mobo_order_submit_defer_reason'] = 'something_unknown';
 check( false !== strpos( $state( $q )['message'], 'علت موقت' ), 'unknown deferral reason: safe Persian fallback' );
 check( 'نگه‌داشته برای تصمیم مدیر' === call( $cv, 'persian_submit_status_label', 'held_stale' ) && 'مسدود برای ارسال' === call( $cv, 'persian_submit_status_label', 'blocked_multi_connection' ) && 'وضعیت نامشخص' === call( $cv, 'persian_submit_status_label', 'zzz' ), 'stored status labels in Persian with a safe fallback' );
-check( false !== strpos( $src, "self::persian_submit_status_label( \$status ) ) );" ) && false !== strpos( $src, "self::admin_datetime_label( \$next_attempt_at )\n\t\t\t) );" ), 'bought-status restore note and deferral note use the helpers' );
+check( false !== strpos( $src, "self::persian_submit_status_label( \$status, \$brand ), \$brand ) );" ) && false !== strpos( $src, "self::admin_datetime_label( \$next_attempt_at ),\n\t\t\t\t\$this->order_brand( \$order )\n\t\t\t) );" ), 'bought-status restore note and deferral note use the helpers' );
 
 echo "\n[17] address hold: text matches the buttons; the address notice clears\n";
 $a = order_at( 8007, 600, array( '_mobo_order_submit_status' => 'held_address_pending', '_mobo_order_requires_review' => 'yes' ) );
 $GLOBALS['orders'][8007] = $a;
 $s = $state( $a );
 $h = box_html( $cv, $a );
-check( false !== strpos( $s['message'], '«ارسال به موبو»' ) && false !== strpos( $s['message'], '«رد (ارسال نشود)»' ) && false !== strpos( $h, 'mobo_core_stale_order_send' ) && false !== strpos( $h, 'mobo_core_stale_order_dismiss' ), 'label text names the two buttons the box shows (Send stays allowed)' );
+check( false !== strpos( $s['message'], '«ارسال به منبع»' ) && false !== strpos( $s['message'], '«رد (ارسال نشود)»' ) && false !== strpos( $h, 'mobo_core_stale_order_send' ) && false !== strpos( $h, 'mobo_core_stale_order_dismiss' ), 'label text names the two buttons the box shows (Send stays allowed)' );
 check( $AA::still_needed( $a ), 'held address order: still needs the notice' );
 $c = order_at( 8008, 600, array( '_mobo_order_submit_status' => 'held_address_pending' ) ); $c->status = 'cancelled';
 $b = order_at( 8009, 600, array( '_mobo_order_submitted' => 'yes', '_mobo_order_id' => 77 ) );
@@ -374,7 +374,7 @@ echo "\n[18] owner-cancelled Mobo order: neutral and listed apart; identity e-ma
 $x = order_at( 8012, 600, array( '_mobo_order_submit_status' => 'failed', '_mobo_order_last_error_code' => 'remote_order_cancelled_by_admin', '_mobo_order_last_error' => 'مدیر تأیید کرد سفارش موبو #55 در موبو لغو شده است. برای خرید دوباره «ارسال مجدد به موبو» را بزنید.' ) );
 $GLOBALS['orders'][8012] = $x;
 $s = $state( $x );
-check( 'سفارش موبو لغو شد؛ آماده خرید دوباره' === $s['label'] && 'neutral' === $s['tone'] && ! empty( $s['canRetry'] ) && 'ارسال مجدد به موبو' === $s['retryLabel'], 'owner-cancelled: neutral label, buy-again button kept (was red "failed")' );
+check( 'سفارش منبع لغو شد؛ آماده خرید دوباره' === $s['label'] && 'neutral' === $s['tone'] && ! empty( $s['canRetry'] ) && 'ارسال مجدد به منبع' === $s['retryLabel'], 'owner-cancelled: neutral label, buy-again button kept (was red "failed")' );
 $f = order_at( 8013, 600, array( '_mobo_order_submit_status' => 'failed', '_mobo_order_last_error_code' => 'login_failed' ) );
 $GLOBALS['orders'][8013] = $f;
 update_option( 'mobo_core_order_attention_index', array( 8012 => array( 'kind' => 'uncertain' ), 8013 => array( 'kind' => 'failed' ) ) );

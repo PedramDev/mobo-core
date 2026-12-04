@@ -585,6 +585,38 @@ final class Mobo_Core_Order_Price_Review {
 		add_action( 'admin_post_' . self::DISMISS_ACTION, array( __CLASS__, 'handle_dismiss' ) );
 	}
 
+	/**
+	 * 10.34.86: Source brand for admin texts about these orders: the Connection
+	 * captured on their line items when all share one; several owners: the
+	 * neutral word; none known: the effective Connection's brand.
+	 *
+	 * @param WC_Order[] $orders Orders.
+	 * @return string Plain text (escape at output).
+	 */
+	private static function orders_brand( $orders ) {
+		$fallback = class_exists( 'Mobo_Core_Source_Brand' ) ? Mobo_Core_Source_Brand::FALLBACK : 'منبع';
+		if ( ! class_exists( 'Mobo_Core_Source_Brand' ) ) {
+			return $fallback;
+		}
+		$meta   = defined( 'Mobo_Core_Checkout_Validator::ITEM_META_CONNECTION_ID' ) ? Mobo_Core_Checkout_Validator::ITEM_META_CONNECTION_ID : '_mobo_identity_connection_id';
+		$owners = array();
+		foreach ( (array) $orders as $order ) {
+			if ( ! $order instanceof WC_Order ) {
+				continue;
+			}
+			foreach ( $order->get_items( 'line_item' ) as $item ) {
+				$owner = is_object( $item ) && method_exists( $item, 'get_meta' ) ? absint( $item->get_meta( $meta, true ) ) : 0;
+				if ( $owner > 0 ) {
+					$owners[ $owner ] = true;
+				}
+			}
+		}
+		if ( count( $owners ) > 1 ) {
+			return $fallback;
+		}
+		return Mobo_Core_Source_Brand::name( empty( $owners ) ? 0 : (int) key( $owners ) );
+	}
+
 	private static function current_user_can_review() {
 		return function_exists( 'current_user_can' ) && ( current_user_can( 'manage_woocommerce' ) || current_user_can( 'manage_options' ) );
 	}
@@ -666,7 +698,7 @@ final class Mobo_Core_Order_Price_Review {
 		}
 
 		echo '<div class="notice notice-warning"><p><strong>' . esc_html( 'موبو: سفارش‌های زیر به‌دلیل اختلاف قیمت Source نیازمند بررسی دستی هستند.' ) . '</strong> ';
-		echo esc_html( 'خرید خودکار و پرداخت از کیف پول برای این سفارش‌ها انجام نشد. پس از بررسی، در صفحه سفارش و در کادر «ثبت سفارش در موبو» دکمه «بررسی کردم؛ خرید با قیمت فعلی Source» را بزنید.' ) . '</p><ul style="list-style:disc;margin-right:20px;">';
+		echo esc_html( 'خرید خودکار و پرداخت از کیف پول برای این سفارش‌ها انجام نشد. پس از بررسی، در صفحه سفارش و در کادر «ثبت سفارش در ' . self::orders_brand( $rows ) . '» دکمه «بررسی کردم؛ خرید با قیمت فعلی Source» را بزنید.' ) . '</p><ul style="list-style:disc;margin-right:20px;">';
 		foreach ( $rows as $order ) {
 			$order_id    = absint( $order->get_id() );
 			$dismiss_url = wp_nonce_url(
@@ -717,17 +749,18 @@ final class Mobo_Core_Order_Price_Review {
 		$order->save();
 
 		$site    = wp_specialchars_decode( (string) get_option( 'blogname' ), ENT_QUOTES );
-		$subject = sprintf( '[%s] سفارش #%s نیازمند بررسی: اختلاف قیمت موبو', $site, $order->get_order_number() );
+		$brand   = self::orders_brand( array( $order ) );
+		$subject = sprintf( '[%1$s] سفارش #%2$s نیازمند بررسی: اختلاف قیمت %3$s', $site, $order->get_order_number(), $brand );
 		$lines   = array(
 			'سلام،',
 			'',
-			sprintf( 'خرید خودکار سفارش #%s در موبو متوقف شد، چون قیمت Source برای اقلام زیر با قیمت همگام‌شده در افزونه تفاوت دارد:', $order->get_order_number() ),
+			sprintf( 'خرید خودکار سفارش #%1$s در %2$s متوقف شد، چون قیمت Source برای اقلام زیر با قیمت همگام‌شده در افزونه تفاوت دارد:', $order->get_order_number(), $brand ),
 			'',
 		);
 		$lines   = array_merge( $lines, self::describe_mismatches( $mismatches, $unit ) );
 		$lines[] = '';
-		$lines[] = 'پرداخت از کیف پول موبو انجام نشد و سفارشی در موبو ثبت نشده است. سایر سفارش‌ها به‌صورت عادی ادامه پیدا می‌کنند.';
-		$lines[] = 'پس از بررسی قیمت‌ها، در صفحه سفارش و در کادر «ثبت سفارش در موبو» دکمه «بررسی کردم؛ خرید با قیمت فعلی Source» را بزنید:';
+		$lines[] = 'پرداخت از کیف پول ' . $brand . ' انجام نشد و سفارشی در ' . $brand . ' ثبت نشده است. سایر سفارش‌ها به‌صورت عادی ادامه پیدا می‌کنند.';
+		$lines[] = 'پس از بررسی قیمت‌ها، در صفحه سفارش و در کادر «ثبت سفارش در ' . $brand . '» دکمه «بررسی کردم؛ خرید با قیمت فعلی Source» را بزنید:';
 		$lines[] = $order->get_edit_order_url();
 		$lines[] = '';
 		$lines[] = 'این ایمیل فقط یک بار برای این سفارش ارسال می‌شود.';

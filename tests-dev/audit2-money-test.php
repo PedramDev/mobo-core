@@ -491,7 +491,7 @@ $GLOBALS['opts']['mobo_core_mobo_order_submission_queue'] = array( '2603' => arr
 $cv->handle_order_status_changed( 2603, 'processing', 'completed', $m1 );
 check( '' === $m1->get_meta( '_mobo_order_paid_trigger' ) && 'held_completed_review' === $m1->get_meta( '_mobo_order_submit_status' ) && 'order_completed_review' === $m1->get_meta( '_mobo_order_last_error_code' ), 'deferred order completed by the merchant later -> trigger cleared, terminal review state (round 5)' );
 check( ! isset( q_rows()['2603'] ) && false === call( $cv, 'order_status_allows_submission', $m1 ), '...queue row retired; the queue and the pre-Wallet check no longer accept it' );
-check( false !== strpos( implode( ' ', $m1->notes ), 'ارسال به موبو' ), '...note tells the admin to use Send if it was not bought by hand' );
+check( false !== strpos( implode( ' ', $m1->notes ), 'ارسال به منبع' ), '...note tells the admin to use Send if it was not bought by hand' );
 $r1 = new WC_Order( 2604, array( mobo_item( 80, 81, 1, 981 ) ), array( '_mobo_order_submit_status' => 'running', '_mobo_order_submit_attempted' => 'yes', '_mobo_order_submit_attempted_at' => time(), '_mobo_order_paid_trigger' => 'payment_complete' ) ); $r1->status = 'completed';
 $GLOBALS['orders'][2604] = $r1;
 $cv->handle_order_status_changed( 2604, 'processing', 'completed', $r1 );
@@ -553,7 +553,7 @@ check( is_wp_error( $held ) && 'mobo_core_order_reconciliation_lines_mismatch' =
 check( 'uncertain' === $mm->get_meta( '_mobo_order_submit_status' ) && '' === $mm->get_meta( '_mobo_order_id' ) && 'yes' !== $mm->get_meta( '_mobo_order_submitted' ), '...the order stays uncertain: not recorded as bought, no new Checkout' );
 check( 900172 === absint( $mm->get_meta( '_mobo_order_remote_lines_mismatch' ) ) && 'paid_remote_order_mismatch' === $mm->get_meta( '_mobo_order_last_error_code' ) && 'yes' === $mm->get_meta( '_mobo_order_requires_review' ), '...marker + code + review flag' );
 check( 1 === count( $rec ) && '2811' === $rec[0][2], '...problem registry: order_paid_remote_mismatch for this order' );
-check( 1 === count( $mm->notes ) && false !== strpos( $mm->notes[0], 'سفارش را در موبو لغو کردم' ), '...one note telling the admin to cancel/refund it on the Source' );
+check( 1 === count( $mm->notes ) && false !== strpos( $mm->notes[0], 'سفارش را در منبع لغو کردم' ), '...one note telling the admin to cancel/refund it on the Source' );
 call( $cv, 'hold_paid_remote_order_mismatch', $mm, 900172, 'mismatch' );
 check( 1 === count( $mm->notes ), '...no note spam on the automatic re-reads' );
 check( in_array( 'order_paid_remote_mismatch', Mobo_Core_Checkout_Validator::ORDER_PROBLEM_CODES, true ), '...resolved with the other order dead ends (e.g. after "I cancelled it on the Source")' );

@@ -242,7 +242,7 @@ check( false !== strpos( $src, '$compare_errors = $this->compare_mobo_snapshot_w
 echo "\n[4] missing Source identity (finding 4)\n";
 check( false === strpos( $src, "\$errors[] = sprintf( 'محصول «%s» شناسه product_guid معتبر ندارد.', \$name );\n\t\t\t}\n\n\t\t\tif ( \$require_guid && \$variation_id > 0" ), 'checkout no longer refuses for a missing product_guid/portal_variant_id' );
 check( false !== strpos( $src, "'checkout_identity_incomplete_failed_open'" ), 'missing identity at checkout is logged' );
-check( false !== strpos( $src, '$error_code = self::IDENTITY_INCOMPLETE_CODE;' ) && false !== strpos( $src, "update_meta_data( '_mobo_order_requires_review', 'yes' );\n\t\t\t\t\$order->save();\n\t\t\t\t\$order->add_order_note( 'شناسه موبوی" ), 'paid order with incomplete identity is flagged for review (no remote call)' );
+check( false !== strpos( $src, '$error_code = self::IDENTITY_INCOMPLETE_CODE;' ) && false !== strpos( $src, "update_meta_data( '_mobo_order_requires_review', 'yes' );\n\t\t\t\t\$order->save();\n\t\t\t\t\$brand = \$this->order_brand( \$order );\n\t\t\t\t\$order->add_order_note( 'شناسه ' . \$brand . ' یک" ), 'paid order with incomplete identity is flagged for review (no remote call)' );
 $cv = new $V();
 $item = mobo_item( 20, 21, 1, 0, array( Mobo_Core_Checkout_Validator::ITEM_META_PRODUCT_GUID => '' ) );
 $GLOBALS['owner'] = array( 20 => 1, 21 => 1 );
@@ -276,7 +276,7 @@ check( true === call( $cv, 'resolve_owner_pending_items', $o, 1 ) && 'yes' === $
 $GLOBALS['owner'] = array( 30 => 2, 31 => 2 );
 $it3 = new WC_Order_Item_Product( 30, 31, 'Other owner', array( Mobo_Core_Checkout_Validator::ITEM_META_IDENTITY_CAPTURED => 'yes', Mobo_Core_Checkout_Validator::ITEM_META_IS_MOBO => 'no', Mobo_Core_Checkout_Validator::ITEM_META_OWNER_PENDING => 'yes' ) );
 check( false === call( $cv, 'resolve_owner_pending_items', new WC_Order( 703, array( $it3 ) ), 1 ) && 'no' === $it3->meta[ Mobo_Core_Checkout_Validator::ITEM_META_IS_MOBO ], 'owner is another Connection -> left for that Connection, never re-captured here' );
-check( false !== strpos( $src, "'owner_pending' === \$status ) {\n\t\t\treturn 'مالکیت موبوی" ), 'clear Persian note for owner_pending orders' );
+check( false !== strpos( $src, "'owner_pending' === \$status ) {\n\t\t\treturn 'مالکیت یک یا چند قلم (' . \$brand . ')" ), 'clear Persian note for owner_pending orders' );
 
 /* ------------------------------------------------------------------ */
 echo "\n[6] money_contract_incompatible auto-retry (finding 6) + [9] sweep guards\n";
@@ -455,10 +455,10 @@ check( strpos( $src, "'cart_snapshot_failed', 'خواندن" ) < strpos( $src, "
 check( false !== strpos( $src, "if ( ! empty( \$money_status['requiresReprovision'] ) ) {" ), 'item 6: only a not-yet-provisioned contract defers; a real unit incompatibility still fails for the administrator' );
 
 $m = call( $cv, 'persian_submission_message', 'login_failed', 'Mobo storefront HTTP transport failed.' );
-check( 'ورود به حساب موبو انجام نشد' === $m, 'admin text: Persian label only (UI audit 2: raw code stays in the technical details), English detail kept out of the note (' . $m . ')' );
+check( 'ورود به حساب منبع انجام نشد' === $m, 'admin text: Persian label only (UI audit 2: raw code stays in the technical details), English detail kept out of the note (' . $m . ')' );
 $m = call( $cv, 'persian_submission_message', 'order_currency_mismatch', 'ارز ثبت‌شده روی سفارش با ارز فعلی فروشگاه یکسان نیست؛ خرید موبو متوقف شد.' );
 check( false === strpos( $m, 'order_currency_mismatch' ) && false !== strpos( $m, ' — ' ), 'a Persian detail is appended' );
-check( 'خطا در ثبت سفارش موبو' === call( $cv, 'persian_submission_message', 'something_new', '' ), 'unknown codes still get a Persian label (no raw code)' );
+check( 'خطا در ثبت سفارش در منبع' === call( $cv, 'persian_submission_message', 'something_new', '' ), 'unknown codes still get a Persian label (no raw code)' );
 
 /* B2-4 post-Checkout verification */
 $items_v = array( array( 'portalVariantId' => 77, 'quantity' => 2 ), array( 'portalVariantId' => 78, 'quantity' => 1 ) );
@@ -523,8 +523,8 @@ check( false !== strpos( $src, "if ( \$pending_remote_id <= 0 && '' !== \$pendin
 check( false !== strpos( $src, "'payment_guard_present'" ), 'B2-8: a leftover payment guard marks the order uncertain (retry button) instead of an endless silent uncertain' );
 check( false !== strpos( $src, "time() + 60 );\n\t\t\t\t}\n\t\t\t\tcontinue;" ), 'B2-8: busy rows get a backoff and stop holding the head of the queue' );
 check( false !== strpos( file_get_contents( $inc . 'class-mobo-core-connection-settings.php' ), 'self::$last_read_failed = true;' ) && false !== strpos( $src, "'status_processing_settings_read_failed'" ), 'B2-9: a settings read error is not cached as "off"; the order keeps a queue entry' );
-check( false !== strpos( $src, "'mobo_core_order_submission_superseded', 'این سفارش هم‌زمان توسط اجرای دیگری در موبو ثبت شد.'" ), 'B2-10: a second runner no longer reports success' );
-check( false !== strpos( $src, "'ارسال دستی به موبو انجام نشد: ' . \$this->persian_submission_message(" ), 'B2-10: admin retry errors leave a note' );
+check( false !== strpos( $src, "'mobo_core_order_submission_superseded', 'این سفارش هم‌زمان توسط اجرای دیگری در ' . self::source_brand( \$expected_connection_id ) . ' ثبت شد.'" ), 'B2-10: a second runner no longer reports success' );
+check( false !== strpos( $src, "'ارسال دستی به ' . \$this->order_brand( \$order ) . ' انجام نشد: ' . \$this->persian_submission_message(" ), 'B2-10: admin retry errors leave a note' );
 check( false !== strpos( $src, "static \$in_owner_context = false;" ), "B2-10: admin \"in queue\" check uses the order's Connection" );
 check( false !== strpos( $src, "add_action( 'woocommerce_order_refunded', array( \$this, 'handle_order_refunded' ), 20, 2 );" ) && false !== strpos( $src, "'cancelled', 'refunded' ), true ) ) {\n\t\t\t\$this->flag_sent_order_changed_after_submission(" ), 'B2-11: cancel/refund after submission -> review flag + cancel note' );
 check( false !== strpos( file_get_contents( $inc . 'class-mobo-core-health-reporter.php' ), "'orderSubmissionOutcomes' => get_option( 'mobo_core_order_outcome_counters', array() )" ), 'B2-1: outcome counters reported in health' );
@@ -651,7 +651,7 @@ $uo = new WC_Order( 6101, array( mobo_item( 80, 81, 1, 981 ) ), array( '_mobo_or
 $GLOBALS['orders'][6101] = $uo;
 $box = substr( $src, strpos( $src, '$pending_remote_order_id = absint( $order->get_meta( \'_mobo_order_pending_remote_id\', true ) );' ), 4000 );
 $box = substr( $box, 0, strpos( $box, 'return $state;' ) );
-check( false !== strpos( $box, "\$state['remoteOrderId'] = \$pending_remote_order_id;" ) && false !== strpos( $box, "'بررسی دوباره پرداخت در موبو'" ) && false === strpos( $box, "requiresVerifiedAbsent'] = true" ), 'order box: remote order unpaid -> "re-check payment" + "I cancelled it on the Source" (no misleading "verified absent" retry)' );
+check( false !== strpos( $box, "\$state['remoteOrderId'] = \$pending_remote_order_id;" ) && false !== strpos( $box, "'بررسی دوباره پرداخت در ' . \$brand" ) && false === strpos( $box, "requiresVerifiedAbsent'] = true" ), 'order box: remote order unpaid -> "re-check payment" + "I cancelled it on the Source" (no misleading "verified absent" retry)' );
 check( false !== strpos( $src, "\$this->render_box_action( 'mobo_core_confirm_remote_cancelled', \$order_id," ) && false !== strpos( $src, 'data-mobo-name="remote_order_id" data-mobo-required="1"' ) && false !== strpos( $src, 'data-mobo-name="mobo_confirm" value="1" data-mobo-required="1"' ), 'cancel action asks for the remote order number and a confirmation (no nested form)' );
 $bad = call( $cv, 'confirm_remote_order_cancelled', $uo, 778, 1 );
 check( is_wp_error( $bad ) && 'mobo_core_remote_id_mismatch' === $bad->get_error_code() && 777 === absint( $uo->get_meta( '_mobo_order_pending_remote_id' ) ), 'typed remote id must equal the durable one (nothing changes otherwise)' );

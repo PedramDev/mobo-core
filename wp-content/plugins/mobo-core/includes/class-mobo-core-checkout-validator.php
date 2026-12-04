@@ -153,6 +153,8 @@ class Mobo_Core_Checkout_Validator {
 	private $active_order_route_fingerprint = '';
 	/** @var int Owner of the active order's admitted route. */
 	private $active_order_route_connection_id = 0;
+	/** @var array<int,int> 10.34.86: owning Connection id per order id, for admin brand texts (request-local). */
+	private $order_brand_connection_ids = array();
 	/** PERF04: a bounded recovery read must never be interpreted as an empty queue on SQL/corruption failure. */
 	private $order_recovery_read_failed = false;
 	/** @var array<int,bool> M9: Store API orders already validated in this request (order id => true). */
@@ -317,7 +319,7 @@ class Mobo_Core_Checkout_Validator {
 		}
 		try {
 			if ( $staged_hold && 'processing' === (string) $order->get_status() ) {
-				$order->set_status( 'on-hold', 'ارسال موبو در نسخه آزمایشی مسدود است؛ سفارش برای بررسی نگه داشته شد.' );
+				$order->set_status( 'on-hold', 'ارسال به ' . $this->order_brand( $order ) . ' در نسخه آزمایشی مسدود است؛ سفارش برای بررسی نگه داشته شد.' );
 			}
 			$saved_id = absint( $order->save() );
 		} finally {
@@ -417,7 +419,7 @@ class Mobo_Core_Checkout_Validator {
 			add_action( 'admin_post_mobo_core_retry_mobo_order_submission', array( $this, 'handle_admin_retry_mobo_order_submission' ) );
 			add_action( 'admin_post_mobo_core_confirm_remote_cancelled', array( $this, 'handle_admin_confirm_remote_cancelled' ) );
 			add_action( 'admin_post_mobo_core_clear_mobo_order_log', array( $this, 'handle_admin_clear_mobo_order_log' ) );
-			add_action( 'add_meta_boxes', array( $this, 'register_order_meta_box' ), 20 );
+			add_action( 'add_meta_boxes', array( $this, 'register_order_meta_box' ), 20, 2 );
 			add_filter( 'manage_edit-shop_order_columns', array( $this, 'add_legacy_order_column' ), 30 );
 			add_action( 'manage_shop_order_posts_custom_column', array( $this, 'render_legacy_order_column' ), 30, 2 );
 			add_filter( 'woocommerce_shop_order_list_table_columns', array( $this, 'add_hpos_order_column' ), 30 );
@@ -2260,7 +2262,7 @@ class Mobo_Core_Checkout_Validator {
 				$snapshot = $this->get_mobo_cart_snapshot_json( true );
 			}
 			if ( $this->is_auth_error_response( $snapshot ) ) {
-				return new WP_Error( 'mobo_core_shared_cart_verify_auth_failed', 'احراز هویت موبو هنگام آماده‌سازی سبد معتبر نبود؛ خرید متوقف شد.' );
+				return new WP_Error( 'mobo_core_shared_cart_verify_auth_failed', 'احراز هویت ' . self::source_brand( 0 ) . ' هنگام آماده‌سازی سبد معتبر نبود؛ خرید متوقف شد.' );
 			}
 			if ( is_wp_error( $snapshot ) ) {
 				return $snapshot;
@@ -2282,7 +2284,7 @@ class Mobo_Core_Checkout_Validator {
 
 				/* A malformed stale row is removable only when its cart-row ID is valid. */
 				if ( $cart_item_id <= 0 ) {
-					return new WP_Error( 'mobo_core_shared_cart_malformed_item', 'سبد موبو یک آیتم بدون شناسه معتبر Cart دارد و پاک‌سازی امن آن ممکن نیست.' );
+					return new WP_Error( 'mobo_core_shared_cart_malformed_item', 'سبد ' . self::source_brand( 0 ) . ' یک آیتم بدون شناسه معتبر Cart دارد و پاک‌سازی امن آن ممکن نیست.' );
 				}
 
 				$this->debug_log( 'shared_cart_delete_existing', array( 'pass' => $pass, 'cartItemId' => $cart_item_id, 'portalVariantId' => $variant_id, 'schemaValid' => ! empty( $item['schemaValid'] ) ) );
@@ -2328,7 +2330,7 @@ class Mobo_Core_Checkout_Validator {
 				$verify = $this->get_mobo_cart_snapshot_json( true );
 			}
 			if ( $this->is_auth_error_response( $verify ) ) {
-				return new WP_Error( 'mobo_core_shared_cart_verify_auth_failed', 'احراز هویت موبو هنگام تأیید خالی بودن سبد معتبر نبود؛ خرید متوقف شد.' );
+				return new WP_Error( 'mobo_core_shared_cart_verify_auth_failed', 'احراز هویت ' . self::source_brand( 0 ) . ' هنگام تأیید خالی بودن سبد معتبر نبود؛ خرید متوقف شد.' );
 			}
 			if ( is_wp_error( $verify ) ) {
 				return $verify;
@@ -2354,7 +2356,7 @@ class Mobo_Core_Checkout_Validator {
 
 		return new WP_Error(
 			'mobo_core_shared_cart_not_empty_after_clear',
-			'سبد مشترک موبو بعد از چند تلاش و بروزرسانی مستقیم هنوز خالی نیست؛ خرید برای جلوگیری از اضافه‌شدن آیتم ناخواسته متوقف شد.'
+			'سبد مشترک ' . self::source_brand( 0 ) . ' بعد از چند تلاش و بروزرسانی مستقیم هنوز خالی نیست؛ خرید برای جلوگیری از اضافه‌شدن آیتم ناخواسته متوقف شد.'
 		);
 	}
 
@@ -2448,7 +2450,7 @@ class Mobo_Core_Checkout_Validator {
 		if ( 200 !== $code ) {
 			return new WP_Error(
 				'mobo_core_mobo_cart_add_http_failed',
-				sprintf( 'آیتم «%s» در سبد موبو ثبت نشد. HTTP %d', '' !== $name ? $name : (string) absint( $portal_variant_id ), $code )
+				sprintf( 'آیتم «%1$s» در سبد %3$s ثبت نشد. HTTP %2$d', '' !== $name ? $name : (string) absint( $portal_variant_id ), $code, self::source_brand( 0 ) )
 			);
 		}
 
@@ -2461,7 +2463,7 @@ class Mobo_Core_Checkout_Validator {
 		$json = json_decode( $raw, true );
 
 		if ( ! is_array( $json ) ) {
-			return new WP_Error( 'mobo_core_mobo_cart_add_invalid_json', 'پاسخ افزودن محصول به سبد موبو JSON معتبر نبود.' );
+			return new WP_Error( 'mobo_core_mobo_cart_add_invalid_json', 'پاسخ افزودن محصول به سبد ' . self::source_brand( 0 ) . ' JSON معتبر نبود.' );
 		}
 
 		if ( array_key_exists( 'success', $json ) && ! $this->to_bool( $json['success'] ) ) {
@@ -2469,7 +2471,7 @@ class Mobo_Core_Checkout_Validator {
 				array(
 					isset( $json['description'] ) ? $json['description'] : '',
 					isset( $json['message'] ) ? $json['message'] : '',
-					'موبو افزودن محصول به سبد را رد کرد.',
+					self::source_brand( 0 ) . ' افزودن محصول به سبد را رد کرد.',
 				)
 			);
 			return new WP_Error( 'mobo_core_mobo_cart_add_rejected', sanitize_text_field( $message ) );
@@ -2479,12 +2481,12 @@ class Mobo_Core_Checkout_Validator {
 		if ( isset( $json['product']['variant'] ) && is_array( $json['product']['variant'] ) && array_key_exists( 'id', $json['product']['variant'] ) ) {
 			$returned_variant_id = $this->parse_positive_integer_id( $json['product']['variant']['id'] );
 			if ( $returned_variant_id <= 0 ) {
-				return new WP_Error( 'mobo_core_mobo_cart_add_invalid_variant_id', 'پاسخ افزودن محصول به سبد موبو شناسه Variant معتبر نداشت.' );
+				return new WP_Error( 'mobo_core_mobo_cart_add_invalid_variant_id', 'پاسخ افزودن محصول به سبد ' . self::source_brand( 0 ) . ' شناسه Variant معتبر نداشت.' );
 			}
 		}
 
 		if ( $returned_variant_id > 0 && $returned_variant_id !== absint( $portal_variant_id ) ) {
-			return new WP_Error( 'mobo_core_mobo_cart_add_variant_mismatch', 'شناسه Variant برگشتی موبو با محصول درخواستی برابر نیست.' );
+			return new WP_Error( 'mobo_core_mobo_cart_add_variant_mismatch', 'شناسه Variant برگشتی ' . self::source_brand( 0 ) . ' با محصول درخواستی برابر نیست.' );
 		}
 
 		return true;
@@ -3904,10 +3906,11 @@ class Mobo_Core_Checkout_Validator {
 		$order->update_meta_data( '_mobo_order_last_error', 'Order was completed before its Mobo purchase finished; never bought automatically.' );
 		$order->update_meta_data( '_mobo_order_stale_held_at', time() );
 		$order->save_meta_data();
-		$order->add_order_note( 'این سفارش پیش از تمام شدن خرید از موبو «تکمیل‌شده» شد (احتمالاً پس از ارسال یا خرید دستی). برای جلوگیری از خرید دوباره، خرید خودکار از موبو انجام نمی‌شود و بعداً هم خودکار انجام نخواهد شد. اگر هنوز در موبو ثبت نشده، از اعلان بالای پیشخوان «ارسال به موبو» را بزنید؛ وگرنه «رد (ارسال نشود)».' );
+		$brand = self::scope_brand( $scope );
+		$order->add_order_note( 'این سفارش پیش از تمام شدن خرید از ' . $brand . ' «تکمیل‌شده» شد (احتمالاً پس از ارسال یا خرید دستی). برای جلوگیری از خرید دوباره، خرید خودکار از ' . $brand . ' انجام نمی‌شود و بعداً هم خودکار انجام نخواهد شد. اگر هنوز در ' . $brand . ' ثبت نشده، از اعلان بالای پیشخوان «ارسال به ' . $brand . '» را بزنید؛ وگرنه «رد (ارسال نشود)».' );
 		$this->append_order_log( $order, 'order_completed_review', array( 'previousStatus' => $previous ) );
 		$this->bump_order_outcome_counter( 'aborted' );
-		$this->report_order_problem( $order, 'order_completed_review', 'warn', 'سفارش پیش از خرید از موبو «تکمیل‌شده» شد؛ منتظر «ارسال به موبو» یا «رد (ارسال نشود)» مدیر است', 'Order completed before its Mobo purchase finished; awaiting an administrator Send/Dismiss.', array() );
+		$this->report_order_problem( $order, 'order_completed_review', 'warn', 'سفارش پیش از خرید از ' . $brand . ' «تکمیل‌شده» شد؛ منتظر «ارسال به ' . $brand . '» یا «رد (ارسال نشود)» مدیر است', 'Order completed before its Mobo purchase finished; awaiting an administrator Send/Dismiss.', array() );
 		$stale = get_option( self::STALE_INDEX_OPTION, array() );
 		$stale = is_array( $stale ) ? $stale : array();
 		$stale[ $order_id ] = time();
@@ -4590,8 +4593,9 @@ class Mobo_Core_Checkout_Validator {
 				$order_object->update_meta_data( '_mobo_order_aborted_return_noted', time() );
 				$order_object->update_meta_data( '_mobo_order_requires_review', 'yes' );
 				$order_object->save_meta_data();
-				$order_object->add_order_note( 'سفارش دوباره به «در حال انجام» برگشت، اما پیش‌تر پیش از خرید از موبو متوقف شده بود. برای جلوگیری از خرید دوباره (اگر در این فاصله دستی ثبت شده باشد) خرید خودکار انجام نمی‌شود؛ اگر هنوز در موبو ثبت نشده، «ارسال مجدد به موبو» را بزنید.' );
-				$this->report_order_problem( $order_object, 'order_aborted_returned', 'warn', 'سفارش متوقف‌شده دوباره «در حال انجام» شد و منتظر «ارسال مجدد به موبو» مدیر است', 'Aborted order returned to processing; automatic purchase stays off until an administrator retries.', array() );
+				$brand = $this->order_brand( $order_object );
+				$order_object->add_order_note( 'سفارش دوباره به «در حال انجام» برگشت، اما پیش‌تر پیش از خرید از ' . $brand . ' متوقف شده بود. برای جلوگیری از خرید دوباره (اگر در این فاصله دستی ثبت شده باشد) خرید خودکار انجام نمی‌شود؛ اگر هنوز در ' . $brand . ' ثبت نشده، «ارسال مجدد به ' . $brand . '» را بزنید.' );
+				$this->report_order_problem( $order_object, 'order_aborted_returned', 'warn', 'سفارش متوقف‌شده دوباره «در حال انجام» شد و منتظر «ارسال مجدد به ' . $brand . '» مدیر است', 'Aborted order returned to processing; automatic purchase stays off until an administrator retries.', array() );
 			}
 			return;
 		}
@@ -4742,7 +4746,7 @@ class Mobo_Core_Checkout_Validator {
 		$order->update_meta_data( '_mobo_order_requires_review', 'yes' );
 		$order->update_meta_data( '_mobo_order_changed_after_submission', array( 'what' => sanitize_key( $what ), 'at' => time() ) );
 		$order->save_meta_data();
-		$order->add_order_note( sprintf( 'این سفارش قبلاً در موبو ثبت و پرداخت شده بود (Mobo Order ID: %s) و اکنون در ووکامرس %s. سفارش موبو خودکار لغو نمی‌شود؛ در صورت نیاز آن را در موبو لغو یا اصلاح کنید.', esc_html( (string) $order->get_meta( '_mobo_order_id', true ) ), isset( $labels[ $what ] ) ? $labels[ $what ] : $what ) );
+		$order->add_order_note( sprintf( 'این سفارش قبلاً در %3$s ثبت و پرداخت شده بود (Mobo Order ID: %1$s) و اکنون در ووکامرس %2$s. سفارش %3$s خودکار لغو نمی‌شود؛ در صورت نیاز آن را در %3$s لغو یا اصلاح کنید.', esc_html( (string) $order->get_meta( '_mobo_order_id', true ) ), isset( $labels[ $what ] ) ? $labels[ $what ] : $what, $this->order_brand( $order ) ) );
 	}
 
 	/**
@@ -5216,11 +5220,11 @@ class Mobo_Core_Checkout_Validator {
 		$scope = $this->get_order_mobo_item_scope( $order );
 		if ( ! $this->order_scope_has_mobo_items( $scope ) ) {
 			$this->mark_order_as_not_mobo( $order, $scope, 'queue_request' );
-			return new WP_Error( 'mobo_core_order_not_mobo', 'این سفارش مربوط به موبو نیست.' );
+			return new WP_Error( 'mobo_core_order_not_mobo', 'این سفارش مربوط به ' . self::scope_brand( $scope ) . ' نیست.' );
 		}
 		if ( ! $this->order_scope_is_submittable( $scope ) ) {
 			$this->mark_order_scope_unsubmittable( $order, $scope, 'queue_request' );
-			return new WP_Error( 'mobo_core_order_scope_not_submittable', 'این سفارش طبق سیاست فعلی قابل ارسال خودکار به موبو نیست.' );
+			return new WP_Error( 'mobo_core_order_scope_not_submittable', 'این سفارش طبق سیاست فعلی قابل ارسال خودکار به ' . self::scope_brand( $scope ) . ' نیست.' );
 		}
 		$connection_block_reason = $this->get_order_submission_connection_block_reason( $scope );
 		if ( '' !== $connection_block_reason ) {
@@ -5460,7 +5464,8 @@ class Mobo_Core_Checkout_Validator {
 			$queued = $this->queue_mobo_order_submission( $order, array( 'trigger' => 'migration_window_catchup', 'connectionId' => absint( $connection_id ) ) );
 			if ( true === $queued ) {
 				$this->queue_mobo_order_id_for_later( absint( $order->get_id() ), array( 'trigger' => 'migration_window_catchup', 'connectionId' => absint( $connection_id ) ) );
-				$order->add_order_note( 'این سفارش هنگام به‌روزرسانی پایگاه داده افزونه ثبت شد و در آن لحظه وارد صف موبو نشد. پس از پایان به‌روزرسانی، افزونه آن را یک بار در صف ثبت در موبو قرار داد (همه کنترل‌های قیمت و موجودی پیش از پرداخت اجرا می‌شود).' );
+				$brand = $this->order_brand( $order );
+				$order->add_order_note( 'این سفارش هنگام به‌روزرسانی پایگاه داده افزونه ثبت شد و در آن لحظه وارد صف ' . $brand . ' نشد. پس از پایان به‌روزرسانی، افزونه آن را یک بار در صف ثبت در ' . $brand . ' قرار داد (همه کنترل‌های قیمت و موجودی پیش از پرداخت اجرا می‌شود).' );
 				$out['queued']++;
 				continue;
 			}
@@ -5478,7 +5483,7 @@ class Mobo_Core_Checkout_Validator {
 			$fresh->update_meta_data( '_mobo_order_submit_status', 'blocked_window_catchup' );
 			$fresh->update_meta_data( '_mobo_order_requires_review', 'yes' );
 			$fresh->save();
-			$fresh->add_order_note( 'این سفارش هنگام به‌روزرسانی افزونه ثبت شد و بعد از آن هم به‌صورت خودکار قابل ارسال به موبو نبود: ' . ( is_wp_error( $queued ) ? $queued->get_error_message() : 'شرایط ارسال برقرار نیست' ) . ' لطفاً بررسی و در صورت نیاز ارسال مجدد کنید.' );
+			$fresh->add_order_note( 'این سفارش هنگام به‌روزرسانی افزونه ثبت شد و بعد از آن هم به‌صورت خودکار قابل ارسال به ' . $this->order_brand( $fresh ) . ' نبود: ' . ( is_wp_error( $queued ) ? $queued->get_error_message() : 'شرایط ارسال برقرار نیست' ) . ' لطفاً بررسی و در صورت نیاز ارسال مجدد کنید.' );
 		}
 		return $out;
 	}
@@ -5545,23 +5550,24 @@ class Mobo_Core_Checkout_Validator {
 		$order->update_meta_data( '_mobo_order_submit_status', 'held_stale' );
 		$order->update_meta_data( '_mobo_order_requires_review', 'yes' );
 		$order->update_meta_data( '_mobo_order_last_error_code', 'stale_' . sanitize_key( (string) $reason ) );
-		$order->update_meta_data( '_mobo_order_last_error', 'سفارش برای ارسال خودکار به موبو قدیمی است و برای تأیید مدیر نگه داشته شد.' );
+		$brand = $this->order_brand( $order );
+		$order->update_meta_data( '_mobo_order_last_error', 'سفارش برای ارسال خودکار به ' . $brand . ' قدیمی است و برای تأیید مدیر نگه داشته شد.' );
 		$order->update_meta_data( '_mobo_order_stale_held_at', time() );
 		$order->save();
 		$order->add_order_note(
 			( 'legacy_queued' === $reason
-				? 'این سفارش از نسخه قبلی افزونه بیش از ۲۴ ساعت در صف ارسال به موبو مانده بود.'
+				? 'این سفارش از نسخه قبلی افزونه بیش از ۲۴ ساعت در صف ارسال به ' . $brand . ' مانده بود.'
 				: ( 'upgrade_gap' === $reason
 					? 'این سفارش در فاصله به‌روزرسانی افزونه ثبت شد و تا پایان به‌روزرسانی بیش از ۲۴ ساعت از پرداخت آن گذشته بود.'
 					: 'این سفارش از حد مجاز سن برای خرید خودکار (' . absint( $this->max_auto_submit_age_seconds() / 3600 ) . ' ساعت) قدیمی‌تر است.' ) )
-			. ' برای جلوگیری از خرید دوباره (اگر قبلاً دستی در موبو ثبت شده باشد) خرید خودکار انجام نشد. از اعلان بالای پیشخوان یا کادر «ثبت سفارش در موبو» همین سفارش، «ارسال به موبو» یا «رد (ارسال نشود)» را انتخاب کنید.'
+			. ' برای جلوگیری از خرید دوباره (اگر قبلاً دستی در ' . $brand . ' ثبت شده باشد) خرید خودکار انجام نشد. از اعلان بالای پیشخوان یا کادر «ثبت سفارش در ' . $brand . '» همین سفارش، «ارسال به ' . $brand . '» یا «رد (ارسال نشود)» را انتخاب کنید.'
 		);
 		$this->append_order_log( $order, 'order_held_stale', array( 'reason' => $reason, 'source' => sanitize_key( (string) $source ), 'ageReference' => $this->order_age_reference( $order ) ) );
 		$this->report_order_problem(
 			$order,
 			'order_held_stale',
 			'warn',
-			'سفارش قدیمی برای خرید خودکار نگه داشته شد و منتظر «ارسال به موبو» یا «رد (ارسال نشود)» مدیر است',
+			'سفارش قدیمی برای خرید خودکار نگه داشته شد و منتظر «ارسال به ' . $brand . '» یا «رد (ارسال نشود)» مدیر است',
 			'Order older than the automatic purchase age limit; held for an administrator decision.',
 			array( 'reason' => sanitize_key( (string) $reason ), 'source' => sanitize_key( (string) $source ), 'maxAgeHours' => absint( $this->max_auto_submit_age_seconds() / 3600 ) )
 		);
@@ -5769,6 +5775,7 @@ class Mobo_Core_Checkout_Validator {
 		$rows        = array();
 		$ship_rows   = array();
 		$review_rows = array();
+		$list_ids    = array( 'rows' => array(), 'ship_rows' => array(), 'review_rows' => array() );
 		foreach ( array_slice( array_keys( $index ), 0, 15 ) as $order_id ) {
 			$order = wc_get_order( absint( $order_id ) );
 			$held_status = $order instanceof WC_Order ? sanitize_key( (string) $order->get_meta( '_mobo_order_submit_status', true ) ) : '';
@@ -5783,22 +5790,27 @@ class Mobo_Core_Checkout_Validator {
 					. '<button type="submit" class="button ' . esc_attr( $class ) . '">' . esc_html( $label ) . '</button></form>';
 			};
 			$row_list = self::COMPLETED_REVIEW_STATUS === $held_status ? 'review_rows' : ( 'shipping_mapping_added' === sanitize_key( (string) $order->get_meta( '_mobo_order_stale_reason', true ) ) ? 'ship_rows' : 'rows' );
+			$list_ids[ $row_list ][] = absint( $order_id );
+			$row_brand     = $this->order_brand( $order );
 			${$row_list}[] = '<li><a href="' . esc_url( $order->get_edit_order_url() ) . '">سفارش #' . absint( $order_id ) . '</a> ('
 				. esc_html( function_exists( 'wc_format_datetime' ) && $order->get_date_created() ? wc_format_datetime( $order->get_date_created() ) : '' ) . ') '
-				. $form( 'mobo_core_stale_order_send', 'ارسال به موبو', 'button-primary', 'مطمئن هستید این سفارش قبلاً دستی در موبو ثبت نشده و اکنون باید خرید شود؟' ) . ' '
-				. $form( 'mobo_core_stale_order_dismiss', 'رد (ارسال نشود)', '', 'این سفارش هرگز خودکار به موبو ارسال نمی‌شود. ادامه می‌دهید؟' ) . '</li>';
+				. $form( 'mobo_core_stale_order_send', 'ارسال به ' . $row_brand, 'button-primary', 'مطمئن هستید این سفارش قبلاً دستی در ' . $row_brand . ' ثبت نشده و اکنون باید خرید شود؟' ) . ' '
+				. $form( 'mobo_core_stale_order_dismiss', 'رد (ارسال نشود)', '', 'این سفارش هرگز خودکار به ' . $row_brand . ' ارسال نمی‌شود. ادامه می‌دهید؟' ) . '</li>';
 		}
 		update_option( self::STALE_INDEX_OPTION, $index, false );
 		if ( ! empty( $review_rows ) ) {
-			echo '<div class="notice notice-warning"><p><strong>موبو: سفارش‌هایی پیش از خرید از موبو «تکمیل‌شده» شدند.</strong> خرید خودکار برای این سفارش‌ها انجام نمی‌شود. اگر آن‌ها را دستی در موبو ثبت کرده‌اید «رد (ارسال نشود)» را بزنید؛ در غیر این صورت «ارسال به موبو» را بزنید.</p><ul>' . implode( '', $review_rows ) . '</ul></div>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- rows escaped above.
+			$b = esc_html( $this->orders_brand( $list_ids['review_rows'] ) );
+			echo '<div class="notice notice-warning"><p><strong>موبو: سفارش‌هایی پیش از خرید از ' . $b . ' «تکمیل‌شده» شدند.</strong> خرید خودکار برای این سفارش‌ها انجام نمی‌شود. اگر آن‌ها را دستی در ' . $b . ' ثبت کرده‌اید «رد (ارسال نشود)» را بزنید؛ در غیر این صورت «ارسال به ' . $b . '» را بزنید.</p><ul>' . implode( '', $review_rows ) . '</ul></div>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- rows escaped above.
 		}
 		if ( ! empty( $ship_rows ) ) {
-			echo '<div class="notice notice-warning"><p><strong>موبو: نگاشت اضافه شد؛ سفارش‌های نگه‌داشته‌شده را بررسی و ارسال کنید.</strong> این سفارش‌ها به‌دلیل نگاشت‌نشدن روش ارسال نگه داشته شده بودند. اگر در این فاصله آن‌ها را دستی در موبو ثبت کرده‌اید «رد (ارسال نشود)» را بزنید؛ در غیر این صورت «ارسال به موبو» را بزنید. هیچ خریدی بدون تأیید شما انجام نمی‌شود.</p><ul>' . implode( '', $ship_rows ) . '</ul></div>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- rows escaped above.
+			$b = esc_html( $this->orders_brand( $list_ids['ship_rows'] ) );
+			echo '<div class="notice notice-warning"><p><strong>موبو: نگاشت اضافه شد؛ سفارش‌های نگه‌داشته‌شده را بررسی و ارسال کنید.</strong> این سفارش‌ها به‌دلیل نگاشت‌نشدن روش ارسال نگه داشته شده بودند. اگر در این فاصله آن‌ها را دستی در ' . $b . ' ثبت کرده‌اید «رد (ارسال نشود)» را بزنید؛ در غیر این صورت «ارسال به ' . $b . '» را بزنید. هیچ خریدی بدون تأیید شما انجام نمی‌شود.</p><ul>' . implode( '', $ship_rows ) . '</ul></div>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- rows escaped above.
 		}
 		if ( empty( $rows ) ) {
 			return;
 		}
-		echo '<div class="notice notice-warning"><p><strong>موبو: سفارش‌های قدیمی برای ارسال خودکار نگه داشته شدند.</strong> این سفارش‌ها مدت زیادی منتظر ارسال به موبو بوده‌اند (مثلاً از قبل از به‌روزرسانی). اگر قبلاً آن‌ها را دستی در موبو ثبت کرده‌اید «رد (ارسال نشود)» را بزنید؛ در غیر این صورت «ارسال به موبو» را بزنید. هیچ خریدی بدون تأیید شما انجام نمی‌شود.</p><ul>' . implode( '', $rows ) . '</ul></div>';
+		$b = esc_html( $this->orders_brand( $list_ids['rows'] ) );
+		echo '<div class="notice notice-warning"><p><strong>موبو: سفارش‌های قدیمی برای ارسال خودکار نگه داشته شدند.</strong> این سفارش‌ها مدت زیادی منتظر ارسال به ' . $b . ' بوده‌اند (مثلاً از قبل از به‌روزرسانی). اگر قبلاً آن‌ها را دستی در ' . $b . ' ثبت کرده‌اید «رد (ارسال نشود)» را بزنید؛ در غیر این صورت «ارسال به ' . $b . '» را بزنید. هیچ خریدی بدون تأیید شما انجام نمی‌شود.</p><ul>' . implode( '', $rows ) . '</ul></div>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- rows and brand escaped above.
 	}
 
 	/** admin-post: administrator releases one held old order for purchase. */
@@ -5841,8 +5853,8 @@ class Mobo_Core_Checkout_Validator {
 		$fresh  = wc_get_order( absint( $order->get_id() ) );
 		if ( $fresh instanceof WC_Order ) {
 			$fresh->add_order_note( true === $queued
-				? 'مدیر سفارش نگه‌داشته‌شده را برای خرید از موبو تأیید کرد؛ سفارش در صف ثبت قرار گرفت.'
-				: 'مدیر سفارش نگه‌داشته‌شده را تأیید کرد، اما در صف قرار نگرفت: ' . ( is_wp_error( $queued ) ? $this->persian_submission_message( $queued->get_error_code(), $queued->get_error_message() ) : 'شرایط ارسال برقرار نیست' ) );
+				? 'مدیر سفارش نگه‌داشته‌شده را برای خرید از ' . self::scope_brand( $scope ) . ' تأیید کرد؛ سفارش در صف ثبت قرار گرفت.'
+				: 'مدیر سفارش نگه‌داشته‌شده را تأیید کرد، اما در صف قرار نگرفت: ' . ( is_wp_error( $queued ) ? $this->persian_submission_message( $queued->get_error_code(), $queued->get_error_message(), $fresh ) : 'شرایط ارسال برقرار نیست' ) );
 			$this->append_order_log( $fresh, 'admin_stale_order_send', array( 'userId' => get_current_user_id(), 'queued' => true === $queued, 'trigger' => sanitize_key( (string) $trigger ) ) );
 		}
 		return $queued;
@@ -5854,7 +5866,7 @@ class Mobo_Core_Checkout_Validator {
 		$order->update_meta_data( '_mobo_order_submit_status', 'dismissed_stale' );
 		$order->delete_meta_data( '_mobo_order_requires_review' );
 		$order->save();
-		$order->add_order_note( 'مدیر اعلام کرد این سفارش قدیمی نباید خودکار به موبو ارسال شود (مثلاً قبلاً دستی ثبت شده است).' );
+		$order->add_order_note( 'مدیر اعلام کرد این سفارش قدیمی نباید خودکار به ' . $this->order_brand( $order ) . ' ارسال شود (مثلاً قبلاً دستی ثبت شده است).' );
 		$this->append_order_log( $order, 'admin_stale_order_dismiss', array( 'userId' => get_current_user_id() ) );
 		$this->forget_stale_index( absint( $order->get_id() ) );
 		$this->resolve_order_problems( $order );
@@ -6114,13 +6126,14 @@ class Mobo_Core_Checkout_Validator {
 		if ( $fresh instanceof WC_Order ) {
 			$fresh->delete_meta_data( '_mobo_order_requires_review' );
 			$fresh->save();
+			$brand  = self::source_brand( absint( $connection_id ) );
 			$labels = array(
 				'money_contract_provisioned' => 'قرارداد پولی اتصال (Provisioning) اکنون معتبر است',
-				'identity_completed'         => 'شناسه موبوی اقلام با همگام‌سازی کامل شد',
-				'owner_resolved'             => 'مالکیت موبوی اقلام در ذخیره‌سازی ثبت شد',
+				'identity_completed'         => 'شناسه اقلام در ' . $brand . ' با همگام‌سازی کامل شد',
+				'owner_resolved'             => 'مالکیت اقلام (' . $brand . ') در ذخیره‌سازی ثبت شد',
 				'price_acceptable'           => 'قیمت همگام‌شده Source اکنون در محدوده مجاز است',
 			);
-			$fresh->add_order_note( 'بررسی خودکار: ' . ( isset( $labels[ $reason ] ) ? $labels[ $reason ] : $reason ) . '؛ سفارش دوباره در صف ثبت در موبو قرار گرفت (تلاش خودکار ' . $count . '). پیش از هر پرداخت، سبد و قیمت Source دوباره کنترل می‌شود.' );
+			$fresh->add_order_note( 'بررسی خودکار: ' . ( isset( $labels[ $reason ] ) ? $labels[ $reason ] : $reason ) . '؛ سفارش دوباره در صف ثبت در ' . $brand . ' قرار گرفت (تلاش خودکار ' . $count . '). پیش از هر پرداخت، سبد و قیمت Source دوباره کنترل می‌شود.' );
 			$this->append_order_log( $fresh, 'held_order_requeued_automatically', array( 'reason' => $reason, 'from' => $previous_status, 'count' => $count ) );
 		}
 		return true;
@@ -6614,8 +6627,9 @@ class Mobo_Core_Checkout_Validator {
 					$order->save();
 					$this->append_order_log( $order, 'queued_order_aborted_not_processing', array( 'status' => sanitize_key( (string) $order->get_status() ) ) );
 					/* Round 3 item 2: never a silent drop. */
-					$order->add_order_note( sprintf( 'سفارش پیش از شروع خرید از موبو از وضعیت «در حال انجام» خارج شد (وضعیت فعلی: %s)؛ خرید خودکار انجام نشد. اگر هنوز باید از موبو خریده شود، «ارسال مجدد به موبو» را بزنید.', function_exists( 'wc_get_order_status_name' ) ? wc_get_order_status_name( (string) $order->get_status() ) : sanitize_key( (string) $order->get_status() ) ) );
-					$this->report_order_problem( $order, 'order_dropped_not_processing', 'warn', 'سفارش پیش از خرید از موبو از «در حال انجام» خارج شد؛ خرید خودکار انجام نشد', 'Order left processing before the Mobo purchase started.', array( 'wooStatus' => sanitize_key( (string) $order->get_status() ), 'previousStatus' => $drop_status ) );
+					$brand = $this->order_brand( $order );
+					$order->add_order_note( sprintf( 'سفارش پیش از شروع خرید از %2$s از وضعیت «در حال انجام» خارج شد (وضعیت فعلی: %1$s)؛ خرید خودکار انجام نشد. اگر هنوز باید از %2$s خریده شود، «ارسال مجدد به %2$s» را بزنید.', function_exists( 'wc_get_order_status_name' ) ? wc_get_order_status_name( (string) $order->get_status() ) : sanitize_key( (string) $order->get_status() ), $brand ) );
+					$this->report_order_problem( $order, 'order_dropped_not_processing', 'warn', 'سفارش پیش از خرید از ' . $brand . ' از «در حال انجام» خارج شد؛ خرید خودکار انجام نشد', 'Order left processing before the Mobo purchase started.', array( 'wooStatus' => sanitize_key( (string) $order->get_status() ), 'previousStatus' => $drop_status ) );
 				}
 				$result['skipped']++;
 				$this->cleanup_order_queue_item( $queue_item );
@@ -6816,7 +6830,8 @@ class Mobo_Core_Checkout_Validator {
 					&& 'all_mobo' === (string) $scope['status']
 					&& Mobo_Core_Settings::enabled( 'mobo_core_mobo_order_auto_complete_enabled', '1' )
 				) {
-					$completed_order->update_status( 'completed', 'تمام اقلام سفارش موبو بودند؛ سفارش با موفقیت در موبو ثبت شد و وضعیت به تکمیل شده تغییر کرد.', true );
+					$brand = self::scope_brand( $scope );
+					$completed_order->update_status( 'completed', 'همه اقلام سفارش از ' . $brand . ' بودند؛ سفارش با موفقیت در ' . $brand . ' ثبت شد و وضعیت به تکمیل شده تغییر کرد.', true );
 				}
 			} else {
 				$result['failed']++;
@@ -7345,7 +7360,7 @@ class Mobo_Core_Checkout_Validator {
 		if ( in_array( $basis, array( 'binding', 'ledger' ), true ) ) {
 			$order->add_order_note( sprintf( 'یادداشت قبلی درباره کپی‌شده/اثبات‌نشده بودن اطلاعات خرید این سفارش درست نبود: خرید آن (Mobo Order ID: %d) برای همین سفارش ثبت شده است.', absint( $order->get_meta( '_mobo_order_id', true ) ) ) );
 		} else {
-			$order->add_order_note( sprintf( 'پرچم بررسی خرید این سفارش برداشته شد: اکنون هیچ سفارش دیگری در این فروشگاه سفارش موبو %d را ندارد و زمان یا رکورد خرید با همین سفارش جور است.', absint( $order->get_meta( '_mobo_order_id', true ) ) ) );
+			$order->add_order_note( sprintf( 'پرچم بررسی خرید این سفارش برداشته شد: اکنون هیچ سفارش دیگری در این فروشگاه سفارش %2$s %1$d را ندارد و زمان یا رکورد خرید با همین سفارش جور است.', absint( $order->get_meta( '_mobo_order_id', true ) ), $this->order_brand( $order ) ) );
 		}
 		$this->append_order_log( $order, 'order_bought_unproven_cleared', array() );
 		return true;
@@ -7381,7 +7396,7 @@ class Mobo_Core_Checkout_Validator {
 				$src     = $this->shared_purchase_order( $fresh, $proof );
 				$fresh->add_order_note( $this->shared_purchase_note( $fresh, $proof, $src ) );
 				$this->append_order_log( $fresh, 'order_bought_unproven', array( 'proof' => sanitize_key( (string) $proof ), 'source' => sanitize_key( (string) $source ), 'copySource' => $src ) );
-				$this->report_order_problem( $fresh, 'order_purchase_meta_unproven', 'warn', 'اطلاعات خرید موبو روی این سفارش ثابت نمی‌شود؛ سفارش موبو را در پنل بررسی کنید', 'Purchase meta on the order is copied (local source) or cannot be proven locally; never bought automatically.', array( 'proof' => sanitize_key( (string) $proof ), 'moboOrderId' => $mobo_id ) );
+				$this->report_order_problem( $fresh, 'order_purchase_meta_unproven', 'warn', sprintf( 'اطلاعات خرید %1$s روی این سفارش ثابت نمی‌شود؛ سفارش %1$s را در پنل بررسی کنید', $this->order_brand( $fresh ) ), 'Purchase meta on the order is copied (local source) or cannot be proven locally; never bought automatically.', array( 'proof' => sanitize_key( (string) $proof ), 'moboOrderId' => $mobo_id ) );
 			}
 		);
 	}
@@ -7430,24 +7445,25 @@ class Mobo_Core_Checkout_Validator {
 	private function shared_purchase_note( $order, $proof, $other = null ) {
 		$mobo_id = absint( $order->get_meta( '_mobo_order_id', true ) );
 		$other   = null === $other ? $this->shared_purchase_order( $order, $proof ) : absint( $other );
-		$tail    = sprintf( ' سفارش موبو %d را در پنل موبو بررسی کنید و اگر این سفارش واقعاً جدا است، در صورت نیاز سفارش جدید ثبت کنید.', $mobo_id );
+		$brand   = $this->order_brand( $order );
+		$tail    = sprintf( ' سفارش %2$s %1$d را در پنل %2$s بررسی کنید و اگر این سفارش واقعاً جدا است، در صورت نیاز سفارش جدید ثبت کنید.', $mobo_id, $brand );
 		if ( $other <= 0 ) {
-			return sprintf( 'داده‌ی خرید این سفارش (سفارش موبو %d) از داده‌های این فروشگاه ثابت نمی‌شود و خودکار خریده نمی‌شود.', $mobo_id ) . $tail;
+			return sprintf( 'داده‌ی خرید این سفارش (سفارش %2$s %1$d) از داده‌های این فروشگاه ثابت نمی‌شود و خودکار خریده نمی‌شود.', $mobo_id, $brand ) . $tail;
 		}
 		if ( 'copied' === $proof ) {
-			return sprintf( 'داده‌ی خرید این سفارش (سفارش موبو %1$d) با سفارش #%2$d یکی است و به نظر می‌رسد این سفارش کپی #%2$d است؛ خودکار خریده نمی‌شود.', $mobo_id, $other ) . $tail;
+			return sprintf( 'داده‌ی خرید این سفارش (سفارش %3$s %1$d) با سفارش #%2$d یکی است و به نظر می‌رسد این سفارش کپی #%2$d است؛ خودکار خریده نمی‌شود.', $mobo_id, $other, $brand ) . $tail;
 		}
 		if ( $other < absint( $order->get_id() ) && 'copy' === $this->purchase_time_verdict( $order ) ) {
-			return sprintf( 'داده‌ی خرید این سفارش (سفارش موبو %1$d) با سفارش #%2$d یکی است و به نظر می‌رسد این سفارش کپی #%2$d است (خرید پیش از ساخته شدن این سفارش ثبت شده)؛ خودکار خریده نمی‌شود.', $mobo_id, $other ) . $tail;
+			return sprintf( 'داده‌ی خرید این سفارش (سفارش %3$s %1$d) با سفارش #%2$d یکی است و به نظر می‌رسد این سفارش کپی #%2$d است (خرید پیش از ساخته شدن این سفارش ثبت شده)؛ خودکار خریده نمی‌شود.', $mobo_id, $other, $brand ) . $tail;
 		}
 		$other_order = function_exists( 'wc_get_order' ) ? wc_get_order( $other ) : null;
 		if ( $other_order instanceof WC_Order && in_array( sanitize_key( (string) $other_order->get_status() ), array( 'trash', 'cancelled' ), true ) ) {
-			return sprintf( 'داده‌ی خرید این سفارش (سفارش موبو %1$d) با سفارش #%2$d (در سطل زباله یا لغوشده) یکی است و خودکار خریده نمی‌شود. حذف دائمی #%2$d یا بررسی سفارش موبو %1$d در پنل موبو این وضعیت را برطرف می‌کند (پس از حذف، با به‌روزرسانی بعدی این سفارش یا باز کردن دوباره همین صفحه).', $mobo_id, $other );
+			return sprintf( 'داده‌ی خرید این سفارش (سفارش %3$s %1$d) با سفارش #%2$d (در سطل زباله یا لغوشده) یکی است و خودکار خریده نمی‌شود. حذف دائمی #%2$d یا بررسی سفارش %3$s %1$d در پنل %3$s این وضعیت را برطرف می‌کند (پس از حذف، با به‌روزرسانی بعدی این سفارش یا باز کردن دوباره همین صفحه).', $mobo_id, $other, $brand );
 		}
 		if ( $other > absint( $order->get_id() ) && 'original' === $this->purchase_time_verdict( $order ) && $this->owns_purchase_independently( $order ) ) {
-			return sprintf( 'داده‌ی خرید این سفارش (سفارش موبو %1$d) با سفارش #%2$d یکی است؛ این سفارش به احتمال زیاد سفارش اصلی است و #%2$d کپی آن. این سفارش خودکار دوباره خریده نمی‌شود.', $mobo_id, $other ) . $tail;
+			return sprintf( 'داده‌ی خرید این سفارش (سفارش %3$s %1$d) با سفارش #%2$d یکی است؛ این سفارش به احتمال زیاد سفارش اصلی است و #%2$d کپی آن. این سفارش خودکار دوباره خریده نمی‌شود.', $mobo_id, $other, $brand ) . $tail;
 		}
-		return sprintf( 'داده‌ی خرید این سفارش (سفارش موبو %1$d) با سفارش #%2$d یکی است و خودکار خریده نمی‌شود؛ معلوم نیست کدام‌یک سفارش اصلی است.', $mobo_id, $other ) . $tail;
+		return sprintf( 'داده‌ی خرید این سفارش (سفارش %3$s %1$d) با سفارش #%2$d یکی است و خودکار خریده نمی‌شود؛ معلوم نیست کدام‌یک سفارش اصلی است.', $mobo_id, $other, $brand ) . $tail;
 	}
 
 	/**
@@ -7576,7 +7592,8 @@ class Mobo_Core_Checkout_Validator {
 			$order->delete_meta_data( '_mobo_order_requires_review' );
 		}
 		$order->save_meta_data();
-		$order->add_order_note( sprintf( 'وضعیت خرید این سفارش (خریداری‌شده در موبو، Mobo Order ID: %d) پس از خرید به‌اشتباه به «%s» تغییر کرده بود و به «خریداری‌شده» برگردانده شد. خرید دوباره‌ای انجام نشد.', absint( $order->get_meta( '_mobo_order_id', true ) ), self::persian_submit_status_label( $status ) ) );
+		$brand = $this->order_brand( $order );
+		$order->add_order_note( sprintf( 'وضعیت خرید این سفارش (خریداری‌شده در %3$s، Mobo Order ID: %1$d) پس از خرید به‌اشتباه به «%2$s» تغییر کرده بود و به «خریداری‌شده» برگردانده شد. خرید دوباره‌ای انجام نشد.', absint( $order->get_meta( '_mobo_order_id', true ) ), self::persian_submit_status_label( $status, $brand ), $brand ) );
 		$this->append_order_log( $order, 'order_bought_status_restored', array( 'from' => $status, 'source' => sanitize_key( (string) $source ) ) );
 		return true;
 	}
@@ -7661,14 +7678,15 @@ class Mobo_Core_Checkout_Validator {
 		if ( '' === $code ) {
 			$code = 'submission_state_uncertain';
 		}
+		$brand   = $this->order_brand( $order );
 		$message = sanitize_text_field( (string) $message );
 		if ( '' === $message ) {
-			$message = 'نتیجه آخرین تلاش ارسال به موبو نامشخص است. قبل از ارسال مجدد، وجود سفارش در موبو بررسی شود.';
+			$message = 'نتیجه آخرین تلاش ارسال به ' . $brand . ' نامشخص است. قبل از ارسال مجدد، وجود سفارش در ' . $brand . ' بررسی شود.';
 		}
 		$context = is_array( $context ) ? $context : array();
 
 		$detail  = $message;
-		$message = $this->persian_submission_message( $code, $message );
+		$message = $this->persian_submission_message( $code, $message, $order );
 		$already = 'uncertain' === sanitize_key( (string) $order->get_meta( '_mobo_order_submit_status', true ) );
 		$this->persist_order_payment_guard(
 			absint( $order->get_id() ),
@@ -7689,9 +7707,10 @@ class Mobo_Core_Checkout_Validator {
 		$order->save();
 		if ( ! $already ) {
 			$order->add_order_note( sprintf(
-				'نتیجه آخرین تلاش ثبت سفارش در موبو نامشخص است: %s برای جلوگیری از سفارش تکراری، تلاش خودکار متوقف شد. ابتدا سفارش را در پنل موبو بررسی کنید، سپس در صورت نیاز در کادر «ثبت سفارش در موبو» دکمه «%s» را بزنید.',
+				'نتیجه آخرین تلاش ثبت سفارش در %3$s نامشخص است: %1$s برای جلوگیری از سفارش تکراری، تلاش خودکار متوقف شد. ابتدا سفارش را در پنل %3$s بررسی کنید، سپس در صورت نیاز در کادر «ثبت سفارش در %3$s» دکمه «%2$s» را بزنید.',
 				$message,
-				absint( $order->get_meta( '_mobo_order_pending_remote_id', true ) ) > 0 ? 'بررسی دوباره پرداخت در موبو' : 'تأیید عدم ثبت در موبو و ارسال مجدد'
+				absint( $order->get_meta( '_mobo_order_pending_remote_id', true ) ) > 0 ? 'بررسی دوباره پرداخت در ' . $brand : 'تأیید عدم ثبت در ' . $brand . ' و ارسال مجدد',
+				$brand
 			) );
 			$this->record_order_outcome( $order, 'uncertain', $code, $message );
 			$this->append_order_log(
@@ -7824,7 +7843,8 @@ class Mobo_Core_Checkout_Validator {
 			if ( 9 === $attempts ) {
 				$fresh->update_meta_data( '_mobo_order_requires_review', 'yes' );
 				$fresh->save_meta_data();
-				$fresh->add_order_note( 'تطبیق خودکار وضعیت این سفارش با موبو پس از چند تلاش نتیجه قطعی نداد. لطفاً سفارش را در موبو بررسی کنید.' );
+				$brand = $this->order_brand( $fresh );
+				$fresh->add_order_note( 'تطبیق خودکار وضعیت این سفارش با ' . $brand . ' پس از چند تلاش نتیجه قطعی نداد. لطفاً سفارش را در ' . $brand . ' بررسی کنید.' );
 			}
 			return;
 		}
@@ -7855,7 +7875,7 @@ class Mobo_Core_Checkout_Validator {
 		$remote_id = absint( $state['remoteOrderId'] );
 		$order->update_meta_data( '_mobo_order_pending_remote_id', $remote_id );
 		$order->save();
-		$order->add_order_note( 'سفارشی که پاسخ ایجاد آن در موبو از دست رفته بود با شناسه سبد پیدا شد (Mobo Order ID: ' . $remote_id . '). سفارش تازه‌ای ساخته نمی‌شود.' );
+		$order->add_order_note( 'سفارشی که پاسخ ایجاد آن در ' . $this->order_brand( $order ) . ' از دست رفته بود با شناسه سبد پیدا شد (Mobo Order ID: ' . $remote_id . '). سفارش تازه‌ای ساخته نمی‌شود.' );
 		$this->append_order_log( $order, 'remote_order_discovered_from_token', array( 'moboOrderId' => $remote_id ) );
 		return $remote_id;
 	}
@@ -7948,7 +7968,8 @@ class Mobo_Core_Checkout_Validator {
 	 */
 	private function hold_paid_remote_order_mismatch( $order, $remote_id, $verdict ) {
 		$remote_id = absint( $remote_id );
-		$message   = sprintf( 'سفارش موبو #%d پرداخت شده است اما اقلام آن با این سفارش یکسان نیست؛ این سفارش خریداری‌شده ثبت نشد.', $remote_id );
+		$brand     = $this->order_brand( $order );
+		$message   = sprintf( 'سفارش %2$s #%1$d پرداخت شده است اما اقلام آن با این سفارش یکسان نیست؛ این سفارش خریداری‌شده ثبت نشد.', $remote_id, $brand );
 		$order->update_meta_data( '_mobo_order_remote_lines_mismatch', $remote_id );
 		$order->update_meta_data( '_mobo_order_last_error_code', 'paid_remote_order_mismatch' );
 		$order->update_meta_data( '_mobo_order_last_error', $message );
@@ -7957,14 +7978,14 @@ class Mobo_Core_Checkout_Validator {
 		$order->update_meta_data( '_mobo_order_paid_mismatch_noted', $remote_id );
 		$order->save();
 		if ( ! $noted ) {
-			$order->add_order_note( $message . ' سفارش موبو را در پنل موبو لغو یا استرداد کنید، سپس «سفارش را در موبو لغو کردم» را بزنید تا خرید درست انجام شود.' );
+			$order->add_order_note( $message . sprintf( ' سفارش %1$s را در پنل %1$s لغو یا استرداد کنید، سپس «سفارش را در %1$s لغو کردم» را بزنید تا خرید درست انجام شود.', $brand ) );
 			$this->append_order_log( $order, 'order_reconcile_rejected_lines', array( 'moboOrderId' => $remote_id, 'verdict' => sanitize_key( (string) $verdict ) ) );
 		}
 		$this->report_order_problem(
 			$order,
 			'order_paid_remote_mismatch',
 			'error',
-			'سفارش موبو پرداخت شد اما اقلام آن با سفارش فروشگاه یکسان نیست',
+			'سفارش ' . $brand . ' پرداخت شد اما اقلام آن با سفارش فروشگاه یکسان نیست',
 			'A paid Source order holds other lines than this order; it was not recorded as this order\'s purchase.',
 			array( 'moboOrderId' => $remote_id, 'verdict' => sanitize_key( (string) $verdict ) )
 		);
@@ -8174,7 +8195,7 @@ class Mobo_Core_Checkout_Validator {
 			$fresh->save();
 			$this->resolve_order_problems( $fresh );
 			$this->append_order_log( $fresh, 'uncertain_attempt_requeued_no_checkpoint', array() );
-			$this->defer_mobo_order_submission( $fresh, 'attempt_interrupted_before_checkout', 'تلاش قبلی پیش از ارسال درخواست ثبت سفارش به موبو متوقف شد؛ سفارشی در موبو ساخته نشده است و ارسال خودکار دوباره انجام می‌شود.', array( 'remoteSideEffectsStarted' => false ) );
+			$this->defer_mobo_order_submission( $fresh, 'attempt_interrupted_before_checkout', sprintf( 'تلاش قبلی پیش از ارسال درخواست ثبت سفارش به %1$s متوقف شد؛ سفارشی در %1$s ساخته نشده است و ارسال خودکار دوباره انجام می‌شود.', $this->order_brand( $fresh ) ), array( 'remoteSideEffectsStarted' => false ) );
 			return 'deferred';
 		} finally {
 			Mobo_Core_Lock::release( $lock_name, $token );
@@ -8465,7 +8486,7 @@ class Mobo_Core_Checkout_Validator {
 				/* G13: killed before Checkout (no checkpoint, no payment fence): no
 				 * remote order can exist. Retry automatically instead of "uncertain". */
 				$this->append_order_log( $fresh, 'stale_attempt_requeued_no_checkpoint', array() );
-				$this->defer_mobo_order_submission( $fresh, 'attempt_interrupted_before_checkout', 'تلاش قبلی پیش از ارسال درخواست ثبت سفارش به موبو متوقف شد؛ سفارشی در موبو ساخته نشده است و ارسال خودکار دوباره انجام می‌شود.', array( 'remoteSideEffectsStarted' => false ) );
+				$this->defer_mobo_order_submission( $fresh, 'attempt_interrupted_before_checkout', sprintf( 'تلاش قبلی پیش از ارسال درخواست ثبت سفارش به %1$s متوقف شد؛ سفارشی در %1$s ساخته نشده است و ارسال خودکار دوباره انجام می‌شود.', $this->order_brand( $fresh ) ), array( 'remoteSideEffectsStarted' => false ) );
 				return 'deferred';
 			}
 			$this->mark_order_submission_uncertain( $fresh );
@@ -8602,7 +8623,7 @@ class Mobo_Core_Checkout_Validator {
 						'severity'    => 'error',
 						'scope'       => 'queue',
 						'object_type' => 'site',
-						'title'       => 'خرید خودکار از موبو متوقف شد: پایگاه داده احتمالاً از نسخه پشتیبان بازگردانی شده است',
+						'title'       => 'خرید خودکار از ' . self::site_brand() . ' متوقف شد: پایگاه داده احتمالاً از نسخه پشتیبان بازگردانی شده است',
 						'detail'      => 'Purchase ledger file is ahead of the database; automatic Source purchases paused until an administrator releases the hold.',
 						'data'        => array( 'fileSeq' => absint( $ledger['seq'] ), 'dbSeq' => $db_seq ),
 					)
@@ -8625,7 +8646,8 @@ class Mobo_Core_Checkout_Validator {
 		if ( false === $hold ) {
 			return;
 		}
-		echo '<div class="notice notice-error"><p><strong>موبو: خرید خودکار از موبو متوقف شد.</strong> دفتر خرید خارج از پایگاه داده جلوتر از پایگاه داده است؛ احتمالاً پایگاه داده از نسخه پشتیبان بازگردانی شده و برخی سفارش‌هایی که قبلاً در موبو خریده شده‌اند دوباره «ارسال‌نشده» دیده می‌شوند. سفارش‌های ثبت‌شده در آن دفتر هرگز دوباره خریده نمی‌شوند. پس از بررسی سفارش‌های در صف، توقف را آزاد کنید.</p>';
+		$b = esc_html( self::site_brand() );
+		echo '<div class="notice notice-error"><p><strong>موبو: خرید خودکار از ' . $b . ' متوقف شد.</strong> دفتر خرید خارج از پایگاه داده جلوتر از پایگاه داده است؛ احتمالاً پایگاه داده از نسخه پشتیبان بازگردانی شده و برخی سفارش‌هایی که قبلاً در ' . $b . ' خریده شده‌اند دوباره «ارسال‌نشده» دیده می‌شوند. سفارش‌های ثبت‌شده در آن دفتر هرگز دوباره خریده نمی‌شوند. پس از بررسی سفارش‌های در صف، توقف را آزاد کنید.</p>';
 		echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '"><input type="hidden" name="action" value="mobo_core_release_restore_hold">';
 		wp_nonce_field( 'mobo_core_release_restore_hold' );
 		echo '<p><label><input type="checkbox" name="mobo_confirm" value="1" required> سفارش‌های در صف را بررسی کردم.</label> <button type="submit" class="button button-primary">ادامه خرید خودکار</button></p></form></div>';
@@ -8764,6 +8786,130 @@ class Mobo_Core_Checkout_Validator {
 	}
 
 	/**
+	 * 10.34.86: Source brand name of the order's owning Connection, plain text, for
+	 * ADMIN-facing texts only (order notes, order meta box, admin notices/e-mails,
+	 * problem reports). Customer-facing texts never use it. Escape at output.
+	 *
+	 * @param WC_Order|null $order Order (null or unknown owner: site_brand()).
+	 * @return string
+	 */
+	private function order_brand( $order = null ) {
+		if ( ! $order instanceof WC_Order ) {
+			return self::owner_brand( 0 );
+		}
+		$order_id = absint( $order->get_id() );
+		if ( $order_id > 0 && isset( $this->order_brand_connection_ids[ $order_id ] ) ) {
+			return self::owner_brand( $this->order_brand_connection_ids[ $order_id ] );
+		}
+		$owner = self::scope_brand_owner( $this->get_order_mobo_item_scope( $order ) );
+		if ( $order_id > 0 && 0 !== $owner ) {
+			$this->order_brand_connection_ids[ $order_id ] = $owner;
+		}
+		return self::owner_brand( $owner );
+	}
+
+	/**
+	 * 10.34.86: brand of the Connection that owns an order scope (admin texts).
+	 *
+	 * @param array $scope Scope from get_order_mobo_item_scope().
+	 * @return string
+	 */
+	private static function scope_brand( $scope ) {
+		return self::owner_brand( self::scope_brand_owner( $scope ) );
+	}
+
+	/** Brand for an owner id from scope_brand_owner(): >0 that Connection, -1 neutral word, 0 site_brand(). */
+	private static function owner_brand( $owner ) {
+		$owner = (int) $owner;
+		return 0 === $owner ? self::site_brand() : self::source_brand( $owner );
+	}
+
+	/** Owner id for scope_brand(): the single owning Connection, -1 for several, 0 unknown. */
+	private static function scope_brand_owner( $scope ) {
+		$ids = is_array( $scope ) && is_array( $scope['connectionIds'] ?? null ) ? $scope['connectionIds'] : array();
+		if ( count( $ids ) > 1 ) {
+			return -1; // Several Sources: neutral word.
+		}
+		return is_array( $scope ) ? absint( $scope['connectionId'] ?? 0 ) : 0;
+	}
+
+	/**
+	 * 10.34.86: brand of one Connection for admin texts (0 = effective Connection,
+	 * -1 = several/unknown Sources: the neutral fallback word).
+	 *
+	 * @param int $connection_id Connection id.
+	 * @return string
+	 */
+	private static function source_brand( $connection_id = 0 ) {
+		$fallback = class_exists( 'Mobo_Core_Source_Brand' ) ? Mobo_Core_Source_Brand::FALLBACK : 'منبع';
+		if ( (int) $connection_id < 0 || ! class_exists( 'Mobo_Core_Source_Brand' ) ) {
+			return $fallback;
+		}
+		return Mobo_Core_Source_Brand::name( absint( $connection_id ) );
+	}
+
+	/**
+	 * 10.34.86: brand for an admin text about several orders: the owning
+	 * Connection's brand when they all share one, else the neutral word.
+	 *
+	 * @param int[] $order_ids Order ids.
+	 * @return string
+	 */
+	private function orders_brand( $order_ids ) {
+		$owners = array();
+		foreach ( array_slice( array_map( 'absint', (array) $order_ids ), 0, 50 ) as $order_id ) {
+			$order = ( $order_id > 0 && function_exists( 'wc_get_order' ) ) ? wc_get_order( $order_id ) : null;
+			if ( ! $order instanceof WC_Order ) {
+				continue;
+			}
+			$owners[ self::scope_brand_owner( $this->get_order_mobo_item_scope( $order ) ) ] = true;
+		}
+		return 1 === count( $owners ) ? self::owner_brand( (int) key( $owners ) ) : self::owner_brand( empty( $owners ) ? 0 : -1 );
+	}
+
+	/**
+	 * 10.34.86: brand for a site-wide admin text (not about one order): the only
+	 * enabled Connection's brand, else the neutral word.
+	 *
+	 * @return string
+	 */
+	private static function site_brand() {
+		static $brand = null;
+		if ( null !== $brand ) {
+			return $brand;
+		}
+		$brand = self::source_brand( -1 );
+		if ( class_exists( 'Mobo_Core_Source_Brand' ) && class_exists( 'Mobo_Core_Connection_Repository' ) && method_exists( 'Mobo_Core_Connection_Repository', 'list_enabled' ) ) {
+			$rows = Mobo_Core_Connection_Repository::list_enabled();
+			if ( is_array( $rows ) && 1 === count( $rows ) ) {
+				$brand = Mobo_Core_Source_Brand::from_row( reset( $rows ) );
+			}
+		}
+		return $brand;
+	}
+
+	/**
+	 * 10.34.86: cheap brand for an already submitted order (order list / box):
+	 * the Connection captured on its line items at checkout, without the full
+	 * scope walk. One captured owner: its brand; none or several: site_brand().
+	 *
+	 * @param WC_Order $order Order.
+	 * @return string
+	 */
+	private function captured_order_brand( $order ) {
+		$owners = array();
+		if ( $order instanceof WC_Order ) {
+			foreach ( $order->get_items( 'line_item' ) as $line_item ) {
+				$owner = is_object( $line_item ) && method_exists( $line_item, 'get_meta' ) ? absint( $line_item->get_meta( self::ITEM_META_CONNECTION_ID, true ) ) : 0;
+				if ( $owner > 0 ) {
+					$owners[ $owner ] = true;
+				}
+			}
+		}
+		return 1 === count( $owners ) ? self::source_brand( (int) key( $owners ) ) : self::owner_brand( empty( $owners ) ? 0 : -1 );
+	}
+
+	/**
 	 * Inspect order line items and decide how much of the order belongs to Mobo.
 	 *
 	 * Only all-Mobo orders owned by exactly one Connection may enter remote
@@ -8804,7 +8950,7 @@ class Mobo_Core_Checkout_Validator {
 				|| self::conversion_hold_blocks_line( absint( $line_item->get_product_id() ), absint( $line_item->get_variation_id() ) );
 			if ( $absence_held || 'yes' === (string) $line_item->get_meta( self::ITEM_META_QUARANTINED, true ) || $this->is_backfill_excluded_object( absint( $line_item->get_product_id() ), absint( $line_item->get_variation_id() ) ) ) {
 				$scope['quarantined']++;
-				$scope['nonMoboNames'][] = '' !== $name ? $name : 'محصول موبو در قرنطینه';
+				$scope['nonMoboNames'][] = '' !== $name ? $name : 'محصول ' . self::source_brand( -1 ) . ' در قرنطینه';
 				continue;
 			}
 
@@ -8812,7 +8958,7 @@ class Mobo_Core_Checkout_Validator {
 				$connection_id = absint( $identity['connectionId'] ?? 0 );
 				if ( $connection_id <= 0 ) {
 					$scope['invalid']++;
-					$scope['nonMoboNames'][] = '' !== $name ? $name : 'محصول موبو با مالک نامشخص';
+					$scope['nonMoboNames'][] = '' !== $name ? $name : 'محصول ' . self::source_brand( -1 ) . ' با مالک نامشخص';
 					continue;
 				}
 				$scope['mobo']++;
@@ -8822,12 +8968,12 @@ class Mobo_Core_Checkout_Validator {
 
 			if ( $this->is_quarantined_mobo_line_item( $line_item ) ) {
 				$scope['quarantined']++;
-				$scope['nonMoboNames'][] = '' !== $name ? $name : 'محصول موبو در قرنطینه';
+				$scope['nonMoboNames'][] = '' !== $name ? $name : 'محصول ' . self::source_brand( -1 ) . ' در قرنطینه';
 				continue;
 			}
 			if ( $this->is_owner_pending_line_item( $line_item ) ) {
 				$scope['ownerPending']++;
-				$scope['nonMoboNames'][] = '' !== $name ? $name : 'محصول موبو با مالکیت ثبت‌نشده';
+				$scope['nonMoboNames'][] = '' !== $name ? $name : 'محصول ' . self::source_brand( -1 ) . ' با مالکیت ثبت‌نشده';
 				continue;
 			}
 			if ( ! $product instanceof WC_Product && empty( $identity['captured'] ) ) {
@@ -8971,7 +9117,7 @@ class Mobo_Core_Checkout_Validator {
 				$order,
 				'order_blocked_scope',
 				'quarantined' === $status ? 'error' : 'warn',
-				'سفارش به‌صورت خودکار قابل خرید از موبو نیست (ترکیبی/چند منبع/قرنطینه/نامشخص) و نیاز به ثبت دستی دارد',
+				'سفارش به‌صورت خودکار قابل خرید از ' . self::scope_brand( $scope ) . ' نیست (ترکیبی/چند منبع/قرنطینه/نامشخص) و نیاز به ثبت دستی دارد',
 				'Order scope not automatically submittable: ' . $status,
 				array( 'scopeStatus' => $status, 'source' => sanitize_key( (string) $source ) )
 			);
@@ -9044,22 +9190,23 @@ class Mobo_Core_Checkout_Validator {
 	/** Human-readable explanation for the current fail-closed order policy. */
 	private function build_unsubmittable_order_message( $scope ) {
 		$status = sanitize_key( (string) ( is_array( $scope ) && isset( $scope['status'] ) ? $scope['status'] : 'invalid' ) );
+		$brand  = self::scope_brand( $scope );
 		if ( 'mixed' === $status ) {
-			return 'این سفارش شامل محصول موبو و غیرموبو است. سفارش ثبت شد، اما بخش موبو به‌صورت خودکار خریده نمی‌شود (خرید ناقص ممنوع است) و برای بررسی و ثبت دستی نگه داشته شد. هیچ خرید یا برداشتی از کیف پول انجام نشد.';
+			return 'این سفارش شامل محصول ' . $brand . ' و محصولات دیگر است. سفارش ثبت شد، اما بخش ' . $brand . ' به‌صورت خودکار خریده نمی‌شود (خرید ناقص ممنوع است) و برای بررسی و ثبت دستی نگه داشته شد. هیچ خرید یا برداشتی از کیف پول انجام نشد.';
 		}
 		if ( 'owner_pending' === $status ) {
-			return 'مالکیت موبوی یک یا چند قلم هنوز در ذخیره‌سازی افزونه ثبت نشده است (مثلاً بلافاصله بعد از به‌روزرسانی). خریدی انجام نشد؛ افزونه هر چند دقیقه دوباره بررسی می‌کند و به‌محض ثبت مالکیت، سفارش خودکار ارسال می‌شود. محصول(ها): ' . implode( '، ', array_slice( is_array( $scope['nonMoboNames'] ?? null ) ? $scope['nonMoboNames'] : array(), 0, 5 ) );
+			return 'مالکیت یک یا چند قلم (' . $brand . ') هنوز در ذخیره‌سازی افزونه ثبت نشده است (مثلاً بلافاصله بعد از به‌روزرسانی). خریدی انجام نشد؛ افزونه هر چند دقیقه دوباره بررسی می‌کند و به‌محض ثبت مالکیت، سفارش خودکار ارسال می‌شود. محصول(ها): ' . implode( '، ', array_slice( is_array( $scope['nonMoboNames'] ?? null ) ? $scope['nonMoboNames'] : array(), 0, 5 ) );
 		}
 		if ( 'multi_connection' === $status ) {
-			return 'این سفارش شامل محصولات متعلق به بیش از یک منبع موبو است. تا زمان تعریف سیاست Split Order، ارسال خودکار کل سفارش به موبو متوقف است.';
+			return 'این سفارش شامل محصولات متعلق به بیش از یک منبع است. تا زمان تعریف سیاست Split Order، ارسال خودکار کل سفارش متوقف است.';
 		}
 		if ( 'invalid' === $status ) {
-			return 'ارسال سفارش به موبو متوقف شد چون مالکیت حداقل یک آیتم سفارش قابل اثبات نیست.';
+			return 'ارسال سفارش به ' . $brand . ' متوقف شد چون مالکیت حداقل یک آیتم سفارش قابل اثبات نیست.';
 		}
 		if ( 'quarantined' === $status ) {
-			return 'این سفارش شامل محصول موبویی است که در قرنطینه مهاجرت قرار دارد؛ سفارش به‌صورت خودکار به موبو ارسال نشد و نیاز به بررسی و ثبت دستی دارد. محصول(ها): ' . implode( '، ', array_slice( is_array( $scope['nonMoboNames'] ?? null ) ? $scope['nonMoboNames'] : array(), 0, 5 ) );
+			return 'این سفارش شامل محصول ' . $brand . ' است که در قرنطینه مهاجرت قرار دارد؛ سفارش به‌صورت خودکار به ' . $brand . ' ارسال نشد و نیاز به بررسی و ثبت دستی دارد. محصول(ها): ' . implode( '، ', array_slice( is_array( $scope['nonMoboNames'] ?? null ) ? $scope['nonMoboNames'] : array(), 0, 5 ) );
 		}
-		return 'این سفارش طبق سیاست فعلی برای ارسال خودکار به موبو معتبر نیست.';
+		return 'این سفارش طبق سیاست فعلی برای ارسال خودکار به ' . $brand . ' معتبر نیست.';
 	}
 
 	/**
@@ -9080,7 +9227,8 @@ class Mobo_Core_Checkout_Validator {
 		$names = is_array( $scope ) && isset( $scope['nonMoboNames'] ) && is_array( $scope['nonMoboNames'] )
 			? array_slice( array_values( array_filter( array_map( 'sanitize_text_field', $scope['nonMoboNames'] ) ) ), 0, 5 )
 			: array();
-		$message = 'ارسال سفارش به موبو متوقف شد چون حداقل یک آیتم قدیمی سفارش دیگر Product/Variation قابل خواندن ندارد و قبل از این نسخه هویت موبوی آن روی Order Item ذخیره نشده بود. برای جلوگیری از خرید ناقص، سفارش نیاز به بررسی دارد.';
+		$brand   = self::scope_brand( $scope );
+		$message = 'ارسال سفارش به ' . $brand . ' متوقف شد چون حداقل یک آیتم قدیمی سفارش دیگر Product/Variation قابل خواندن ندارد و قبل از این نسخه هویت آن در ' . $brand . ' روی Order Item ذخیره نشده بود. برای جلوگیری از خرید ناقص، سفارش نیاز به بررسی دارد.';
 		if ( ! empty( $names ) ) {
 			$message .= ' آیتم‌های نامشخص: ' . implode( '، ', $names );
 		}
@@ -9096,7 +9244,7 @@ class Mobo_Core_Checkout_Validator {
 			$order,
 			'order_blocked_scope',
 			'warn',
-			'سفارش به‌صورت خودکار قابل خرید از موبو نیست (ترکیبی/چند منبع/قرنطینه/نامشخص) و نیاز به ثبت دستی دارد',
+			'سفارش به‌صورت خودکار قابل خرید از ' . $brand . ' نیست (ترکیبی/چند منبع/قرنطینه/نامشخص) و نیاز به ثبت دستی دارد',
 			'Legacy order item without a readable product and without a stored Mobo identity.',
 			array( 'scopeStatus' => 'invalid_legacy_item', 'source' => sanitize_key( (string) $source ) )
 		);
@@ -9146,18 +9294,19 @@ class Mobo_Core_Checkout_Validator {
 		$names  = is_array( $scope ) && isset( $scope['nonMoboNames'] ) && is_array( $scope['nonMoboNames'] ) ? $scope['nonMoboNames'] : array();
 		$names  = array_slice( array_values( array_filter( array_map( 'sanitize_text_field', $names ) ) ), 0, 5 );
 
-		$message = 'این سفارش مربوط به موبو نیست و وارد صف ارسال برای موبو نشد.';
+		$brand   = self::scope_brand( $scope );
+		$message = 'این سفارش مربوط به ' . $brand . ' نیست و وارد صف ارسال برای ' . $brand . ' نشد.';
 
 		if ( 'mixed' === $status ) {
-			$message .= ' سفارش ترکیبی است و همه آیتم‌ها موبو نیستند.';
+			$message .= ' سفارش ترکیبی است و همه آیتم‌ها از ' . $brand . ' نیستند.';
 		} elseif ( 'non_mobo' === $status ) {
-			$message .= ' هیچ آیتم موبوی معتبری در سفارش پیدا نشد.';
+			$message .= ' هیچ آیتم معتبری از ' . $brand . ' در سفارش پیدا نشد.';
 		} elseif ( 'empty' === $status ) {
 			$message .= ' هیچ آیتم قابل بررسی در سفارش وجود ندارد.';
 		}
 
 		if ( ! empty( $names ) ) {
-			$message .= ' آیتم‌های غیرموبو: ' . implode( '، ', $names );
+			$message .= ' آیتم‌های خارج از ' . $brand . ': ' . implode( '، ', $names );
 		}
 
 		return $message;
@@ -9181,11 +9330,11 @@ class Mobo_Core_Checkout_Validator {
 		$scope = $this->get_order_mobo_item_scope( $order );
 		if ( ! $this->order_scope_has_mobo_items( $scope ) ) {
 			$this->mark_order_as_not_mobo( $order, $scope, 'submit_entry' );
-			return new WP_Error( 'mobo_core_order_not_mobo', 'این سفارش محصول موبو ندارد.' );
+			return new WP_Error( 'mobo_core_order_not_mobo', 'این سفارش محصول ' . self::scope_brand( $scope ) . ' ندارد.' );
 		}
 		if ( ! $this->order_scope_is_submittable( $scope ) ) {
 			$this->mark_order_scope_unsubmittable( $order, $scope, 'submit_entry' );
-			return new WP_Error( 'mobo_core_order_scope_not_submittable', 'این سفارش طبق سیاست فعلی قابل ارسال خودکار به موبو نیست.' );
+			return new WP_Error( 'mobo_core_order_scope_not_submittable', 'این سفارش طبق سیاست فعلی قابل ارسال خودکار به ' . self::scope_brand( $scope ) . ' نیست.' );
 		}
 		$connection_id = absint( $scope['connectionId'] );
 		if ( $connection_id <= 0 || ! class_exists( 'Mobo_Core_Connection_Context' ) ) {
@@ -9325,7 +9474,7 @@ class Mobo_Core_Checkout_Validator {
 				 * recorded purchase (same Mobo order) or the purchase is proven; a
 				 * guard of an unproven / copied order is left for review. */
 				$this->clear_payment_guard_if_owned( $early );
-				return new WP_Error( 'mobo_core_order_submission_superseded', 'این سفارش داده‌ی خرید موبو دارد؛ هیچ خرید یا تغییری انجام نشد.', array( 'reason' => 'already_sent' ) );
+				return new WP_Error( 'mobo_core_order_submission_superseded', 'این سفارش داده‌ی خرید ' . self::source_brand( $expected_connection_id ) . ' دارد؛ هیچ خرید یا تغییری انجام نشد.', array( 'reason' => 'already_sent' ) );
 			}
 			if ( ! class_exists( 'Mobo_Core_Money_Policy' ) ) {
 				return $this->fail_mobo_order_submission( $order, 'money_policy_unavailable', 'Monetary compatibility policy is unavailable; order was not sent.' );
@@ -9348,7 +9497,7 @@ class Mobo_Core_Checkout_Validator {
 					 * incompatibility stays a terminal failure for the administrator. */
 					$money_status = method_exists( 'Mobo_Core_Money_Policy', 'compatibility_status' ) ? Mobo_Core_Money_Policy::compatibility_status( $expected_connection_id, true ) : array();
 					if ( ! empty( $money_status['requiresReprovision'] ) ) {
-						return $this->defer_mobo_order_submission( $order, 'money_contract_pending', 'قرارداد پولی اتصال هنوز از پنل موبو ارسال نشده است (بعد از به‌روزرسانی، اتصال باید دوباره Provision شود). خریدی انجام نشد؛ پس از دریافت آن، سفارش خودکار ارسال می‌شود.' );
+						return $this->defer_mobo_order_submission( $order, 'money_contract_pending', 'قرارداد پولی اتصال هنوز از پنل ' . self::source_brand( $expected_connection_id ) . ' ارسال نشده است (بعد از به‌روزرسانی، اتصال باید دوباره Provision شود). خریدی انجام نشد؛ پس از دریافت آن، سفارش خودکار ارسال می‌شود.' );
 					}
 					return $this->fail_mobo_order_submission(
 						$order,
@@ -9365,7 +9514,7 @@ class Mobo_Core_Checkout_Validator {
 					$this->p17_hold_no_send( $order, 'staged_order_currency_mismatch' );
 					return self::p17_blocked( 'staged_order_currency_mismatch' );
 				}
-				return $this->fail_mobo_order_submission( $order, 'order_currency_mismatch', 'ارز ثبت‌شده روی سفارش با ارز فعلی فروشگاه یکسان نیست؛ خرید موبو متوقف شد.' );
+				return $this->fail_mobo_order_submission( $order, 'order_currency_mismatch', 'ارز ثبت‌شده روی سفارش با ارز فعلی فروشگاه یکسان نیست؛ خرید از ' . self::source_brand( $expected_connection_id ) . ' متوقف شد.' );
 			}
 			if ( ! $staged_no_send ) {
 				$route_fingerprint = $this->get_fresh_order_route_fingerprint( $expected_connection_id );
@@ -9387,7 +9536,7 @@ class Mobo_Core_Checkout_Validator {
 				$this->clear_payment_guard_if_owned( $fresh );
 				/* B2-10: a second runner must not report its own success (false
 				 * review flag, duplicate "completed" status/e-mail). */
-				return new WP_Error( 'mobo_core_order_submission_superseded', 'این سفارش هم‌زمان توسط اجرای دیگری در موبو ثبت شد.', array( 'reason' => 'already_sent' ) );
+				return new WP_Error( 'mobo_core_order_submission_superseded', 'این سفارش هم‌زمان توسط اجرای دیگری در ' . self::source_brand( $expected_connection_id ) . ' ثبت شد.', array( 'reason' => 'already_sent' ) );
 			}
 
 			$fresh_status       = sanitize_key( (string) $fresh->get_meta( '_mobo_order_submit_status', true ) );
@@ -9403,7 +9552,7 @@ class Mobo_Core_Checkout_Validator {
 				/* B2-8: record the state on the order (review flag, admin retry with
 				 * "verified absent" available) instead of a silent, endless uncertain. */
 				if ( 'uncertain' !== $fresh_status ) {
-					return $this->mark_order_submission_uncertain( $fresh, 'payment_guard_present', 'یک قفل ایمنی پرداخت از تلاش قبلی (خارج از پایگاه داده) باقی مانده است؛ ممکن است پرداخت قبلاً انجام شده باشد. سفارش را در موبو بررسی کنید.' );
+					return $this->mark_order_submission_uncertain( $fresh, 'payment_guard_present', 'یک قفل ایمنی پرداخت از تلاش قبلی (خارج از پایگاه داده) باقی مانده است؛ ممکن است پرداخت قبلاً انجام شده باشد. سفارش را در ' . self::source_brand( $expected_connection_id ) . ' بررسی کنید.' );
 				}
 				return new WP_Error( 'mobo_core_order_submission_uncertain', 'A previous payment attempt has a durable uncertainty guard and must be verified before retry.' );
 			}
@@ -9489,16 +9638,16 @@ class Mobo_Core_Checkout_Validator {
 
 		if ( 'invalid' === sanitize_key( (string) ( isset( $scope['status'] ) ? $scope['status'] : '' ) ) ) {
 			$this->mark_order_scope_invalid( $order, $scope, 'submit_guard' );
-			return new WP_Error( 'mobo_core_order_scope_invalid', 'سفارش یک آیتم قدیمی با هویت نامشخص دارد؛ خرید ناقص در موبو متوقف شد.' );
+			return new WP_Error( 'mobo_core_order_scope_invalid', 'سفارش یک آیتم قدیمی با هویت نامشخص دارد؛ خرید ناقص در ' . $this->order_brand( $order ) . ' متوقف شد.' );
 		}
 
 		if ( ! $this->order_scope_has_mobo_items( $scope ) ) {
 			$this->mark_order_as_not_mobo( $order, $scope, 'submit_guard' );
-			return new WP_Error( 'mobo_core_order_not_mobo', 'این سفارش محصول موبو ندارد.' );
+			return new WP_Error( 'mobo_core_order_not_mobo', 'این سفارش محصول ' . $this->order_brand( $order ) . ' ندارد.' );
 		}
 		if ( ! $this->order_scope_is_submittable( $scope ) ) {
 			$this->mark_order_scope_unsubmittable( $order, $scope, 'submit_guard' );
-			return new WP_Error( 'mobo_core_order_scope_not_submittable', 'این سفارش طبق سیاست فعلی قابل ارسال خودکار به موبو نیست.' );
+			return new WP_Error( 'mobo_core_order_scope_not_submittable', 'این سفارش طبق سیاست فعلی قابل ارسال خودکار به ' . $this->order_brand( $order ) . ' نیست.' );
 		}
 		$current_connection_id = class_exists( 'Mobo_Core_Connection_Context' ) ? absint( Mobo_Core_Connection_Context::get_effective_connection_id() ) : 0;
 		if ( $current_connection_id <= 0 || $current_connection_id !== absint( $scope['connectionId'] ) ) {
@@ -9517,7 +9666,7 @@ class Mobo_Core_Checkout_Validator {
 			return $this->mark_order_submission_uncertain(
 				$order,
 				'already_bought_per_ledger',
-				'طبق دفتر خرید خارج از پایگاه داده، این سفارش قبلاً در موبو خریده شده است (Mobo Order ID: ' . $ledger_mobo_id . '). احتمالاً پایگاه داده از نسخه پشتیبان بازگردانی شده است؛ خرید دوباره انجام نشد.',
+				'طبق دفتر خرید خارج از پایگاه داده، این سفارش قبلاً در ' . $this->order_brand( $order ) . ' خریده شده است (Mobo Order ID: ' . $ledger_mobo_id . '). احتمالاً پایگاه داده از نسخه پشتیبان بازگردانی شده است؛ خرید دوباره انجام نشد.',
 				array( 'moboOrderId' => $ledger_mobo_id )
 			);
 		}
@@ -9529,7 +9678,7 @@ class Mobo_Core_Checkout_Validator {
 			$order->update_meta_data( '_mobo_order_last_error_code', 'order_refunded' );
 			$order->update_meta_data( '_mobo_order_last_error', 'بخشی از سفارش مسترد شده است؛ خرید خودکار انجام نشد.' );
 			$order->save();
-			$order->add_order_note( 'بخشی از این سفارش در ووکامرس مسترد شده است؛ خرید خودکار از موبو انجام نشد. پس از بررسی، با «ارسال به موبو» فقط تعداد باقی‌مانده (بعد از استرداد) خریده می‌شود.' );
+			$order->add_order_note( 'بخشی از این سفارش در ووکامرس مسترد شده است؛ خرید خودکار از ' . $this->order_brand( $order ) . ' انجام نشد. پس از بررسی، با «ارسال به ' . $this->order_brand( $order ) . '» فقط تعداد باقی‌مانده (بعد از استرداد) خریده می‌شود.' );
 			return new WP_Error( 'mobo_core_order_submission_stale_hold', 'سفارش مسترد شده و برای بررسی مدیر نگه داشته شد.' );
 		}
 		if ( 'admin_manual_retry' !== $trigger && $this->order_exceeds_auto_submit_age( $order ) ) {
@@ -9570,7 +9719,7 @@ class Mobo_Core_Checkout_Validator {
 		$items  = $this->build_order_items_payload( $order, $errors );
 
 		if ( empty( $items ) && empty( $errors ) ) {
-			$errors[] = 'سفارش هیچ آیتم موبوی قابل ارسال ندارد.';
+			$errors[] = 'سفارش هیچ آیتم قابل ارسال به ' . $this->order_brand( $order ) . ' ندارد.';
 		}
 
 		if ( empty( $errors ) ) {
@@ -9593,10 +9742,10 @@ class Mobo_Core_Checkout_Validator {
 				if ( '' === $variant_reason ) {
 					continue;
 				}
-				$failed = $this->fail_mobo_order_submission( $order, 'variant_attribute_mismatch', 'تنوع (variation) یک قلم این سفارش دیگر با گزینه‌ای که مشتری انتخاب کرده یکسان نیست (' . $variant_reason . ')؛ خریدی از موبو انجام نشد.' );
+				$failed = $this->fail_mobo_order_submission( $order, 'variant_attribute_mismatch', 'تنوع (variation) یک قلم این سفارش دیگر با گزینه‌ای که مشتری انتخاب کرده یکسان نیست (' . $variant_reason . ')؛ خریدی از ' . $this->order_brand( $order ) . ' انجام نشد.' );
 				$order->update_meta_data( '_mobo_order_requires_review', 'yes' );
 				$order->save();
-				$order->add_order_note( 'ویژگی‌های تنوع یکی از اقلام این سفارش بعد از ثبت سفارش تغییر کرده یا مبهم («هر») شده است (' . $variant_reason . '). برای جلوگیری از خرید کالای اشتباه، خرید خودکار از موبو انجام نشد؛ تنوع محصول را بررسی و سپس «ارسال مجدد به موبو» را بزنید یا سفارش را دستی در موبو ثبت کنید.' );
+				$order->add_order_note( 'ویژگی‌های تنوع یکی از اقلام این سفارش بعد از ثبت سفارش تغییر کرده یا مبهم («هر») شده است (' . $variant_reason . '). برای جلوگیری از خرید کالای اشتباه، خرید خودکار از ' . $this->order_brand( $order ) . ' انجام نشد؛ تنوع محصول را بررسی و سپس «ارسال مجدد به ' . $this->order_brand( $order ) . '» را بزنید یا سفارش را دستی در ' . $this->order_brand( $order ) . ' ثبت کنید.' );
 				$this->report_order_problem( $order, 'variant_attribute_mismatch', 'error', 'تنوع یک قلم سفارش با انتخاب مشتری یکسان نیست؛ خرید خودکار متوقف شد', 'Variation attributes differ from the customer choice: ' . $variant_reason, array( 'reason' => $variant_reason, 'variationId' => method_exists( $variant_line, 'get_variation_id' ) ? absint( $variant_line->get_variation_id() ) : 0 ) );
 				return $failed;
 			}
@@ -9625,10 +9774,11 @@ class Mobo_Core_Checkout_Validator {
 				 * it once a later product sync completes the Source identity. */
 				$order->update_meta_data( '_mobo_order_requires_review', 'yes' );
 				$order->save();
-				$order->add_order_note( 'شناسه موبوی یک یا چند قلم هنوز همگام نشده است. خریدی انجام نشد'
+				$brand = $this->order_brand( $order );
+				$order->add_order_note( 'شناسه ' . $brand . ' یک یا چند قلم هنوز همگام نشده است. خریدی انجام نشد'
 					. ( $this->identity_incomplete_retry_seconds_left( $order ) > 0
-						? '؛ پس از همگام‌سازی محصول، سفارش خودکار دوباره ارسال می‌شود، یا می‌توانید «ارسال مجدد به موبو» را بزنید.'
-						: ' و تلاش خودکار دیگری برای این سفارش انجام نمی‌شود؛ پس از همگام‌سازی محصول «ارسال مجدد به موبو» را بزنید.' ) );
+						? '؛ پس از همگام‌سازی محصول، سفارش خودکار دوباره ارسال می‌شود، یا می‌توانید «ارسال مجدد به ' . $brand . '» را بزنید.'
+						: ' و تلاش خودکار دیگری برای این سفارش انجام نمی‌شود؛ پس از همگام‌سازی محصول «ارسال مجدد به ' . $brand . '» را بزنید.' ) );
 			}
 			return $failed;
 		}
@@ -9723,7 +9873,7 @@ class Mobo_Core_Checkout_Validator {
 			if ( in_array( $lock->get_error_code(), array( 'mobo_core_shared_cart_locked', 'mobo_core_shared_cart_upgrade_barrier' ), true ) ) {
 				return $this->defer_mobo_order_submission( $order, 'cart_lock_busy', $lock->get_error_message(), array( 'remoteSideEffectsStarted' => false ) );
 			}
-			return $this->defer_mobo_order_submission( $order, 'cart_lock_busy', 'سبد مشترک موبو در حال استفاده بود: ' . $lock->get_error_code() );
+			return $this->defer_mobo_order_submission( $order, 'cart_lock_busy', 'سبد مشترک ' . $this->order_brand( $order ) . ' در حال استفاده بود: ' . $lock->get_error_code() );
 		}
 
 		try {
@@ -9736,13 +9886,13 @@ class Mobo_Core_Checkout_Validator {
 			 */
 			$auth = $this->ensure_mobo_authenticated( true );
 			if ( is_wp_error( $auth ) ) {
-				return $this->defer_mobo_order_submission( $order, 'login_failed', 'ورود به حساب موبو انجام نشد: ' . $auth->get_error_code() );
+				return $this->defer_mobo_order_submission( $order, 'login_failed', 'ورود به حساب ' . $this->order_brand( $order ) . ' انجام نشد: ' . $auth->get_error_code() );
 			}
 			$this->append_order_log( $order, 'order_submission_login_success', array( 'cookieJar' => $this->mask_cookie_jar( $this->get_mobo_cookie_jar() ) ) );
 
 			$clear = $this->clear_shared_mobo_cart();
 			if ( is_wp_error( $clear ) ) {
-				return $this->defer_mobo_order_submission( $order, 'cart_clear_failed', 'پاک‌سازی سبد موبو انجام نشد: ' . $clear->get_error_code() );
+				return $this->defer_mobo_order_submission( $order, 'cart_clear_failed', 'پاک‌سازی سبد ' . $this->order_brand( $order ) . ' انجام نشد: ' . $clear->get_error_code() );
 			}
 
 			foreach ( $items as $item ) {
@@ -9765,7 +9915,7 @@ class Mobo_Core_Checkout_Validator {
 				if ( is_wp_error( $add_check ) ) {
 					/* Only an explicit Source answer is terminal; transport/5xx/unreadable defers. */
 					if ( ! in_array( $add_check->get_error_code(), array( 'mobo_core_mobo_cart_item_unavailable', 'mobo_core_mobo_cart_add_rejected', 'mobo_core_mobo_cart_add_variant_mismatch', 'mobo_core_mobo_cart_add_invalid_variant_id' ), true ) ) {
-						return $this->defer_mobo_order_submission( $order, 'cart_add_transport', 'افزودن کالا به سبد موبو انجام نشد: ' . $add_check->get_error_code() );
+						return $this->defer_mobo_order_submission( $order, 'cart_add_transport', 'افزودن کالا به سبد ' . $this->order_brand( $order ) . ' انجام نشد: ' . $add_check->get_error_code() );
 					}
 					return $this->fail_mobo_order_submission( $order, 'cart_add_failed', $add_check->get_error_message() );
 				}
@@ -9783,7 +9933,7 @@ class Mobo_Core_Checkout_Validator {
 				);
 			}
 			if ( is_wp_error( $snapshot ) ) {
-				return $this->defer_mobo_order_submission( $order, 'cart_snapshot_failed', 'خواندن سبد موبو انجام نشد: ' . $snapshot->get_error_code() );
+				return $this->defer_mobo_order_submission( $order, 'cart_snapshot_failed', 'خواندن سبد ' . $this->order_brand( $order ) . ' انجام نشد: ' . $snapshot->get_error_code() );
 			}
 
 			$compare_errors = $this->compare_mobo_snapshot_with_items( $snapshot, $items );
@@ -9796,16 +9946,16 @@ class Mobo_Core_Checkout_Validator {
 				if ( $this->last_compare_is_shared_cart_race() ) {
 					$this->shared_mobo_cart_rebuild_ready = false;
 					if ( 'shared_cart_race_persistent' !== $race_reason && $race_defers < self::SHARED_CART_RACE_MAX_DEFERS ) {
-						return $this->defer_mobo_order_submission( $order, 'shared_cart_race', 'سبد مشترک موبو هم‌زمان تغییر کرد (احتمالاً فروشگاه دیگری روی همین حساب موبو)؛ سبد از نو ساخته و دوباره امتحان می‌شود. ' . implode( ' | ', $compare_errors ), array( 'remoteSideEffectsStarted' => true, 'kinds' => array_values( array_unique( $this->last_compare_kinds ) ) ) );
+						return $this->defer_mobo_order_submission( $order, 'shared_cart_race', 'سبد مشترک ' . $this->order_brand( $order ) . ' هم‌زمان تغییر کرد (احتمالاً فروشگاه دیگری روی همین حساب ' . $this->order_brand( $order ) . ')؛ سبد از نو ساخته و دوباره امتحان می‌شود. ' . implode( ' | ', $compare_errors ), array( 'remoteSideEffectsStarted' => true, 'kinds' => array_values( array_unique( $this->last_compare_kinds ) ) ) );
 					}
 					/* Round 3 item 1: the race budget is spent. Never "failed" (that tells
 					 * the merchant to act, and a later revival could buy twice): keep
 					 * deferring with a long backoff (the 48 h age limit still applies)
 					 * and report a problem once. */
 					if ( 'shared_cart_race_persistent' !== $race_reason ) {
-						$this->report_order_problem( $order, 'order_cart_race_persistent', 'warn', 'سبد مشترک موبو مدام توسط فروشگاه دیگری روی همین حساب تغییر می‌کند؛ خرید این سفارش با فاصله طولانی دوباره امتحان می‌شود', 'Shared Source cart keeps changing (race budget spent); long backoff.', array( 'kinds' => array_values( array_unique( $this->last_compare_kinds ) ) ) );
+						$this->report_order_problem( $order, 'order_cart_race_persistent', 'warn', 'سبد مشترک ' . $this->order_brand( $order ) . ' مدام توسط فروشگاه دیگری روی همین حساب تغییر می‌کند؛ خرید این سفارش با فاصله طولانی دوباره امتحان می‌شود', 'Shared Source cart keeps changing (race budget spent); long backoff.', array( 'kinds' => array_values( array_unique( $this->last_compare_kinds ) ) ) );
 					}
-					return $this->defer_mobo_order_submission( $order, 'shared_cart_race_persistent', 'سبد مشترک موبو مدام توسط فروشگاه دیگری روی همین حساب موبو تغییر می‌کند؛ سفارشی ساخته نشد و خرید با فاصله طولانی‌تر دوباره امتحان می‌شود.', array( 'remoteSideEffectsStarted' => true, 'minDelaySeconds' => self::CART_RACE_LONG_DELAY_SECONDS ) );
+					return $this->defer_mobo_order_submission( $order, 'shared_cart_race_persistent', 'سبد مشترک ' . $this->order_brand( $order ) . ' مدام توسط فروشگاه دیگری روی همین حساب ' . $this->order_brand( $order ) . ' تغییر می‌کند؛ سفارشی ساخته نشد و خرید با فاصله طولانی‌تر دوباره امتحان می‌شود.', array( 'remoteSideEffectsStarted' => true, 'minDelaySeconds' => self::CART_RACE_LONG_DELAY_SECONDS ) );
 				}
 				/* A deterministic mismatch (status, bounds, quantity short) goes to review. */
 				return $this->fail_mobo_order_submission( $order, 'cart_compare_failed', implode( ' | ', $compare_errors ) );
@@ -9826,7 +9976,7 @@ class Mobo_Core_Checkout_Validator {
 			$this->append_order_log( $order, 'wallet_balance_precheck', $balance_check );
 			$this->report_wallet_balance_check( $balance_check );
 			if ( ! empty( $balance_check['short'] ) ) {
-				return $this->defer_mobo_order_submission( $order, 'wallet_balance_insufficient', 'موجودی کیف پول موبو برای این سفارش کافی نیست؛ سفارشی در موبو ساخته نشد و پس از شارژ کیف پول خودکار دوباره امتحان می‌شود.' );
+				return $this->defer_mobo_order_submission( $order, 'wallet_balance_insufficient', 'موجودی کیف پول ' . $this->order_brand( $order ) . ' برای این سفارش کافی نیست؛ سفارشی در ' . $this->order_brand( $order ) . ' ساخته نشد و پس از شارژ کیف پول خودکار دوباره امتحان می‌شود.' );
 			}
 
 			/* G13: never start the irreversible Checkout without time to finish it. */
@@ -9836,9 +9986,9 @@ class Mobo_Core_Checkout_Validator {
 				$budget_defers = 'purchase_time_budget_low' === sanitize_key( (string) $order->get_meta( '_mobo_order_submit_defer_reason', true ) ) ? absint( $order->get_meta( '_mobo_order_submit_defer_count', true ) ) : 0;
 				if ( $budget_defers + 1 === self::BUDGET_STARVED_REPORT_AFTER ) {
 					/* Round 3 item 5: repeated starvation is reported once, not silent. */
-					$this->report_order_problem( $order, 'order_purchase_budget_starved', 'warn', 'زمان درخواست‌ها برای ثبت امن این سفارش در موبو چند بار پشت سر هم کافی نبود', 'Purchase deferred repeatedly: not enough request time before Checkout.', array( 'deferrals' => $budget_defers + 1, 'remainingSeconds' => max( 0, (int) floor( $purchase_remaining ) ) ) );
+					$this->report_order_problem( $order, 'order_purchase_budget_starved', 'warn', 'زمان درخواست‌ها برای ثبت امن این سفارش در ' . $this->order_brand( $order ) . ' چند بار پشت سر هم کافی نبود', 'Purchase deferred repeatedly: not enough request time before Checkout.', array( 'deferrals' => $budget_defers + 1, 'remainingSeconds' => max( 0, (int) floor( $purchase_remaining ) ) ) );
 				}
-				return $this->defer_mobo_order_submission( $order, 'purchase_time_budget_low', sprintf( 'زمان باقی‌مانده این درخواست برای ثبت امن سفارش کافی نبود (%d ثانیه)؛ سفارشی در موبو ساخته نشد و در درخواست بعدی دوباره امتحان می‌شود.', max( 0, (int) floor( $purchase_remaining ) ) ), array( 'remoteSideEffectsStarted' => true ) );
+				return $this->defer_mobo_order_submission( $order, 'purchase_time_budget_low', sprintf( 'زمان باقی‌مانده این درخواست برای ثبت امن سفارش کافی نبود (%1$d ثانیه)؛ سفارشی در %2$s ساخته نشد و در درخواست بعدی دوباره امتحان می‌شود.', max( 0, (int) floor( $purchase_remaining ) ), $this->order_brand( $order ) ), array( 'remoteSideEffectsStarted' => true ) );
 			}
 
 			$checkout_payload = $this->build_mobo_checkout_payload( $order, $snapshot, $contact_preflight );
@@ -9864,7 +10014,7 @@ class Mobo_Core_Checkout_Validator {
 				 * (the same reading the old auth retry relied on). Rebuild from scratch. */
 				$this->clear_order_remote_checkpoint( $order, false );
 				$this->shared_mobo_cart_rebuild_ready = false;
-				return $this->defer_mobo_order_submission( $order, 'checkout_auth_changed', 'نشست موبو هنگام ثبت سفارش منقضی یا عوض شد؛ سفارشی در موبو ساخته نشد و سبد از نو ساخته و دوباره امتحان می‌شود.', array( 'remoteSideEffectsStarted' => true ) );
+				return $this->defer_mobo_order_submission( $order, 'checkout_auth_changed', 'نشست ' . $this->order_brand( $order ) . ' هنگام ثبت سفارش منقضی یا عوض شد؛ سفارشی در ' . $this->order_brand( $order ) . ' ساخته نشد و سبد از نو ساخته و دوباره امتحان می‌شود.', array( 'remoteSideEffectsStarted' => true ) );
 			}
 			if ( is_wp_error( $checkout ) ) {
 				if ( ! $this->order_request_error_is_ambiguous( $checkout ) ) {
@@ -10011,7 +10161,7 @@ class Mobo_Core_Checkout_Validator {
 				return $this->mark_order_submission_uncertain(
 					$order,
 					'post_checkout_mismatch',
-					'سفارش ساخته‌شده در موبو با سبد تأییدشده یکسان نیست (' . $post_checkout['mismatch'] . '). پرداخت از کیف پول انجام نشد. این سفارش موبو را در پنل موبو پرداخت نکنید؛ آن را در موبو لغو کنید و «سفارش را در موبو لغو کردم» را بزنید.',
+					'سفارش ساخته‌شده در ' . $this->order_brand( $order ) . ' با سبد تأییدشده یکسان نیست (' . $post_checkout['mismatch'] . '). پرداخت از کیف پول انجام نشد. این سفارش ' . $this->order_brand( $order ) . ' را در پنل ' . $this->order_brand( $order ) . ' پرداخت نکنید؛ آن را در ' . $this->order_brand( $order ) . ' لغو کنید و «سفارش را در ' . $this->order_brand( $order ) . ' لغو کردم» را بزنید.',
 					array( 'remoteSideEffectsStarted' => true, 'moboOrderId' => $pre_payment_mobo_order_id, 'remoteStage' => 'post_checkout_check' )
 				);
 			}
@@ -10095,7 +10245,7 @@ class Mobo_Core_Checkout_Validator {
 				return $this->mark_order_submission_uncertain(
 					$order,
 					'payment_order_id_mismatch',
-					'پاسخ Wallet شناسه سفارش معتبر و سازگار با سفارش موبو قبل از پرداخت برنگرداند. برای جلوگیری از پرداخت تکراری، تلاش خودکار متوقف شد.',
+					'پاسخ Wallet شناسه سفارش معتبر و سازگار با سفارش ' . $this->order_brand( $order ) . ' قبل از پرداخت برنگرداند. برای جلوگیری از پرداخت تکراری، تلاش خودکار متوقف شد.',
 					array( 'prePaymentMoboOrderId' => $pre_payment_mobo_order_id, 'paymentMoboOrderId' => $payment_order_id )
 				);
 			}
@@ -10142,7 +10292,7 @@ class Mobo_Core_Checkout_Validator {
 				return $this->mark_order_submission_uncertain(
 					$order,
 					'local_success_commit_failed',
-					'پرداخت و سفارش در موبو موفق بود، اما ثبت durable وضعیت موفقیت در WooCommerce تأیید نشد. سفارش موبو موجود است؛ این سفارش را دوباره به موبو ارسال نکنید و ابتدا وضعیت محلی را بررسی کنید.',
+					'پرداخت و سفارش در ' . $this->order_brand( $order ) . ' موفق بود، اما ثبت durable وضعیت موفقیت در WooCommerce تأیید نشد. سفارش ' . $this->order_brand( $order ) . ' موجود است؛ این سفارش را دوباره به ' . $this->order_brand( $order ) . ' ارسال نکنید و ابتدا وضعیت محلی را بررسی کنید.',
 					array( 'moboOrderId' => $mobo_order_id )
 				);
 			}
@@ -10253,7 +10403,7 @@ class Mobo_Core_Checkout_Validator {
 			if ( $portal_variant_id <= 0 ) {
 				$errors[] = $variation_id > 0
 					? sprintf( 'تنوع انتخاب‌شده برای محصول «%s» شناسه portal_variant_id معتبر ندارد.', $name )
-					: sprintf( 'محصول ساده «%s» شناسه قابل خرید موبو (portal_variant_id) ندارد؛ محصول را دوباره همگام‌سازی کنید.', $name );
+					: sprintf( 'محصول ساده «%1$s» شناسه قابل خرید %2$s (portal_variant_id) ندارد؛ محصول را دوباره همگام‌سازی کنید.', $name, $this->order_brand( $order ) );
 			}
 
 			/* New orders use their immutable checkout snapshot. Legacy orders still need
@@ -10320,7 +10470,7 @@ class Mobo_Core_Checkout_Validator {
 				$left  = sanitize_text_field( (string) ( isset( $grouped[ $key ][ $identity_key ] ) ? $grouped[ $key ][ $identity_key ] : '' ) );
 				$right = sanitize_text_field( (string) ( isset( $item[ $identity_key ] ) ? $item[ $identity_key ] : '' ) );
 				if ( '' !== $left && '' !== $right && ! hash_equals( $left, $right ) ) {
-					$errors[] = 'دو آیتم سفارش با یک portal_variant_id به شناسه‌های متفاوت موبو اشاره می‌کنند؛ ارسال برای جلوگیری از خرید اشتباه متوقف شد.';
+					$errors[] = 'دو آیتم سفارش با یک portal_variant_id به شناسه‌های متفاوت ' . self::source_brand( 0 ) . ' اشاره می‌کنند؛ ارسال برای جلوگیری از خرید اشتباه متوقف شد.';
 					continue 2;
 				}
 			}
@@ -10454,13 +10604,13 @@ class Mobo_Core_Checkout_Validator {
 		$address   = Mobo_Core_Address_Normalizer::text( trim( trim( (string) $address_1 ) . ' ' . trim( (string) $address_2 ) ) );
 
 		if ( '' === $recipient_name ) {
-			return new WP_Error( 'mobo_core_recipient_name_missing', 'نام گیرنده برای ثبت سفارش در موبو خالی است.' );
+			return new WP_Error( 'mobo_core_recipient_name_missing', 'نام گیرنده برای ثبت سفارش در ' . $this->order_brand( $order ) . ' خالی است.' );
 		}
 		if ( '' === $recipient_mobile ) {
-			return new WP_Error( 'mobo_core_recipient_mobile_missing', 'شماره موبایل گیرنده برای ثبت سفارش در موبو خالی است.' );
+			return new WP_Error( 'mobo_core_recipient_mobile_missing', 'شماره موبایل گیرنده برای ثبت سفارش در ' . $this->order_brand( $order ) . ' خالی است.' );
 		}
 		if ( '' === $address ) {
-			return new WP_Error( 'mobo_core_recipient_address_missing', 'آدرس گیرنده برای ثبت سفارش در موبو خالی است.' );
+			return new WP_Error( 'mobo_core_recipient_address_missing', 'آدرس گیرنده برای ثبت سفارش در ' . $this->order_brand( $order ) . ' خالی است.' );
 		}
 
 		return array(
@@ -10714,17 +10864,17 @@ class Mobo_Core_Checkout_Validator {
 		if ( ! $this->is_order_submission_enabled() ) {
 			return new WP_Error(
 				'mobo_core_order_submission_disabled_before_payment',
-				'ثبت خودکار سفارش موبو هنگام آماده‌سازی سفارش غیرفعال شد؛ Wallet اجرا نشد و سفارش برای ادامه احتمالی در صف باقی ماند.',
+				'ثبت خودکار سفارش در ' . self::source_brand( 0 ) . ' هنگام آماده‌سازی سفارش غیرفعال شد؛ Wallet اجرا نشد و سفارش برای ادامه احتمالی در صف باقی ماند.',
 				array( 'action' => 'defer' )
 			);
 		}
 
 		$fresh = function_exists( 'wc_get_order' ) ? wc_get_order( absint( $order_id ) ) : null;
 		if ( ! $fresh instanceof WC_Order ) {
-			return new WP_Error( 'mobo_core_final_order_missing', 'سفارش WooCommerce قبل از پرداخت موبو دیگر قابل خواندن نیست.', array( 'action' => 'fail' ) );
+			return new WP_Error( 'mobo_core_final_order_missing', 'سفارش WooCommerce قبل از پرداخت در ' . self::source_brand( 0 ) . ' دیگر قابل خواندن نیست.', array( 'action' => 'fail' ) );
 		}
 		if ( ! $this->order_status_allows_submission( $fresh ) ) {
-			return new WP_Error( 'mobo_core_final_order_status_changed', 'وضعیت سفارش WooCommerce قبل از پرداخت موبو از «در حال انجام» خارج شد؛ پرداخت موبو متوقف شد.', array( 'action' => 'abort', 'status' => $fresh->get_status() ) );
+			return new WP_Error( 'mobo_core_final_order_status_changed', 'وضعیت سفارش WooCommerce قبل از پرداخت در ' . $this->order_brand( $fresh ) . ' از «در حال انجام» خارج شد؛ پرداخت در ' . $this->order_brand( $fresh ) . ' متوقف شد.', array( 'action' => 'abort', 'status' => $fresh->get_status() ) );
 		}
 
 		/* Last irreversible boundary: neither a Store currency switch nor a
@@ -10735,7 +10885,7 @@ class Mobo_Core_Checkout_Validator {
 			: new WP_Error( 'mobo_core_money_context_missing', 'Order monetary Connection is unavailable.' );
 		if ( is_wp_error( $final_money ) || ! class_exists( 'Mobo_Core_Money_Policy' ) || '' === Mobo_Core_Money_Policy::normalize_unit( $fresh->get_currency() )
 			|| Mobo_Core_Money_Policy::normalize_unit( $fresh->get_currency() ) !== Mobo_Core_Money_Policy::store_unit() ) {
-			return new WP_Error( 'mobo_core_final_order_currency_changed', 'ارز سفارش یا قرارداد Source قبل از پرداخت موبو تغییر کرده است؛ Wallet اجرا نمی‌شود.', array( 'action' => 'abort' ) );
+			return new WP_Error( 'mobo_core_final_order_currency_changed', 'ارز سفارش یا قرارداد Source قبل از پرداخت در ' . $this->order_brand( $fresh ) . ' تغییر کرده است؛ Wallet اجرا نمی‌شود.', array( 'action' => 'abort' ) );
 		}
 
 		/* B2-7: the address did not change since the pre-Checkout preflight -> reuse
@@ -10750,7 +10900,7 @@ class Mobo_Core_Checkout_Validator {
 		$expected_fingerprint = is_array( $expected_snapshot ) && isset( $expected_snapshot['fingerprint'] ) ? sanitize_text_field( (string) $expected_snapshot['fingerprint'] ) : '';
 		$current_fingerprint  = isset( $current_snapshot['fingerprint'] ) ? sanitize_text_field( (string) $current_snapshot['fingerprint'] ) : '';
 		if ( '' === $expected_fingerprint || '' === $current_fingerprint || ! hash_equals( $expected_fingerprint, $current_fingerprint ) ) {
-			return new WP_Error( 'mobo_core_order_changed_before_payment', 'اقلام، تعداد، مبالغ/روش پرداخت، گیرنده، آدرس یا روش ارسال سفارش هنگام آماده‌سازی موبو تغییر کرد؛ پرداخت انجام نشد و سفارش با داده تازه دوباره در صف قرار گرفت.', array( 'action' => 'defer' ) );
+			return new WP_Error( 'mobo_core_order_changed_before_payment', 'اقلام، تعداد، مبالغ/روش پرداخت، گیرنده، آدرس یا روش ارسال سفارش هنگام آماده‌سازی در ' . $this->order_brand( $fresh ) . ' تغییر کرد؛ پرداخت انجام نشد و سفارش با داده تازه دوباره در صف قرار گرفت.', array( 'action' => 'defer' ) );
 		}
 
 		$current_shipping_id = $this->resolve_mobo_shipping_id( $fresh, is_array( $shippings_json ) ? $shippings_json : array() );
@@ -10758,7 +10908,7 @@ class Mobo_Core_Checkout_Validator {
 			return new WP_Error( 'mobo_core_final_shipping_resolve_failed', $current_shipping_id->get_error_message(), array( 'action' => 'fail', 'originalCode' => $current_shipping_id->get_error_code() ) );
 		}
 		if ( absint( $current_shipping_id ) !== absint( $expected_shipping_id ) ) {
-			return new WP_Error( 'mobo_core_shipping_changed_before_payment', 'نگاشت روش ارسال WooCommerce به موبو هنگام آماده‌سازی سفارش تغییر کرد؛ پرداخت انجام نشد و سفارش دوباره در صف قرار گرفت.', array( 'action' => 'defer' ) );
+			return new WP_Error( 'mobo_core_shipping_changed_before_payment', 'نگاشت روش ارسال WooCommerce به ' . $this->order_brand( $fresh ) . ' هنگام آماده‌سازی سفارش تغییر کرد؛ پرداخت انجام نشد و سفارش دوباره در صف قرار گرفت.', array( 'action' => 'defer' ) );
 		}
 
 		return $fresh;
@@ -10848,7 +10998,7 @@ class Mobo_Core_Checkout_Validator {
 			}
 		}
 
-		return new WP_Error( 'mobo_core_shipping_id_not_available', 'شناسه روش ارسال انتخاب‌شده در لیست روش‌های ارسال موبو موجود نیست: ' . $shipping_id );
+		return new WP_Error( 'mobo_core_shipping_id_not_available', 'شناسه روش ارسال انتخاب‌شده در لیست روش‌های ارسال ' . $this->order_brand( $order ) . ' موجود نیست: ' . $shipping_id );
 	}
 
 	private function build_mobo_order_stage_payload( $details, $shipping_id, $mode, $gateway_id ) {
@@ -11027,7 +11177,8 @@ class Mobo_Core_Checkout_Validator {
 		$fresh->update_meta_data( '_mobo_order_post_payment_divergence_reason', sanitize_key( $reason ) );
 		$fresh->update_meta_data( '_mobo_order_requires_review', 'yes' );
 		$fresh->save();
-		$fresh->add_order_note( 'هشدار: سفارش در موبو پرداخت و ثبت شد، اما وضعیت تجاری سفارش WooCommerce در فاصله بسیار کوتاه مرحله پرداخت تغییر کرده یا قابل تأیید نبود. این سفارش را دوباره به موبو ارسال نکنید؛ اقلام، تعداد، آدرس و روش ارسال با سفارش موبو تطبیق داده شوند.' );
+		$brand = $this->order_brand( $fresh );
+		$fresh->add_order_note( 'هشدار: سفارش در ' . $brand . ' پرداخت و ثبت شد، اما وضعیت تجاری سفارش WooCommerce در فاصله بسیار کوتاه مرحله پرداخت تغییر کرده یا قابل تأیید نبود. این سفارش را دوباره به ' . $brand . ' ارسال نکنید؛ اقلام، تعداد، آدرس و روش ارسال با سفارش ' . $brand . ' تطبیق داده شوند.' );
 		$this->append_order_log(
 			$fresh,
 			'order_post_payment_divergence',
@@ -11085,7 +11236,7 @@ class Mobo_Core_Checkout_Validator {
 		}
 
 		$this->record_submission_in_ledger( absint( $fresh->get_id() ), absint( $mobo_order_id ), $fresh );
-		$fresh->add_order_note( sprintf( 'اقلام موبو سفارش با موفقیت در موبو ثبت شدند. Mobo Order ID: %s', absint( $mobo_order_id ) ) );
+		$fresh->add_order_note( sprintf( 'اقلام سفارش با موفقیت در %2$s ثبت شدند. Mobo Order ID: %1$s', absint( $mobo_order_id ), $this->order_brand( $fresh ) ) );
 		$this->append_order_log( $fresh, 'order_submission_success', array( 'moboOrderId' => absint( $mobo_order_id ), 'shippingId' => absint( $shipping_id ) ) );
 		return true;
 	}
@@ -11289,14 +11440,15 @@ class Mobo_Core_Checkout_Validator {
 	 * Persian text: the raw code stays in the order's technical details
 	 * (_mobo_order_last_error_code / log), never in the main text.
 	 *
-	 * @param string $code Code.
-	 * @param string $detail Original message (may be English).
+	 * @param string        $code Code.
+	 * @param string        $detail Original message (may be English).
+	 * @param WC_Order|null $order Order (10.34.86: its Connection's brand in the label).
 	 * @return string
 	 */
-	private function persian_submission_message( $code, $detail = '' ) {
+	private function persian_submission_message( $code, $detail = '', $order = null ) {
 		$code           = self::normalize_submission_code( $code );
 		$detail         = sanitize_text_field( (string) $detail );
-		$label          = $this->persian_reason_label( $code );
+		$label          = $this->persian_reason_label( $code, null, $order );
 		$persian_detail = '' !== $detail && preg_match( '/[\x{0600}-\x{06FF}]/u', $detail ) && false === strpos( $detail, $label ) ? ' — ' . $detail : '';
 		return $label . $persian_detail;
 	}
@@ -11305,81 +11457,83 @@ class Mobo_Core_Checkout_Validator {
 	 * Persian label of one submission / deferral reason code, with a safe
 	 * Persian fallback for unknown codes (UI audit 2/16).
 	 *
-	 * @param string      $code Code (with or without the mobo_core_ prefix).
-	 * @param string|null $fallback Label for unknown codes (null: generic).
+	 * @param string        $code Code (with or without the mobo_core_ prefix).
+	 * @param string|null   $fallback Label for unknown codes (null: generic).
+	 * @param WC_Order|null $order Order (10.34.86: its Connection's brand).
 	 * @return string
 	 */
-	private function persian_reason_label( $code, $fallback = null ) {
+	private function persian_reason_label( $code, $fallback = null, $order = null ) {
 		$code   = self::normalize_submission_code( $code );
+		$b      = $this->order_brand( $order );
 		$labels = array(
 			'money_policy_unavailable'                => 'کنترل واحد پول در دسترس نیست',
 			'order_currency_mismatch'                 => 'ارز سفارش با ارز فعلی فروشگاه یکسان نیست',
 			'money_contract_incompatible'             => 'قرارداد پولی اتصال با فروشگاه سازگار نیست',
-			'money_contract_pending'                  => 'قرارداد پولی اتصال هنوز از پنل موبو دریافت نشده است',
+			'money_contract_pending'                  => 'قرارداد پولی اتصال هنوز از پنل ' . $b . ' دریافت نشده است',
 			'connection_not_provisioned'              => 'اتصال این سفارش غیرفعال است یا Provision نشده است',
 			'checkout_payload_failed'                 => 'اطلاعات لازم برای ثبت سفارش (فرستنده، گیرنده یا آدرس) کامل نیست',
 			'provider_cart_strategy_unsupported'      => 'منبع از بازسازی امن سبد پشتیبانی نمی‌کند',
 			'business_snapshot_failed'                => 'ثبت تصویر قبل از خرید سفارش انجام نشد',
-			'cart_lock_busy'                          => 'سبد مشترک موبو در حال استفاده بود',
+			'cart_lock_busy'                          => 'سبد مشترک ' . $b . ' در حال استفاده بود',
 			'location_resolver_unavailable'           => 'سرویس مرکزی تطبیق آدرس پاسخ قابل استفاده نداد',
 			'variant_attribute_mismatch'              => 'تنوع قلم سفارش با انتخاب مشتری یکسان نیست',
-			'shared_cart_race_persistent'             => 'سبد مشترک موبو مدام توسط فروشگاه دیگری تغییر می‌کند',
-			'shared_cart_race'                        => 'سبد مشترک موبو هم‌زمان توسط فروشگاه دیگری روی همین حساب تغییر کرد',
-			'checkout_auth_changed'                   => 'نشست موبو هنگام ثبت سفارش عوض شد',
+			'shared_cart_race_persistent'             => 'سبد مشترک ' . $b . ' مدام توسط فروشگاه دیگری تغییر می‌کند',
+			'shared_cart_race'                        => 'سبد مشترک ' . $b . ' هم‌زمان توسط فروشگاه دیگری روی همین حساب تغییر کرد',
+			'checkout_auth_changed'                   => 'نشست ' . $b . ' هنگام ثبت سفارش عوض شد',
 			'purchase_time_budget_low'                => 'زمان این درخواست برای ثبت امن سفارش کافی نبود',
-			'attempt_interrupted_before_checkout'     => 'تلاش قبلی پیش از ثبت سفارش در موبو متوقف شد',
+			'attempt_interrupted_before_checkout'     => 'تلاش قبلی پیش از ثبت سفارش در ' . $b . ' متوقف شد',
 			'money_unit_checkout_blocked'             => 'واحد پول منبع با فروشگاه یکسان نیست',
-			'login_failed'                            => 'ورود به حساب موبو انجام نشد',
-			'cart_clear_failed'                       => 'پاک‌سازی سبد موبو انجام نشد',
-			'cart_add_transport'                      => 'افزودن کالا به سبد موبو به‌دلیل خطای ارتباط انجام نشد',
-			'cart_add_failed'                         => 'موبو افزودن کالا به سبد را رد کرد (احتمالاً ناموجود)',
-			'cart_snapshot_failed'                    => 'خواندن سبد موبو انجام نشد',
-			'cart_compare_failed'                     => 'سبد موبو با سفارش یکسان نبود',
-			'checkout_token_missing'                  => 'شناسه سبد موبو دریافت نشد',
+			'login_failed'                            => 'ورود به حساب ' . $b . ' انجام نشد',
+			'cart_clear_failed'                       => 'پاک‌سازی سبد ' . $b . ' انجام نشد',
+			'cart_add_transport'                      => 'افزودن کالا به سبد ' . $b . ' به‌دلیل خطای ارتباط انجام نشد',
+			'cart_add_failed'                         => $b . ' افزودن کالا به سبد را رد کرد (احتمالاً ناموجود)',
+			'cart_snapshot_failed'                    => 'خواندن سبد ' . $b . ' انجام نشد',
+			'cart_compare_failed'                     => 'سبد ' . $b . ' با سفارش یکسان نبود',
+			'checkout_token_missing'                  => 'شناسه سبد ' . $b . ' دریافت نشد',
 			'checkout_checkpoint_persist_failed'      => 'ذخیره وضعیت قبل از ثبت سفارش انجام نشد',
-			'checkout_failed'                         => 'ثبت سفارش در موبو انجام نشد',
-			'checkout_not_success'                    => 'موبو ثبت سفارش را رد کرد',
+			'checkout_failed'                         => 'ثبت سفارش در ' . $b . ' انجام نشد',
+			'checkout_not_success'                    => $b . ' ثبت سفارش را رد کرد',
 			'local_validation_failed'                 => 'اطلاعات اقلام سفارش برای ارسال کامل نیست',
-			'non_mobo_items_in_order'                 => 'سفارش کالای غیرموبو دارد',
-			'mobo_identity_incomplete'                => 'شناسه موبوی اقلام هنوز همگام نشده است',
+			'non_mobo_items_in_order'                 => 'سفارش کالای خارج از ' . $b . ' دارد',
+			'mobo_identity_incomplete'                => 'شناسه اقلام در ' . $b . ' هنوز همگام نشده است',
 			'price_guard_unavailable'                 => 'کنترل قیمت در دسترس نیست',
-			'location_resolution_pending'             => 'آدرس سفارش هنوز با شهرهای موبو تطبیق داده نشده است',
+			'location_resolution_pending'             => 'آدرس سفارش هنوز با شهرهای ' . $b . ' تطبیق داده نشده است',
 			'location_service_unavailable'            => 'سرویس تطبیق آدرس موقتاً در دسترس نبود',
-			'checkout_result_uncertain'               => 'پاسخ ثبت سفارش در موبو دریافت نشد',
-			'checkout_committed_details_unavailable'  => 'سفارش احتمالاً در موبو ساخته شد ولی جزئیات آن خوانده نشد',
-			'checkout_reconciliation_inconclusive'    => 'شناسه سفارش موبو از پاسخ قابل تشخیص نبود',
-			'remote_order_checkpoint_failed'          => 'شناسه سفارش موبو به‌صورت پایدار ذخیره نشد',
-			'remote_order_shipping_options_unavailable' => 'روش‌های ارسال سفارش موبو خوانده نشد',
-			'remote_order_shipping_resolution_failed' => 'روش ارسال موبو قابل انتخاب نبود',
-			'remote_order_shipping_request_uncertain' => 'ثبت روش ارسال در موبو تأیید نشد',
+			'checkout_result_uncertain'               => 'پاسخ ثبت سفارش در ' . $b . ' دریافت نشد',
+			'checkout_committed_details_unavailable'  => 'سفارش احتمالاً در ' . $b . ' ساخته شد ولی جزئیات آن خوانده نشد',
+			'checkout_reconciliation_inconclusive'    => 'شناسه سفارش ' . $b . ' از پاسخ قابل تشخیص نبود',
+			'remote_order_checkpoint_failed'          => 'شناسه سفارش ' . $b . ' به‌صورت پایدار ذخیره نشد',
+			'remote_order_shipping_options_unavailable' => 'روش‌های ارسال سفارش ' . $b . ' خوانده نشد',
+			'remote_order_shipping_resolution_failed' => 'روش ارسال ' . $b . ' قابل انتخاب نبود',
+			'remote_order_shipping_request_uncertain' => 'ثبت روش ارسال در ' . $b . ' تأیید نشد',
 			'remote_order_shipping_response_unreadable' => 'پاسخ ثبت روش ارسال قابل خواندن نبود',
-			'remote_order_shipping_rejected'          => 'موبو روش ارسال را رد کرد',
-			'mobo_order_id_changed_before_payment'    => 'شناسه سفارش موبو پیش از پرداخت تغییر کرد',
-			'mobo_order_id_missing_before_payment'    => 'شناسه سفارش موبو پیش از پرداخت مشخص نبود',
+			'remote_order_shipping_rejected'          => $b . ' روش ارسال را رد کرد',
+			'mobo_order_id_changed_before_payment'    => 'شناسه سفارش ' . $b . ' پیش از پرداخت تغییر کرد',
+			'mobo_order_id_missing_before_payment'    => 'شناسه سفارش ' . $b . ' پیش از پرداخت مشخص نبود',
 			'pre_payment_checkpoint_failed'           => 'ذخیره وضعیت پیش از پرداخت انجام نشد',
 			'order_connection_changed_before_payment' => 'اتصال سفارش پیش از پرداخت تغییر کرد',
 			'payment_guard_persist_failed'            => 'قفل ایمنی پیش از پرداخت ذخیره نشد',
 			'payment_checkpoint_persist_failed'       => 'ذخیره وضعیت پرداخت انجام نشد',
-			'post_checkout_mismatch'                  => 'سفارش ساخته‌شده در موبو با سبد تأییدشده یکسان نیست',
-			'paid_remote_order_mismatch'              => 'سفارش موبو پرداخت شده اما اقلام آن با این سفارش یکسان نیست',
+			'post_checkout_mismatch'                  => 'سفارش ساخته‌شده در ' . $b . ' با سبد تأییدشده یکسان نیست',
+			'paid_remote_order_mismatch'              => 'سفارش ' . $b . ' پرداخت شده اما اقلام آن با این سفارش یکسان نیست',
 			'already_bought_per_ledger'               => 'این سفارش طبق دفتر خرید قبلاً خریده شده است',
 			'payment_guard_present'                   => 'قفل ایمنی پرداخت از تلاش قبلی باقی مانده است',
 			'submission_state_uncertain'              => 'نتیجه آخرین تلاش نامشخص است',
 			'order_not_processing'                    => 'سفارش در وضعیت «در حال انجام» نیست',
-			'wallet_balance_insufficient'             => 'موجودی کیف پول موبو برای این سفارش کافی نیست',
+			'wallet_balance_insufficient'             => 'موجودی کیف پول ' . $b . ' برای این سفارش کافی نیست',
 			'invalid_order'                           => 'سفارش پیدا نشد',
-			'order_not_mobo'                          => 'این سفارش محصول موبو ندارد',
-			'order_scope_not_submittable'             => 'این سفارش طبق تنظیمات فعلی قابل ارسال به موبو نیست',
-			'order_scope_invalid'                     => 'یک قلم سفارش هویت موبوی نامشخص دارد',
+			'order_not_mobo'                          => 'این سفارش محصول ' . $b . ' ندارد',
+			'order_scope_not_submittable'             => 'این سفارش طبق تنظیمات فعلی قابل ارسال به ' . $b . ' نیست',
+			'order_scope_invalid'                     => 'هویت یک قلم سفارش در ' . $b . ' نامشخص است',
 			'order_connection_context_missing'        => 'اتصال مالک این سفارش در دسترس نیست',
 			'order_connection_context_mismatch'       => 'اتصال مالک این سفارش با اتصال فعال یکسان نیست',
 			'order_connection_changed'                => 'تنظیمات اتصال هنگام ثبت سفارش تغییر کرد',
-			'clone_guard_blocked'                     => 'این سایت نسخه کپی/staging تشخیص داده شده و خرید از موبو متوقف است',
+			'clone_guard_blocked'                     => 'این سایت نسخه کپی/staging تشخیص داده شده و خرید از ' . $b . ' متوقف است',
 			'order_submission_busy'                   => 'یک تلاش دیگر هم‌زمان در حال ثبت همین سفارش است',
 			'order_submission_lock_unavailable'       => 'قفل ایمنی ثبت سفارش در دسترس نبود',
 			'order_submission_lock_lost'              => 'قفل ایمنی ثبت سفارش از دست رفت',
 			'order_submission_superseded'             => 'وضعیت سفارش هم‌زمان توسط اجرای دیگری تغییر کرد',
-			'order_submission_uncertain'              => 'نتیجه تلاش قبلی نامشخص است و باید پیش از ارسال دوباره در پنل موبو بررسی شود',
+			'order_submission_uncertain'              => 'نتیجه تلاش قبلی نامشخص است و باید پیش از ارسال دوباره در پنل ' . $b . ' بررسی شود',
 			'order_submission_state_persist_failed'   => 'ذخیره وضعیت سفارش انجام نشد',
 			'order_submission_stale_hold'             => 'سفارش برای تصمیم مدیر نگه داشته شد',
 			'order_submission_address_hold'           => 'سفارش تا روشن شدن آدرس نگه داشته شد',
@@ -11387,9 +11541,9 @@ class Mobo_Core_Checkout_Validator {
 			'order_submission_deferred'               => 'ثبت سفارش موقتاً به تعویق افتاد',
 			'order_submission_price_review'           => 'سفارش برای بررسی اختلاف قیمت نگه داشته شد',
 			'order_submission_aborted'                => 'ثبت سفارش پیش از پرداخت متوقف شد',
-			'order_submission_failed'                 => 'ثبت سفارش در موبو ناموفق بود',
+			'order_submission_failed'                 => 'ثبت سفارش در ' . $b . ' ناموفق بود',
 			'order_payment_guard_clear_failed'        => 'قفل ایمنی پرداخت پاک نشد',
-			'order_remote_checkpoint_clear_failed'    => 'وضعیت تلاش قبلی در موبو پاک نشد',
+			'order_remote_checkpoint_clear_failed'    => 'وضعیت تلاش قبلی در ' . $b . ' پاک نشد',
 		);
 		if ( isset( $labels[ $code ] ) ) {
 			return $labels[ $code ];
@@ -11397,7 +11551,7 @@ class Mobo_Core_Checkout_Validator {
 		if ( null !== $fallback ) {
 			return (string) $fallback;
 		}
-		return 0 === strpos( $code, 'payment' ) ? 'نتیجه پرداخت کیف پول موبو نامشخص است' : 'خطا در ثبت سفارش موبو';
+		return 0 === strpos( $code, 'payment' ) ? 'نتیجه پرداخت کیف پول ' . $b . ' نامشخص است' : 'خطا در ثبت سفارش در ' . $b;
 	}
 
 	/**
@@ -11405,9 +11559,10 @@ class Mobo_Core_Checkout_Validator {
 	 * safe Persian fallback; never the raw key in owner-facing text.
 	 *
 	 * @param string $status Stored status.
+	 * @param string $brand  10.34.86: the order's Source brand ('' = site_brand()).
 	 * @return string
 	 */
-	private static function persian_submit_status_label( $status ) {
+	private static function persian_submit_status_label( $status, $brand = '' ) {
 		$status = sanitize_key( (string) $status );
 		$labels = array(
 			'queued'                      => 'در صف ارسال',
@@ -11420,7 +11575,7 @@ class Mobo_Core_Checkout_Validator {
 			'price_review'                => 'نیازمند بررسی اختلاف قیمت',
 			'stale_released'              => 'تأییدشده برای ارسال',
 			'dismissed_stale'             => 'ردشده توسط مدیر',
-			'not_mobo'                    => 'غیرموبو',
+			'not_mobo'                    => 'خارج از ' . ( '' !== (string) $brand ? (string) $brand : self::site_brand() ),
 			'blocked_clone'               => 'نگه‌داشته (سایت کپی)',
 			'held_stale'                  => 'نگه‌داشته برای تصمیم مدیر',
 			self::COMPLETED_REVIEW_STATUS => 'تکمیل‌شده پیش از خرید',
@@ -11469,23 +11624,24 @@ class Mobo_Core_Checkout_Validator {
 		if ( 'order_submission_deferred' === $code ) {
 			$next = is_array( $data ) ? absint( $data['nextAttemptAt'] ?? 0 ) : 0;
 			if ( $next <= 0 ) {
-				return 'ارسال دستی به موبو به تعویق افتاد؛ وضعیت فعلی را در کادر «ثبت سفارش در موبو» ببینید.';
+				return sprintf( 'ارسال دستی به %1$s به تعویق افتاد؛ وضعیت فعلی را در کادر «ثبت سفارش در %1$s» ببینید.', $this->order_brand( $order ) );
 			}
 			if ( $order instanceof WC_Order && 1 === absint( $order->get_meta( '_mobo_order_submit_defer_count', true ) ) ) {
 				return ''; // defer_mobo_order_submission() already wrote the note for this new reason.
 			}
 			return sprintf(
-				'ارسال دستی به موبو موقتاً به تعویق افتاد: %s. تلاش بعدی خودکار حدود %s انجام می‌شود.',
-				$this->persian_reason_label( (string) ( $data['reason'] ?? '' ), 'علت موقت' ),
-				self::admin_datetime_label( $next )
+				'ارسال دستی به %3$s موقتاً به تعویق افتاد: %1$s. تلاش بعدی خودکار حدود %2$s انجام می‌شود.',
+				$this->persian_reason_label( (string) ( $data['reason'] ?? '' ), 'علت موقت', $order ),
+				self::admin_datetime_label( $next ),
+				$this->order_brand( $order )
 			);
 		}
 		if ( 'order_submission_superseded' === $code ) {
 			return is_array( $data ) && 'already_sent' === (string) ( $data['reason'] ?? '' )
-				? 'ارسال دستی اجرا نشد: داده‌ی خرید موبو برای این سفارش ثبت شده است و خرید دوباره‌ای انجام نشد. سفارش موبو را در پنل موبو بررسی کنید.'
+				? sprintf( 'ارسال دستی اجرا نشد: داده‌ی خرید %1$s برای این سفارش ثبت شده است و خرید دوباره‌ای انجام نشد. سفارش %1$s را در پنل %1$s بررسی کنید.', $this->order_brand( $order ) )
 				: 'ارسال دستی اجرا نشد: وضعیت سفارش هم‌زمان تغییر کرد و برای جلوگیری از خرید تکراری این درخواست کنار گذاشته شد. صفحه را تازه کنید و وضعیت فعلی را ببینید.';
 		}
-		return 'ارسال دستی به موبو انجام نشد: ' . $this->persian_submission_message( $code, $error->get_error_message() );
+		return 'ارسال دستی به ' . $this->order_brand( $order ) . ' انجام نشد: ' . $this->persian_submission_message( $code, $error->get_error_message(), $order );
 	}
 
 	/**
@@ -11519,7 +11675,7 @@ class Mobo_Core_Checkout_Validator {
 		if ( '' === $needed || '' === $unit ) {
 			return ''; // An amount without its known unit could mislead the top-up.
 		}
-		return sprintf( 'مبلغ این سفارش در موبو: %s %s.', $needed, $unit );
+		return sprintf( 'مبلغ این سفارش در %3$s: %1$s %2$s.', $needed, $unit, self::source_brand( $connection_id ) );
 	}
 
 	/**
@@ -11726,7 +11882,7 @@ class Mobo_Core_Checkout_Validator {
 				'severity'    => 'error',
 				'scope'       => 'config',
 				'object_type' => 'site',
-				'title'       => 'موجودی کیف پول موبو برای خرید سفارش‌های پرداخت‌شده کافی نیست',
+				'title'       => 'موجودی کیف پول ' . self::source_brand( 0 ) . ' برای خرید سفارش‌های پرداخت‌شده کافی نیست',
 				'detail'      => 'Source wallet balance is below the verified cart total; orders are deferred before Checkout.',
 				'data'        => array( 'balance' => $check['balance'], 'cartTotal' => $check['cartTotal'] ),
 			)
@@ -11748,22 +11904,22 @@ class Mobo_Core_Checkout_Validator {
 			return new WP_Error( 'mobo_core_invalid_order', 'سفارش پیدا نشد.' );
 		}
 		if ( $this->order_was_already_sent_to_mobo( $order ) ) {
-			return new WP_Error( 'mobo_core_order_already_sent', 'این سفارش در موبو ثبت و پرداخت شده است؛ تأیید لغو انجام نشد.' );
+			return new WP_Error( 'mobo_core_order_already_sent', 'این سفارش در ' . $this->order_brand( $order ) . ' ثبت و پرداخت شده است؛ تأیید لغو انجام نشد.' );
 		}
 		$remote_id = absint( $order->get_meta( '_mobo_order_pending_remote_id', true ) );
 		$state     = $this->get_order_submission_attempt_state( $order );
 		if ( $remote_id <= 0 || ! in_array( $state, array( 'uncertain', 'running_stale' ), true ) ) {
-			return new WP_Error( 'mobo_core_no_remote_order_to_cancel', 'برای این سفارش سفارش موبوی معلقی ثبت نشده است.' );
+			return new WP_Error( 'mobo_core_no_remote_order_to_cancel', 'برای این سفارش سفارش معلقی در ' . $this->order_brand( $order ) . ' ثبت نشده است.' );
 		}
 		if ( absint( $typed_remote_id ) !== $remote_id ) {
-			return new WP_Error( 'mobo_core_remote_id_mismatch', 'شماره سفارش واردشده با سفارش موبوی این سفارش یکسان نیست.' );
+			return new WP_Error( 'mobo_core_remote_id_mismatch', 'شماره سفارش واردشده با سفارش ' . $this->order_brand( $order ) . ' این سفارش یکسان نیست.' );
 		}
 		if ( ! $this->clear_order_payment_guard( absint( $order->get_id() ) ) ) {
 			return new WP_Error( 'mobo_core_order_payment_guard_clear_failed', 'نشانگر پرداخت این سفارش پاک نشد؛ دوباره امتحان کنید.' );
 		}
 		$order->update_meta_data( '_mobo_order_remote_cancelled', array( 'remoteOrderId' => $remote_id, 'userId' => absint( $user_id ), 'at' => time() ) );
 		if ( ! $this->clear_order_remote_checkpoint( $order, true ) ) {
-			return new WP_Error( 'mobo_core_order_remote_checkpoint_clear_failed', 'وضعیت سفارش موبوی قبلی پاک نشد؛ دوباره امتحان کنید.' );
+			return new WP_Error( 'mobo_core_order_remote_checkpoint_clear_failed', 'وضعیت سفارش قبلی ' . $this->order_brand( $order ) . ' پاک نشد؛ دوباره امتحان کنید.' );
 		}
 		$fresh = wc_get_order( absint( $order->get_id() ) );
 		$fresh = $fresh instanceof WC_Order ? $fresh : $order;
@@ -11771,9 +11927,10 @@ class Mobo_Core_Checkout_Validator {
 		$fresh->delete_meta_data( '_mobo_order_submit_attempted_at' );
 		$fresh->update_meta_data( '_mobo_order_submit_status', 'failed' );
 		$fresh->update_meta_data( '_mobo_order_last_error_code', 'remote_order_cancelled_by_admin' );
-		$fresh->update_meta_data( '_mobo_order_last_error', sprintf( 'مدیر تأیید کرد سفارش موبو #%d در موبو لغو شده است. برای خرید دوباره «ارسال مجدد به موبو» را بزنید.', $remote_id ) );
+		$brand = $this->order_brand( $fresh );
+		$fresh->update_meta_data( '_mobo_order_last_error', sprintf( 'مدیر تأیید کرد سفارش %2$s #%1$d در %2$s لغو شده است. برای خرید دوباره «ارسال مجدد به %2$s» را بزنید.', $remote_id, $brand ) );
 		$fresh->save();
-		$fresh->add_order_note( sprintf( 'مدیر (کاربر #%d) تأیید کرد سفارش موبو #%d در پنل موبو لغو شده است. سفارش تازه‌ای به‌صورت خودکار ساخته نمی‌شود؛ در صورت نیاز «ارسال مجدد به موبو» را بزنید.', absint( $user_id ), $remote_id ) );
+		$fresh->add_order_note( sprintf( 'مدیر (کاربر #%1$d) تأیید کرد سفارش %3$s #%2$d در پنل %3$s لغو شده است. سفارش تازه‌ای به‌صورت خودکار ساخته نمی‌شود؛ در صورت نیاز «ارسال مجدد به %3$s» را بزنید.', absint( $user_id ), $remote_id, $brand ) );
 		/* The uncertain attempt kept its queue row for a reconciliation pass; while it
 		 * exists the order box shows "in queue" and refuses the retry (found live). */
 		$retired = $this->retire_order_queue_row( absint( $fresh->get_id() ) );
@@ -11824,7 +11981,7 @@ class Mobo_Core_Checkout_Validator {
 		$typed  = isset( $_POST['remote_order_id'] ) ? absint( wp_unslash( $_POST['remote_order_id'] ) ) : 0;
 		$result = $this->confirm_remote_order_cancelled( $order, $typed, get_current_user_id() );
 		if ( is_wp_error( $result ) && $order instanceof WC_Order ) {
-			$order->add_order_note( 'تأیید لغو سفارش موبو انجام نشد: ' . $result->get_error_message() );
+			$order->add_order_note( 'تأیید لغو سفارش ' . $this->order_brand( $order ) . ' انجام نشد: ' . $result->get_error_message() );
 		}
 		wp_safe_redirect( wp_get_referer() ? wp_get_referer() : ( $order instanceof WC_Order ? $order->get_edit_order_url() : admin_url( 'edit.php?post_type=shop_order' ) ) );
 		exit;
@@ -11900,7 +12057,7 @@ class Mobo_Core_Checkout_Validator {
 		$order->save();
 		$first = '' === (string) $order->get_meta( '_mobo_order_shipping_hold_noted', true );
 		if ( $first ) {
-			$order->add_order_note( sanitize_text_field( $status->get_error_message() ) . ' سفارش ثبت شد، اما تا تعیین روش ارسال موبوی معادل، خرید خودکار از موبو انجام نمی‌شود و سفارش برای بررسی نگه داشته شد. پس از افزودن این نگاشت در تنظیمات ارسال افزونه، سفارش (اگر هنوز «در حال انجام» باشد) برای تأیید شما «آماده ارسال» می‌شود و از اعلان پیشخوان «ارسال به موبو» یا «رد (ارسال نشود)» را انتخاب می‌کنید؛ خرید خودکار انجام نمی‌شود.' );
+			$order->add_order_note( sanitize_text_field( $status->get_error_message() ) . sprintf( ' سفارش ثبت شد، اما تا تعیین روش ارسال معادل در %1$s، خرید خودکار از %1$s انجام نمی‌شود و سفارش برای بررسی نگه داشته شد. پس از افزودن این نگاشت در تنظیمات ارسال افزونه، سفارش (اگر هنوز «در حال انجام» باشد) برای تأیید شما «آماده ارسال» می‌شود و از اعلان پیشخوان «ارسال به %1$s» یا «رد (ارسال نشود)» را انتخاب می‌کنید؛ خرید خودکار انجام نمی‌شود.', $this->order_brand( $order ) ) );
 			$order->update_meta_data( '_mobo_order_shipping_hold_noted', time() );
 			$order->save_meta_data();
 		}
@@ -11921,7 +12078,7 @@ class Mobo_Core_Checkout_Validator {
 					'scope'       => 'config',
 					'object_type' => 'shipping_method',
 					'object_id'   => $method,
-					'title'       => 'روش ارسال ووکامرس به روش ارسال موبو نگاشت نشده است؛ سفارش‌های پرداخت‌شده برای بررسی نگه داشته می‌شوند',
+					'title'       => 'روش ارسال ووکامرس به روش ارسال ' . $this->order_brand( $order ) . ' نگاشت نشده است؛ سفارش‌های پرداخت‌شده برای بررسی نگه داشته می‌شوند',
 					'detail'      => sanitize_text_field( $status->get_error_message() ),
 					'data'        => array( 'method' => $method, 'heldOrders' => count( $held ), 'orderIds' => array_slice( array_map( 'absint', $held ), -20 ) ),
 				)
@@ -12023,14 +12180,14 @@ class Mobo_Core_Checkout_Validator {
 			$order->update_meta_data( '_mobo_order_stale_reason', 'shipping_mapping_added' );
 			$order->update_meta_data( '_mobo_order_requires_review', 'yes' );
 			$order->update_meta_data( '_mobo_order_last_error_code', 'shipping_mapping_ready' );
-			$order->update_meta_data( '_mobo_order_last_error', 'نگاشت روش ارسال اضافه شد؛ سفارش منتظر تأیید مدیر برای ارسال به موبو است.' );
+			$order->update_meta_data( '_mobo_order_last_error', 'نگاشت روش ارسال اضافه شد؛ سفارش منتظر تأیید مدیر برای ارسال به ' . $this->order_brand( $order ) . ' است.' );
 			$order->update_meta_data( '_mobo_order_stale_held_at', time() );
 			$order->save();
 			$fresh = wc_get_order( absint( $order_id ) );
 			if ( ! $fresh instanceof WC_Order || 'held_stale' !== sanitize_key( (string) $fresh->get_meta( '_mobo_order_submit_status', true ) ) ) {
 				continue; // Not durable: stays in the hold index for the next pass.
 			}
-			$fresh->add_order_note( 'نگاشت روش ارسال این سفارش اضافه شد. چون ممکن است در این فاصله سفارش را دستی در موبو ثبت کرده باشید، خرید خودکار انجام نمی‌شود؛ از اعلان بالای پیشخوان «ارسال به موبو» یا «رد (ارسال نشود)» را انتخاب کنید.' );
+			$fresh->add_order_note( sprintf( 'نگاشت روش ارسال این سفارش اضافه شد. چون ممکن است در این فاصله سفارش را دستی در %1$s ثبت کرده باشید، خرید خودکار انجام نمی‌شود؛ از اعلان بالای پیشخوان «ارسال به %1$s» یا «رد (ارسال نشود)» را انتخاب کنید.', $this->order_brand( $fresh ) ) );
 			$this->append_order_log( $fresh, 'order_shipping_hold_ready_to_send', array( 'method' => $method ) );
 			$stale = get_option( self::STALE_INDEX_OPTION, array() );
 			$stale = is_array( $stale ) ? $stale : array();
@@ -12130,7 +12287,7 @@ class Mobo_Core_Checkout_Validator {
 			$order->add_order_note( ( $numeric
 				? 'شهر این سفارش به‌صورت کد عددی ذخیره شده و قابل تشخیص نیست.'
 				: 'آدرس این سفارش هنوز در سامانه مرکزی تطبیق آدرس تعیین تکلیف نشده است.' )
-				. ' سفارش ثبت و پرداخت شده، اما خرید از موبو تا روشن شدن آدرس نگه داشته شد. پس از اصلاح آدرس سفارش یا تأیید آن در پنل مرکزی، سفارش «آماده ارسال» می‌شود و با یک کلیک «ارسال به موبو» خریده می‌شود.' );
+				. sprintf( ' سفارش ثبت و پرداخت شده، اما خرید از %1$s تا روشن شدن آدرس نگه داشته شد. پس از اصلاح آدرس سفارش یا تأیید آن در پنل مرکزی، سفارش «آماده ارسال» می‌شود و با یک کلیک «ارسال به %1$s» خریده می‌شود.', $this->order_brand( $order ) ) );
 			$order->update_meta_data( '_mobo_order_address_hold_noted', time() );
 			$order->save_meta_data();
 			if ( class_exists( 'Mobo_Core_Address_Attention' ) ) {
@@ -12218,14 +12375,14 @@ class Mobo_Core_Checkout_Validator {
 			$order->update_meta_data( '_mobo_order_submit_status', 'held_stale' );
 			$order->update_meta_data( '_mobo_order_stale_reason', 'address_resolved' );
 			$order->update_meta_data( '_mobo_order_last_error_code', 'address_resolved_ready' );
-			$order->update_meta_data( '_mobo_order_last_error', 'آدرس سفارش تعیین تکلیف شد؛ سفارش منتظر «ارسال به موبو» توسط مدیر است.' );
+			$order->update_meta_data( '_mobo_order_last_error', 'آدرس سفارش تعیین تکلیف شد؛ سفارش منتظر «ارسال به ' . $this->order_brand( $order ) . '» توسط مدیر است.' );
 			$order->update_meta_data( '_mobo_order_stale_held_at', time() );
 			$order->save();
 			$fresh = wc_get_order( absint( $order_id ) );
 			if ( ! $fresh instanceof WC_Order || 'held_stale' !== sanitize_key( (string) $fresh->get_meta( '_mobo_order_submit_status', true ) ) ) {
 				continue;
 			}
-			$fresh->add_order_note( 'آدرس این سفارش اکنون تعیین تکلیف شده است. از اعلان بالای پیشخوان یا جعبه موبوی همین سفارش «ارسال به موبو» را بزنید؛ اگر در این فاصله دستی ثبت کرده‌اید «رد (ارسال نشود)».' );
+			$fresh->add_order_note( sprintf( 'آدرس این سفارش اکنون تعیین تکلیف شده است. از اعلان بالای پیشخوان یا کادر «ثبت سفارش در %1$s» همین سفارش «ارسال به %1$s» را بزنید؛ اگر در این فاصله دستی ثبت کرده‌اید «رد (ارسال نشود)».', $this->order_brand( $fresh ) ) );
 			$stale = get_option( self::STALE_INDEX_OPTION, array() );
 			$stale = is_array( $stale ) ? $stale : array();
 			$stale[ absint( $order_id ) ] = time();
@@ -12346,7 +12503,7 @@ class Mobo_Core_Checkout_Validator {
 				$links[] = '<a href="' . esc_url( $order->get_edit_order_url() ) . '">#' . absint( $order_id ) . '</a>';
 			}
 		}
-		echo '<div class="notice notice-warning"><p><strong>موبو: ' . count( $index ) . ' سفارش پرداخت‌شده به‌دلیل نگاشت‌نشدن روش ارسال به موبو نگه داشته شد.</strong> روش ارسال ووکامرس این سفارش‌ها در تنظیمات ارسال افزونه به هیچ روش ارسال موبویی وصل نشده است. پس از افزودن نگاشت، این سفارش‌ها برای تأیید شما «آماده ارسال» می‌شوند؛ هیچ خریدی بدون تأیید شما انجام نمی‌شود. ' . implode( '، ', $links ) . '</p></div>';
+		echo '<div class="notice notice-warning"><p><strong>موبو: ' . count( $index ) . ' سفارش پرداخت‌شده به‌دلیل نگاشت‌نشدن روش ارسال به ' . esc_html( $this->orders_brand( array_keys( $index ) ) ) . ' نگه داشته شد.</strong> روش ارسال ووکامرس این سفارش‌ها در تنظیمات ارسال افزونه به هیچ روش ارسال ' . esc_html( $this->orders_brand( array_keys( $index ) ) ) . ' وصل نشده است. پس از افزودن نگاشت، این سفارش‌ها برای تأیید شما «آماده ارسال» می‌شوند؛ هیچ خریدی بدون تأیید شما انجام نمی‌شود. ' . implode( '، ', $links ) . '</p></div>';
 	}
 
 	/**
@@ -12369,7 +12526,7 @@ class Mobo_Core_Checkout_Validator {
 			$order,
 			$uncertain ? 'order_uncertain_unpaid' : 'order_failed',
 			'error',
-			$uncertain ? 'نتیجه ثبت/پرداخت سفارش در موبو نامشخص است؛ ارسال خودکار متوقف شد' : 'ثبت سفارش پرداخت‌شده در موبو ناموفق ماند',
+			$uncertain ? 'نتیجه ثبت/پرداخت سفارش در ' . $this->order_brand( $order ) . ' نامشخص است؛ ارسال خودکار متوقف شد' : 'ثبت سفارش پرداخت‌شده در ' . $this->order_brand( $order ) . ' ناموفق ماند',
 			(string) $message,
 			array(
 				'errorCode'   => sanitize_key( (string) $code ),
@@ -12398,19 +12555,19 @@ class Mobo_Core_Checkout_Validator {
 			wp_mail(
 				$to,
 				sprintf( 'موبو: سفارش #%d منتظر همگام‌سازی محصول است', absint( $order->get_id() ) ),
-				sprintf( "سفارش #%d هنوز در موبو ثبت نشده است، چون شناسه موبوی یک یا چند قلم آن هنوز همگام نشده است. خریدی انجام نشد.
-افزونه پس از همگام‌سازی محصول خودکار دوباره تلاش می‌کند؛ اگر تا حدود %s دیگر خریده نشد، سفارش را بررسی کنید.
+				sprintf( "سفارش #%1\$d هنوز در %4\$s ثبت نشده است، چون شناسه %4\$s یک یا چند قلم آن هنوز همگام نشده است. خریدی انجام نشد.
+افزونه پس از همگام‌سازی محصول خودکار دوباره تلاش می‌کند؛ اگر تا حدود %2\$s دیگر خریده نشد، سفارش را بررسی کنید.
 
-سفارش در پیشخوان ووکامرس: %s", absint( $order->get_id() ), self::persian_duration_label( $retry_left ), $order->get_edit_order_url() )
+سفارش در پیشخوان ووکامرس: %3\$s", absint( $order->get_id() ), self::persian_duration_label( $retry_left ), $order->get_edit_order_url(), $this->order_brand( $order ) )
 			);
 		} elseif ( '' !== $to ) {
 			wp_mail(
 				$to,
 				sprintf( 'موبو: سفارش #%d نیاز به بررسی دارد', absint( $order->get_id() ) ),
-				sprintf( "ثبت خودکار سفارش #%d در موبو %s.
-%s
+				sprintf( "ثبت خودکار سفارش #%1\$d در %5\$s %2\$s.
+%3\$s
 
-لطفاً از پیشخوان ووکامرس سفارش را بررسی کنید: %s", absint( $order->get_id() ), 'uncertain' === $kind ? 'نتیجه نامشخص دارد' : 'ناموفق بود', $message, $order->get_edit_order_url() )
+لطفاً از پیشخوان ووکامرس سفارش را بررسی کنید: %4\$s", absint( $order->get_id() ), 'uncertain' === $kind ? 'نتیجه نامشخص دارد' : 'ناموفق بود', $message, $order->get_edit_order_url(), $this->order_brand( $order ) )
 			);
 		}
 	}
@@ -12451,10 +12608,11 @@ class Mobo_Core_Checkout_Validator {
 			return implode( '، ', $out );
 		};
 		if ( ! empty( $open ) ) {
-			echo '<div class="notice notice-error"><p><strong>موبو: ' . count( $open ) . ' سفارش پرداخت‌شده در موبو ثبت نشده یا نتیجه نامشخص دارد.</strong> ' . $links( $open ) . '</p></div>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- links escaped above.
+			echo '<div class="notice notice-error"><p><strong>موبو: ' . count( $open ) . ' سفارش پرداخت‌شده در ' . esc_html( $this->orders_brand( array_keys( $open ) ) ) . ' ثبت نشده یا نتیجه نامشخص دارد.</strong> ' . $links( $open ) . '</p></div>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- links escaped above.
 		}
 		if ( ! empty( $cancelled ) ) {
-			echo '<div class="notice notice-warning"><p><strong>موبو: ' . count( $cancelled ) . ' سفارش پرداخت‌شده که سفارش موبوی آن لغو شد هنوز خریده نشده است.</strong> سفارش در موبو لغو شد؛ از کادر «ثبت سفارش در موبو» «ارسال مجدد به موبو» را بزنید یا سفارش ووکامرس را لغو کنید. ' . $links( $cancelled ) . '</p></div>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- links escaped above.
+			$cb = esc_html( $this->orders_brand( array_keys( $cancelled ) ) );
+			echo '<div class="notice notice-warning"><p><strong>موبو: ' . count( $cancelled ) . ' سفارش پرداخت‌شده که سفارش ' . $cb . ' آن لغو شد هنوز خریده نشده است.</strong> سفارش در ' . $cb . ' لغو شد؛ از کادر «ثبت سفارش در ' . $cb . '» «ارسال مجدد به ' . $cb . '» را بزنید یا سفارش ووکامرس را لغو کنید. ' . $links( $cancelled ) . '</p></div>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- links escaped above.
 		}
 	}
 
@@ -12509,9 +12667,10 @@ class Mobo_Core_Checkout_Validator {
 		if ( 1 === $defer_count ) {
 			/* One note per (new) reason keeps the reason visible without hourly note spam. */
 			$order->add_order_note( sprintf(
-				'ثبت خودکار سفارش در موبو موقتاً به تعویق افتاد: %s تلاش بعدی به‌صورت خودکار حدود %s انجام می‌شود و در صورت تکرار، فاصله تلاش‌ها تا حداکثر یک ساعت افزایش می‌یابد. سفارش‌های بعدی منتظر این سفارش نمی‌مانند.',
-				rtrim( $this->persian_submission_message( $code, $message ), '.' ) . '.',
-				self::admin_datetime_label( $next_attempt_at )
+				'ثبت خودکار سفارش در %3$s موقتاً به تعویق افتاد: %1$s تلاش بعدی به‌صورت خودکار حدود %2$s انجام می‌شود و در صورت تکرار، فاصله تلاش‌ها تا حداکثر یک ساعت افزایش می‌یابد. سفارش‌های بعدی منتظر این سفارش نمی‌مانند.',
+				rtrim( $this->persian_submission_message( $code, $message, $order ), '.' ) . '.',
+				self::admin_datetime_label( $next_attempt_at ),
+				$this->order_brand( $order )
 			) );
 		}
 		$this->append_order_log( $order, 'order_submission_deferred', array_merge( array( 'code' => $code, 'message' => $message, 'deferCount' => $defer_count, 'delaySeconds' => $delay, 'nextAttemptAt' => $next_attempt_at ), is_array( $context ) ? $context : array() ) );
@@ -12720,9 +12879,9 @@ class Mobo_Core_Checkout_Validator {
 		$order->save();
 
 		$order->add_order_note(
-			"خرید خودکار موبو متوقف شد: قیمت Source برای اقلام زیر بیشتر از قیمت مورد انتظار افزونه (یا غیرعادی/نامشخص) است. پرداخت از کیف پول انجام نشد و سفارشی در موبو ثبت نشد (سبد Source دست‌نخورده باقی ماند).\n"
+			'خرید خودکار از ' . $this->order_brand( $order ) . ' متوقف شد: قیمت Source برای اقلام زیر بیشتر از قیمت مورد انتظار افزونه (یا غیرعادی/نامشخص) است. پرداخت از کیف پول انجام نشد و سفارشی در ' . $this->order_brand( $order ) . " ثبت نشد (سبد Source دست‌نخورده باقی ماند).\n"
 			. implode( "\n", $lines )
-			. "\nپس از بررسی، در کادر «ثبت سفارش در موبو» دکمه «بررسی کردم؛ خرید با قیمت فعلی Source» را بزنید تا خرید با همین قیمت‌های Source انجام شود. اگر همگام‌سازی بعدی قیمت را قابل قبول کند، افزونه سفارش را خودکار دوباره بررسی می‌کند."
+			. "\nپس از بررسی، در کادر «ثبت سفارش در " . $this->order_brand( $order ) . "» دکمه «بررسی کردم؛ خرید با قیمت فعلی Source» را بزنید تا خرید با همین قیمت‌های Source انجام شود. اگر همگام‌سازی بعدی قیمت را قابل قبول کند، افزونه سفارش را خودکار دوباره بررسی می‌کند."
 		);
 		$this->append_order_log( $order, 'order_submission_price_review', array( 'unit' => $unit, 'mismatches' => $mismatches, 'expectedOrigin' => $origins, 'remoteField' => $fields ) );
 
@@ -12774,14 +12933,14 @@ class Mobo_Core_Checkout_Validator {
 		$order->update_meta_data( '_mobo_order_last_error', $message );
 		$this->clear_order_defer_backoff_meta( $order );
 		$order->save();
-		$order->add_order_note( 'پرداخت سفارش در موبو قبل از مرحله Wallet متوقف شد: ' . $message );
+		$order->add_order_note( 'پرداخت سفارش در ' . $this->order_brand( $order ) . ' قبل از مرحله Wallet متوقف شد: ' . $message );
 		$this->append_order_log( $order, 'order_submission_aborted_before_payment', array( 'code' => $code, 'message' => $message ) );
 		return new WP_Error( 'mobo_core_order_submission_aborted', $message, array( 'reason' => $code ) );
 	}
 
 	private function fail_mobo_order_submission( $order, $code, $message ) {
 		$detail  = sanitize_text_field( (string) $message );
-		$message = $this->persian_submission_message( $code, $detail );
+		$message = $this->persian_submission_message( $code, $detail, $order );
 		$order->update_meta_data( '_mobo_order_submit_status', 'failed' );
 		$order->delete_meta_data( '_mobo_order_submit_queued' );
 		$order->delete_meta_data( '_mobo_order_submit_context' );
@@ -12791,7 +12950,7 @@ class Mobo_Core_Checkout_Validator {
 		$order->update_meta_data( '_mobo_order_failed_at', time() );
 		$this->clear_order_defer_backoff_meta( $order );
 		$order->save();
-		$order->add_order_note( 'ثبت سفارش در موبو ناموفق بود: ' . $message );
+		$order->add_order_note( 'ثبت سفارش در ' . $this->order_brand( $order ) . ' ناموفق بود: ' . $message );
 		$this->append_order_log( $order, 'order_submission_failed', array( 'code' => $code, 'message' => $detail ) );
 		$this->record_order_outcome( $order, 'failed', $code, $message );
 		return new WP_Error( 'mobo_core_order_submission_failed', $message );
@@ -12896,10 +13055,11 @@ class Mobo_Core_Checkout_Validator {
 		return strlen( $value ) > 2000 ? substr( $value, 0, 2000 ) . '...' : $value;
 	}
 
-	public function register_order_meta_box() {
+	public function register_order_meta_box( $screen = '', $object = null ) {
+		$order = null !== $object ? $this->resolve_admin_order_object( $object ) : null;
 		add_meta_box(
 			'mobo_core_order_submission_box',
-			'ثبت سفارش در موبو',
+			'ثبت سفارش در ' . esc_html( $order instanceof WC_Order ? $this->order_brand( $order ) : self::site_brand() ),
 			array( $this, 'render_order_meta_box' ),
 			array( 'shop_order', 'woocommerce_page_wc-orders' ),
 			'side',
@@ -12928,9 +13088,10 @@ class Mobo_Core_Checkout_Validator {
 			wp_safe_redirect( wp_get_referer() ? wp_get_referer() : admin_url( 'edit.php?post_type=shop_order' ) );
 			exit;
 		}
+		$brand = $this->order_brand( $order ); // 10.34.86: owning Connection's brand for the admin notes below.
 
 		if ( 'yes' === (string) $order->get_meta( '_mobo_order_submitted', true ) || '' !== (string) $order->get_meta( '_mobo_order_id', true ) ) {
-			$order->add_order_note( 'ارسال مجدد به موبو انجام نشد، چون این سفارش قبلاً در موبو ثبت شده است.' );
+			$order->add_order_note( 'ارسال مجدد به ' . $brand . ' انجام نشد، چون این سفارش قبلاً در ' . $brand . ' ثبت شده است.' );
 			wp_safe_redirect( wp_get_referer() ? wp_get_referer() : $order->get_edit_order_url() );
 			exit;
 		}
@@ -12939,7 +13100,7 @@ class Mobo_Core_Checkout_Validator {
 		 * order must not be bought (often: already bought by hand) - a stale page
 		 * or a replayed request must not buy it a second time. */
 		if ( 'dismissed_stale' === sanitize_key( (string) $order->get_meta( '_mobo_order_submit_status', true ) ) ) {
-			$order->add_order_note( 'ارسال به موبو انجام نشد: این سفارش قبلاً با «رد (ارسال نشود)» رد شده است و افزونه آن را به موبو ارسال نمی‌کند. اگر هنوز باید خریده شود، آن را مستقیم در پنل موبو ثبت کنید.' );
+			$order->add_order_note( 'ارسال به ' . $brand . ' انجام نشد: این سفارش قبلاً با «رد (ارسال نشود)» رد شده است و افزونه آن را به ' . $brand . ' ارسال نمی‌کند. اگر هنوز باید خریده شود، آن را مستقیم در پنل ' . $brand . ' ثبت کنید.' );
 			$this->append_order_log( $order, 'admin_manual_retry_refused_dismissed', array( 'userId' => get_current_user_id() ) );
 			wp_safe_redirect( wp_get_referer() ? wp_get_referer() : $order->get_edit_order_url() );
 			exit;
@@ -12954,13 +13115,13 @@ class Mobo_Core_Checkout_Validator {
 		}
 
 		if ( ! $this->order_status_allows_submission( $order ) ) {
-			$order->add_order_note( 'ارسال به موبو انجام نشد، چون سفارش در وضعیت درحال انجام نیست.' );
+			$order->add_order_note( 'ارسال به ' . $brand . ' انجام نشد، چون سفارش در وضعیت درحال انجام نیست.' );
 			wp_safe_redirect( wp_get_referer() ? wp_get_referer() : $order->get_edit_order_url() );
 			exit;
 		}
 
 		if ( $this->clone_guard_blocks_purchase() ) {
-			$order->add_order_note( 'ارسال دستی به موبو انجام نشد. ' . Mobo_Core_Clone_Guard::blocked_message() );
+			$order->add_order_note( 'ارسال دستی به ' . $brand . ' انجام نشد. ' . Mobo_Core_Clone_Guard::blocked_message() );
 			wp_safe_redirect( wp_get_referer() ? wp_get_referer() : $order->get_edit_order_url() );
 			exit;
 		}
@@ -12977,7 +13138,7 @@ class Mobo_Core_Checkout_Validator {
 		 * (never a new Checkout), so it is allowed while that row exists. */
 		$recheck_only = $pending_remote_id > 0 && '' !== $pending_token && in_array( $attempt_state, array( 'running_stale', 'uncertain' ), true );
 		if ( 'running_recent' === $attempt_state || ( $currently_queued && ! $recheck_only ) ) {
-			$order->add_order_note( 'ارسال مجدد به موبو انجام نشد، چون تلاش قبلی هنوز در حال اجرا یا در صف است.' );
+			$order->add_order_note( 'ارسال مجدد به ' . $brand . ' انجام نشد، چون تلاش قبلی هنوز در حال اجرا یا در صف است.' );
 			wp_safe_redirect( wp_get_referer() ? wp_get_referer() : $order->get_edit_order_url() );
 			exit;
 		}
@@ -13001,7 +13162,7 @@ class Mobo_Core_Checkout_Validator {
 
 		$connection_block_reason = $this->get_order_submission_connection_block_reason( $scope );
 		if ( '' !== $connection_block_reason ) {
-			$order->add_order_note( 'ارسال دستی به موبو انجام نشد: ' . $connection_block_reason );
+			$order->add_order_note( 'ارسال دستی به ' . $brand . ' انجام نشد: ' . $connection_block_reason );
 			wp_safe_redirect( wp_get_referer() ? wp_get_referer() : $order->get_edit_order_url() );
 			exit;
 		}
@@ -13012,7 +13173,7 @@ class Mobo_Core_Checkout_Validator {
 				$reconciled = $connection_id > 0 ? Mobo_Core_Connection_Context::run( $connection_id, function () use ( $order ) { return $this->positive_reconcile_read( function () use ( $order ) { return $this->reconcile_uncertain_paid_order_with_cart_lock( $order ); } ); } ) : new WP_Error( 'mobo_core_order_connection_context_missing', 'Order Source context is unavailable.' );
 				if ( true === $reconciled ) {
 					$order = wc_get_order( $order_id );
-					if ( $order instanceof WC_Order ) { $order->add_order_note( 'وضعیت مبهم با استعلام مثبت از موبو بازیابی شد؛ سفارش قبلی پرداخت‌شده بود و ارسال دوباره انجام نشد.' ); }
+					if ( $order instanceof WC_Order ) { $order->add_order_note( 'وضعیت مبهم با استعلام مثبت از ' . $brand . ' بازیابی شد؛ سفارش قبلی پرداخت‌شده بود و ارسال دوباره انجام نشد.' ); }
 					wp_safe_redirect( wp_get_referer() ? wp_get_referer() : ( $order instanceof WC_Order ? $order->get_edit_order_url() : admin_url( 'edit.php?post_type=shop_order' ) ) );
 					exit;
 				}
@@ -13022,11 +13183,11 @@ class Mobo_Core_Checkout_Validator {
 					exit;
 				}
 				if ( $this->order_remote_lines_known_mismatch( $order, $pending_remote_id ) ) {
-					$order->add_order_note( sprintf( 'سفارش موبو #%d اقلامی متفاوت با این سفارش دارد و پرداخت نشده است؛ خرید تازه‌ای انجام نشد. آن را در پنل موبو پرداخت نکنید؛ در موبو لغو کنید و «سفارش را در موبو لغو کردم» را بزنید.', $pending_remote_id ) );
+					$order->add_order_note( sprintf( 'سفارش %2$s #%1$d اقلامی متفاوت با این سفارش دارد و پرداخت نشده است؛ خرید تازه‌ای انجام نشد. آن را در پنل %2$s پرداخت نکنید؛ در %2$s لغو کنید و «سفارش را در %2$s لغو کردم» را بزنید.', $pending_remote_id, $brand ) );
 					wp_safe_redirect( wp_get_referer() ? wp_get_referer() : $order->get_edit_order_url() );
 					exit;
 				}
-				$order->add_order_note( sprintf( 'سفارش موبو #%d وجود دارد اما پرداخت آن در موبو تأیید نشد؛ خرید تازه‌ای انجام نشد. یا آن را در پنل موبو پرداخت کنید و دوباره «بررسی دوباره پرداخت در موبو» را بزنید، یا آن را در موبو لغو کنید و «سفارش را در موبو لغو کردم» را بزنید.', $pending_remote_id ) );
+				$order->add_order_note( sprintf( 'سفارش %2$s #%1$d وجود دارد اما پرداخت آن در %2$s تأیید نشد؛ خرید تازه‌ای انجام نشد. یا آن را در پنل %2$s پرداخت کنید و دوباره «بررسی دوباره پرداخت در %2$s» را بزنید، یا آن را در %2$s لغو کنید و «سفارش را در %2$s لغو کردم» را بزنید.', $pending_remote_id, $brand ) );
 				wp_safe_redirect( wp_get_referer() ? wp_get_referer() : $order->get_edit_order_url() );
 				exit;
 			}
@@ -13039,7 +13200,7 @@ class Mobo_Core_Checkout_Validator {
 				$order         = wc_get_order( $order_id );
 				if ( true === $discovered || ( $order instanceof WC_Order && absint( $order->get_meta( '_mobo_order_pending_remote_id', true ) ) > 0 ) ) {
 					if ( $order instanceof WC_Order ) {
-						$order->add_order_note( true === $discovered ? 'سفارش قبلی با شناسه سبد در موبو پیدا شد و پرداخت آن تأیید شد؛ ارسال دوباره لازم نیست.' : 'سفارش قبلی با شناسه سبد در موبو پیدا شد ولی پرداخت آن تأیید نشد. سفارش تازه ساخته نشد؛ یا آن را در پنل موبو پرداخت کنید و «بررسی دوباره پرداخت در موبو» را بزنید، یا آن را در موبو لغو کنید و «سفارش را در موبو لغو کردم» را بزنید.' );
+						$order->add_order_note( true === $discovered ? 'سفارش قبلی با شناسه سبد در ' . $brand . ' پیدا شد و پرداخت آن تأیید شد؛ ارسال دوباره لازم نیست.' : 'سفارش قبلی با شناسه سبد در ' . $brand . ' پیدا شد ولی پرداخت آن تأیید نشد. سفارش تازه ساخته نشد؛ یا آن را در پنل ' . $brand . ' پرداخت کنید و «بررسی دوباره پرداخت در ' . $brand . '» را بزنید، یا آن را در ' . $brand . ' لغو کنید و «سفارش را در ' . $brand . ' لغو کردم» را بزنید.' );
 					}
 					wp_safe_redirect( wp_get_referer() ? wp_get_referer() : admin_url( 'edit.php?post_type=shop_order' ) );
 					exit;
@@ -13050,7 +13211,7 @@ class Mobo_Core_Checkout_Validator {
 				}
 			}
 			if ( ! $verified_absent ) {
-				$order->add_order_note( 'ارسال دوباره انجام نشد: نتیجه تلاش قبلی معلوم نیست و شناسه‌ای برای استعلام از موبو ثبت نشده است. ابتدا در پنل موبو بررسی کنید که سفارشی ساخته یا پرداخت نشده باشد، سپس دکمه «تأیید عدم ثبت در موبو و ارسال مجدد» را بزنید.' );
+				$order->add_order_note( 'ارسال دوباره انجام نشد: نتیجه تلاش قبلی معلوم نیست و شناسه‌ای برای استعلام از ' . $brand . ' ثبت نشده است. ابتدا در پنل ' . $brand . ' بررسی کنید که سفارشی ساخته یا پرداخت نشده باشد، سپس دکمه «تأیید عدم ثبت در ' . $brand . ' و ارسال مجدد» را بزنید.' );
 				wp_safe_redirect( wp_get_referer() ? wp_get_referer() : $order->get_edit_order_url() );
 				exit;
 			}
@@ -13106,7 +13267,7 @@ class Mobo_Core_Checkout_Validator {
 					'all_mobo' === (string) $scope['status']
 					&& Mobo_Core_Settings::enabled( 'mobo_core_mobo_order_auto_complete_enabled', '1' )
 				) {
-					$order->update_status( 'completed', 'تمام اقلام سفارش موبو بودند؛ سفارش با موفقیت در موبو ثبت شد و وضعیت به تکمیل شده تغییر کرد.', true );
+					$order->update_status( 'completed', 'همه اقلام سفارش از ' . $brand . ' بودند؛ سفارش با موفقیت در ' . $brand . ' ثبت شد و وضعیت به تکمیل شده تغییر کرد.', true );
 				}
 			}
 		} elseif ( is_wp_error( $result ) ) {
@@ -13152,11 +13313,11 @@ class Mobo_Core_Checkout_Validator {
 	private function get_order_submission_connection_block_reason( $scope ) {
 		$connection_id = is_array( $scope ) && isset( $scope['connectionId'] ) ? absint( $scope['connectionId'] ) : 0;
 		if ( $connection_id <= 0 || ! class_exists( 'Mobo_Core_Connection_Repository' ) ) {
-			return 'اتصال مالک این سفارش قابل تشخیص نیست؛ ارسال به موبو متوقف است.';
+			return 'اتصال مالک این سفارش قابل تشخیص نیست؛ ارسال به ' . self::scope_brand( $scope ) . ' متوقف است.';
 		}
 		$connection = Mobo_Core_Connection_Repository::get_by_id( $connection_id );
 		if ( ! is_array( $connection ) ) {
-			return 'اتصال مالک این سفارش دیگر در دسترس نیست؛ ارسال به موبو متوقف است.';
+			return 'اتصال مالک این سفارش دیگر در دسترس نیست؛ ارسال به ' . self::source_brand( -1 ) . ' متوقف است.';
 		}
 		if ( empty( $connection['is_enabled'] ) ) {
 			return 'اتصال مالک این سفارش غیرفعال است. ابتدا وضعیت Connection را بررسی کنید.';
@@ -13199,8 +13360,9 @@ class Mobo_Core_Checkout_Validator {
 			'tone'                   => 'neutral',
 			'canRetry'               => false,
 			'requiresVerifiedAbsent' => false,
-			'retryLabel'             => 'ارسال به موبو',
+			'retryLabel'             => 'ارسال به ' . self::site_brand(),
 			'scope'                  => array(),
+			'brand'                  => self::site_brand(),
 		);
 		if ( ! $order instanceof WC_Order ) {
 			return $state;
@@ -13214,23 +13376,25 @@ class Mobo_Core_Checkout_Validator {
 		/* Submitted orders do not need a fresh catalogue/scope walk merely to render
 		 * the order list. Their durable remote-success/review evidence is authoritative. */
 		if ( $submitted || $mobo_order_id > 0 ) {
+			$brand          = $this->captured_order_brand( $order ); // 10.34.86: no scope walk on the order list.
+			$state['brand'] = $brand;
 			if ( '' !== (string) $order->get_meta( '_mobo_order_bought_unproven', true ) ) {
 				/* UI audit 3: purchase data that may belong to another order is not "bought". */
 				$state['label']   = 'خرید این سفارش ثابت نشده؛ بررسی کنید';
 				$state['tone']    = 'error';
-				$state['message'] = 'داده‌ی خرید موبو روی این سفارش ثابت نمی‌شود (ممکن است از سفارش دیگری کپی شده باشد). افزونه این سفارش را خودکار نمی‌خرد؛ سفارش موبو را در پنل موبو بررسی کنید.';
+				$state['message'] = 'داده‌ی خرید ' . $brand . ' روی این سفارش ثابت نمی‌شود (ممکن است از سفارش دیگری کپی شده باشد). افزونه این سفارش را خودکار نمی‌خرد؛ سفارش ' . $brand . ' را در پنل ' . $brand . ' بررسی کنید.';
 				return $state;
 			}
 			if ( $requires_review || $post_payment_diverged ) {
 				$state['label']   = 'ثبت شد؛ نیازمند بررسی';
 				$state['tone']    = 'warning';
 				$state['message'] = $post_payment_diverged
-					? 'سفارش/پرداخت در موبو ثبت شده است، اما وضعیت تجاری WooCommerce پس از مرز پرداخت تغییر کرده یا قابل تأیید نبوده است. این سفارش را دوباره به موبو ارسال نکنید؛ اقلام، تعداد، آدرس و روش ارسال را با سفارش موبو تطبیق دهید.'
-					: 'سفارش در موبو ثبت شده است اما یک وضعیت پس از ثبت نیازمند بررسی مدیر است. این سفارش را دوباره به موبو ارسال نکنید و جزئیات فنی/یادداشت‌های سفارش را بررسی کنید.';
+					? 'سفارش/پرداخت در ' . $brand . ' ثبت شده است، اما وضعیت تجاری WooCommerce پس از مرز پرداخت تغییر کرده یا قابل تأیید نبوده است. این سفارش را دوباره به ' . $brand . ' ارسال نکنید؛ اقلام، تعداد، آدرس و روش ارسال را با سفارش ' . $brand . ' تطبیق دهید.'
+					: 'سفارش در ' . $brand . ' ثبت شده است اما یک وضعیت پس از ثبت نیازمند بررسی مدیر است. این سفارش را دوباره به ' . $brand . ' ارسال نکنید و جزئیات فنی/یادداشت‌های سفارش را بررسی کنید.';
 			} else {
 				$state['label']   = $mobo_order_id > 0 ? 'ثبت شد #' . $mobo_order_id : 'ثبت شد';
 				$state['tone']    = 'success';
-				$state['message'] = 'این سفارش در موبو ثبت شده است و ارسال مجدد مجاز نیست.';
+				$state['message'] = 'این سفارش در ' . $brand . ' ثبت شده است و ارسال مجدد مجاز نیست.';
 			}
 			return $state;
 		}
@@ -13242,12 +13406,15 @@ class Mobo_Core_Checkout_Validator {
 		$currently_queued      = 'queued' === $submit_status || $this->is_order_id_in_option_queue( $order->get_id() );
 		$last_error            = sanitize_text_field( (string) $order->get_meta( '_mobo_order_last_error', true ) );
 		$state['scope']        = $scope;
+		$brand                 = self::scope_brand( $scope ); // 10.34.86: owning Connection's brand.
+		$state['brand']        = $brand;
+		$state['retryLabel']   = 'ارسال به ' . $brand;
 
 		/* UI audit 1: final "never send" decisions. No send button: the manual
 		 * send handler refuses dismissed_stale as well (double-purchase guard). */
 		$no_send_labels = array(
-			'dismissed_stale' => array( 'رد شده توسط مدیر؛ به موبو ارسال نمی‌شود', 'neutral', 'مدیر با «رد (ارسال نشود)» اعلام کرده این سفارش نباید از موبو خریده شود (مثلاً قبلاً دستی در موبو ثبت شده است). افزونه آن را به موبو ارسال نمی‌کند، نه خودکار و نه با دکمه. اگر هنوز باید خریده شود، آن را مستقیم در پنل موبو ثبت کنید.' ),
-			'held_no_send'    => array( 'نگه‌داشته در نسخه آزمایشی؛ به موبو ارسال نمی‌شود', 'warning', 'ارسال سفارش به موبو در این نسخه آزمایشی افزونه غیرفعال است. سفارش برای بررسی نگه داشته شد و هیچ خرید یا برداشتی از کیف پول موبو انجام نشد.' ),
+			'dismissed_stale' => array( 'رد شده توسط مدیر؛ به ' . $brand . ' ارسال نمی‌شود', 'neutral', 'مدیر با «رد (ارسال نشود)» اعلام کرده این سفارش نباید از ' . $brand . ' خریده شود (مثلاً قبلاً دستی در ' . $brand . ' ثبت شده است). افزونه آن را به ' . $brand . ' ارسال نمی‌کند، نه خودکار و نه با دکمه. اگر هنوز باید خریده شود، آن را مستقیم در پنل ' . $brand . ' ثبت کنید.' ),
+			'held_no_send'    => array( 'نگه‌داشته در نسخه آزمایشی؛ به ' . $brand . ' ارسال نمی‌شود', 'warning', 'ارسال سفارش به ' . $brand . ' در این نسخه آزمایشی افزونه غیرفعال است. سفارش برای بررسی نگه داشته شد و هیچ خرید یا برداشتی از کیف پول ' . $brand . ' انجام نشد.' ),
 		);
 		if ( isset( $no_send_labels[ $submit_status ] ) ) {
 			$state['label']   = $no_send_labels[ $submit_status ][0];
@@ -13263,8 +13430,8 @@ class Mobo_Core_Checkout_Validator {
 			return $state;
 		}
 		if ( ! $this->order_scope_has_mobo_items( $scope ) ) {
-			$state['label']   = 'مربوط به موبو نیست';
-			$state['message'] = 'این سفارش آیتم موبوی قابل ارسال ندارد و هیچ عملیات ارسال به موبو برای آن لازم نیست.';
+			$state['label']   = 'مربوط به ' . $brand . ' نیست';
+			$state['message'] = 'این سفارش آیتم قابل ارسال به ' . $brand . ' ندارد و هیچ عملیات ارسال به ' . $brand . ' برای آن لازم نیست.';
 			return $state;
 		}
 		if ( ! $this->order_scope_is_submittable( $scope ) ) {
@@ -13292,21 +13459,21 @@ class Mobo_Core_Checkout_Validator {
 		if ( 'blocked_clone' === $submit_status && 'processing' === sanitize_key( (string) $order->get_status() ) && ! in_array( $attempt_state, array( 'running_recent', 'running_stale', 'uncertain' ), true ) ) {
 			$state['label']      = 'نگه‌داشته‌شده (سایت کپی)؛ نیازمند بررسی';
 			$state['tone']       = 'warning';
-			$state['message']    = 'این سفارش زمانی پرداخت شد که سایت نسخه کپی یا دامنه آن تغییرکرده تشخیص داده شده بود و خودکار ارسال نشد. پیش از ارسال دستی بررسی کنید که این سفارش قبلاً از سایت اصلی در موبو ثبت نشده باشد.';
+			$state['message']    = 'این سفارش زمانی پرداخت شد که سایت نسخه کپی یا دامنه آن تغییرکرده تشخیص داده شده بود و خودکار ارسال نشد. پیش از ارسال دستی بررسی کنید که این سفارش قبلاً از سایت اصلی در ' . $brand . ' ثبت نشده باشد.';
 			$state['canRetry']   = true;
-			$state['retryLabel'] = 'بررسی کردم؛ ارسال دستی به موبو';
+			$state['retryLabel'] = 'بررسی کردم؛ ارسال دستی به ' . $brand;
 			return $state;
 		}
 
 		/* Orderbox defect 2: held orders say what they wait for; their Send / Dismiss
 		 * buttons are rendered next to this state (no second Retry button). */
 		$held_labels = array(
-			'held_stale'                  => array( 'منتظر تصمیم شما: ارسال یا رد', 'این سفارش برای خرید خودکار نگه داشته شد. اگر قبلاً دستی در موبو ثبت نشده، «ارسال به موبو» را بزنید؛ وگرنه «رد (ارسال نشود)».' ),
-			self::COMPLETED_REVIEW_STATUS => array( 'تکمیل‌شده پیش از خرید؛ منتظر تصمیم شما', 'سفارش پیش از تمام شدن خرید از موبو «تکمیل‌شده» شد و خودکار خریده نمی‌شود. «ارسال به موبو» یا «رد (ارسال نشود)» را انتخاب کنید.' ),
+			'held_stale'                  => array( 'منتظر تصمیم شما: ارسال یا رد', 'این سفارش برای خرید خودکار نگه داشته شد. اگر قبلاً دستی در ' . $brand . ' ثبت نشده، «ارسال به ' . $brand . '» را بزنید؛ وگرنه «رد (ارسال نشود)».' ),
+			self::COMPLETED_REVIEW_STATUS => array( 'تکمیل‌شده پیش از خرید؛ منتظر تصمیم شما', 'سفارش پیش از تمام شدن خرید از ' . $brand . ' «تکمیل‌شده» شد و خودکار خریده نمی‌شود. «ارسال به ' . $brand . '» یا «رد (ارسال نشود)» را انتخاب کنید.' ),
 			/* UI audit 17: Send is allowed here (the purchase re-checks the address
 			 * and holds the order again if it is still undecided); say so. */
-			self::ADDRESS_HOLD_STATUS     => array( 'منتظر تعیین تکلیف آدرس', 'آدرس این سفارش هنوز در سامانه مرکزی تطبیق آدرس تعیین تکلیف نشده است و خودکار خریده نمی‌شود. پس از اصلاح آدرس سفارش یا تأیید آن در پنل مرکزی، «ارسال به موبو» را بزنید؛ اگر آدرس هنوز تعیین تکلیف نشده باشد، خریدی انجام نمی‌شود و سفارش دوباره نگه داشته می‌شود. اگر این سفارش نباید از موبو خریده شود، «رد (ارسال نشود)» را بزنید.' ),
-			self::SHIPPING_HOLD_STATUS    => array( 'منتظر نگاشت روش ارسال', 'روش ارسال این سفارش به روش ارسال موبو نگاشت نشده است. پس از افزودن نگاشت، سفارش آماده ارسال می‌شود.' ),
+			self::ADDRESS_HOLD_STATUS     => array( 'منتظر تعیین تکلیف آدرس', 'آدرس این سفارش هنوز در سامانه مرکزی تطبیق آدرس تعیین تکلیف نشده است و خودکار خریده نمی‌شود. پس از اصلاح آدرس سفارش یا تأیید آن در پنل مرکزی، «ارسال به ' . $brand . '» را بزنید؛ اگر آدرس هنوز تعیین تکلیف نشده باشد، خریدی انجام نمی‌شود و سفارش دوباره نگه داشته می‌شود. اگر این سفارش نباید از ' . $brand . ' خریده شود، «رد (ارسال نشود)» را بزنید.' ),
+			self::SHIPPING_HOLD_STATUS    => array( 'منتظر نگاشت روش ارسال', 'روش ارسال این سفارش به روش ارسال ' . $brand . ' نگاشت نشده است. پس از افزودن نگاشت، سفارش آماده ارسال می‌شود.' ),
 		);
 		if ( isset( $held_labels[ $submit_status ] ) && ! in_array( $attempt_state, array( 'running_recent', 'running_stale', 'uncertain' ), true ) ) {
 			$state['label']   = $held_labels[ $submit_status ][0];
@@ -13319,7 +13486,7 @@ class Mobo_Core_Checkout_Validator {
 		 * completed (payment_complete) is still eligible: same rule as the purchase. */
 		if ( ! $this->order_status_allows_submission( $order ) ) {
 			$state['label']   = 'خارج از وضعیت ارسال';
-			$state['message'] = 'ارسال سفارش موبو فقط زمانی مجاز است که سفارش WooCommerce در وضعیت «در حال انجام (processing)» باشد.';
+			$state['message'] = 'ارسال سفارش به ' . $brand . ' فقط زمانی مجاز است که سفارش WooCommerce در وضعیت «در حال انجام (processing)» باشد.';
 			return $state;
 		}
 
@@ -13334,42 +13501,42 @@ class Mobo_Core_Checkout_Validator {
 			/* B2-7: a remote order exists but its payment is not proven. Two exits
 			 * (shown even while its reconciliation-only queue row exists):
 			 * pay it on the Source and re-check, or cancel it there and confirm. */
-			$state['label']         = 'سفارش موبو ساخته شد؛ پرداخت تأیید نشد';
+			$state['label']         = 'سفارش ' . $brand . ' ساخته شد؛ پرداخت تأیید نشد';
 			$state['tone']          = 'error';
-			$state['message']       = sprintf( 'سفارش موبو #%d ساخته شده اما پرداخت آن تأیید نشده است (مثلاً موجودی کیف پول کافی نبود). خرید تازه‌ای خودکار انجام نمی‌شود. یا این سفارش را در پنل موبو پرداخت کنید و «بررسی دوباره پرداخت در موبو» را بزنید، یا آن را در موبو لغو کنید و «سفارش را در موبو لغو کردم» را بزنید.', $pending_remote_order_id );
+			$state['message']       = sprintf( 'سفارش %2$s #%1$d ساخته شده اما پرداخت آن تأیید نشده است (مثلاً موجودی کیف پول کافی نبود). خرید تازه‌ای خودکار انجام نمی‌شود. یا این سفارش را در پنل %2$s پرداخت کنید و «بررسی دوباره پرداخت در %2$s» را بزنید، یا آن را در %2$s لغو کنید و «سفارش را در %2$s لغو کردم» را بزنید.', $pending_remote_order_id, $brand );
 			$state['canRetry']      = true;
-			$state['retryLabel']    = 'بررسی دوباره پرداخت در موبو';
-			$state['confirmText']   = sprintf( 'وضعیت پرداخت سفارش موبو #%d دوباره استعلام شود؟ (خرید تازه‌ای انجام نمی‌شود)', $pending_remote_order_id );
+			$state['retryLabel']    = 'بررسی دوباره پرداخت در ' . $brand;
+			$state['confirmText']   = sprintf( 'وضعیت پرداخت سفارش %2$s #%1$d دوباره استعلام شود؟ (خرید تازه‌ای انجام نمی‌شود)', $pending_remote_order_id, $brand );
 			$state['remoteOrderId'] = $pending_remote_order_id;
 			if ( $this->order_remote_lines_known_mismatch( $order, $pending_remote_order_id ) ) {
 				/* That remote order holds other lines (shared Source cart): paying it
 				 * would buy someone else's items for this customer. */
-				$state['label']       = 'سفارش موبو با اقلام دیگری ساخته شد';
-				$state['message']     = sprintf( 'سفارش موبو #%d اقلامی متفاوت با این سفارش دارد (سبد مشترک موبو هم‌زمان توسط سایت یا کاربر دیگری تغییر کرد). آن را در پنل موبو پرداخت نکنید؛ در موبو لغو کنید و «سفارش را در موبو لغو کردم» را بزنید تا خرید درست انجام شود. خرید تازه‌ای خودکار انجام نمی‌شود.', $pending_remote_order_id );
-				$state['retryLabel']  = 'بررسی دوباره در موبو';
-				$state['confirmText'] = sprintf( 'وضعیت سفارش موبو #%d دوباره استعلام شود؟ (خرید تازه‌ای انجام نمی‌شود و این سفارش موبو به نام این سفارش ثبت نمی‌شود)', $pending_remote_order_id );
+				$state['label']       = 'سفارش ' . $brand . ' با اقلام دیگری ساخته شد';
+				$state['message']     = sprintf( 'سفارش %2$s #%1$d اقلامی متفاوت با این سفارش دارد (سبد مشترک %2$s هم‌زمان توسط سایت یا کاربر دیگری تغییر کرد). آن را در پنل %2$s پرداخت نکنید؛ در %2$s لغو کنید و «سفارش را در %2$s لغو کردم» را بزنید تا خرید درست انجام شود. خرید تازه‌ای خودکار انجام نمی‌شود.', $pending_remote_order_id, $brand );
+				$state['retryLabel']  = 'بررسی دوباره در ' . $brand;
+				$state['confirmText'] = sprintf( 'وضعیت سفارش %2$s #%1$d دوباره استعلام شود؟ (خرید تازه‌ای انجام نمی‌شود و این سفارش %2$s به نام این سفارش ثبت نمی‌شود)', $pending_remote_order_id, $brand );
 			}
 			return $state;
 		}
 		if ( $currently_queued ) {
 			$state['label']   = 'در صف ارسال';
 			$state['tone']    = 'info';
-			$state['message'] = 'سفارش در صف پردازش موبو قرار دارد. تا تعیین نتیجه صف، دکمه ارسال نمایش داده نمی‌شود.';
+			$state['message'] = 'سفارش در صف پردازش ' . $brand . ' قرار دارد. تا تعیین نتیجه صف، دکمه ارسال نمایش داده نمی‌شود.';
 			$next_attempt_at  = absint( $order->get_meta( '_mobo_order_submit_next_attempt_at', true ) );
 			if ( $next_attempt_at > time() ) {
 				$defer_reason = sanitize_key( (string) $order->get_meta( '_mobo_order_submit_defer_reason', true ) );
 				if ( 'wallet_balance_insufficient' === $defer_reason ) {
 					/* UI audit 4: the merchant has to act (top up the wallet). */
-					$state['label']   = 'منتظر شارژ کیف پول موبو';
+					$state['label']   = 'منتظر شارژ کیف پول ' . $brand;
 					$state['tone']    = 'warning';
-					$state['message'] = trim( 'موجودی کیف پول موبو برای خرید این سفارش کافی نبود؛ سفارشی در موبو ساخته نشد و مبلغی برداشت نشد. ' . $this->wallet_shortfall_amounts_text( $order, absint( $scope['connectionId'] ?? 0 ) ) )
-						. sprintf( ' کیف پول موبو را شارژ کنید؛ تلاش بعدی خودکار حدود %s انجام می‌شود.', self::admin_datetime_label( $next_attempt_at ) );
+					$state['message'] = trim( 'موجودی کیف پول ' . $brand . ' برای خرید این سفارش کافی نبود؛ سفارشی در ' . $brand . ' ساخته نشد و مبلغی برداشت نشد. ' . $this->wallet_shortfall_amounts_text( $order, absint( $scope['connectionId'] ?? 0 ) ) )
+						. sprintf( ' کیف پول %2$s را شارژ کنید؛ تلاش بعدی خودکار حدود %1$s انجام می‌شود.', self::admin_datetime_label( $next_attempt_at ), $brand );
 					return $state;
 				}
 				$state['label']    = 'در صف؛ تلاش مجدد خودکار';
 				$state['message'] .= sprintf(
 					' ارسال موقتاً به تعویق افتاده است (علت: %s، تلاش %s). %sتلاش بعدی حدود %s؛ سفارش‌های دیگر منتظر این سفارش نمی‌مانند.',
-					$this->persian_reason_label( $defer_reason, 'علت موقت' ),
+					$this->persian_reason_label( $defer_reason, 'علت موقت', $order ),
 					absint( $order->get_meta( '_mobo_order_submit_defer_count', true ) ),
 					preg_match( '/[\x{0600}-\x{06FF}]/u', $last_error ) ? $last_error . ' ' : '',
 					self::admin_datetime_label( $next_attempt_at )
@@ -13378,12 +13545,12 @@ class Mobo_Core_Checkout_Validator {
 			return $state;
 		}
 		if ( in_array( $attempt_state, array( 'running_stale', 'uncertain' ), true ) ) {
-			$state['label']                  = 'نتیجه نامشخص؛ بررسی در موبو';
+			$state['label']                  = 'نتیجه نامشخص؛ بررسی در ' . $brand;
 			$state['tone']                   = 'error';
-			$state['message']                = 'ممکن است تلاش قبلی در موبو سفارش یا پرداخت ایجاد کرده باشد. پیش از زدن «تأیید عدم ثبت در موبو و ارسال مجدد»، وجود سفارش/پرداخت را در پنل موبو بررسی کنید.';
+			$state['message']                = 'ممکن است تلاش قبلی در ' . $brand . ' سفارش یا پرداخت ایجاد کرده باشد. پیش از زدن «تأیید عدم ثبت در ' . $brand . ' و ارسال مجدد»، وجود سفارش/پرداخت را در پنل ' . $brand . ' بررسی کنید.';
 			$state['canRetry']               = true;
 			$state['requiresVerifiedAbsent'] = true;
-			$state['retryLabel']             = 'تأیید عدم ثبت در موبو و ارسال مجدد';
+			$state['retryLabel']             = 'تأیید عدم ثبت در ' . $brand . ' و ارسال مجدد';
 			return $state;
 		}
 
@@ -13391,26 +13558,26 @@ class Mobo_Core_Checkout_Validator {
 			$last_code = sanitize_key( (string) $order->get_meta( '_mobo_order_last_error_code', true ) );
 			if ( 'remote_order_cancelled_by_admin' === $last_code ) {
 				/* UI audit 18: the administrator cancelled the unpaid Mobo order; not a failure. */
-				$state['label']      = 'سفارش موبو لغو شد؛ آماده خرید دوباره';
-				$state['message']    = '' !== $last_error ? $last_error : 'مدیر تأیید کرد سفارش موبوی قبلی لغو شده است. برای خرید دوباره «ارسال مجدد به موبو» را بزنید.';
+				$state['label']      = 'سفارش ' . $brand . ' لغو شد؛ آماده خرید دوباره';
+				$state['message']    = '' !== $last_error ? $last_error : 'مدیر تأیید کرد سفارش قبلی ' . $brand . ' لغو شده است. برای خرید دوباره «ارسال مجدد به ' . $brand . '» را بزنید.';
 				$state['canRetry']   = true;
-				$state['retryLabel'] = 'ارسال مجدد به موبو';
+				$state['retryLabel'] = 'ارسال مجدد به ' . $brand;
 				return $state;
 			}
 			$retry_left = self::IDENTITY_INCOMPLETE_CODE === $last_code ? $this->identity_incomplete_retry_seconds_left( $order ) : 0;
 			if ( $retry_left > 0 ) {
 				$state['label']      = 'منتظر همگام‌سازی محصول؛ تلاش خودکار';
 				$state['tone']       = 'warning';
-				$state['message']    = sprintf( 'شناسه موبوی یک یا چند قلم این سفارش هنوز همگام نشده است و خریدی انجام نشد. پس از همگام‌سازی محصول، سفارش خودکار دوباره ارسال می‌شود؛ اگر تا حدود %s دیگر خریده نشد بررسی کنید. اگر محصول را همگام کرده‌اید می‌توانید «ارسال مجدد به موبو» را بزنید.', self::persian_duration_label( $retry_left ) );
+				$state['message']    = sprintf( 'شناسه %2$s یک یا چند قلم این سفارش هنوز همگام نشده است و خریدی انجام نشد. پس از همگام‌سازی محصول، سفارش خودکار دوباره ارسال می‌شود؛ اگر تا حدود %1$s دیگر خریده نشد بررسی کنید. اگر محصول را همگام کرده‌اید می‌توانید «ارسال مجدد به %2$s» را بزنید.', self::persian_duration_label( $retry_left ), $brand );
 				$state['canRetry']   = true;
-				$state['retryLabel'] = 'ارسال مجدد به موبو';
+				$state['retryLabel'] = 'ارسال مجدد به ' . $brand;
 				return $state;
 			}
 			$state['label']      = 'ارسال ناموفق';
 			$state['tone']       = 'error';
-			$state['message']    = '' !== $last_error ? 'آخرین تلاش ناموفق بود: ' . $last_error : 'آخرین تلاش ارسال ناموفق بود. جزئیات فنی را بررسی کنید و پس از رفع علت «ارسال مجدد به موبو» را بزنید.';
+			$state['message']    = '' !== $last_error ? 'آخرین تلاش ناموفق بود: ' . $last_error : 'آخرین تلاش ارسال ناموفق بود. جزئیات فنی را بررسی کنید و پس از رفع علت «ارسال مجدد به ' . $brand . '» را بزنید.';
 			$state['canRetry']   = true;
-			$state['retryLabel'] = 'ارسال مجدد به موبو';
+			$state['retryLabel'] = 'ارسال مجدد به ' . $brand;
 			return $state;
 		}
 		if ( 'price_review' === $submit_status ) {
@@ -13423,22 +13590,22 @@ class Mobo_Core_Checkout_Validator {
 			$state['message']     = 'قیمت Source با قیمت مورد انتظار افزونه تفاوت داشت؛ خرید خودکار و پرداخت از کیف پول انجام نشد. ' . implode( ' ', $review_lines );
 			$state['canRetry']    = true;
 			$state['retryLabel']  = 'بررسی کردم؛ خرید با قیمت فعلی Source';
-			$state['confirmText'] = 'قیمت‌های فعلی Source را بررسی کرده‌اید و خرید از کیف پول موبو با همین قیمت‌ها انجام شود؟ اگر قیمت Source دوباره تغییر کرده باشد، خرید مجدداً برای بررسی متوقف می‌شود.';
+			$state['confirmText'] = 'قیمت‌های فعلی Source را بررسی کرده‌اید و خرید از کیف پول ' . $brand . ' با همین قیمت‌ها انجام شود؟ اگر قیمت Source دوباره تغییر کرده باشد، خرید مجدداً برای بررسی متوقف می‌شود.';
 			return $state;
 		}
 		if ( 'aborted' === $submit_status ) {
 			$state['label']      = 'ارسال قبل از پرداخت متوقف شد';
 			$state['tone']       = 'warning';
-			$state['message']    = '' !== $last_error ? $last_error : 'تلاش قبلی پیش از پرداخت از کیف پول موبو متوقف شد. اگر علت برطرف شده است، «ارسال مجدد به موبو» را بزنید.';
+			$state['message']    = '' !== $last_error ? $last_error : 'تلاش قبلی پیش از پرداخت از کیف پول ' . $brand . ' متوقف شد. اگر علت برطرف شده است، «ارسال مجدد به ' . $brand . '» را بزنید.';
 			$state['canRetry']   = true;
-			$state['retryLabel'] = 'ارسال مجدد به موبو';
+			$state['retryLabel'] = 'ارسال مجدد به ' . $brand;
 			return $state;
 		}
 
 		$state['label']      = 'آماده ارسال';
-		$state['message']    = 'این سفارش تماماً موبو، متعلق به یک Connection و در وضعیت processing است. ارسال دستی در صورت نیاز مجاز است.';
+		$state['message']    = 'همه اقلام این سفارش از ' . $brand . ' است، سفارش متعلق به یک Connection و در وضعیت processing است. ارسال دستی در صورت نیاز مجاز است.';
 		$state['canRetry']   = true;
-		$state['retryLabel'] = 'ارسال به موبو';
+		$state['retryLabel'] = 'ارسال به ' . $brand;
 		return $state;
 	}
 
@@ -13449,9 +13616,10 @@ class Mobo_Core_Checkout_Validator {
 			return;
 		}
 		$verified_absent = ! empty( $state['requiresVerifiedAbsent'] );
+		$brand           = isset( $state['brand'] ) && '' !== (string) $state['brand'] ? (string) $state['brand'] : self::site_brand();
 		$confirm = $verified_absent
-			? 'تأیید می‌کنم در موبو بررسی کرده‌ام و این سفارش/پرداخت ایجاد نشده است. ارسال مجدد انجام شود؟'
-			: ( ! empty( $state['confirmText'] ) ? (string) $state['confirmText'] : 'ارسال این سفارش به موبو انجام شود؟' );
+			? 'تأیید می‌کنم در ' . $brand . ' بررسی کرده‌ام و این سفارش/پرداخت ایجاد نشده است. ارسال مجدد انجام شود؟'
+			: ( ! empty( $state['confirmText'] ) ? (string) $state['confirmText'] : 'ارسال این سفارش به ' . $brand . ' انجام شود؟' );
 		$this->render_box_action(
 			'mobo_core_retry_mobo_order_submission',
 			$order_id,
@@ -13461,9 +13629,9 @@ class Mobo_Core_Checkout_Validator {
 			$verified_absent ? array( 'verified_absent' => '1' ) : array()
 		);
 		if ( ! empty( $state['remoteOrderId'] ) ) {
-			$inner  = '<p><label>شماره سفارش موبو که لغو کردید: <input type="number" data-mobo-name="remote_order_id" data-mobo-required="1" min="1" style="width:9em"></label></p>';
-			$inner .= '<p><label><input type="checkbox" data-mobo-name="mobo_confirm" value="1" data-mobo-required="1"> سفارش موبو #' . esc_html( (string) absint( $state['remoteOrderId'] ) ) . ' را در پنل موبو لغو کردم (اگر پرداخت شده بود، بازگشت وجه آن را در موبو پیگیری می‌کنم).</label></p>';
-			$this->render_box_action( 'mobo_core_confirm_remote_cancelled', $order_id, 'سفارش را در موبو لغو کردم', 'button', '', array(), $inner );
+			$inner  = '<p><label>شماره سفارش ' . esc_html( $brand ) . ' که لغو کردید: <input type="number" data-mobo-name="remote_order_id" data-mobo-required="1" min="1" style="width:9em"></label></p>';
+			$inner .= '<p><label><input type="checkbox" data-mobo-name="mobo_confirm" value="1" data-mobo-required="1"> سفارش ' . esc_html( $brand ) . ' #' . esc_html( (string) absint( $state['remoteOrderId'] ) ) . ' را در پنل ' . esc_html( $brand ) . ' لغو کردم (اگر پرداخت شده بود، بازگشت وجه آن را در ' . esc_html( $brand ) . ' پیگیری می‌کنم).</label></p>';
+			$this->render_box_action( 'mobo_core_confirm_remote_cancelled', $order_id, 'سفارش را در ' . $brand . ' لغو کردم', 'button', '', array(), $inner );
 		}
 	}
 
@@ -13537,10 +13705,11 @@ class Mobo_Core_Checkout_Validator {
 			return;
 		}
 		$order_id = absint( $order->get_id() );
-		echo '<p><strong>' . esc_html( self::COMPLETED_REVIEW_STATUS === $status ? 'این سفارش پیش از خرید از موبو «تکمیل‌شده» شد و منتظر تصمیم شماست.' : 'این سفارش برای خرید خودکار نگه داشته شد و منتظر تصمیم شماست.' ) . '</strong></p>';
+		$brand    = $this->order_brand( $order );
+		echo '<p><strong>' . esc_html( self::COMPLETED_REVIEW_STATUS === $status ? 'این سفارش پیش از خرید از ' . $brand . ' «تکمیل‌شده» شد و منتظر تصمیم شماست.' : 'این سفارش برای خرید خودکار نگه داشته شد و منتظر تصمیم شماست.' ) . '</strong></p>';
 		foreach ( array(
-			array( 'mobo_core_stale_order_send', 'ارسال به موبو', 'button button-primary', 'مطمئن هستید این سفارش قبلاً دستی در موبو ثبت نشده و اکنون باید خرید شود؟' ),
-			array( 'mobo_core_stale_order_dismiss', 'رد (ارسال نشود)', 'button', 'این سفارش هرگز خودکار به موبو ارسال نمی‌شود. ادامه می‌دهید؟' ),
+			array( 'mobo_core_stale_order_send', 'ارسال به ' . $brand, 'button button-primary', 'مطمئن هستید این سفارش قبلاً دستی در ' . $brand . ' ثبت نشده و اکنون باید خرید شود؟' ),
+			array( 'mobo_core_stale_order_dismiss', 'رد (ارسال نشود)', 'button', 'این سفارش هرگز خودکار به ' . $brand . ' ارسال نمی‌شود. ادامه می‌دهید؟' ),
 		) as $action ) {
 			$this->render_box_action( $action[0], $order_id, $action[1], $action[2], $action[3] );
 		}
@@ -13570,12 +13739,13 @@ class Mobo_Core_Checkout_Validator {
 		}
 
 		echo '<div id="mobo-order-admin-state">';
-		echo '<p><strong>وضعیت موبو:</strong> ' . esc_html( (string) $state['label'] ) . '</p>';
+		$brand = isset( $state['brand'] ) && '' !== (string) $state['brand'] ? (string) $state['brand'] : $this->order_brand( $order );
+		echo '<p><strong>' . esc_html( 'وضعیت ' . $brand . ':' ) . '</strong> ' . esc_html( (string) $state['label'] ) . '</p>';
 		if ( '' !== (string) $state['message'] ) {
 			echo '<p>' . esc_html( (string) $state['message'] ) . '</p>';
 		}
 		if ( ! empty( $state['requiresVerifiedAbsent'] ) ) {
-			echo '<p><strong>اقدام لازم:</strong> پیش از زدن «تأیید عدم ثبت در موبو و ارسال مجدد»، سفارش/پرداخت را در پنل موبو جستجو کنید. ارسال دوباره بدون این بررسی می‌تواند سفارش تکراری ایجاد کند.</p>';
+			echo '<p><strong>اقدام لازم:</strong> ' . esc_html( 'پیش از زدن «تأیید عدم ثبت در ' . $brand . ' و ارسال مجدد»، سفارش/پرداخت را در پنل ' . $brand . ' جستجو کنید.' ) . ' ارسال دوباره بدون این بررسی می‌تواند سفارش تکراری ایجاد کند.</p>';
 		}
 		$this->render_admin_order_action_form( $order_id, $state );
 		$this->render_held_order_actions( $order );
@@ -13596,10 +13766,10 @@ class Mobo_Core_Checkout_Validator {
 		echo '<p><strong>آخرین مرحله لاگ:</strong> ' . esc_html( $last_action ) . ' / HTTP: ' . esc_html( $last_http ) . '</p>';
 		if ( ! empty( $log_array ) ) {
 			echo '<textarea readonly onclick="this.select();" style="width:100%;min-height:220px;font-family:monospace;font-size:11px;direction:ltr;">' . esc_textarea( $copy ) . '</textarea>';
-			echo '<p class="description">این لاگ برای پشتیبانی است. فیلدهای حساس شناخته‌شده ماسک می‌شوند و body غیر JSON به‌صورت خام ذخیره نمی‌شود. پاک‌کردن لاگ، وضعیت ارسال/Retry guard یا شناسه سفارش موبو را تغییر نمی‌دهد.</p>';
+			echo '<p class="description">این لاگ برای پشتیبانی است. فیلدهای حساس شناخته‌شده ماسک می‌شوند و body غیر JSON به‌صورت خام ذخیره نمی‌شود. پاک‌کردن لاگ، وضعیت ارسال/Retry guard یا شناسه سفارش ' . esc_html( $brand ) . ' را تغییر نمی‌دهد.</p>';
 			$this->render_box_action( 'mobo_core_clear_mobo_order_log', $order_id, 'پاک کردن لاگ فنی', 'button', 'فقط لاگ فنی این سفارش پاک شود؟ وضعیت ارسال و guardهای ایمنی حفظ می‌شوند.' );
 		} else {
-			echo '<p class="description">برای این سفارش هنوز لاگ فنی موبو ثبت نشده است.</p>';
+			echo '<p class="description">' . esc_html( 'برای این سفارش هنوز لاگ فنی ' . $brand . ' ثبت نشده است.' ) . '</p>';
 		}
 		echo '</div></details></div>';
 	}

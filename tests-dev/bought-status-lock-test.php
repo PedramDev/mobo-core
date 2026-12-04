@@ -406,7 +406,7 @@ $dup = order_at( 5101, 60, array( '_mobo_order_submitted_at' => time() - 86400, 
 $GLOBALS['orders'][5101] = $dup;
 check( 880000001 === $dup->get_meta( '_mobo_order_id' ) && 0 === count( $dup->notes ), 'duplicate bound to local order #5001: NOT stripped on creation' );
 $cv->handle_order_status_changed( 5101, 'pending', 'processing', $dup );
-check( 'copied' === $dup->get_meta( '_mobo_order_bought_unproven' ) && ! isset( q_rows()['5101'] ) && false !== strpos( implode( ' ', $dup->notes ), 'با سفارش #5001 یکی است' ) && false !== strpos( implode( ' ', $dup->notes ), 'سفارش موبو 880000001 را در پنل موبو بررسی کنید' ), '...flagged with a note naming #5001 and the Mobo order 880000001 to check in the panel' );
+check( 'copied' === $dup->get_meta( '_mobo_order_bought_unproven' ) && ! isset( q_rows()['5101'] ) && false !== strpos( implode( ' ', $dup->notes ), 'با سفارش #5001 یکی است' ) && false !== strpos( implode( ' ', $dup->notes ), 'سفارش منبع 880000001 را در پنل منبع بررسی کنید' ), '...flagged with a note naming #5001 and the Mobo order 880000001 to check in the panel' );
 check( ! method_exists( $V, 'clear_copied_purchase' ) && ! method_exists( $V, 'handle_admin_clear_copied_purchase' ) && false === strpos( $src_hooks, 'mobo_core_clear_copied_purchase' ) && ! isset( q_rows()['5101'] ) && 880000001 === $dup->get_meta( '_mobo_order_id' ), '...no clear action exists (method, handler, route, button removed): the copy is never re-bought by the plugin' );
 /* A copy of a pre-binding order (purchase older than the copy): stripped only with the source in this store. */
 $dup2 = order_at( 5102, 60, array( '_mobo_order_submitted_at' => time() - 86400, '_mobo_order_submitted' => 'yes', '_mobo_order_id' => 880000007, '_mobo_order_submit_status' => 'success', '_mobo_revenue_ledger_v1' => array( 'orderId' => 4000 ) ) );
@@ -548,7 +548,7 @@ check( 'unproven' === $P_->invoke( $cv, $mig ) && 990001 === $mig->get_meta( '_m
 $cv->handle_order_status_changed( 8001, 'pending', 'processing', $mig );
 check( ! isset( q_rows()['8001'] ) && 990001 === $mig->get_meta( '_mobo_order_id' ), 'P1 ...never queued (no double purchase)' );
 $note = implode( ' ', $mig->notes );
-check( false !== strpos( $note, 'داده‌ی خرید این سفارش (سفارش موبو 990001) از داده‌های این فروشگاه ثابت نمی‌شود و خودکار خریده نمی‌شود' ) && false === strpos( $note, '#123' ) && false === strpos( $note, 'خریده نشده است' ), 'P1 ...the note never names the old store\'s order #123 and never says "this was not bought"' );
+check( false !== strpos( $note, 'داده‌ی خرید این سفارش (سفارش منبع 990001) از داده‌های این فروشگاه ثابت نمی‌شود و خودکار خریده نمی‌شود' ) && false === strpos( $note, '#123' ) && false === strpos( $note, 'خریده نشده است' ), 'P1 ...the note never names the old store\'s order #123 and never says "this was not bought"' );
 /* P2: REST import, dates reset to the import time, created_via 'rest-api', bound to the old id. */
 $mig2 = order_at( 8002, 30, array( '_mobo_order_submitted' => 'yes', '_mobo_order_id' => 990002, '_mobo_order_submit_status' => 'success', '_mobo_order_bought_for' => 124, '_mobo_order_submitted_at' => time() - 86400 * 40 ) );
 $mig2->created_via = 'rest-api'; $GLOBALS['orders'][8002] = $mig2;
@@ -679,7 +679,7 @@ check( '' === $ff->get_meta( '_mobo_order_bought_unproven' ) && '' === $ff->get_
 /* Stale "copied" flag of an earlier build whose proof is now unproven: reclassified with a correcting note. */
 $st = $mk( 225, 3600, $S + array( '_mobo_order_id' => 5055, '_mobo_order_bought_for' => 4444, '_mobo_order_bought_unproven' => 'copied', '_mobo_order_requires_review' => 'yes' ) );
 $fire( $st );
-check( 'unproven' === $st->get_meta( '_mobo_order_bought_unproven' ) && 1 === count( $st->notes ) && false !== strpos( $st->notes[0], 'اصلاح یادداشت قبلی: داده‌ی خرید این سفارش (سفارش موبو 5055) از داده‌های این فروشگاه ثابت نمی‌شود' ) && ! $clr( $st ), 'stale "copied" flag (bound order not in this store): reclassified unproven, correcting note' );
+check( 'unproven' === $st->get_meta( '_mobo_order_bought_unproven' ) && 1 === count( $st->notes ) && false !== strpos( $st->notes[0], 'اصلاح یادداشت قبلی: داده‌ی خرید این سفارش (سفارش منبع 5055) از داده‌های این فروشگاه ثابت نمی‌شود' ) && ! $clr( $st ), 'stale "copied" flag (bound order not in this store): reclassified unproven, correcting note' );
 /* S11: a lookup failure is no evidence: nothing stripped, flagged or cleared. */
 $q4();
 $s11 = $mk( 230, 86400 * 31, $S + array( '_mobo_order_id' => 5060, '_mobo_order_submitted_at' => time() - 86400 * 31 + 30 ) );
@@ -768,12 +768,12 @@ $pc = $mk( 1201, 3 * $D6, $pg->meta, 'admin' );
 $scan7();
 check( 'unproven' === $pg->get_meta( '_mobo_order_bought_unproven' ) && '' !== $pc->get_meta( '_mobo_order_bought_unproven' ) && 'yes' === $pg->get_meta( '_mobo_order_requires_review' ) && 'yes' === $pc->get_meta( '_mobo_order_requires_review' ) && ! $qd( 1200 ) && ! $qd( 1201 ), '(1) scan only: BOTH orders of a shared Mobo order are flagged (no silent "success"), nothing bought' );
 /* (3) notes: Mobo id in every variant; copy / original wording; a bound order named only if it carries the same Mobo order. */
-check( false !== strpos( implode( ' ', $pg->notes ), 'سفارش موبو 9300' ) && false !== strpos( implode( ' ', $pc->notes ), 'سفارش موبو 9300' ), '(3) both notes name Mobo order 9300' );
+check( false !== strpos( implode( ' ', $pg->notes ), 'سفارش منبع 9300' ) && false !== strpos( implode( ' ', $pc->notes ), 'سفارش منبع 9300' ), '(3) both notes name Mobo order 9300' );
 check( false !== strpos( implode( ' ', $pg->notes ), 'معلوم نیست کدام‌یک سفارش اصلی است' ) && false !== strpos( implode( ' ', $pc->notes ), 'به نظر می‌رسد این سفارش کپی #1200 است' ), '(3) the likely copy gets the copy wording; an unbound original that owns nothing provable gets the "unclear" wording' );
 $GLOBALS['orders'][124] = order_at( 124, 90 * $D6, array() ); // a local order #124 with NO Mobo purchase
 $im = $mk( 1210, 30, $S + array( '_mobo_order_id' => 9310, '_mobo_order_bought_for' => 124, '_mobo_order_submitted_at' => time() - 40 * $D6 ), 'rest-api' );
 $fire( $im );
-check( false === strpos( implode( ' ', $im->notes ), '#124' ) && false !== strpos( implode( ' ', $im->notes ), 'سفارش موبو 9310' ), '(3) an import bound to old id 124: the unrelated local #124 (no same Mobo order) is never named' );
+check( false === strpos( implode( ' ', $im->notes ), '#124' ) && false !== strpos( implode( ' ', $im->notes ), 'سفارش منبع 9310' ), '(3) an import bound to old id 124: the unrelated local #124 (no same Mobo order) is never named' );
 /* (6) a trashed source still shares the Mobo order: the copy is not silently proven. */
 $GLOBALS['orders'] = array(); $q4();
 $tsrc = $mk( 1220, 30 * $D6, $S + array( '_mobo_order_id' => 9320 ), 'checkout', 'trash' );
@@ -852,7 +852,7 @@ $tg = $mk( 350, 30 * $D6, $S + array( '_mobo_order_id' => 9410, '_mobo_order_sub
 $tt = $mk( 351, 3 * $D6, $tg->meta, 'admin', 'trash' );
 $scan7();
 check( 'unproven' === $tg->get_meta( '_mobo_order_bought_unproven' ) && '' === $tt->get_meta( '_mobo_order_bought_unproven' ) && 0 === count( $tt->notes ), '(3) genuine order sharing only with a trashed copy: it stays unproven (flagged); the trashed copy is not flagged / noted' );
-check( false !== strpos( implode( ' ', $tg->notes ), 'حذف دائمی #351 یا بررسی سفارش موبو 9410 در پنل موبو این وضعیت را برطرف می‌کند (پس از حذف، با به‌روزرسانی بعدی این سفارش یا باز کردن دوباره همین صفحه)' ), '(3) ...its note explains: permanently deleting #351 (effective after the next order update / page view) or checking Mobo order 9410 resolves it' );
+check( false !== strpos( implode( ' ', $tg->notes ), 'حذف دائمی #351 یا بررسی سفارش منبع 9410 در پنل منبع این وضعیت را برطرف می‌کند (پس از حذف، با به‌روزرسانی بعدی این سفارش یا باز کردن دوباره همین صفحه)' ), '(3) ...its note explains: permanently deleting #351 (effective after the next order update / page view) or checking Mobo order 9410 resolves it' );
 /* (4) "likely original" only when the order owns the purchase independently (own record) and the time says original. */
 $GLOBALS['orders'] = array(); $q4();
 $lo = $mk( 360, 30 * $D6, $S + array( '_mobo_order_id' => 9420, '_mobo_order_submitted_at' => time() - 30 * $D6 + 30, '_mobo_revenue_ledger_v1' => array( 'orderId' => 360 ) ), 'checkout', 'completed' );
