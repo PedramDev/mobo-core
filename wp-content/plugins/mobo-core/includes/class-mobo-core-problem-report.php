@@ -191,7 +191,7 @@ final class Mobo_Core_Problem_Report {
 	/** Read-only admin list «مشکلات حل‌نشده» (rendered inside the existing health page). */
 	public static function render_admin_list() {
 		$items = self::open_items( 100 );
-		echo '<div class="mobo-card"><div class="mobo-card-head"><h2>مشکلات حل‌نشده</h2><p>مواردی که افزونه نتوانست خودکار اصلاح کند. همین فهرست برای پنل موبو هم گزارش می‌شود.</p></div>';
+		echo '<div class="mobo-card"><div class="mobo-card-head"><h2>مشکلات حل‌نشده</h2><p>مواردی که افزونه نتوانست خودکار اصلاح کند. همین فهرست برای پنل مدیریت مرکزی هم گزارش می‌شود.</p></div>';
 		if ( empty( $items ) ) {
 			echo '<p>موردی ثبت نشده است.</p></div>';
 			return;

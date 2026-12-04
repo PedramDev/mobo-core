@@ -109,7 +109,7 @@ class Mobo_Core_SMS_Notifications {
 
 			$client = $this->get_pwsms_client();
 			if ( is_wp_error( $client ) ) {
-				$this->add_order_note( $order, 'ارسال پیامک موبو انجام نشد؛ پیکربندی درگاه در دسترس نیست [' . substr( sanitize_key( (string) $client->get_error_code() ), 0, 64 ) . '].' );
+				$this->add_order_note( $order, 'ارسال پیامک سفارش انجام نشد؛ پیکربندی درگاه در دسترس نیست [' . substr( sanitize_key( (string) $client->get_error_code() ), 0, 64 ) . '].' );
 				return $client;
 			}
 
@@ -117,22 +117,22 @@ class Mobo_Core_SMS_Notifications {
 			$template   = trim( (string) $config['template'] );
 
 			if ( empty( $recipients ) ) {
-				$this->add_order_note( $order, 'ارسال پیامک موبو انجام نشد: برای نوع سفارش «' . $this->get_scenario_label( $scenario ) . '» شماره گیرنده معتبر تنظیم نشده است.' );
+				$this->add_order_note( $order, 'ارسال پیامک سفارش انجام نشد: برای نوع سفارش «' . $this->get_scenario_label( $scenario ) . '» شماره گیرنده معتبر تنظیم نشده است.' );
 				return new WP_Error( 'mobo_core_sms_empty_recipients', 'SMS recipients are empty or invalid after normalization.' );
 			}
 
 			if ( '' === $template ) {
-				$this->add_order_note( $order, 'ارسال پیامک موبو انجام نشد: برای نوع سفارش «' . $this->get_scenario_label( $scenario ) . '» متن/الگوی پیامک تنظیم نشده است.' );
+				$this->add_order_note( $order, 'ارسال پیامک سفارش انجام نشد: برای نوع سفارش «' . $this->get_scenario_label( $scenario ) . '» متن/الگوی پیامک تنظیم نشده است.' );
 				return new WP_Error( 'mobo_core_sms_empty_template', 'SMS template is empty.' );
 			}
 
 			$message = $this->render_template( $template, $order, $scenario, $client );
 			if ( is_wp_error( $message ) ) {
-				$this->add_order_note( $order, 'ارسال پیامک موبو انجام نشد؛ آماده‌سازی متن ناموفق بود [' . substr( sanitize_key( (string) $message->get_error_code() ), 0, 64 ) . '].' );
+				$this->add_order_note( $order, 'ارسال پیامک سفارش انجام نشد؛ آماده‌سازی متن ناموفق بود [' . substr( sanitize_key( (string) $message->get_error_code() ), 0, 64 ) . '].' );
 				return $message;
 			}
 			if ( '' === trim( $message ) ) {
-				$this->add_order_note( $order, 'ارسال پیامک موبو انجام نشد: خروجی متن/الگوی پیامک خالی شد.' );
+				$this->add_order_note( $order, 'ارسال پیامک سفارش انجام نشد: خروجی متن/الگوی پیامک خالی شد.' );
 				return new WP_Error( 'mobo_core_sms_empty_message', 'Rendered SMS message is empty.' );
 			}
 
@@ -152,7 +152,7 @@ class Mobo_Core_SMS_Notifications {
 
 			$send = $this->dispatch_sms( $client, $recipients, $message, $order->get_id(), 'mobo_core_sms_send_failed' );
 			if ( is_wp_error( $send ) ) {
-				$this->add_order_note( $order, 'ارسال پیامک موبو ناموفق/نامطمئن بود؛ تکرار خودکار متوقف شد [' . substr( sanitize_key( (string) $send->get_error_code() ), 0, 64 ) . '].' );
+				$this->add_order_note( $order, 'ارسال پیامک سفارش ناموفق/نامطمئن بود؛ تکرار خودکار متوقف شد [' . substr( sanitize_key( (string) $send->get_error_code() ), 0, 64 ) . '].' );
 				return $send;
 			}
 
@@ -164,7 +164,7 @@ class Mobo_Core_SMS_Notifications {
 				/* The already-persisted fence intentionally remains in storage. */
 				return new WP_Error( 'mobo_core_sms_success_commit_uncertain', 'SMS gateway accepted the request, but the final sent marker could not be committed. Automatic replay remains blocked.' );
 			}
-			$this->add_order_note( $order, 'پیامک موبو برای نوع سفارش «' . $this->get_scenario_label( $scenario ) . '» به این شماره ها توسط درگاه پذیرفته شد: ' . implode( ', ', $recipients ) );
+			$this->add_order_note( $order, 'پیامک برای نوع سفارش «' . $this->get_scenario_label( $scenario ) . '» به این شماره ها توسط درگاه پذیرفته شد: ' . implode( ', ', $recipients ) );
 			return true;
 		} finally {
 			if ( class_exists( 'Mobo_Core_Lock' ) && 'no-lock' !== $lock ) {

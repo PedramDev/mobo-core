@@ -618,7 +618,7 @@ $probe = static function ( $action, $writes, $ajax = false ) {
 	$_REQUEST = array( 'action' => $action ); Mobo_Core_Migration::$writes = $writes; $GLOBALS['t_ajax'] = $ajax;
 	try { ( new T_Admin_Guard_Probe() )->guard_connection_scoped_admin_actions(); return 'pass'; } catch ( RuntimeException $e ) { return $e->getMessage(); } finally { $_REQUEST = array(); $GLOBALS['t_ajax'] = false; }
 };
-t_check( 0 === strpos( $probe( 'mobo_core_start_sync', false ), 'die:409:ارتقای پایگاه داده موبو هنوز در حال انجام است' ), 'upgrade window: manual sync start refused (409, Persian reason) before any handler runs' );
+t_check( 0 === strpos( $probe( 'mobo_core_start_sync', false ), 'die:409:ارتقای پایگاه داده پلاگین هنوز در حال انجام است' ), 'upgrade window: manual sync start refused (409, Persian reason) before any handler runs' );
 foreach ( array( 'mobo_core_start_repair', 'mobo_core_sync_categories', 'mobo_core_start_reprice', 'mobo_core_data_health_apply', 'mobo_core_resync_product', 'mobo_core_price_holds', 'mobo_core_reset_reprice', 'mobo_core_reset_recategorize' ) as $act ) {
 	t_check( 0 === strpos( $probe( $act, false ), 'die:409:' ), '...refused: ' . $act );
 }

@@ -1199,7 +1199,7 @@ class Mobo_Core_Image_Refresh_Service {
 		}
 
 		if ( ! $this->is_mobo_attachment( $attachment_id ) ) {
-			return array( 'deleted' => false, 'outcome' => 'blocked', 'message' => 'تصویر قدیمی به عنوان تصویر موبو ثبت نشده است.', 'referenceMigration' => $migration_result );
+			return array( 'deleted' => false, 'outcome' => 'blocked', 'message' => 'تصویر قدیمی توسط این افزونه ثبت نشده است.', 'referenceMigration' => $migration_result );
 		}
 
 		/* Permanent deletion (and the reference rewrite that precedes it) requires

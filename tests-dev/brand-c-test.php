@@ -4,9 +4,10 @@
  * Source brand (Mobo_Core_Source_Brand) instead of a hard-coded «موبو».
  *
  * Proves:
- *   - no «موبو» is left in group C files except the listed exclusions (plugin /
- *     platform / vendor-support names, admin menu paths, identifiers, dead code,
- *     customer-facing SMS text, the runtime-less 32-bit guard);
+ *   - no «موبو» is left in group C files except the listed exclusions (stored /
+ *     compared identifiers, Portal-hashed labels, dead code, customer-facing SMS
+ *     labels); the plugin's own name, menu paths, notice prefixes and the vendor
+ *     support team use neutral wording (owner decision, 10.34.86);
  *   - the brand call is used where the texts were replaced;
  *   - a few label builders really show the Connection's brand.
  *
@@ -36,40 +37,32 @@ $inc = dirname( __DIR__ ) . '/wp-content/plugins/mobo-core/includes/';
 $M   = 'موبو';
 
 /* ------------------------------------------------------------------ */
-echo "[1] no admin-facing «موبو» left outside the listed exclusions\n";
+echo "[1] no «موبو» left outside the listed exclusions\n";
+
+/* 10.34.86 owner decision: the plugin's own name «موبو» is neutral wording («همگام‌سازی منبع»,
+ * «پلاگین», «این افزونه»), the vendor support team is «پشتیبانی پلاگین». What remains is only
+ * matched/stored identifiers, Portal-hashed labels, undecided customer-facing texts and dead code. */
 
 /* Whole files left as they are (reason in the value). */
 $whole_file = array(
-	'class-mobo-core-shipping-wizard.php'   => 'retired: never instantiated, apply() returns early; 646 is a compared old default',
-	'class-mobo-core-sms-notifications.php' => 'scenario labels feed {mobo_order_type_label} in SMS that may go to customers; «پیامک موبو» names the plugin SMS feature',
-	'class-mobo-core-platform-guard.php'    => '32-bit mode: only this class runs, no Connection/brand runtime',
+	'class-mobo-core-shipping-wizard.php' => 'retired: never instantiated, apply() returns early; 646 is a compared old default',
 );
 
-/* Exact substrings left on purpose, per file. */
+/* Exact substrings left on purpose, per file; each must still exist (exact list). */
 $allowed = array(
-	'_all' => array( 'موبوکور', 'پشتیبانی موبو', 'افزونه موبو', '«موبو ← ' ),
 	'class-mobo-core-automatic-shipping.php' => array(
-		"'محصولات موبو'", "'ایران - ارسال موبو'",              /* identifiers (zone name is compared) */
-		'هیچ روش یا Zone موبویی', 'روش‌های حمل‌ونقل قدیمی موبو', /* plugin-owned legacy objects */
+		"'محصولات موبو'", "'ایران - ارسال موبو'",              /* identifiers stored in the DB and compared */
 		'به Zone موبو منتقل', '%1$d روش موبو در', 'Instance موبو جدید', 'Instance موبو بروزرسانی', /* unreachable legacy installer */
-		'برای محصولات غیرموبویی', 'کلاس مجازی محصولات موبو', "'روش ارسال موبو #'",
+		'برای محصولات غیرموبویی', 'کلاس مجازی محصولات موبو', "'روش ارسال موبو #'", /* only called by the unreachable installer */
 	),
-	'class-mobo-core-clone-guard.php'          => array( 'هنگام اتصال به موبو (%s)', 'از پنل موبو دوباره Provision' ),
-	'class-mobo-core-image-refresh-automation.php' => array( "esc_html( 'موبو:' )" ),
-	'class-mobo-core-image-refresh-service.php'    => array( 'به عنوان تصویر موبو ثبت نشده' ),
-	'class-mobo-core-money-legacy-mode.php'    => array( "esc_html( 'موبو:' )" ),
-	'class-mobo-core-post-upgrade-catchup.php' => array( "'موبو: این سفارش", "'موبو: شناسه آیتم‌های", "'موبو: سفارش‌های زیر" ),
-	'class-mobo-core-pricing-legacy-semantics.php' => array( '<strong>موبو: قیمت‌های فعلی', '<strong>موبو: قیمت‌گذاری پویا' ),
-	'class-mobo-core-problem-report.php'       => array( 'برای پنل موبو هم گزارش' ),
-	'class-mobo-core-product-sync.php'         => array( 'نگه‌داشتن: موبو ← بازیابی Revision' ),
-	'class-mobo-core-revision-recovery-admin.php' => array( 'تومان)، موبو قیمت جدید را اعمال نمی‌کند' ),
-	'class-mobo-core-settings.php'             => array( "'محصولات موبو و سایر محصولات فروشگاه باید در دو سفارش جداگانه ثبت شوند.'", "'ثبت خودکار سفارش موبو',", "'نگاشت آدرس موبو'," ),
-	'class-mobo-core-storage-backfill.php'     => array( "'موبو: انتقال محصولات" ),
-	'class-mobo-core-stuck-variable-detector.php' => array( '<strong>موبو: ' ),
-	'class-mobo-core-support-admin.php'        => array( '<strong>موبو نتوانست با حساب منبع شما وارد شود.' ),
-	'class-mobo-core-upgrade-coordinator.php'  => array( '<strong>موبو: همگام‌سازی' ),
-	'class-wc-mobo-core-shipping-method.php'   => array( 'روش ارسال قدیمی موبو' ),
-	'mobo-core.php'                            => array( '>تنظیمات موبو</a>' ),
+	'class-mobo-core-settings.php'           => array(
+		"'محصولات موبو و سایر محصولات فروشگاه باید در دو سفارش جداگانه ثبت شوند.'", /* old default, compared in shipping-wizard */
+		"'ثبت خودکار سفارش موبو',", "'نگاشت آدرس موبو',",                          /* Portal settings labels feed settingsHash */
+	),
+	'class-mobo-core-sms-notifications.php'  => array(
+		"'سفارش غیر موبو',", "'سفارش فقط محصولات موبو',", "'سفارش ترکیبی موبو و غیرموبو',", /* customer SMS labels (undecided) */
+	),
+	'class-wc-mobo-core-shipping-method.php' => array( "'روش ارسال قدیمی موبو (غیرفعال)'", "'روش ارسال قدیمی موبو'" ), /* retired method */
 );
 $other_groups = array(
 	'class-mobo-core-admin.php', 'class-mobo-core-checkout-validator.php',
@@ -78,17 +71,23 @@ $other_groups = array(
 $files = glob( $inc . '*.php' );
 $files[] = dirname( $inc ) . '/mobo-core.php';
 $leftover = array();
+$missing  = array();
 foreach ( $files as $path ) {
 	$base = basename( $path );
 	if ( in_array( $base, $other_groups, true ) || isset( $whole_file[ $base ] ) ) {
 		continue;
 	}
-	$src = (string) file_get_contents( $path );
+	$src   = (string) file_get_contents( $path );
+	$strip = isset( $allowed[ $base ] ) ? $allowed[ $base ] : array();
+	foreach ( $strip as $needle ) {
+		if ( 1 !== substr_count( $src, $needle ) ) {
+			$missing[] = $base . ': ' . $needle;
+		}
+	}
 	if ( false === strpos( $src, $M ) ) {
 		continue;
 	}
-	$strip = array_merge( $allowed['_all'], isset( $allowed[ $base ] ) ? $allowed[ $base ] : array() );
-	$rest  = str_replace( $strip, '', $src );
+	$rest = str_replace( $strip, '', $src );
 	foreach ( explode( "\n", $rest ) as $i => $line ) {
 		if ( false !== strpos( $line, $M ) ) {
 			$leftover[] = $base . ':' . ( $i + 1 );
@@ -96,9 +95,44 @@ foreach ( $files as $path ) {
 	}
 }
 check( 'no unlisted «موبو» in group C files' . ( $leftover ? ' (' . implode( ', ', $leftover ) . ')' : '' ), empty( $leftover ) );
+check( 'every listed exclusion still exists exactly once' . ( $missing ? ' (' . implode( ' | ', $missing ) . ')' : '' ), empty( $missing ) );
 foreach ( $whole_file as $base => $why ) {
 	check( "whole-file exclusion still exists: $base", file_exists( $inc . $base ) );
 }
+$sw_src = (string) file_get_contents( $inc . 'class-mobo-core-shipping-wizard.php' );
+check( 'shipping wizard (dead code) keeps exactly its 10 old lines', 10 === count( preg_grep( '/موبو/u', explode( "\n", $sw_src ) ) ) );
+
+/* Neutral wording now used for the plugin's own name and the vendor support team. */
+$neutral = array(
+	'class-mobo-core-support-access.php'          => array( "const DISPLAY_NAME   = 'پشتیبانی پلاگین';", "'افزونه نتوانست با حساب منبع شما وارد شود.'" ),
+	'class-mobo-core-support-admin.php'           => array( '<strong>افزونه نتوانست با حساب منبع شما وارد شود.', 'ارسال امن برای پشتیبانی پلاگین' ),
+	'class-mobo-core-rest-controller.php'         => array( '<title>ورود پشتیبانی پلاگین</title>', 'از پشتیبانی پلاگین لینک جدید بخواهید' ),
+	'class-mobo-core-store-currency-guard.php'    => array( "'رفتن به «همگام‌سازی منبع ← قیمت‌گذاری»'" ),
+	'class-mobo-core-image-refresh-automation.php' => array( '«همگام‌سازی منبع ← تنظیمات پیشرفته ← نوسازی تصاویر»' ),
+	'class-mobo-core-product-sync.php'            => array( 'نگه‌داشتن: همگام‌سازی منبع ← بازیابی Revision' ),
+	'class-mobo-core-clone-guard.php'             => array( 'هنگام اتصال مرکزی (%s)', 'از پنل مدیریت مرکزی دوباره Provision' ),
+	'class-mobo-core-problem-report.php'          => array( 'برای پنل مدیریت مرکزی هم گزارش' ),
+	'class-mobo-core-platform-guard.php'          => array( '<strong>فروش محصولات منبع متوقف شده است.</strong>', 'یا با پشتیبانی پلاگین تماس بگیرید' ),
+	'class-mobo-core-sms-notifications.php'       => array( "'ارسال پیامک سفارش انجام نشد" ),
+	'class-mobo-core-money-legacy-mode.php'       => array( "'<div class=\"notice notice-%1\$s\"><p>%2\$s</p></div>', esc_attr( \$notice['type'] ), esc_html( \$notice['text'] )" ),
+	'class-mobo-core-upgrade-coordinator.php'     => array( '<strong>همگام‌سازی و ثبت سفارش در ' ),
+);
+foreach ( $neutral as $base => $needles ) {
+	$src = (string) file_get_contents( $inc . $base );
+	foreach ( $needles as $needle ) {
+		check( "neutral wording in $base: " . mb_substr( $needle, 0, 50 ), false !== strpos( $src, $needle ) );
+	}
+}
+$main = (string) file_get_contents( dirname( $inc ) . '/mobo-core.php' );
+check( 'plugin action link and network-activation message are neutral', false !== strpos( $main, '" dir="rtl">تنظیمات</a>' ) && false !== strpos( $main, "'این افزونه برای شبکه (Network Activate)" ) && false !== strpos( $main, 'Plugin Name: Mobo Core' ) );
+$prefix_left = array();
+foreach ( $files as $path ) {
+	$src = (string) file_get_contents( $path );
+	if ( preg_match( '/[\'">]\s*موبو(کور)?:/u', $src ) || false !== strpos( $src, 'موبوکور' ) ) {
+		$prefix_left[] = basename( $path );
+	}
+}
+check( 'no «موبو:» / «موبوکور» prefix left in any plugin file' . ( $prefix_left ? ' (' . implode( ', ', $prefix_left ) . ')' : '' ), empty( $prefix_left ) );
 
 /* ------------------------------------------------------------------ */
 echo "[2] the brand call is used where texts were replaced\n";

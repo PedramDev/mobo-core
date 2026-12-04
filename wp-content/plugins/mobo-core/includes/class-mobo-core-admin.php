@@ -348,8 +348,8 @@ class Mobo_Core_Admin {
 	 */
 	public function register_menu() {
 		add_menu_page(
-			'موبو',
-			'موبو',
+			'همگام‌سازی منبع',
+			'همگام‌سازی منبع',
 			'manage_options',
 			self::MENU_SLUG,
 			array( $this, 'render' ),
@@ -362,7 +362,7 @@ class Mobo_Core_Admin {
 			$menu_slug = 'dashboard' === $tab ? self::MENU_SLUG : self::MENU_SLUG . '&tab=' . $tab;
 			add_submenu_page(
 				self::MENU_SLUG,
-				$label . ' موبو',
+				'dashboard' === $tab ? $label . ' — همگام‌سازی منبع' : $label,
 				$label,
 				'manage_options',
 				$menu_slug,
@@ -372,7 +372,7 @@ class Mobo_Core_Admin {
 
 		add_submenu_page(
 			self::MENU_SLUG,
-			'تنظیمات پیشرفته موبو',
+			'تنظیمات پیشرفته',
 			'تنظیمات پیشرفته',
 			'manage_options',
 			self::MENU_SLUG . '&view=advanced&tab=filters',
@@ -437,7 +437,7 @@ class Mobo_Core_Admin {
 		$wp_admin_bar->add_node(
 			array(
 				'id'    => 'mobo-core',
-				'title' => '<span class="ab-icon dashicons-update-alt" aria-hidden="true"></span><span class="ab-label">موبو</span>',
+				'title' => '<span class="ab-icon dashicons-update-alt" aria-hidden="true"></span><span class="ab-label">همگام‌سازی منبع</span>',
 				'href'  => $this->admin_page_url(),
 				'meta'  => array( 'class' => 'mobo-core-admin-bar' ),
 			)
@@ -1360,7 +1360,7 @@ class Mobo_Core_Admin {
 			'sms'         => array( 'پیامک', 'مدیریت پیامک سفارش و هشدار موجودی کیف پول.' ),
 			'health'      => array( 'سلامت سایت', 'بررسی پیش‌نیازهای فنی اثرگذار بر اجرای MoboCore.' ),
 			'data-health' => array( 'سلامت داده', 'یافتن و ترمیم امن داده‌های خراب‌شده محصولات، با پیش‌نمایش، پشتیبان و امکان بازگردانی.' ),
-			'support'     => array( 'پشتیبانی', 'دسترسی امن پشتیبانی موبو بدون رد و بدل کردن رمز عبور، و بررسی مواردی که باید قبل از پشتیبانی اصلاح شوند.' ),
+			'support'     => array( 'پشتیبانی', 'دسترسی امن پشتیبانی پلاگین بدون رد و بدل کردن رمز عبور، و بررسی مواردی که باید قبل از پشتیبانی اصلاح شوند.' ),
 		);
 		$page_heading = isset( $page_titles[ $active_tab ] ) ? $page_titles[ $active_tab ] : $page_titles['dashboard'];
 
@@ -1390,7 +1390,7 @@ class Mobo_Core_Admin {
 			<?php $this->render_notices(); ?>
 
 
-			<nav class="mobo-tabs <?php echo $advanced_view ? 'mobo-tabs--advanced' : ''; ?>" aria-label="زبانه‌های تنظیمات موبو">
+			<nav class="mobo-tabs <?php echo $advanced_view ? 'mobo-tabs--advanced' : ''; ?>" aria-label="زبانه‌های تنظیمات">
 				<?php $nav_items = $advanced_view ? $this->get_advanced_navigation_items() : $this->get_admin_navigation_items( false ); ?>
 				<?php foreach ( $nav_items as $tab => $label ) : ?>
 					<?php $this->tab_link( $tab, $label, $active_tab ); ?>
@@ -2509,7 +2509,7 @@ class Mobo_Core_Admin {
 			$webhook_label = 'نیازمند بررسی';
 			$webhook_state = 'danger';
 		} elseif ( 'stale' === $webhook_tile ) {
-			$webhook_label = 'آخرین تأیید بیش از ۷ روز پیش بوده؛ تست تازه‌ای از موبو ثبت نشده';
+			$webhook_label = 'آخرین تأیید بیش از ۷ روز پیش بوده؛ تست تازه‌ای از سرویس مرکزی ثبت نشده';
 			$webhook_state = 'warning';
 		} elseif ( 'valid' === $webhook_tile ) {
 			$webhook_label = 'تأیید شده';
@@ -3123,7 +3123,7 @@ class Mobo_Core_Admin {
 					<div class="mobo-fields-grid">
 						<?php $this->bool_field( 'بروزرسانی تصاویر محصول', 'global_update_images', false, '', 'اگر روشن باشد، تصاویر جدید یا تغییرکرده در صف مستقل تصویر دریافت و بروزرسانی می‌شوند.' ); ?>
 						<?php $this->cache_integration_mode_field(); ?>
-						<?php $this->bool_field( 'پیش‌بارگذاری صفحه محصول بعد از بروزرسانی', 'mobo_core_cache_warmup_enabled', false, '', 'اختیاری و به‌طور پیش‌فرض خاموش. بعد از تغییر محصول، صفحه همان محصول یک‌بار در پس‌زمینه باز می‌شود تا کش آن برای بازدید بعدی آماده باشد. این کار فقط در اجرای پس‌زمینه موبو، با فاصله و تعداد محدود انجام می‌شود و هنگام فشار روی هاست یا تغییرات انبوه قیمت متوقف می‌شود. اگر Preload افزونه کش (مثل WP Rocket) روشن است، معمولاً به این گزینه نیازی ندارید.' ); ?>
+						<?php $this->bool_field( 'پیش‌بارگذاری صفحه محصول بعد از بروزرسانی', 'mobo_core_cache_warmup_enabled', false, '', 'اختیاری و به‌طور پیش‌فرض خاموش. بعد از تغییر محصول، صفحه همان محصول یک‌بار در پس‌زمینه باز می‌شود تا کش آن برای بازدید بعدی آماده باشد. این کار فقط در اجرای پس‌زمینه افزونه، با فاصله و تعداد محدود انجام می‌شود و هنگام فشار روی هاست یا تغییرات انبوه قیمت متوقف می‌شود. اگر Preload افزونه کش (مثل WP Rocket) روشن است، معمولاً به این گزینه نیازی ندارید.' ); ?>
 						<div class="mobo-field">
 							<label for="mobo_core_cache_warmup_policy">سیاست انتخاب محصولات برای Warmup</label>
 							<select id="mobo_core_cache_warmup_policy" name="mobo_core_cache_warmup_policy">
@@ -3140,7 +3140,7 @@ class Mobo_Core_Admin {
 			<details class="mobo-admin-details mobo-product-technical-notes">
 				<summary>جزئیات فنی همگام‌سازی و کش</summary>
 				<div class="mobo-admin-details__body mobo-product-notes">
-					<div class="mobo-note">تغییرات محصول طوری پردازش می‌شوند که همگام‌سازی اصلی منتظر دانلود تصویر یا آماده‌شدن کش نماند. در حالت امن، کش صفحه خود محصول (حداکثر ۲۵ صفحه در هر درخواست) تازه می‌شود؛ در تغییرات انبوه (مثلاً تغییر قیمت هزاران محصول از منبع) همه صفحات در یک صف تجمیعی قرار می‌گیرند و به‌صورت محدود و مرحله‌ای پاک‌سازی می‌شوند. صفحات فروشگاه، دسته‌ها و برچسب‌ها طبق فاصله انتخاب‌شده پاک‌سازی می‌شوند. موبو هرگز کل کش سایت را پاک نمی‌کند و Preload یا RUCSS افزونه WP Rocket را مستقیماً اجرا نمی‌کند.</div>
+					<div class="mobo-note">تغییرات محصول طوری پردازش می‌شوند که همگام‌سازی اصلی منتظر دانلود تصویر یا آماده‌شدن کش نماند. در حالت امن، کش صفحه خود محصول (حداکثر ۲۵ صفحه در هر درخواست) تازه می‌شود؛ در تغییرات انبوه (مثلاً تغییر قیمت هزاران محصول از منبع) همه صفحات در یک صف تجمیعی قرار می‌گیرند و به‌صورت محدود و مرحله‌ای پاک‌سازی می‌شوند. صفحات فروشگاه، دسته‌ها و برچسب‌ها طبق فاصله انتخاب‌شده پاک‌سازی می‌شوند. افزونه هرگز کل کش سایت را پاک نمی‌کند و Preload یا RUCSS افزونه WP Rocket را مستقیماً اجرا نمی‌کند.</div>
 					<div class="mobo-note">در این نسخه محتوای توضیحی/caption از منبع همگام‌سازی نمی‌شود. محصول یا تنوعی که داخل سطل زباله باشد نیز به‌طور خودکار بازیابی یا منتشر نمی‌شود.</div>
 				</div>
 			</details>
@@ -3408,7 +3408,7 @@ class Mobo_Core_Admin {
 
 						<div data-mobo-ui-group="auto-order">
 							<?php $this->bool_field( 'تکمیل خودکار سفارش‌هایی که همه اقلامشان از ' . $brand . ' است، بعد از ثبت موفق', 'mobo_core_mobo_order_auto_complete_enabled' ); ?>
-							<?php $this->bool_field( 'بررسی اختلاف قیمت قبل از خرید خودکار', 'mobo_core_source_price_guard_enabled', false, '', 'پیش از پرداخت، قیمت هر عدد در سبد Source با قیمت همگام‌شده مقایسه می‌شود. قیمت ارزان‌تر (تا نصف) خودکار پرداخت می‌شود؛ قیمت گران‌تر از حد مجاز سفارش را به بررسی دستی می‌برد. فقط اگر قالب قیمت Source ناسازگار است و پشتیبانی موبو تأیید کرده، خاموش کنید.', '1' ); ?>
+							<?php $this->bool_field( 'بررسی اختلاف قیمت قبل از خرید خودکار', 'mobo_core_source_price_guard_enabled', false, '', 'پیش از پرداخت، قیمت هر عدد در سبد Source با قیمت همگام‌شده مقایسه می‌شود. قیمت ارزان‌تر (تا نصف) خودکار پرداخت می‌شود؛ قیمت گران‌تر از حد مجاز سفارش را به بررسی دستی می‌برد. فقط اگر قالب قیمت Source ناسازگار است و پشتیبانی پلاگین تأیید کرده، خاموش کنید.', '1' ); ?>
 							<?php $this->int_field( 'حد مجاز گران‌تر بودن قیمت Source / درصد', 'mobo_core_source_price_tolerance_percent', 0, 20, 0 ); ?>
 							<?php $this->int_field( 'حداکثر سن سفارش برای خرید خودکار / ساعت (قدیمی‌ترها برای تأیید مدیر نگه داشته می‌شوند)', 'mobo_core_order_auto_submit_max_age_hours', 1, 720, 48 ); ?>
 							<div class="mobo-field">
@@ -4727,7 +4727,7 @@ type:{mobo_order_type_label}</textarea>
 		sort( $extensions, SORT_NATURAL | SORT_FLAG_CASE );
 
 		echo '<!doctype html><html lang="fa" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">';
-		echo '<title>جزئیات محیط PHP - موبو</title><style>body{font-family:Tahoma,Arial,sans-serif;margin:24px;line-height:1.8;color:#1d2327}table{border-collapse:collapse;width:100%;max-width:960px}th,td{border:1px solid #dcdcde;padding:8px 10px;text-align:right;vertical-align:top}th{width:260px;background:#f6f7f7}code{direction:ltr;unicode-bidi:embed}.wrap{max-width:1100px;margin:auto}.note{background:#f6f7f7;padding:12px 16px;border-right:4px solid #2271b1}</style></head><body><div class="wrap">';
+		echo '<title>جزئیات محیط PHP</title><style>body{font-family:Tahoma,Arial,sans-serif;margin:24px;line-height:1.8;color:#1d2327}table{border-collapse:collapse;width:100%;max-width:960px}th,td{border:1px solid #dcdcde;padding:8px 10px;text-align:right;vertical-align:top}th{width:260px;background:#f6f7f7}code{direction:ltr;unicode-bidi:embed}.wrap{max-width:1100px;margin:auto}.note{background:#f6f7f7;padding:12px 16px;border-right:4px solid #2271b1}</style></head><body><div class="wrap">';
 		echo '<h1>جزئیات امن محیط PHP</h1><p class="note">این صفحه عمداً phpinfo() کامل، مسیرهای فایل، Environment Variables، Headerها و مقادیر حساس را نمایش نمی‌دهد.</p><table>';
 		foreach ( $settings as $label => $value ) {
 			echo '<tr><th>' . esc_html( $label ) . '</th><td><code>' . esc_html( (string) $value ) . '</code></td></tr>';
@@ -5548,7 +5548,7 @@ type:{mobo_order_type_label}</textarea>
 				<div class="mobo-card mobo-card-wide">
 					<div class="mobo-card-head">
 						<h2>اجرای خودکار / کران واقعی</h2>
-						<p>مسیر اصلی و مطمئن برای اجرای صف‌ها، Cron واقعی با فایل PHP داخل پلاگین است. برای اجرای مطمئن، Cron موبو را هر ۱ دقیقه و wp-cron.php را هر ۵ دقیقه از Cron واقعی هاست اجرا کنید.</p>
+						<p>مسیر اصلی و مطمئن برای اجرای صف‌ها، Cron واقعی با فایل PHP داخل پلاگین است. برای اجرای مطمئن، Cron پلاگین را هر ۱ دقیقه و wp-cron.php را هر ۵ دقیقه از Cron واقعی هاست اجرا کنید.</p>
 					</div>
 
 					<div class="mobo-status-grid">
@@ -5669,7 +5669,7 @@ type:{mobo_order_type_label}</textarea>
 				<div class="mobo-card mobo-card-wide">
 					<div class="mobo-card-head">
 						<h2>راهنمای تنظیم Cron در هاست‌ها</h2>
-						<p>دو Cron Job پیشنهاد می‌شود: اجرای فایل <code dir="ltr">mobo-cron.php</code> هر ۱ دقیقه برای صف‌های موبو و اجرای <code dir="ltr">wp-cron.php</code> هر ۵ دقیقه برای رویدادهای استاندارد وردپرس.</p>
+						<p>دو Cron Job پیشنهاد می‌شود: اجرای فایل <code dir="ltr">mobo-cron.php</code> هر ۱ دقیقه برای صف‌های پلاگین و اجرای <code dir="ltr">wp-cron.php</code> هر ۵ دقیقه برای رویدادهای استاندارد وردپرس.</p>
 					</div>
 					<div class="mobo-note">
 						<strong>cPanel با محدودیت «Only PHP scripts»:</strong> در بخش Cron Jobs حالت PHP Script را انتخاب کنید، زمان‌بندی را روی هر ۱ دقیقه قرار دهید و فقط مسیر فایل <code dir="ltr"><?php echo esc_html( $script_path ); ?></code> را وارد کنید. از <code>wget</code>، <code>curl</code>، <code>&gt;/dev/null</code> و <code>2&gt;&amp;1</code> استفاده نکنید.
@@ -5738,7 +5738,7 @@ type:{mobo_order_type_label}</textarea>
 						'راهنمای Runner و Cron',
 						array(
 							array( 'title' => 'اجرای داخلی', 'text' => 'بعد از webhook یا polling، پلاگین با Loopback و X-SEC تلاش می‌کند Worker داخلی را بیدار کند؛ dispatch موفق هنوز به‌تنهایی اجرای Worker را اثبات نمی‌کند، بنابراین Cron واقعی باید فعال باشد.' ),
-							array( 'title' => 'Cron واقعی', 'text' => 'دو Cron Job پیشنهاد می‌شود: اجرای مستقیم mobo-cron.php هر ۱ دقیقه برای صف‌های موبو و اجرای wp-cron.php هر ۵ دقیقه برای رویدادهای استاندارد وردپرس.' ),
+							array( 'title' => 'Cron واقعی', 'text' => 'دو Cron Job پیشنهاد می‌شود: اجرای مستقیم mobo-cron.php هر ۱ دقیقه برای صف‌های پلاگین و اجرای wp-cron.php هر ۵ دقیقه برای رویدادهای استاندارد وردپرس.' ),
 							array( 'title' => 'بودجه زمانی', 'text' => 'زمان و تعداد step را کوچک نگه دارید تا هاست مشتری timeout یا فشار CPU نگیرد.' ),
 						),
 						'روی هاست اشتراکی معمولاً تعداد step محصول ۱ تا ۳ و تعداد تصویر ۳ مقدار امن‌تری است. روی VPS می‌توان تدریجی افزایش داد.'
@@ -5749,7 +5749,7 @@ type:{mobo_order_type_label}</textarea>
 							array( 'setting' => 'بودجه زمانی هر اجرا', 'value' => '۲۰ تا ۲۵ ثانیه روی هاست معمولی؛ ۳۰ تا ۴۵ ثانیه روی VPS', 'reason' => 'کمتر از این sync کند می‌شود؛ بیشتر از این احتمال timeout و مصرف CPU را بالا می‌برد.' ),
 							array( 'setting' => 'step محصول در هر دور', 'value' => '۲ یا ۳ روی هاست اشتراکی؛ ۵ روی VPS', 'reason' => 'Runner چند دور منصفانه اجرا می‌کند؛ این عدد سهم محصول در هر دور است تا صف‌های دیگر گرسنه نمانند.' ),
 							array( 'setting' => 'حداقل TTL قفل Cron', 'value' => '۱۲۰ ثانیه', 'reason' => 'Runner آن را با توجه به طولانی‌ترین Timeout شبکه افزایش می‌دهد، در طول اجرا Heartbeat می‌زند و پس از Crash در زمان محدود منقضی می‌شود.' ),
-							array( 'setting' => 'Cron واقعی موبو', 'value' => 'mobo-cron.php هر ۱ دقیقه', 'reason' => 'اگر worker داخلی تکان نخورد، Cron واقعی صف webhook، محصول، واریانت و تصویر را جلو می‌برد.' ),
+							array( 'setting' => 'Cron واقعی پلاگین', 'value' => 'mobo-cron.php هر ۱ دقیقه', 'reason' => 'اگر worker داخلی تکان نخورد، Cron واقعی صف webhook، محصول، واریانت و تصویر را جلو می‌برد.' ),
 							array( 'setting' => 'اجرای داخلی و ادامه خودکار', 'value' => 'روشن', 'reason' => 'بعد از webhook تلاش می‌کند صف را سریع‌تر جلو ببرد، اما جایگزین Cron واقعی نیست.' ),
 							array( 'setting' => 'پردازش فوری وب‌هوک هنگام دریافت', 'value' => 'خاموش', 'reason' => 'درخواست ورودی MoboCore نباید منتظر پردازش سنگین وردپرس بماند.' ),
 							array( 'setting' => 'Timeout API و payload', 'value' => '۶۰ ثانیه', 'reason' => 'برای payloadهای بزرگ و هاست کند معقول است؛ مقادیر خیلی بالا worker را قفل می‌کند.' ),
@@ -7929,10 +7929,10 @@ https://source.example/products/test-product/
 				<?php endforeach; ?>
 			</select>
 			<div class="mobo-help">
-				این تنظیم مشخص می‌کند موبو بعد از همگام‌سازی محصولات چطور با افزونه‌های کش (WP Rocket، LiteSpeed Cache، W3 Total Cache، WP Super Cache) هماهنگ شود.
+				این تنظیم مشخص می‌کند افزونه بعد از همگام‌سازی محصولات چطور با افزونه‌های کش (WP Rocket، LiteSpeed Cache، W3 Total Cache، WP Super Cache) هماهنگ شود.
 				<br><strong>امن (پیشنهادی):</strong> فقط کش صفحه محصولات تغییرکرده و با سقف محدود در هر درخواست پاک می‌شود. اگر تعداد زیادی محصول در مدت کوتاه تغییر کند (مثل تغییر قیمت انبوه از منبع)، پاک‌سازی‌ها تجمیع و مرحله‌ای انجام می‌شوند. صفحه اصلی و کل کش سایت هرگز از طرف همگام‌سازی پاک نمی‌شود. مناسب هاست‌های اشتراکی.
 				<br><strong>تهاجمی:</strong> سقف‌ها بزرگ‌تر است و صفحه اصلی هم در پاک‌سازی تجمیعی دوره‌ای تازه می‌شود. فقط برای سرورهای قوی.
-				<br><strong>خاموش:</strong> موبو هیچ پاک‌سازی کش یا پیش‌بارگذاری انجام نمی‌دهد و صفحات کش‌شده تا پایان عمر کش (مثلاً ۱۰ ساعت در WP Rocket) ممکن است قیمت قدیمی نشان دهند. در هر سه حالت، موبو جلوی پاک‌سازی پشت‌سرهم کل صفحات مرتبط و صفحه اصلی توسط WP Rocket را هنگام ذخیره هر محصول در همگام‌سازی می‌گیرد.
+				<br><strong>خاموش:</strong> افزونه هیچ پاک‌سازی کش یا پیش‌بارگذاری انجام نمی‌دهد و صفحات کش‌شده تا پایان عمر کش (مثلاً ۱۰ ساعت در WP Rocket) ممکن است قیمت قدیمی نشان دهند. در هر سه حالت، افزونه جلوی پاک‌سازی پشت‌سرهم کل صفحات مرتبط و صفحه اصلی توسط WP Rocket را هنگام ذخیره هر محصول در همگام‌سازی می‌گیرد.
 			</div>
 		</div>
 		<?php
@@ -9342,7 +9342,7 @@ https://source.example/products/test-product/
 			$tone = 'warning';
 			$state_label = 'قفل شده';
 			$headline = 'نوسازی تصاویر هنوز اجازه اجرا ندارد';
-			$description = 'ابتدا ترمیم کامل محصولات را از داشبورد موبو تمام کنید.';
+			$description = 'ابتدا ترمیم کامل محصولات را از داشبورد پلاگین تمام کنید.';
 		} elseif ( 'completed' === $status_key ) {
 			$tone = 'success';
 			$state_label = 'کامل شده';
@@ -10540,7 +10540,7 @@ https://source.example/products/test-product/
 				$cleanup = ( new Mobo_Core_Automatic_Shipping() )->retire_legacy_runtime( 'admin-mapping-repair' );
 				if ( empty( $cleanup['success'] ) ) {
 					$failed_count = isset( $cleanup['failures'] ) && is_array( $cleanup['failures'] ) ? count( $cleanup['failures'] ) : 0;
-					$this->redirect_with_message( sprintf( 'پاکسازی روش‌های ارسال قدیمی موبو کامل نشد (%d خطا). هیچ وضعیت موفقی ثبت نشد و اجرای بعدی دوباره تلاش می‌کند.', absint( $failed_count ) ), 'error', 'checkout' );
+					$this->redirect_with_message( sprintf( 'پاکسازی روش‌های ارسال قدیمی پلاگین کامل نشد (%d خطا). هیچ وضعیت موفقی ثبت نشد و اجرای بعدی دوباره تلاش می‌کند.', absint( $failed_count ) ), 'error', 'checkout' );
 				}
 				$sync = ( new Mobo_Core_Remote_Shipping_Methods() )->sync_now( 'admin-mapping-repair', true );
 				if ( empty( $sync['success'] ) ) {
@@ -10548,7 +10548,7 @@ https://source.example/products/test-product/
 					$this->redirect_with_message( 'ترمیم نگاشت ناموفق بود: ' . $message, 'error', 'checkout' );
 				}
 				$message = sprintf(
-					'نگاشت آماده شد و روش‌های %5$s بروزرسانی شدند. پاکسازی نسخه‌های قدیمی: %1$d روش موبو، %2$d Flat Rate پشتیبان، %3$d کپی روش فروشگاه غیرفعال و %4$d Zone خالی قدیمی موبو حذف شد.',
+					'نگاشت آماده شد و روش‌های %5$s بروزرسانی شدند. پاکسازی نسخه‌های قدیمی: %1$d روش قدیمی پلاگین، %2$d Flat Rate پشتیبان، %3$d کپی روش فروشگاه غیرفعال و %4$d Zone خالی قدیمی پلاگین حذف شد.',
 					absint( isset( $cleanup['disabledMoboMethods'] ) ? $cleanup['disabledMoboMethods'] : 0 ),
 					absint( isset( $cleanup['disabledFallbackMethods'] ) ? $cleanup['disabledFallbackMethods'] : 0 ),
 					absint( isset( $cleanup['disabledMirrorMethods'] ) ? $cleanup['disabledMirrorMethods'] : 0 ),
@@ -10625,7 +10625,7 @@ https://source.example/products/test-product/
 				'success'    => false,
 				'status'     => isset( $claim['status'] ) ? sanitize_key( (string) $claim['status'] ) : 'dispatcher-locked',
 				'httpStatus' => isset( $claim['httpStatus'] ) ? absint( $claim['httpStatus'] ) : 423,
-				'message'    => 'یک Worker دیگر موبو در این سایت در حال اجرا است.',
+				'message'    => 'یک Worker دیگر پلاگین در این سایت در حال اجرا است.',
 				'source'     => sanitize_key( (string) $source ),
 				'executedAt' => time(),
 				'runner'     => array(
@@ -13104,7 +13104,7 @@ https://source.example/products/test-product/
 		if ( '' === $action || ! in_array( $action, self::CONNECTION_SCOPED_ADMIN_ACTIONS, true ) || self::connection_scoped_writes_allowed() ) {
 			return;
 		}
-		$message = 'ارتقای پایگاه داده موبو هنوز در حال انجام است (انتقال مالکیت داده‌ها به اتصال پیش‌فرض)؛ این عملیات تا پایان ارتقا انجام نمی‌شود. ثبت و ارسال سفارش‌ها ادامه دارد. چند دقیقه بعد دوباره تلاش کنید.';
+		$message = 'ارتقای پایگاه داده پلاگین هنوز در حال انجام است (انتقال مالکیت داده‌ها به اتصال پیش‌فرض)؛ این عملیات تا پایان ارتقا انجام نمی‌شود. ثبت و ارسال سفارش‌ها ادامه دارد. چند دقیقه بعد دوباره تلاش کنید.';
 		if ( function_exists( 'wp_doing_ajax' ) && wp_doing_ajax() ) {
 			wp_send_json_error( array( 'message' => $message, 'status' => 'upgrade-in-progress' ), 409 );
 		}

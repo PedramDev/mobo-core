@@ -184,7 +184,7 @@ final class Mobo_Core_Post_Upgrade_Catchup {
 				/* No validator: nothing can buy it automatically in this request either. */
 				$review[ $order_id ] = $now;
 				$result['review'][]  = $order_id;
-				$order->add_order_note( 'موبو: این سفارش در فاصله به‌روزرسانی افزونه ثبت شده و برای خرید خودکار در صف قرار نگرفت. لطفاً سفارش را دستی بررسی کنید.' );
+				$order->add_order_note( 'این سفارش در فاصله به‌روزرسانی افزونه ثبت شده و برای خرید خودکار در صف قرار نگرفت. لطفاً سفارش را دستی بررسی کنید.' );
 			}
 		}
 		update_option( self::OPTION_REVIEW, array_slice( $review, -100, null, true ), false );
@@ -223,7 +223,7 @@ final class Mobo_Core_Post_Upgrade_Catchup {
 			$reset = true;
 		}
 		if ( $reset ) {
-			$order->add_order_note( 'موبو: شناسه آیتم‌های این سفارش در فاصله به‌روزرسانی افزونه قابل تشخیص نبود؛ پس از پایان به‌روزرسانی دوباره بررسی شد.' );
+			$order->add_order_note( 'شناسه آیتم‌های این سفارش در فاصله به‌روزرسانی افزونه قابل تشخیص نبود؛ پس از پایان به‌روزرسانی دوباره بررسی شد.' );
 		}
 		return $reset;
 	}
@@ -284,6 +284,6 @@ final class Mobo_Core_Post_Upgrade_Catchup {
 			delete_option( self::OPTION_REVIEW );
 			return;
 		}
-		echo '<div class="notice notice-warning"><p>' . esc_html( 'موبو: سفارش‌های زیر در فاصله به‌روزرسانی افزونه ثبت شده‌اند و خرید خودکار برایشان انجام نمی‌شود؛ لطفاً دستی بررسی کنید:' ) . ' ' . implode( '، ', $links ) . '</p></div>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped above.
+		echo '<div class="notice notice-warning"><p>' . esc_html( 'سفارش‌های زیر در فاصله به‌روزرسانی افزونه ثبت شده‌اند و خرید خودکار برایشان انجام نمی‌شود؛ لطفاً دستی بررسی کنید:' ) . ' ' . implode( '، ', $links ) . '</p></div>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped above.
 	}
 }

@@ -72,7 +72,7 @@ function mobo_core_plugin_action_links( $links ) {
 
 	$prepend = array();
 	if ( $platform_ready && empty( $missing ) && $can_manage_site ) {
-		$prepend['mobo_settings'] = '<a href="' . esc_url( admin_url( 'admin.php?page=mobo-core' ) ) . '" dir="rtl">تنظیمات موبو</a>';
+		$prepend['mobo_settings'] = '<a href="' . esc_url( admin_url( 'admin.php?page=mobo-core' ) ) . '" dir="rtl">تنظیمات</a>';
 		$prepend['mobo_health']   = '<a href="' . esc_url( admin_url( 'admin.php?page=mobo-core&tab=health' ) ) . '" dir="rtl">سلامت سایت</a>';
 	}
 
@@ -910,7 +910,7 @@ function mobo_core_activate( $network_wide = false ) {
 	 * binding are per site); network activation is refused with a clear message. */
 	if ( $network_wide && function_exists( 'is_multisite' ) && is_multisite() ) {
 		wp_die(
-			esc_html__( 'افزونه موبو برای شبکه (Network Activate) طراحی نشده است. لطفاً آن را جداگانه در هر سایت فعال کنید.', 'mobo-core' ),
+			esc_html__( 'این افزونه برای شبکه (Network Activate) طراحی نشده است. لطفاً آن را جداگانه در هر سایت فعال کنید.', 'mobo-core' ),
 			esc_html__( 'فعال‌سازی شبکه‌ای پشتیبانی نمی‌شود', 'mobo-core' ),
 			array( 'back_link' => true )
 		);

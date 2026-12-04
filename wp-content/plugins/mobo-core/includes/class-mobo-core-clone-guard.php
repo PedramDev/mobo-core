@@ -307,7 +307,7 @@ final class Mobo_Core_Clone_Guard {
 		$parts   = array();
 		if ( in_array( self::REASON_SITE_CHANGED, $reasons, true ) || in_array( self::REASON_SITE_UNAVAILABLE, $reasons, true ) ) {
 			$parts[] = sprintf(
-				'نشانی فعلی سایت (%s) با نشانی ثبت‌شده هنگام اتصال به موبو (%s) یکسان نیست؛ این سایت احتمالاً نسخه کپی (staging/clone) است یا دامنه آن تغییر کرده است.',
+				'نشانی فعلی سایت (%s) با نشانی ثبت‌شده هنگام اتصال مرکزی (%s) یکسان نیست؛ این سایت احتمالاً نسخه کپی (staging/clone) است یا دامنه آن تغییر کرده است.',
 				'' !== (string) ( $status['currentHome'] ?? '' ) ? (string) $status['currentHome'] : 'نامشخص',
 				(string) ( $status['boundHome'] ?? '' )
 			);
@@ -318,7 +318,7 @@ final class Mobo_Core_Clone_Guard {
 		if ( empty( $parts ) ) {
 			return '';
 		}
-		return implode( ' ', $parts ) . ' برای جلوگیری از خرید واقعی و برداشت از کیف پول منبع، خرید خودکار، پرداخت کیف پول و هر درخواست مالی به منبع متوقف شد و سفارش‌ها برای بررسی دستی نگه داشته می‌شوند. اگر دامنه را عمداً تغییر داده‌اید، اتصال را از پنل موبو دوباره Provision کنید.';
+		return implode( ' ', $parts ) . ' برای جلوگیری از خرید واقعی و برداشت از کیف پول منبع، خرید خودکار، پرداخت کیف پول و هر درخواست مالی به منبع متوقف شد و سفارش‌ها برای بررسی دستی نگه داشته می‌شوند. اگر دامنه را عمداً تغییر داده‌اید، اتصال را از پنل مدیریت مرکزی دوباره Provision کنید.';
 	}
 
 	/**
@@ -405,13 +405,13 @@ final class Mobo_Core_Clone_Guard {
 		if ( empty( $status['cloneSuspected'] ) && in_array( self::REASON_NON_PRODUCTION, $reasons, true ) ) {
 			$type = (string) ( $status['environmentType'] ?? '' );
 			return '<div class="notice notice-warning mobo-clone-guard-notice mobo-non-production-notice" dir="rtl"><p><strong>'
-				. esc_html( sprintf( 'موبوکور: این سایت در حالت «%s» (غیرعملیاتی) اجرا می‌شود.', $type ) )
+				. esc_html( sprintf( 'این سایت در حالت «%s» (غیرعملیاتی) اجرا می‌شود.', $type ) )
 				. '</strong></p><p>'
 				. esc_html( 'در این حالت خرید خودکار از منبع، پرداخت کیف پول و هر درخواست مالی به منبع مسدود است تا از کپی یا نسخه‌ی آزمایشی سایت پول واقعی خرج نشود. رفتار بقیه‌ی بخش‌ها (همگام‌سازی محصولات، تصاویر، زمان‌بند و آپدیت) در این حالت تضمین نمی‌شود و پشتیبانی نمی‌شود.' )
 				. '</p><p>'
 				. esc_html( 'اگر این سایت اصلی فروشگاه شماست، مقدار WP_ENVIRONMENT_TYPE را در wp-config.php حذف کنید یا روی production بگذارید.' )
 				. '</p></div>';
 		}
-		return '<div class="notice notice-error mobo-clone-guard-notice" dir="rtl"><p><strong>' . esc_html( 'موبوکور: خرید خودکار و پرداخت کیف پول متوقف است.' ) . '</strong></p><p>' . esc_html( self::blocked_message( $status ) ) . '</p></div>';
+		return '<div class="notice notice-error mobo-clone-guard-notice" dir="rtl"><p><strong>' . esc_html( 'خرید خودکار و پرداخت کیف پول متوقف است.' ) . '</strong></p><p>' . esc_html( self::blocked_message( $status ) ) . '</p></div>';
 	}
 }

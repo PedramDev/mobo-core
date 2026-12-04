@@ -1071,7 +1071,7 @@ final class Mobo_Core_Stuck_Variable_Detector {
 		foreach ( $ids as $id ) {
 			$links[] = '<a href="' . esc_url( get_edit_post_link( $id ) ) . '">#' . absint( $id ) . '</a>';
 		}
-		echo '<div class="notice notice-warning"><p><strong>موبو: ' . absint( $count ) . ' محصول متغیر ' . esc_html( Mobo_Core_Source_Brand::name() ) . ' هنوز «ساده» و ناقص مانده است</strong> (تنوع‌ها ساخته نشده‌اند و محصول قابل خرید نیست): ' . implode( '، ', $links ) . '</p>';
+		echo '<div class="notice notice-warning"><p><strong>' . absint( $count ) . ' محصول متغیر ' . esc_html( Mobo_Core_Source_Brand::name() ) . ' هنوز «ساده» و ناقص مانده است</strong> (تنوع‌ها ساخته نشده‌اند و محصول قابل خرید نیست): ' . implode( '، ', $links ) . '</p>';
 		echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '"><input type="hidden" name="action" value="' . esc_attr( self::ACTION ) . '">';
 		wp_nonce_field( self::ACTION );
 		echo '<p><button type="submit" class="button button-primary">دریافت دوباره این محصولات از منبع</button> <span class="description">اگر بعد از آن هم ساده بمانند، احتمالاً افزونه دیگری نوع محصول را تغییر می‌دهد؛ گزارش خطای همگام‌سازی نام آن را نشان می‌دهد.</span></p></form></div>';

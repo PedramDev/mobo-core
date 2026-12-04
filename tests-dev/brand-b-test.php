@@ -5,7 +5,9 @@
  * (Mobo_Core_Source_Brand) in ADMIN texts; customer-facing checkout texts keep
  * their wording (shopper_safe_message() neutralises «موبو» for the shopper).
  *
- *  [1] every «موبو» left in the two files is on the reviewed exclusion list,
+ *  [1] every «موبو» left in the two files is on the reviewed exclusion list (only
+ *      matched texts, the shopper neutraliser and customer-facing cart-compare errors;
+ *      the plugin's own name is neutral wording since the 10.34.86 owner decision),
  *  [2] the brand helpers exist and are used where expected; the shopper path
  *      never calls them,
  *  [3] runtime: helpers resolve the order's / scope's Connection brand.
@@ -47,18 +49,11 @@ $cv_allowed = array(
 	"'محصول «%s» در موبو وضعیت قابل تایید ندارد.'"             => 'customer: compare errors reach the shopper notice',
 	"'حداقل تعداد قابل خرید محصول «%s» در موبو %s است.'"       => 'customer: compare errors reach the shopper notice',
 	"'حداکثر تعداد قابل خرید محصول «%s» در موبو %s است.'"      => 'customer: compare errors reach the shopper notice',
-	"<p><strong>موبو: "                                        => 'plugin name: admin notice prefix',
-	"sprintf( 'موبو: سفارش #%d"                                => 'plugin name: admin e-mail subject prefix',
 	"strpos( (string) \$error_text, 'غیرموبو' )"               => 'identifier: matcher',
 	"'سفارش ترکیبی است؛ آیتم غیرموبو «%s»"                     => 'identifier: text matched by the line above',
-	"'نام و شماره موبایل فرستنده/فروشگاه در تنظیمات موبو کامل نیست.'" => 'ambiguous: plugin settings page',
-	"'سیاست واحد پول موبو در دسترس نیست؛"                     => 'ambiguous: plugin money-policy component',
-	"\$out['mobo_core_mobo_order'] = 'موبو';"                  => 'plugin name: order-list column header',
-	"\$columns['mobo_core_mobo_order'] = 'موبو';"              => 'plugin name: order-list column header',
 );
-$pr_allowed = array(
-	"esc_html( 'موبو: سفارش‌های زیر به‌دلیل اختلاف قیمت Source" => 'plugin name: admin notice prefix',
-);
+/* 10.34.86 owner decision: the plugin's own name is neutral wording; nothing left here. */
+$pr_allowed = array();
 $scan = function ( $src, $allowed ) {
 	$bad   = array();
 	$kept  = 0;
@@ -85,8 +80,14 @@ list( $cv_kept, $cv_bad ) = $scan( $cv_src, $cv_allowed );
 list( $pr_kept, $pr_bad ) = $scan( $pr_src, $pr_allowed );
 check( array() === $cv_bad, 'checkout validator: no unreviewed «موبو» left' . ( $cv_bad ? ' -> ' . implode( ' | ', $cv_bad ) : '' ) );
 check( array() === $pr_bad, 'order price review: no unreviewed «موبو» left' . ( $pr_bad ? ' -> ' . implode( ' | ', $pr_bad ) : '' ) );
-check( 27 === $cv_kept, 'checkout validator keeps exactly the 27 reviewed lines (got ' . $cv_kept . ')' );
-check( 1 === $pr_kept, 'order price review keeps exactly the 1 reviewed line (got ' . $pr_kept . ')' );
+check( 12 === $cv_kept && count( $cv_allowed ) === $cv_kept, 'checkout validator keeps exactly the 12 reviewed lines (got ' . $cv_kept . ')' );
+check( 0 === $pr_kept && false === strpos( $pr_src, 'موبو' ), 'order price review keeps no «موبو» (got ' . $pr_kept . ')' );
+/* The plugin's own name became neutral wording (owner decision, 10.34.86). */
+check( 0 === substr_count( $cv_src, '<strong>موبو' ) && 8 <= substr_count( $cv_src, 'notice notice-' ), 'admin notices: no «موبو:» prefix' );
+check( false !== strpos( $cv_src, "sprintf( 'سفارش #%d منتظر همگام‌سازی محصول است', absint( \$order->get_id() ) )," ) && false !== strpos( $cv_src, "sprintf( 'سفارش #%d نیاز به بررسی دارد', absint( \$order->get_id() ) )," ), 'admin e-mail subjects: no «موبو:» prefix' );
+check( 2 === substr_count( $cv_src, "\$out['mobo_core_mobo_order'] = 'منبع';" ) && 1 === substr_count( $cv_src, "\$columns['mobo_core_mobo_order'] = 'منبع';" ), 'orders-list column header «منبع» (legacy + HPOS); column key unchanged' );
+check( false !== strpos( $cv_src, "'نام و شماره موبایل فرستنده/فروشگاه در تنظیمات افزونه کامل نیست.'" ) && false !== strpos( $cv_src, "'سیاست واحد پول افزونه در دسترس نیست؛" ), 'plugin settings / money-policy texts: neutral wording' );
+check( false !== strpos( $pr_src, "esc_html( 'سفارش‌های زیر به‌دلیل اختلاف قیمت Source نیازمند بررسی دستی هستند.' )" ), 'price review notice: no «موبو:» prefix' );
 
 echo "\n[2] brand helpers used where expected; never on the shopper path\n";
 foreach ( array( 'order_brand( $order = null )', 'scope_brand( $scope )', 'source_brand( $connection_id = 0 )', 'site_brand()', 'orders_brand( $order_ids )', 'captured_order_brand( $order )', 'owner_brand( $owner )' ) as $sig ) {

@@ -232,7 +232,7 @@ final class Mobo_Core_Money_Legacy_Mode {
 			return;
 		}
 		foreach ( self::notices() as $notice ) {
-			printf( '<div class="notice notice-%1$s"><p><strong>%2$s</strong> %3$s</p></div>', esc_attr( $notice['type'] ), esc_html( 'موبو:' ), esc_html( $notice['text'] ) );
+			printf( '<div class="notice notice-%1$s"><p>%2$s</p></div>', esc_attr( $notice['type'] ), esc_html( $notice['text'] ) );
 		}
 	}
 
@@ -253,7 +253,7 @@ final class Mobo_Core_Money_Legacy_Mode {
 				 * with. The store number always equals the number the Source API sends,
 				 * so it is never a reason on its own to enable conversion (doing so on a
 				 * store that already sells at correct prices would make them 10x wrong). */
-				$out[] = array( 'type' => 'info', 'text' => sprintf( '%1$s: واحد پول فروشگاه «%2$s» و واحد اعلام‌شده‌ی منبع «%3$s» است. مثل نسخه 10.33.67، عدد قیمتی که منبع می‌فرستد بدون تبدیل به‌عنوان قیمت پایه در فروشگاه نوشته می‌شود و سفارش‌ها مثل قبل ارسال می‌شوند. برای اطمینان، قیمت یک محصول را در فروشگاه با قیمت همان محصول در پنل %4$s مقایسه کنید. اگر مطمئن نیستید، پیش از تغییر هر تنظیمی با پشتیبانی موبو تماس بگیرید.', $name, self::unit_label( (string) $status['storeUnit'] ), self::unit_label( (string) $status['sourceUnit'] ), $brand ) );
+				$out[] = array( 'type' => 'info', 'text' => sprintf( '%1$s: واحد پول فروشگاه «%2$s» و واحد اعلام‌شده‌ی منبع «%3$s» است. مثل نسخه 10.33.67، عدد قیمتی که منبع می‌فرستد بدون تبدیل به‌عنوان قیمت پایه در فروشگاه نوشته می‌شود و سفارش‌ها مثل قبل ارسال می‌شوند. برای اطمینان، قیمت یک محصول را در فروشگاه با قیمت همان محصول در پنل %4$s مقایسه کنید. اگر مطمئن نیستید، پیش از تغییر هر تنظیمی با پشتیبانی پلاگین تماس بگیرید.', $name, self::unit_label( (string) $status['storeUnit'] ), self::unit_label( (string) $status['sourceUnit'] ), $brand ) );
 				continue;
 			}
 			if ( ! empty( $status['compatible'] ) || ! in_array( (string) $status['code'], array( 'money_unit_mismatch', 'store_money_unit_unknown' ), true ) ) {

@@ -441,7 +441,7 @@ class Mobo_Core_Image_Refresh_Automation {
 	public static function notice_103485_text( $names ) {
 		$names = array_filter( array_map( 'strval', (array) $names ) );
 		$scope = count( $names ) > 1 ? ' (اتصال‌ها: ' . implode( '، ', $names ) . ')' : '';
-		return 'نوسازی خودکار تصاویر متوقف شد' . $scope . '؛ در این نسخه خطایی رفع شد که این فرایند را در مرحله‌ی اول نگه می‌داشت. با فعال‌سازی دوباره، تصاویر محصولات از ابتدا دوباره از منبع دانلود و به WebP تبدیل می‌شوند و فضای دیسک تا تأیید حذف تصاویر قدیمی موقتاً بیشتر می‌شود. تصمیم با شماست: برای ادامه، در «موبو ← تنظیمات پیشرفته ← نوسازی تصاویر» دکمه «ادامه نوسازی تصاویر» را بزنید؛ اگر فعلاً لازم نیست، این پیام را ببندید.';
+		return 'نوسازی خودکار تصاویر متوقف شد' . $scope . '؛ در این نسخه خطایی رفع شد که این فرایند را در مرحله‌ی اول نگه می‌داشت. با فعال‌سازی دوباره، تصاویر محصولات از ابتدا دوباره از منبع دانلود و به WebP تبدیل می‌شوند و فضای دیسک تا تأیید حذف تصاویر قدیمی موقتاً بیشتر می‌شود. تصمیم با شماست: برای ادامه، در «همگام‌سازی منبع ← تنظیمات پیشرفته ← نوسازی تصاویر» دکمه «ادامه نوسازی تصاویر» را بزنید؛ اگر فعلاً لازم نیست، این پیام را ببندید.';
 	}
 
 	/** admin_notices callback. @return void */
@@ -455,7 +455,7 @@ class Mobo_Core_Image_Refresh_Automation {
 		}
 		$tab     = admin_url( 'admin.php?page=mobo-core&view=advanced&tab=image-refresh' );
 		$dismiss = wp_nonce_url( admin_url( 'admin-post.php?action=' . self::ACTION_103485_DISMISS ), self::ACTION_103485_DISMISS );
-		echo '<div class="notice notice-warning"><p><strong>' . esc_html( 'موبو:' ) . '</strong> ' . esc_html( self::notice_103485_text( $names ) ) . '</p>';
+		echo '<div class="notice notice-warning"><p>' . esc_html( self::notice_103485_text( $names ) ) . '</p>';
 		echo '<p><a class="button button-primary" href="' . esc_url( $tab ) . '">' . esc_html( 'رفتن به «نوسازی تصاویر»' ) . '</a> ';
 		echo '<a class="button" href="' . esc_url( $dismiss ) . '">' . esc_html( 'فعلاً متوقف بماند؛ این پیام را ببند' ) . '</a></p></div>';
 	}

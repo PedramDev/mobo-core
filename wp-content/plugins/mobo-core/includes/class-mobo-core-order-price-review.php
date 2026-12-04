@@ -697,7 +697,7 @@ final class Mobo_Core_Order_Price_Review {
 			return;
 		}
 
-		echo '<div class="notice notice-warning"><p><strong>' . esc_html( 'موبو: سفارش‌های زیر به‌دلیل اختلاف قیمت Source نیازمند بررسی دستی هستند.' ) . '</strong> ';
+		echo '<div class="notice notice-warning"><p><strong>' . esc_html( 'سفارش‌های زیر به‌دلیل اختلاف قیمت Source نیازمند بررسی دستی هستند.' ) . '</strong> ';
 		echo esc_html( 'خرید خودکار و پرداخت از کیف پول برای این سفارش‌ها انجام نشد. پس از بررسی، در صفحه سفارش و در کادر «ثبت سفارش در ' . self::orders_brand( $rows ) . '» دکمه «بررسی کردم؛ خرید با قیمت فعلی Source» را بزنید.' ) . '</p><ul style="list-style:disc;margin-right:20px;">';
 		foreach ( $rows as $order ) {
 			$order_id    = absint( $order->get_id() );

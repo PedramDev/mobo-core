@@ -3,8 +3,8 @@
  * 10.34.86 brand, group A: class-mobo-core-admin.php names the provisioned Source brand
  * (Mobo_Core_Source_Brand) instead of a hard-coded «موبو» in admin texts.
  *
- *  1 every «موبو» left in the file is a listed exclusion (plugin/menu name, vendor support,
- *    plugin internals, Backend webhook, legacy plugin-created shipping objects);
+ *  1 no «موبو» is left: the plugin's own name, menu, page titles and vendor support use
+ *    neutral wording («همگام‌سازی منبع», «پلاگین», «پشتیبانی پلاگین»);
  *  2 one private brand() helper backed by Mobo_Core_Source_Brand, defined before use in every
  *    method that uses $brand, never echoed raw;
  *  3 the brand is used where expected (tab label, page title, credentials, JS confirm, ...);
@@ -34,32 +34,10 @@ $inc  = dirname( __DIR__ ) . '/wp-content/plugins/mobo-core/includes/';
 $file = $inc . 'class-mobo-core-admin.php';
 $src  = (string) file_get_contents( $file );
 
-echo "1 remaining «موبو» are the listed exclusions\n";
-/* Distinctive fragment => reason. Each must match exactly one remaining line. */
-$exclusions = array(
-	"\t\t\t'موبو',\n\t\t\t'موبو',"                       => 'plugin admin menu name (page + menu title)',
-	"\$label . ' موبو',"                                   => 'plugin submenu page titles',
-	"'تنظیمات پیشرفته موبو',"                              => 'plugin advanced settings page title',
-	'<span class="ab-label">موبو</span>'                   => 'plugin admin-bar node',
-	'دسترسی امن پشتیبانی موبو'                             => 'vendor support team (ambiguous)',
-	'aria-label="زبانه‌های تنظیمات موبو"'                   => 'plugin settings tabs',
-	'تست تازه‌ای از موبو ثبت نشده'                          => 'webhook test from the Backend (ambiguous)',
-	'فقط در اجرای پس‌زمینه موبو'                            => 'plugin background run',
-	'موبو هرگز کل کش سایت را پاک نمی‌کند'                   => 'plugin cache behaviour',
-	'و پشتیبانی موبو تأیید کرده'                            => 'vendor support team (ambiguous)',
-	'<title>جزئیات محیط PHP - موبو</title>'                 => 'plugin page title',
-	'Cron موبو را هر ۱ دقیقه'                               => 'plugin cron',
-	'هر ۱ دقیقه برای صف‌های موبو و اجرای <code'             => 'plugin queues',
-	'اجرای مستقیم mobo-cron.php هر ۱ دقیقه برای صف‌های موبو' => 'plugin queues',
-	"'Cron واقعی موبو'"                                     => 'plugin cron',
-	'مشخص می‌کند موبو بعد از همگام‌سازی محصولات'            => 'plugin cache integration',
-	'<strong>خاموش:</strong> موبو هیچ پاک‌سازی کش'          => 'plugin cache integration',
-	'از داشبورد موبو تمام کنید'                             => 'plugin dashboard',
-	'پاکسازی روش‌های ارسال قدیمی موبو کامل نشد'             => 'legacy plugin-created shipping methods',
-	'%1$d روش موبو، %2$d Flat Rate'                         => 'legacy plugin-created shipping methods/zones',
-	'یک Worker دیگر موبو'                                   => 'plugin worker',
-	'ارتقای پایگاه داده موبو'                               => 'plugin database upgrade',
-);
+echo "1 no «موبو» left: the plugin's own name is neutral wording\n";
+/* Owner decision (10.34.86): the plugin's own name «موبو» became neutral wording and the vendor
+ * support team became «پشتیبانی پلاگین». Nothing in this file is matched, hashed or customer-facing,
+ * so no «موبو» may remain at all. */
 $lines = explode( "\n", $src );
 $left  = array();
 foreach ( $lines as $i => $line ) {
@@ -67,26 +45,33 @@ foreach ( $lines as $i => $line ) {
 		$left[ $i + 1 ] = $line;
 	}
 }
-$matched = array();
-foreach ( $exclusions as $fragment => $reason ) {
-	$hits = array();
-	foreach ( $left as $no => $line ) {
-		$probe = false !== strpos( $fragment, "\n" ) ? $line . "\n" . ( $lines[ $no ] ?? '' ) : $line;
-		if ( false !== strpos( $probe, $fragment ) ) {
-			$hits[] = $no;
-		}
-	}
-	check( 1 === count( $hits ), "exclusion found once ({$reason}): " . count( $hits ) );
-	foreach ( $hits as $no ) {
-		$matched[ $no ] = true;
-		if ( false !== strpos( $fragment, "\n" ) ) {
-			$matched[ $no + 1 ] = true;
-		}
-	}
+check( array() === $left, 'no «موبو» line left: ' . implode( ', ', array_keys( $left ) ) );
+$neutral = array(
+	"add_menu_page(\n\t\t\t'همگام‌سازی منبع',\n\t\t\t'همگام‌سازی منبع'," => 'admin menu: neutral name',
+	"'dashboard' === \$tab ? \$label . ' — همگام‌سازی منبع' : \$label," => 'submenu page titles: the tab label (overview disambiguated)',
+	"\t\t\t'تنظیمات پیشرفته',\n\t\t\t'تنظیمات پیشرفته',"                  => 'advanced settings page title',
+	'<span class="ab-label">همگام‌سازی منبع</span>'                          => 'admin-bar node',
+	'aria-label="زبانه‌های تنظیمات"'                                        => 'settings tabs aria-label',
+	'دسترسی امن پشتیبانی پلاگین بدون'                                      => 'support tab: vendor support',
+	'و پشتیبانی پلاگین تأیید کرده'                                        => 'price guard help: vendor support',
+	'تست تازه‌ای از سرویس مرکزی ثبت نشده'                                  => 'webhook test from the Backend',
+	'<title>جزئیات محیط PHP</title>'                                        => 'PHP environment page title',
+	'Cron پلاگین را هر ۱ دقیقه'                                             => 'plugin cron',
+	"'Cron واقعی پلاگین'"                                                   => 'plugin cron (settings table)',
+	'فقط در اجرای پس‌زمینه افزونه،'                                         => 'plugin background run',
+	'افزونه هرگز کل کش سایت را پاک نمی‌کند'                                 => 'plugin cache behaviour',
+	'مشخص می‌کند افزونه بعد از همگام‌سازی محصولات'                          => 'plugin cache integration',
+	'از داشبورد پلاگین تمام کنید'                                           => 'plugin dashboard',
+	'پاکسازی روش‌های ارسال قدیمی پلاگین کامل نشد'                           => 'legacy plugin-created shipping methods',
+	'%1$d روش قدیمی پلاگین، %2$d Flat Rate'                                 => 'legacy plugin-created shipping methods (summary)',
+	'%4$d Zone خالی قدیمی پلاگین حذف شد'                                    => 'legacy plugin-created zones',
+	'یک Worker دیگر پلاگین'                                                 => 'plugin worker',
+	'ارتقای پایگاه داده پلاگین هنوز'                                        => 'plugin database upgrade',
+);
+foreach ( $neutral as $needle => $label ) {
+	check( 1 === substr_count( $src, $needle ), "neutral wording: {$label}" );
 }
-$unlisted = array_diff_key( $left, $matched );
-check( array() === $unlisted, 'no unlisted «موبو» line: ' . implode( ', ', array_keys( $unlisted ) ) );
-check( count( $left ) <= 23, 'remaining «موبو» lines: ' . count( $left ) );
+check( 2 === substr_count( $src, 'برای صف‌های پلاگین و اجرای' ), 'plugin queues (both cron help texts)' );
 
 echo "\n2 helper and scope\n";
 check( 1 === substr_count( $src, 'private function brand( $connection = 0 ) {' ), 'one private brand() helper' );

@@ -78,7 +78,7 @@ final class Mobo_Core_Support_Access {
 
 	const PRIMARY_LOGIN  = 'MoboCore';
 	const FALLBACK_LOGIN = 'mobocore-support';
-	const DISPLAY_NAME   = 'پشتیبانی موبو';
+	const DISPLAY_NAME   = 'پشتیبانی پلاگین';
 
 	const DEFAULT_DAYS = 7;
 	const MIN_DAYS     = 1;
@@ -1023,9 +1023,9 @@ final class Mobo_Core_Support_Access {
 		$admin_email = (string) get_option( 'admin_email', '' );
 		if ( function_exists( 'wp_mail' ) && function_exists( 'is_email' ) && is_email( $admin_email ) ) {
 			$site    = wp_specialchars_decode( (string) get_option( 'blogname', '' ), ENT_QUOTES );
-			$subject = sprintf( '[%s] درخواست دسترسی پشتیبانی موبو', $site );
+			$subject = sprintf( '[%s] درخواست دسترسی پشتیبانی پلاگین', $site );
 			$lines   = array(
-				'پشتیبانی موبو برای بررسی مشکل سایت شما درخواست دسترسی کرده است.',
+				'پشتیبانی پلاگین برای بررسی مشکل سایت شما درخواست دسترسی کرده است.',
 				'',
 				'' !== $message ? 'پیام پشتیبانی: ' . $message : '',
 				'' !== $requested_by ? 'درخواست‌دهنده: ' . $requested_by : '',
@@ -1479,7 +1479,7 @@ final class Mobo_Core_Support_Access {
 			$body    = implode(
 				"\n",
 				array(
-					'افزونه موبو نتوانست با حساب منبع شما وارد شود.',
+					'افزونه نتوانست با حساب منبع شما وارد شود.',
 					'',
 					self::source_status_message( $status ),
 					'',
@@ -1684,7 +1684,7 @@ final class Mobo_Core_Support_Access {
 			$record['lastError']   = is_wp_error( $response ) ? sanitize_key( (string) $response->get_error_code() ) : 'unexpected_response';
 			update_option( self::OPTION_HOSTING, $record, false );
 			self::log_event( 'hosting_send_failed', array( 'detail' => $record['lastError'] ) );
-			return new WP_Error( 'mobo_core_support_hosting_send_failed', 'ارسال اطلاعات هاست به پشتیبانی موبو ناموفق بود؛ اتصال افزونه به سرویس مرکزی را بررسی و دوباره تلاش کنید.' );
+			return new WP_Error( 'mobo_core_support_hosting_send_failed', 'ارسال اطلاعات هاست به پشتیبانی پلاگین ناموفق بود؛ اتصال افزونه به سرویس مرکزی را بررسی و دوباره تلاش کنید.' );
 		}
 
 		$record['status']      = 'provided';

@@ -612,8 +612,8 @@ class Mobo_Core_Rest_Controller {
 
 		if ( ! $is_post && ! empty( $result['ok'] ) ) {
 			status_header( 200 );
-			echo '<!doctype html><html lang="fa" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer"><title>ورود پشتیبانی موبو</title>'
-				. $style . '</head><body><main><h1>ورود پشتیبانی موبو</h1><p>برای ورود به پیشخوان این فروشگاه با حساب پشتیبانی موبو، دکمه زیر را بزنید. این لینک فقط یک بار قابل استفاده است.</p>'
+			echo '<!doctype html><html lang="fa" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer"><title>ورود پشتیبانی پلاگین</title>'
+				. $style . '</head><body><main><h1>ورود پشتیبانی پلاگین</h1><p>برای ورود به پیشخوان این فروشگاه با حساب پشتیبانی پلاگین، دکمه زیر را بزنید. این لینک فقط یک بار قابل استفاده است.</p>'
 				. '<form method="post" action="' . esc_url( rest_url( 'mobo-core/v1/support/login' ) ) . '">'
 				. '<input type="hidden" name="token" value="' . esc_attr( $token ) . '">'
 				. '<button type="submit">ورود</button></form></main></body></html>';
@@ -624,7 +624,7 @@ class Mobo_Core_Rest_Controller {
 			status_header( 403 );
 			echo '<!doctype html><html lang="fa" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>لینک ورود نامعتبر است</title>'
 				. $style . '</head>'
-				. '<body><main><h1>لینک ورود نامعتبر یا منقضی شده است</h1><p>این لینک فقط یک بار و برای مدت کوتاهی معتبر است. لطفاً از پشتیبانی موبو لینک جدید بخواهید.</p></main></body></html>';
+				. '<body><main><h1>لینک ورود نامعتبر یا منقضی شده است</h1><p>این لینک فقط یک بار و برای مدت کوتاهی معتبر است. لطفاً از پشتیبانی پلاگین لینک جدید بخواهید.</p></main></body></html>';
 			exit;
 		}
 

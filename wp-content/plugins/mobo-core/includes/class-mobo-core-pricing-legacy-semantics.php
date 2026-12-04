@@ -631,7 +631,7 @@ final class Mobo_Core_Pricing_Legacy_Semantics {
 		if ( empty( $items ) ) {
 			return;
 		}
-		echo '<div class="notice notice-warning"><p><strong>موبو: قیمت‌های فعلی شما بدون تغییر ماند.</strong> رفتار قیمت‌گذاری در این نسخه تغییر کرده است. تا وقتی شما تأیید نکنید، رفتار نسخه قبل حفظ می‌شود:</p><ul>';
+		echo '<div class="notice notice-warning"><p><strong>قیمت‌های فعلی شما بدون تغییر ماند.</strong> رفتار قیمت‌گذاری در این نسخه تغییر کرده است. تا وقتی شما تأیید نکنید، رفتار نسخه قبل حفظ می‌شود:</p><ul>';
 		foreach ( $items as $kind => $text ) {
 			echo '<li>' . esc_html( $text ) . ' <form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '" style="display:inline" onsubmit="return confirm(' . esc_attr( wp_json_encode( 'با این کار قیمت این محصولات در به‌روزرسانی بعدی تغییر می‌کند. ادامه می‌دهید؟' ) ) . ');">'
 				. '<input type="hidden" name="action" value="' . esc_attr( self::ACTION_OPT_IN ) . '"><input type="hidden" name="kind" value="' . esc_attr( $kind ) . '">'
@@ -653,7 +653,7 @@ final class Mobo_Core_Pricing_Legacy_Semantics {
 		if ( empty( $rows ) || ! empty( $state['decimalNoticeDismissedAt'] ) ) {
 			return;
 		}
-		echo '<div class="notice notice-info"><p><strong>موبو: قیمت‌گذاری پویا اصلاح شد.</strong></p><ul>';
+		echo '<div class="notice notice-info"><p><strong>قیمت‌گذاری پویا اصلاح شد.</strong></p><ul>';
 		foreach ( array_slice( $rows, 0, 10 ) as $row ) {
 			echo '<li>' . esc_html( self::benefit_change_text( $row ) ) . '</li>';
 		}

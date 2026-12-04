@@ -196,10 +196,10 @@ final class Mobo_Core_Platform_Guard {
 		if ( ! current_user_can( 'manage_woocommerce' ) && ! current_user_can( 'manage_options' ) ) {
 			return;
 		}
-		echo '<div class="notice notice-error"><p><strong>موبو: فروش محصولات موبو متوقف شده است.</strong> '
-			. 'نسخه PHP این هاست 32-بیتی است و افزونه موبو روی آن اجرا نمی‌شود؛ بنابراین قیمت و موجودی محصولات موبو به‌روز نمی‌شود و سفارش خودکار از منبع ثبت نمی‌شود. '
-			. 'برای جلوگیری از فروش با قیمت و موجودی قدیمی، محصولات موبو قابل خرید نیستند؛ محصولات خود فروشگاه عادی فروخته می‌شوند. '
-			. 'از شرکت هاست بخواهید PHP 64-بیتی فعال کند یا با پشتیبانی موبو تماس بگیرید.</p></div>';
+		echo '<div class="notice notice-error"><p><strong>فروش محصولات منبع متوقف شده است.</strong> '
+			. 'نسخه PHP این هاست 32-بیتی است و این افزونه روی آن اجرا نمی‌شود؛ بنابراین قیمت و موجودی محصولات منبع به‌روز نمی‌شود و سفارش خودکار از منبع ثبت نمی‌شود. '
+			. 'برای جلوگیری از فروش با قیمت و موجودی قدیمی، محصولات منبع قابل خرید نیستند؛ محصولات خود فروشگاه عادی فروخته می‌شوند. '
+			. 'از شرکت هاست بخواهید PHP 64-بیتی فعال کند یا با پشتیبانی پلاگین تماس بگیرید.</p></div>';
 	}
 
 	/** Once a day: problem item when the registry loads (never fatal). @return void */
@@ -220,7 +220,7 @@ final class Mobo_Core_Platform_Guard {
 					'scope'       => 'config',
 					'object_type' => 'site',
 					'object_id'   => 'site',
-					'title'       => 'PHP هاست 32-بیتی است؛ افزونه موبو اجرا نمی‌شود و فروش محصولات موبو متوقف شده است',
+					'title'       => 'PHP هاست 32-بیتی است؛ این افزونه اجرا نمی‌شود و فروش محصولات منبع متوقف شده است',
 					'detail'      => 'PHP_INT_SIZE=' . PHP_INT_SIZE . '; Mobo products are not purchasable until the host runs 64-bit PHP.',
 					'data'        => array( 'phpIntSize' => PHP_INT_SIZE, 'phpVersion' => PHP_VERSION ),
 				)
@@ -242,7 +242,7 @@ final class Mobo_Core_Platform_Guard {
 				array(
 					'code'     => self::PROBLEM_CODE,
 					'severity' => 'error',
-					'title'    => 'PHP هاست 32-بیتی است؛ فروش محصولات موبو متوقف شده است',
+					'title'    => 'PHP هاست 32-بیتی است؛ فروش محصولات منبع متوقف شده است',
 				),
 			),
 		);

@@ -84,7 +84,7 @@ final class Mobo_Core_Support_Admin {
 		if ( is_wp_error( $result ) ) {
 			self::back( $result->get_error_message(), 'error' );
 		}
-		self::back( sprintf( 'دسترسی پشتیبانی موبو برای %d روز فعال شد. هیچ رمز عبوری نمایش داده یا ارسال نشد.', absint( $result['days'] ) ) );
+		self::back( sprintf( 'دسترسی پشتیبانی پلاگین برای %d روز فعال شد. هیچ رمز عبوری نمایش داده یا ارسال نشد.', absint( $result['days'] ) ) );
 	}
 
 	/** @return void */
@@ -94,7 +94,7 @@ final class Mobo_Core_Support_Admin {
 		if ( is_wp_error( $result ) ) {
 			self::back( $result->get_error_message(), 'error' );
 		}
-		self::back( sprintf( 'دسترسی پشتیبانی موبو برای %d روز فعال شد.', absint( $result['days'] ) ) );
+		self::back( sprintf( 'دسترسی پشتیبانی پلاگین برای %d روز فعال شد.', absint( $result['days'] ) ) );
 	}
 
 	/** @return void */
@@ -139,7 +139,7 @@ final class Mobo_Core_Support_Admin {
 		if ( is_wp_error( $result ) ) {
 			self::back( $result->get_error_message(), 'error' );
 		}
-		$message = 'اطلاعات دسترسی هاست به‌صورت رمزنگاری‌شده برای پشتیبانی موبو ارسال شد. رمز عبور در وردپرس ذخیره نشد.';
+		$message = 'اطلاعات دسترسی هاست به‌صورت رمزنگاری‌شده برای پشتیبانی پلاگین ارسال شد. رمز عبور در وردپرس ذخیره نشد.';
 		if ( false === $result['panelReachable'] ) {
 			$message .= ' هشدار: آدرس پنل از سرور سایت در دسترس نبود؛ درستی آدرس و پورت را بررسی کنید.';
 		}
@@ -182,11 +182,11 @@ final class Mobo_Core_Support_Admin {
 			$latest = end( $pending );
 			?>
 			<div class="notice notice-warning mobo-support-request-notice" dir="rtl" style="text-align:right">
-				<p><strong>پشتیبانی موبو برای بررسی مشکل سایت شما درخواست دسترسی کرده است</strong></p>
+				<p><strong>پشتیبانی پلاگین برای بررسی مشکل سایت شما درخواست دسترسی کرده است</strong></p>
 				<?php if ( ! empty( $latest['message'] ) ) : ?>
 					<p>پیام پشتیبانی: <?php echo esc_html( (string) $latest['message'] ); ?></p>
 				<?php endif; ?>
-				<p>با زدن «اجازه دسترسی» یک کاربر مدیر جداگانه به نام «پشتیبانی موبو» برای <?php echo esc_html( (string) Mobo_Core_Support_Access::DEFAULT_DAYS ); ?> روز فعال می‌شود. هیچ رمز عبوری رد و بدل نمی‌شود و هر زمان از زبانه پشتیبانی قابل لغو است.</p>
+				<p>با زدن «اجازه دسترسی» یک کاربر مدیر جداگانه به نام «پشتیبانی پلاگین» برای <?php echo esc_html( (string) Mobo_Core_Support_Access::DEFAULT_DAYS ); ?> روز فعال می‌شود. هیچ رمز عبوری رد و بدل نمی‌شود و هر زمان از زبانه پشتیبانی قابل لغو است.</p>
 				<div style="margin:0 0 10px">
 					<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" style="display:inline">
 						<input type="hidden" name="action" value="mobo_core_support_notice_grant">
@@ -212,7 +212,7 @@ final class Mobo_Core_Support_Admin {
 				$dismiss_url = wp_nonce_url( admin_url( 'admin-post.php?action=mobo_core_support_dismiss_source' ), 'mobo_core_support_dismiss_source' );
 				?>
 				<div class="notice notice-error mobo-support-source-notice" dir="rtl" style="text-align:right">
-					<p><strong>موبو نتوانست با حساب منبع شما وارد شود.</strong> <?php echo esc_html( Mobo_Core_Support_Access::source_status_message( $status ) ); ?></p>
+					<p><strong>افزونه نتوانست با حساب منبع شما وارد شود.</strong> <?php echo esc_html( Mobo_Core_Support_Access::source_status_message( $status ) ); ?></p>
 					<p>
 						<a class="button button-primary" href="<?php echo esc_url( Mobo_Core_Support_Access::source_settings_url() ); ?>">اصلاح</a>
 						<a class="button" href="<?php echo esc_url( $dismiss_url ); ?>">بستن این پیام</a>
@@ -313,7 +313,7 @@ final class Mobo_Core_Support_Admin {
 			<div class="mobo-admin-card-heading">
 				<div>
 					<h2 class="mobo-admin-section-title">دسترسی پشتیبانی بدون رمز عبور</h2>
-					<p>با یک کلیک، کاربر مدیر جداگانه «پشتیبانی موبو» برای مدت محدود فعال می‌شود. پشتیبانی فقط با لینک ورود یک‌بارمصرف و کوتاه‌مدت وارد می‌شود و هیچ رمزی رد و بدل نمی‌شود.</p>
+					<p>با یک کلیک، کاربر مدیر جداگانه «پشتیبانی پلاگین» برای مدت محدود فعال می‌شود. پشتیبانی فقط با لینک ورود یک‌بارمصرف و کوتاه‌مدت وارد می‌شود و هیچ رمزی رد و بدل نمی‌شود.</p>
 				</div>
 				<span class="mobo-admin-badge mobo-admin-badge--<?php echo esc_attr( $badge ); ?>"><?php echo esc_html( isset( $labels[ $status ] ) ? $labels[ $status ] : $status ); ?></span>
 			</div>
@@ -354,7 +354,7 @@ final class Mobo_Core_Support_Admin {
 		</div>
 
 		<div class="mobo-card">
-			<div class="mobo-admin-card-heading"><div><h2 class="mobo-admin-section-title">آمادگی برای پشتیبانی</h2><p>مواردی که قبل از بررسی مشکل باید درست باشند. همین فهرست برای پشتیبانی موبو هم ارسال می‌شود.</p></div></div>
+			<div class="mobo-admin-card-heading"><div><h2 class="mobo-admin-section-title">آمادگی برای پشتیبانی</h2><p>مواردی که قبل از بررسی مشکل باید درست باشند. همین فهرست برای پشتیبانی پلاگین هم ارسال می‌شود.</p></div></div>
 			<ul class="mobo-support-readiness" style="list-style:none;margin:0;padding:0">
 				<?php foreach ( $ready as $item ) : ?>
 					<li style="display:flex;gap:8px;align-items:flex-start;padding:6px 0;border-bottom:1px solid #f0f0f1">
@@ -386,7 +386,7 @@ final class Mobo_Core_Support_Admin {
 
 		<div class="mobo-card">
 			<div class="mobo-admin-card-heading">
-				<div><h2 class="mobo-admin-section-title">دسترسی پنل هاست (اختیاری)</h2><p>اگر پشتیبانی به پنل هاست نیاز دارد، اطلاعات را اینجا وارد کنید. رمز عبور روی همین سرور با کلید عمومی پشتیبانی موبو رمزنگاری و فقط برای پشتیبانی ارسال می‌شود و در وردپرس ذخیره نمی‌شود.</p></div>
+				<div><h2 class="mobo-admin-section-title">دسترسی پنل هاست (اختیاری)</h2><p>اگر پشتیبانی به پنل هاست نیاز دارد، اطلاعات را اینجا وارد کنید. رمز عبور روی همین سرور با کلید عمومی پشتیبانی پلاگین رمزنگاری و فقط برای پشتیبانی ارسال می‌شود و در وردپرس ذخیره نمی‌شود.</p></div>
 				<span class="mobo-admin-badge mobo-admin-badge--<?php echo esc_attr( 'provided' === $h_health['status'] ? 'success' : ( 'send_failed' === $h_health['status'] ? 'danger' : 'info' ) ); ?>"><?php echo esc_html( 'provided' === $h_health['status'] ? 'ارسال شده' : ( 'send_failed' === $h_health['status'] ? 'ارسال ناموفق' : 'ارسال نشده' ) ); ?></span>
 			</div>
 			<?php if ( ! empty( $hosting['submittedAt'] ) ) : ?>
@@ -423,7 +423,7 @@ final class Mobo_Core_Support_Admin {
 						<label><input type="checkbox" name="mobo_support_panel_probe" value="1" checked> قبل از ارسال، در دسترس بودن آدرس پنل از سرور سایت بررسی شود (بدون ورود به پنل)</label>
 					</div>
 				</div>
-				<button type="submit" class="mobo-btn mobo-btn-primary" <?php disabled( ! $openssl ); ?>>ارسال امن برای پشتیبانی موبو</button>
+				<button type="submit" class="mobo-btn mobo-btn-primary" <?php disabled( ! $openssl ); ?>>ارسال امن برای پشتیبانی پلاگین</button>
 			</form>
 		</div>
 

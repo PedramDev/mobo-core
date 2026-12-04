@@ -5860,17 +5860,17 @@ class Mobo_Core_Checkout_Validator {
 		update_option( self::STALE_INDEX_OPTION, $index, false );
 		if ( ! empty( $review_rows ) ) {
 			$b = esc_html( $this->orders_brand( $list_ids['review_rows'] ) );
-			echo '<div class="notice notice-warning"><p><strong>موبو: سفارش‌هایی پیش از خرید از ' . $b . ' «تکمیل‌شده» شدند.</strong> خرید خودکار برای این سفارش‌ها انجام نمی‌شود. اگر آن‌ها را دستی در ' . $b . ' ثبت کرده‌اید «رد (ارسال نشود)» را بزنید؛ در غیر این صورت «ارسال به ' . $b . '» را بزنید.</p><ul>' . implode( '', $review_rows ) . '</ul></div>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- rows escaped above.
+			echo '<div class="notice notice-warning"><p><strong>سفارش‌هایی پیش از خرید از ' . $b . ' «تکمیل‌شده» شدند.</strong> خرید خودکار برای این سفارش‌ها انجام نمی‌شود. اگر آن‌ها را دستی در ' . $b . ' ثبت کرده‌اید «رد (ارسال نشود)» را بزنید؛ در غیر این صورت «ارسال به ' . $b . '» را بزنید.</p><ul>' . implode( '', $review_rows ) . '</ul></div>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- rows escaped above.
 		}
 		if ( ! empty( $ship_rows ) ) {
 			$b = esc_html( $this->orders_brand( $list_ids['ship_rows'] ) );
-			echo '<div class="notice notice-warning"><p><strong>موبو: نگاشت اضافه شد؛ سفارش‌های نگه‌داشته‌شده را بررسی و ارسال کنید.</strong> این سفارش‌ها به‌دلیل نگاشت‌نشدن روش ارسال نگه داشته شده بودند. اگر در این فاصله آن‌ها را دستی در ' . $b . ' ثبت کرده‌اید «رد (ارسال نشود)» را بزنید؛ در غیر این صورت «ارسال به ' . $b . '» را بزنید. هیچ خریدی بدون تأیید شما انجام نمی‌شود.</p><ul>' . implode( '', $ship_rows ) . '</ul></div>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- rows escaped above.
+			echo '<div class="notice notice-warning"><p><strong>نگاشت اضافه شد؛ سفارش‌های نگه‌داشته‌شده را بررسی و ارسال کنید.</strong> این سفارش‌ها به‌دلیل نگاشت‌نشدن روش ارسال نگه داشته شده بودند. اگر در این فاصله آن‌ها را دستی در ' . $b . ' ثبت کرده‌اید «رد (ارسال نشود)» را بزنید؛ در غیر این صورت «ارسال به ' . $b . '» را بزنید. هیچ خریدی بدون تأیید شما انجام نمی‌شود.</p><ul>' . implode( '', $ship_rows ) . '</ul></div>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- rows escaped above.
 		}
 		if ( empty( $rows ) ) {
 			return;
 		}
 		$b = esc_html( $this->orders_brand( $list_ids['rows'] ) );
-		echo '<div class="notice notice-warning"><p><strong>موبو: سفارش‌های قدیمی برای ارسال خودکار نگه داشته شدند.</strong> این سفارش‌ها مدت زیادی منتظر ارسال به ' . $b . ' بوده‌اند (مثلاً از قبل از به‌روزرسانی). اگر قبلاً آن‌ها را دستی در ' . $b . ' ثبت کرده‌اید «رد (ارسال نشود)» را بزنید؛ در غیر این صورت «ارسال به ' . $b . '» را بزنید. هیچ خریدی بدون تأیید شما انجام نمی‌شود.</p><ul>' . implode( '', $rows ) . '</ul></div>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- rows and brand escaped above.
+		echo '<div class="notice notice-warning"><p><strong>سفارش‌های قدیمی برای ارسال خودکار نگه داشته شدند.</strong> این سفارش‌ها مدت زیادی منتظر ارسال به ' . $b . ' بوده‌اند (مثلاً از قبل از به‌روزرسانی). اگر قبلاً آن‌ها را دستی در ' . $b . ' ثبت کرده‌اید «رد (ارسال نشود)» را بزنید؛ در غیر این صورت «ارسال به ' . $b . '» را بزنید. هیچ خریدی بدون تأیید شما انجام نمی‌شود.</p><ul>' . implode( '', $rows ) . '</ul></div>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- rows and brand escaped above.
 	}
 
 	/** admin-post: administrator releases one held old order for purchase. */
@@ -8707,7 +8707,7 @@ class Mobo_Core_Checkout_Validator {
 			return;
 		}
 		$b = esc_html( self::site_brand() );
-		echo '<div class="notice notice-error"><p><strong>موبو: خرید خودکار از ' . $b . ' متوقف شد.</strong> دفتر خرید خارج از پایگاه داده جلوتر از پایگاه داده است؛ احتمالاً پایگاه داده از نسخه پشتیبان بازگردانی شده و برخی سفارش‌هایی که قبلاً در ' . $b . ' خریده شده‌اند دوباره «ارسال‌نشده» دیده می‌شوند. سفارش‌های ثبت‌شده در آن دفتر هرگز دوباره خریده نمی‌شوند. پس از بررسی سفارش‌های در صف، توقف را آزاد کنید.</p>';
+		echo '<div class="notice notice-error"><p><strong>خرید خودکار از ' . $b . ' متوقف شد.</strong> دفتر خرید خارج از پایگاه داده جلوتر از پایگاه داده است؛ احتمالاً پایگاه داده از نسخه پشتیبان بازگردانی شده و برخی سفارش‌هایی که قبلاً در ' . $b . ' خریده شده‌اند دوباره «ارسال‌نشده» دیده می‌شوند. سفارش‌های ثبت‌شده در آن دفتر هرگز دوباره خریده نمی‌شوند. پس از بررسی سفارش‌های در صف، توقف را آزاد کنید.</p>';
 		echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '"><input type="hidden" name="action" value="mobo_core_release_restore_hold">';
 		wp_nonce_field( 'mobo_core_release_restore_hold' );
 		echo '<p><label><input type="checkbox" name="mobo_confirm" value="1" required> سفارش‌های در صف را بررسی کردم.</label> <button type="submit" class="button button-primary">ادامه خرید خودکار</button></p></form></div>';
@@ -10661,7 +10661,7 @@ class Mobo_Core_Checkout_Validator {
 		$sender_mobile = trim( (string) Mobo_Core_Settings::get( 'mobo_core_mobo_order_sender_mobile', '' ) );
 
 		if ( '' === $sender_name || '' === $sender_mobile ) {
-			return new WP_Error( 'mobo_core_sender_missing', 'نام و شماره موبایل فرستنده/فروشگاه در تنظیمات موبو کامل نیست.' );
+			return new WP_Error( 'mobo_core_sender_missing', 'نام و شماره موبایل فرستنده/فروشگاه در تنظیمات افزونه کامل نیست.' );
 		}
 
 		$billing_name = trim( $order->get_formatted_billing_full_name() );
@@ -12597,7 +12597,7 @@ class Mobo_Core_Checkout_Validator {
 				$links[] = '<a href="' . esc_url( $order->get_edit_order_url() ) . '">#' . absint( $order_id ) . '</a>';
 			}
 		}
-		echo '<div class="notice notice-warning"><p><strong>موبو: ' . count( $index ) . ' سفارش پرداخت‌شده تا روشن شدن آدرس نگه داشته شد.</strong> آدرس این سفارش‌ها در سامانه مرکزی تطبیق آدرس هنوز تعیین تکلیف نشده است. آدرس سفارش را اصلاح کنید یا آن را در پنل مرکزی تأیید کنید؛ سپس سفارش «آماده ارسال» می‌شود و با یک کلیک خریده می‌شود. فروش متوقف نشده است. ' . implode( '، ', $links ) . '</p></div>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped above.
+		echo '<div class="notice notice-warning"><p><strong>' . count( $index ) . ' سفارش پرداخت‌شده تا روشن شدن آدرس نگه داشته شد.</strong> آدرس این سفارش‌ها در سامانه مرکزی تطبیق آدرس هنوز تعیین تکلیف نشده است. آدرس سفارش را اصلاح کنید یا آن را در پنل مرکزی تأیید کنید؛ سپس سفارش «آماده ارسال» می‌شود و با یک کلیک خریده می‌شود. فروش متوقف نشده است. ' . implode( '، ', $links ) . '</p></div>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped above.
 	}
 
 	/** wp-admin notice: paid orders held because a shipping method has no Source mapping (manage_woocommerce). */
@@ -12616,7 +12616,7 @@ class Mobo_Core_Checkout_Validator {
 				$links[] = '<a href="' . esc_url( $order->get_edit_order_url() ) . '">#' . absint( $order_id ) . '</a>';
 			}
 		}
-		echo '<div class="notice notice-warning"><p><strong>موبو: ' . count( $index ) . ' سفارش پرداخت‌شده به‌دلیل نگاشت‌نشدن روش ارسال به ' . esc_html( $this->orders_brand( array_keys( $index ) ) ) . ' نگه داشته شد.</strong> روش ارسال ووکامرس این سفارش‌ها در تنظیمات ارسال افزونه به هیچ روش ارسال ' . esc_html( $this->orders_brand( array_keys( $index ) ) ) . ' وصل نشده است. پس از افزودن نگاشت، این سفارش‌ها برای تأیید شما «آماده ارسال» می‌شوند؛ هیچ خریدی بدون تأیید شما انجام نمی‌شود. ' . implode( '، ', $links ) . '</p></div>';
+		echo '<div class="notice notice-warning"><p><strong>' . count( $index ) . ' سفارش پرداخت‌شده به‌دلیل نگاشت‌نشدن روش ارسال به ' . esc_html( $this->orders_brand( array_keys( $index ) ) ) . ' نگه داشته شد.</strong> روش ارسال ووکامرس این سفارش‌ها در تنظیمات ارسال افزونه به هیچ روش ارسال ' . esc_html( $this->orders_brand( array_keys( $index ) ) ) . ' وصل نشده است. پس از افزودن نگاشت، این سفارش‌ها برای تأیید شما «آماده ارسال» می‌شوند؛ هیچ خریدی بدون تأیید شما انجام نمی‌شود. ' . implode( '، ', $links ) . '</p></div>';
 	}
 
 	/**
@@ -12667,7 +12667,7 @@ class Mobo_Core_Checkout_Validator {
 		if ( '' !== $to && $retry_left > 0 ) {
 			wp_mail(
 				$to,
-				sprintf( 'موبو: سفارش #%d منتظر همگام‌سازی محصول است', absint( $order->get_id() ) ),
+				sprintf( 'سفارش #%d منتظر همگام‌سازی محصول است', absint( $order->get_id() ) ),
 				sprintf( "سفارش #%1\$d هنوز در %4\$s ثبت نشده است، چون شناسه %4\$s یک یا چند قلم آن هنوز همگام نشده است. خریدی انجام نشد.
 افزونه پس از همگام‌سازی محصول خودکار دوباره تلاش می‌کند؛ اگر تا حدود %2\$s دیگر خریده نشد، سفارش را بررسی کنید.
 
@@ -12676,7 +12676,7 @@ class Mobo_Core_Checkout_Validator {
 		} elseif ( '' !== $to ) {
 			wp_mail(
 				$to,
-				sprintf( 'موبو: سفارش #%d نیاز به بررسی دارد', absint( $order->get_id() ) ),
+				sprintf( 'سفارش #%d نیاز به بررسی دارد', absint( $order->get_id() ) ),
 				sprintf( "ثبت خودکار سفارش #%1\$d در %5\$s %2\$s.
 %3\$s
 
@@ -12721,11 +12721,11 @@ class Mobo_Core_Checkout_Validator {
 			return implode( '، ', $out );
 		};
 		if ( ! empty( $open ) ) {
-			echo '<div class="notice notice-error"><p><strong>موبو: ' . count( $open ) . ' سفارش پرداخت‌شده در ' . esc_html( $this->orders_brand( array_keys( $open ) ) ) . ' ثبت نشده یا نتیجه نامشخص دارد.</strong> ' . $links( $open ) . '</p></div>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- links escaped above.
+			echo '<div class="notice notice-error"><p><strong>' . count( $open ) . ' سفارش پرداخت‌شده در ' . esc_html( $this->orders_brand( array_keys( $open ) ) ) . ' ثبت نشده یا نتیجه نامشخص دارد.</strong> ' . $links( $open ) . '</p></div>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- links escaped above.
 		}
 		if ( ! empty( $cancelled ) ) {
 			$cb = esc_html( $this->orders_brand( array_keys( $cancelled ) ) );
-			echo '<div class="notice notice-warning"><p><strong>موبو: ' . count( $cancelled ) . ' سفارش پرداخت‌شده که سفارش ' . $cb . ' آن لغو شد هنوز خریده نشده است.</strong> سفارش در ' . $cb . ' لغو شد؛ از کادر «ثبت سفارش در ' . $cb . '» «ارسال مجدد به ' . $cb . '» را بزنید یا سفارش ووکامرس را لغو کنید. ' . $links( $cancelled ) . '</p></div>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- links escaped above.
+			echo '<div class="notice notice-warning"><p><strong>' . count( $cancelled ) . ' سفارش پرداخت‌شده که سفارش ' . $cb . ' آن لغو شد هنوز خریده نشده است.</strong> سفارش در ' . $cb . ' لغو شد؛ از کادر «ثبت سفارش در ' . $cb . '» «ارسال مجدد به ' . $cb . '» را بزنید یا سفارش ووکامرس را لغو کنید. ' . $links( $cancelled ) . '</p></div>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- links escaped above.
 		}
 	}
 
@@ -13439,7 +13439,7 @@ class Mobo_Core_Checkout_Validator {
 			return 'اتصال مالک این سفارش هنوز Provision نشده است. ابتدا صفحه «اتصال و لایسنس» را تکمیل/بررسی کنید.';
 		}
 		if ( ! class_exists( 'Mobo_Core_Money_Policy' ) ) {
-			return 'سیاست واحد پول موبو در دسترس نیست؛ ارسال سفارش Fail-Closed متوقف شده است.';
+			return 'سیاست واحد پول افزونه در دسترس نیست؛ ارسال سفارش Fail-Closed متوقف شده است.';
 		}
 		$money_status = Mobo_Core_Money_Policy::compatibility_status( $connection_id, true );
 		if ( empty( $money_status['compatible'] ) ) {
@@ -13892,11 +13892,11 @@ class Mobo_Core_Checkout_Validator {
 		foreach ( $columns as $key => $label ) {
 			$out[ $key ] = $label;
 			if ( 'order_status' === $key ) {
-				$out['mobo_core_mobo_order'] = 'موبو';
+				$out['mobo_core_mobo_order'] = 'منبع';
 			}
 		}
 		if ( ! isset( $out['mobo_core_mobo_order'] ) ) {
-			$out['mobo_core_mobo_order'] = 'موبو';
+			$out['mobo_core_mobo_order'] = 'منبع';
 		}
 		return $out;
 	}
@@ -13910,7 +13910,7 @@ class Mobo_Core_Checkout_Validator {
 	}
 
 	public function add_hpos_order_column( $columns ) {
-		$columns['mobo_core_mobo_order'] = 'موبو';
+		$columns['mobo_core_mobo_order'] = 'منبع';
 		return $columns;
 	}
 

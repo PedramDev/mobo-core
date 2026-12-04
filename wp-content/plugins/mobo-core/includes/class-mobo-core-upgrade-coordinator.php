@@ -439,12 +439,12 @@ class Mobo_Core_Upgrade_Coordinator {
 			? Mobo_Core_Remote_Updater::get_build_integrity_status()
 			: array();
 		$ok        = ! empty( $integrity['ready'] );
-		echo '<div class="notice notice-error"><p><strong>موبو: همگام‌سازی و ثبت سفارش در ' . esc_html( $brand ) . ' متوقف است.</strong></p>';
+		echo '<div class="notice notice-error"><p><strong>همگام‌سازی و ثبت سفارش در ' . esc_html( $brand ) . ' متوقف است.</strong></p>';
 		echo '<p>به‌روزرسانی قبلی افزونه ناموفق بود و بازگردانی خودکار (Rollback) آن تأیید نشد' . ( $since > 0 ? ' (' . esc_html( function_exists( 'wp_date' ) ? wp_date( 'Y-m-d H:i', $since ) : gmdate( 'Y-m-d H:i', $since ) ) . ')' : '' ) . '. برای جلوگیری از کار با فایل‌های ناقص، افزونه همه صف‌ها و خرید خودکار از ' . esc_html( $brand ) . ' را متوقف کرده است؛ سفارش‌های پرداخت‌شده تا آزادسازی در ' . esc_html( $brand ) . ' ثبت نمی‌شوند.</p>';
 		echo '<p>' . ( $ok
 			? 'بررسی فعلی فایل‌ها: <strong>فایل‌های نصب‌شده با فهرست امضاشده این نسخه مطابقت دارد.</strong>'
-			: 'بررسی فعلی فایل‌ها: <strong style="color:#b32d2e">سالم بودن فایل‌های نصب‌شده تأیید نشد.</strong> بهتر است ابتدا افزونه را دستی دوباره نصب کنید یا با پشتیبانی موبو تماس بگیرید.' ) . '</p>';
-		echo '<p><strong>هشدار:</strong> فقط وقتی آزاد کنید که مطمئن هستید فایل‌های افزونه سالم و کامل است (مثلاً افزونه را دستی دوباره نصب کرده‌اید یا پشتیبانی موبو تأیید کرده است). آزادسازی با فایل‌های ناقص می‌تواند باعث خطا در همگام‌سازی یا ثبت سفارش شود. این اقدام ثبت و گزارش می‌شود.</p>';
+			: 'بررسی فعلی فایل‌ها: <strong style="color:#b32d2e">سالم بودن فایل‌های نصب‌شده تأیید نشد.</strong> بهتر است ابتدا افزونه را دستی دوباره نصب کنید یا با پشتیبانی پلاگین تماس بگیرید.' ) . '</p>';
+		echo '<p><strong>هشدار:</strong> فقط وقتی آزاد کنید که مطمئن هستید فایل‌های افزونه سالم و کامل است (مثلاً افزونه را دستی دوباره نصب کرده‌اید یا پشتیبانی پلاگین تأیید کرده است). آزادسازی با فایل‌های ناقص می‌تواند باعث خطا در همگام‌سازی یا ثبت سفارش شود. این اقدام ثبت و گزارش می‌شود.</p>';
 		echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '">';
 		echo '<input type="hidden" name="action" value="' . esc_attr( self::RELEASE_ACTION ) . '">';
 		wp_nonce_field( self::RELEASE_ACTION );

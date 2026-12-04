@@ -1632,7 +1632,7 @@ final class Mobo_Core_Storage_Backfill {
 		if ( ! is_array( $blocked ) && empty( $excluded ) ) {
 			return;
 		}
-		echo '<div class="notice notice-error"><p><strong>' . esc_html( 'موبو: انتقال محصولات به ذخیره‌سازی جدید' ) . '</strong></p>';
+		echo '<div class="notice notice-error"><p><strong>' . esc_html( 'انتقال محصولات به ذخیره‌سازی جدید' ) . '</strong></p>';
 		if ( is_array( $blocked ) ) {
 			echo '<p>' . esc_html( sprintf( 'ارتقای پایگاه داده منتظر این %s است که پس از %d تلاش منتقل نمی‌شود: ', 'variation' === ( $blocked['kind'] ?? '' ) ? 'تنوع' : 'محصول', absint( $blocked['attempts'] ?? 0 ) ) )
 				. self::object_html( $blocked ) // Escaped inside.
