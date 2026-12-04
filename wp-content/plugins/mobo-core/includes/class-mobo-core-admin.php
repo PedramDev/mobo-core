@@ -114,7 +114,6 @@ class Mobo_Core_Admin {
 		add_action( 'admin_post_mobo_core_tool_test_mobo_login', array( $this, 'handle_admin_tool_action' ) );
 		add_action( 'admin_post_mobo_core_tool_clear_mobo_debug_log', array( $this, 'handle_admin_tool_action' ) );
 		add_action( 'admin_post_mobo_core_tool_clear_shipping_diagnostics', array( $this, 'handle_admin_tool_action' ) );
-		add_action( 'admin_post_mobo_core_tool_sync_address_mapping', array( $this, 'handle_admin_tool_action' ) );
 		add_action( 'admin_post_mobo_core_tool_sync_remote_shipping_methods', array( $this, 'handle_admin_tool_action' ) );
 		add_action( 'admin_post_mobo_core_tool_install_automatic_shipping', array( $this, 'handle_admin_tool_action' ) );
 		add_action( 'admin_post_mobo_core_tool_run_cron_now', array( $this, 'handle_admin_tool_action' ) );
@@ -3085,7 +3084,7 @@ class Mobo_Core_Admin {
 					<div class="mobo-fields-grid">
 						<?php $this->bool_field( 'بروزرسانی عنوان محصول', 'global_product_auto_title', false, '', 'اگر روشن باشد، تغییر عنوان در منبع می‌تواند عنوانی را که داخل WooCommerce ویرایش کرده‌اید بازنویسی کند. برای سایت فعال معمولاً بهتر است خاموش باشد.' ); ?>
 						<?php $this->bool_field( 'بروزرسانی نامک و آدرس محصول', 'global_product_auto_slug', false, '', 'اگر روشن باشد، تغییر نامک در منبع می‌تواند URL محصول را عوض کند. برای سایت فعال معمولاً بهتر است خاموش باشد.' ); ?>
-						<?php $this->bool_field( 'دریافت توضیحات محصول از منبع', 'global_product_auto_description', false, '', 'فقط برای همین اتصال. پیش‌فرض خاموش است. اگر روشن باشد و منبع توضیحات محصول را ارسال کند، توضیحات WooCommerce بازنویسی می‌شود. منبع mobomobo.ir توضیحات ارسال نمی‌کند.' ); ?>
+						<?php $this->bool_field( 'دریافت توضیحات محصول از منبع', 'global_product_auto_description', false, '', 'فقط برای همین اتصال. پیش‌فرض خاموش است. اگر روشن باشد و منبع توضیحات محصول را ارسال کند، توضیحات WooCommerce بازنویسی می‌شود. بعضی منبع‌ها اصلاً توضیحات ارسال نمی‌کنند.' ); ?>
 					</div>
 				</section>
 
@@ -3261,7 +3260,7 @@ class Mobo_Core_Admin {
 
 			<?php if ( ! empty( $persian_wc_plugins ) ) : ?>
 				<div class="mobo-alert mobo-alert-info">
-					افزونه فارسی‌ساز/پرشین ووکامرس روی سایت فعال است: <?php echo esc_html( implode( '، ', $persian_wc_plugins ) ); ?>. Mobo Core مالک فیلدهای آدرس Checkout نیست؛ این افزونه‌ها می‌توانند فیلدهای خودشان را مدیریت کنند و هنگام ثبت سفارش، country/state/city ذخیره‌شده روی سفارش به Resolver مرکزی ارسال می‌شود. Cache شهرهای موبو فقط یک قابلیت سازگاری اختیاری است.
+					افزونه فارسی‌ساز/پرشین ووکامرس روی سایت فعال است: <?php echo esc_html( implode( '، ', $persian_wc_plugins ) ); ?>. Mobo Core مالک فیلدهای آدرس Checkout نیست؛ این افزونه‌ها می‌توانند فیلدهای خودشان را مدیریت کنند و هنگام ثبت سفارش، country/state/city ذخیره‌شده روی سفارش به Resolver مرکزی ارسال می‌شود.
 				</div>
 			<?php endif; ?>
 
@@ -3318,12 +3317,12 @@ class Mobo_Core_Admin {
 				<div class="mobo-card">
 					<div class="mobo-card-head">
 						<h2>اعتبارسنجی قبل از خرید</h2>
-						<p>این بخش قبل از پرداخت، آیتم‌های سبد خرید را بررسی می‌کند. در حالت عادی اختیاری است؛ اما با فعال شدن ثبت خودکار سفارش، تست واقعی افزودن کالا به سبد موبو الزامی و خودکار می‌شود.</p>
+						<p>این بخش قبل از پرداخت، آیتم‌های سبد خرید را بررسی می‌کند. همه این کنترل‌ها اختیاری‌اند. ثبت خودکار سفارش، سبد موبو را جداگانه و فقط هنگام ارسال سفارش به موبو بررسی می‌کند.</p>
 					</div>
 
 					<div class="mobo-fields-grid">
 						<?php $this->bool_field( 'فعال بودن کنترل‌های قبل از پرداخت', 'mobo_core_checkout_validation_enabled' ); ?>
-						<div class="mobo-field mobo-field-full"><div class="mobo-help">این گزینه کلید اصلی کنترل‌های اختیاری است و به تنهایی هیچ موجودی را بررسی نمی‌کند. با روشن شدن آن، فقط کنترل‌هایی اجرا می‌شوند که در ادامه جداگانه فعال کرده‌اید. ثبت سفارش خودکار، بررسی سبد موبو را مستقل از این کلید اجباری می‌کند.</div></div>
+						<div class="mobo-field mobo-field-full"><div class="mobo-help">این گزینه کلید اصلی کنترل‌های اختیاری است و به تنهایی هیچ موجودی را بررسی نمی‌کند. با روشن شدن آن، فقط کنترل‌هایی اجرا می‌شوند که در ادامه جداگانه فعال کرده‌اید. ثبت خودکار سفارش، سبد موبو را فقط هنگام ارسال سفارش به موبو بررسی می‌کند و به این کلید وابسته نیست.</div></div>
 						<div data-mobo-ui-group="master-checkout">
 							<?php $this->bool_field( 'بررسی موجودی ثبت شده در همین سایت', 'mobo_core_checkout_local_stock_check_enabled' ); ?>
 							<div class="mobo-field mobo-field-full"><div class="mobo-help">این کنترل فقط اطلاعات محلی WooCommerce را می‌خواند: قابل خرید بودن محصول، وضعیت موجود/ناموجود و در صورت مدیریت موجودی، کافی بودن تعداد برای مقدار سبد. هیچ درخواست لحظه‌ای به موبو نمی‌فرستد. وقتی بررسی سبد موبو فعال و موثر باشد، کنترل محلی برای جلوگیری از خطای تکراری اجرا نمی‌شود و نتیجه لحظه‌ای موبو معیار است.</div></div>
@@ -3341,7 +3340,7 @@ class Mobo_Core_Admin {
 										<option value="allow" <?php selected( (string) Mobo_Core_Settings::get( 'mobo_core_checkout_external_error_behavior', 'allow' ), 'allow' ); ?>>Checkout ادامه پیدا کند (Fail-Open)</option>
 										<option value="block" <?php selected( (string) Mobo_Core_Settings::get( 'mobo_core_checkout_external_error_behavior', 'allow' ), 'block' ); ?>>Checkout متوقف شود (فقط خطای پیکربندی/امضا؛ قطعی یا timeout سرویس همیشه Fail-Open است)</option>
 									</select>
-									<div class="mobo-help">Fail-Closed فقط وقتی انتخاب شود که سرویس خارجی بخشی از مسیر حیاتی فروش شماست؛ قطعی شبکه یا پاسخ نامعتبر می‌تواند پرداخت مشتری را متوقف کند.</div>
+									<div class="mobo-help">حالت «متوقف شود» فقط برای خطای پیکربندی، امضا یا مسیر سرویس اعمال می‌شود و پرداخت را متوقف می‌کند. قطعی شبکه، timeout، پاسخ غیر 2xx یا پاسخ نامعتبر در هر دو حالت Checkout را متوقف نمی‌کند.</div>
 								</div>
 							</div>
 						</div>
@@ -3395,7 +3394,7 @@ class Mobo_Core_Admin {
 							</div>
 							<?php $this->text_field( 'نام فروشگاه یا فرستنده', 'mobo_core_mobo_order_sender_name', 'نامی که در اطلاعات سفارش موبو به عنوان فرستنده ثبت می‌شود.' ); ?>
 							<?php $this->text_field( 'شماره موبایل فروشگاه یا فرستنده', 'mobo_core_mobo_order_sender_mobile', 'شماره موبایلی که در اطلاعات سفارش موبو ثبت می‌شود.' ); ?>
-							<div class="mobo-field mobo-field-full"><div class="mobo-help">روش ارسال قابل مشاهده برای مشتری فقط با WooCommerce است. روش ارسال موبو در بخش پایین، بر اساس استان نگاشت‌شده و ساعت وردپرس برای ثبت سفارش اتوماتیک انتخاب می‌شود.</div></div>
+							<div class="mobo-field mobo-field-full"><div class="mobo-help">روش ارسال قابل مشاهده برای مشتری فقط با WooCommerce است. روش ارسال موبو از نگاشت همان روش WooCommerce در بخش پایین خوانده می‌شود.</div></div>
 						</div>
 
 						<div class="mobo-field mobo-field-full" data-mobo-ui-message="mobo-login-off"><div class="mobo-help">تا وقتی «بررسی موجودی لحظه‌ای در موبو» یا «ثبت خودکار سفارش در موبو» روشن نباشد، اطلاعات اتصال به موبو لازم نیست.</div></div>
@@ -3404,7 +3403,7 @@ class Mobo_Core_Admin {
 
 
 					<div class="mobo-note">
-						اگر «بررسی موجودی لحظه‌ای در موبو» یا «ثبت خودکار سفارش در موبو» روشن باشد، پلاگین از اطلاعات ورود موبو استفاده می‌کند. در حالت ثبت خودکار، ابتدا قابل افزودن بودن تمام آیتم‌ها به سبد موبو در checkout تایید می‌شود و سپس سفارش نهایی ووکامرس برای خرید خودکار در موبو وارد صف می‌شود.
+						اگر «بررسی موجودی لحظه‌ای در موبو» یا «ثبت خودکار سفارش در موبو» روشن باشد، پلاگین از اطلاعات ورود موبو استفاده می‌کند. در حالت ثبت خودکار، سفارش نهایی ووکامرس وارد صف خرید موبو می‌شود و سبد موبو درست پیش از خرید پاک، بازسازی و با سفارش مقایسه می‌شود. این کار Checkout مشتری را معطل نمی‌کند.
 					</div>
 				</div>
 
@@ -3477,9 +3476,9 @@ class Mobo_Core_Admin {
 			$this->guide_box(
 				'راهنمای اعتبارسنجی خرید و ثبت سفارش موبو',
 				array(
-					array( 'title' => 'کنترل‌های قبل از پرداخت', 'text' => 'این کلید فقط کنترل‌های اختیاری زیرمجموعه را فعال می‌کند و به تنهایی موجودی را بررسی نمی‌کند. اگر ثبت سفارش خودکار روشن باشد، بررسی واقعی سبد موبو مستقل از این کلید اجباری است.' ),
+					array( 'title' => 'کنترل‌های قبل از پرداخت', 'text' => 'این کلید فقط کنترل‌های اختیاری زیرمجموعه را فعال می‌کند و به تنهایی موجودی را بررسی نمی‌کند. ثبت سفارش خودکار سبد موبو را جداگانه و فقط هنگام ارسال سفارش بررسی می‌کند.' ),
 					array( 'title' => 'بررسی موجودی همین سایت', 'text' => 'از داده محلی WooCommerce استفاده می‌کند: is_purchasable، is_in_stock و در محصولات دارای مدیریت موجودی، کافی بودن تعداد سبد. این کنترل به موبو درخواست نمی‌فرستد و هنگام فعال بودن کنترل سبد موبو اجرا نمی‌شود.' ),
-					array( 'title' => 'اعتبارسنجی خارجی', 'text' => 'در صورت فعال‌سازی، payload سبد به URL تنظیم‌شده POST می‌شود. مقصد ثالث credentialهای Portal را دریافت نمی‌کند. رفتار خطای سرویس صریحاً Fail-Open یا Fail-Closed انتخاب می‌شود.' ),
+					array( 'title' => 'اعتبارسنجی خارجی', 'text' => 'در صورت فعال‌سازی، payload سبد به URL تنظیم‌شده POST می‌شود. مقصد ثالث credentialهای Portal را دریافت نمی‌کند. قطعی یا timeout سرویس همیشه Checkout را ادامه می‌دهد؛ گزینه «متوقف شود» فقط برای خطای پیکربندی یا امضا است.' ),
 					array( 'title' => 'بررسی سبد موبو', 'text' => 'اگر فعال شود، افزونه فقط هنگام submit checkout سبد مشترک موبو را lock، پاکسازی، بازسازی و با سبد ووکامرس مقایسه می‌کند. پیش‌فرض این گزینه نیز غیرفعال است.' ),
 					array( 'title' => 'گزارش عیب‌یابی سبد موبو', 'text' => 'فقط برای زمانی است که می‌خواهید دلیل خطای بررسی سبد موبو را ببینید. در حالت عادی خاموش بماند.' ),
 					array( 'title' => 'ثبت سفارش خودکار', 'text' => 'اگر فعال باشد، فقط سفارش تماماً موبو با مالکیت یک Connection پس از ورود به وضعیت مجاز وارد صف ثبت موبو می‌شود. آدرس native سفارش با Resolver مرکزی تبدیل می‌شود و روش ارسالی که مشتری می‌بیند همچنان متعلق به WooCommerce است.' ),
@@ -3929,7 +3928,6 @@ class Mobo_Core_Admin {
 	private function render_checkout_support_tools_box() {
 		$tools = array(
 			array( 'action' => 'mobo_core_tool_test_mobo_login', 'tab' => 'checkout' ),
-			array( 'action' => 'mobo_core_tool_sync_address_mapping', 'tab' => 'checkout' ),
 			array( 'action' => 'mobo_core_tool_sync_remote_shipping_methods', 'tab' => 'checkout' ),
 			array( 'action' => 'mobo_core_tool_clear_mobo_debug_log', 'tab' => 'checkout' ),
 			array( 'action' => 'mobo_core_tool_clear_shipping_diagnostics', 'tab' => 'checkout' ),
@@ -3943,7 +3941,6 @@ class Mobo_Core_Admin {
 					<div class="mobo-help">این دکمه‌ها تنظیمات فرم را ذخیره نمی‌کنند. اگر تغییری در تنظیمات داده‌اید، ابتدا دکمه «ذخیره تنظیمات» همین تب را بزنید.</div>
 					<div class="mobo-support-tools-actions">
 						<span data-mobo-ui-group="mobo-login"><?php $this->admin_tool_button( 'mobo_core_tool_test_mobo_login', 'تست اتصال به موبو' ); ?></span>
-						<?php $this->admin_tool_button( 'mobo_core_tool_sync_address_mapping', 'بروزرسانی آدرس موبو و ساخت فایل شهرهای Checkout' ); ?>
 						<?php $this->admin_tool_button( 'mobo_core_tool_sync_remote_shipping_methods', 'بروزرسانی روش‌های ارسال از MoboCore' ); ?>
 						<span data-mobo-ui-group="mobo-cart-debug"><?php $this->admin_tool_button( 'mobo_core_tool_clear_mobo_debug_log', 'پاک کردن گزارش سبد موبو', 'button button-secondary', 'گزارش‌های بررسی سبد موبو پاک شود؟' ); ?></span>
 						<?php $this->admin_tool_button( 'mobo_core_tool_clear_shipping_diagnostics', 'پاک کردن گزارش ارسال', 'button button-secondary', 'گزارش مشکل ارسال پاک شود؟' ); ?>
@@ -6951,7 +6948,7 @@ https://source.example/products/test-product/
 					<a class="mobo-btn mobo-btn-primary" href="<?php echo esc_url( $this->admin_page_url() ); ?>">رفتن به نمای کلی برای اجرای Repair</a>
 				<?php endif; ?>
 
-				<div class="mobo-note">تصاویر Mobo در هر چرخه برای refresh منبع بررسی می‌شوند؛ URL یکسان مانع refresh نسل جدید نیست. Shared Media همچنان توسط مسیر مرکزی خودش مدیریت می‌شود. خطای یک فایل کل چرخه را متوقف نمی‌کند و Retry/backoff مستقل است.</div>
+				<div class="mobo-note">تصاویر Mobo در هر چرخه برای refresh منبع بررسی می‌شوند؛ URL یکسان مانع refresh نسل جدید نیست. خطای یک فایل کل چرخه را متوقف نمی‌کند و Retry/backoff مستقل است.</div>
 			</div>
 
 			<?php $this->render_legacy_image_audit_card(); ?>
@@ -10477,22 +10474,6 @@ https://source.example/products/test-product/
 				$this->redirect_with_message( 'گزارش دیباگ حمل و نقل پاک شد.', 'success', 'checkout' );
 				break;
 
-			case 'mobo_core_tool_sync_address_mapping':
-				if ( ! class_exists( 'Mobo_Core_Address_Mapping' ) ) {
-					$this->redirect_with_message( 'کلاس بروزرسانی آدرس‌ها در دسترس نیست.', 'error', 'checkout' );
-				}
-
-				$address_mapping = new Mobo_Core_Address_Mapping();
-				$result = $address_mapping->sync_now( 'manual', true );
-
-				if ( empty( $result['success'] ) ) {
-					$message = isset( $result['message'] ) ? $result['message'] : 'بروزرسانی آدرس‌ها ناموفق بود.';
-					$this->redirect_with_message( 'بروزرسانی آدرس‌ها ناموفق بود: ' . $message, 'error', 'checkout' );
-				}
-
-				$this->redirect_with_message( 'کشور، استان و شهرها از MoboCore بروزرسانی و فایل‌های شهر Checkout ساخته شدند.', 'success', 'checkout' );
-				break;
-
 			case 'mobo_core_tool_sync_remote_shipping_methods':
 				if ( ! class_exists( 'Mobo_Core_Remote_Shipping_Methods' ) ) {
 					$this->redirect_with_message( 'کلاس بروزرسانی روش‌های ارسال موبو در دسترس نیست.', 'error', 'checkout' );
@@ -10950,22 +10931,6 @@ https://source.example/products/test-product/
 			$this->redirect_with_message( 'گزارش دیباگ حمل و نقل پاک شد.', 'success', 'checkout' );
 		}
 
-		if ( isset( $_POST['mobo_core_sync_address_mapping'] ) && 'checkout' === $tab ) {
-			if ( ! class_exists( 'Mobo_Core_Address_Mapping' ) ) {
-				$this->redirect_with_message( 'کلاس بروزرسانی آدرس‌ها در دسترس نیست.', 'error', 'checkout' );
-			}
-
-			$address_mapping = new Mobo_Core_Address_Mapping();
-			$result = $address_mapping->sync_now( 'manual', true );
-
-			if ( empty( $result['success'] ) ) {
-				$message = isset( $result['message'] ) ? $result['message'] : 'بروزرسانی آدرس‌ها ناموفق بود.';
-				$this->redirect_with_message( 'بروزرسانی آدرس‌ها ناموفق بود: ' . $message, 'error', 'checkout' );
-			}
-
-			$this->redirect_with_message( 'کشور، استان و شهرها از MoboCore بروزرسانی و فایل‌های شهر Checkout ساخته شدند.', 'success', 'checkout' );
-		}
-
 		if ( isset( $_POST['mobo_core_sync_remote_shipping_methods'] ) && 'checkout' === $tab ) {
 			if ( ! class_exists( 'Mobo_Core_Remote_Shipping_Methods' ) ) {
 				$this->redirect_with_message( 'کلاس بروزرسانی روش‌های ارسال موبو در دسترس نیست.', 'error', 'checkout' );
@@ -11028,15 +10993,6 @@ https://source.example/products/test-product/
 		}
 
 		if ( 'checkout' === $tab && Mobo_Core_Order_Submission_Policy::is_enabled() ) {
-			if ( Mobo_Core_Order_Submission_Policy::is_enabled() && class_exists( 'Mobo_Core_Address_Mapping' ) ) {
-				$address_mapping = new Mobo_Core_Address_Mapping();
-				$address_status  = method_exists( $address_mapping, 'get_status' ) ? $address_mapping->get_status() : array();
-				$counts = isset( $address_status['counts'] ) && is_array( $address_status['counts'] ) ? $address_status['counts'] : array();
-				if ( ! $was_order_submission_enabled || empty( $counts['countries'] ) || empty( $counts['states'] ) || empty( $counts['cities'] ) ) {
-					$address_mapping->sync_now( 'auto-order-enabled', true );
-				}
-			}
-
 			if ( class_exists( 'Mobo_Core_Remote_Shipping_Methods' ) ) {
 				$remote_shipping = new Mobo_Core_Remote_Shipping_Methods();
 				$status = method_exists( $remote_shipping, 'get_status' ) ? $remote_shipping->get_status() : array();

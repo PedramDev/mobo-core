@@ -363,7 +363,7 @@ check( 'problem title makes no unverified sales claim', false === strpos( $rp_pw
 $rp_admin = file_get_contents( dirname( __DIR__ ) . '/wp-content/plugins/mobo-core/includes/class-mobo-core-admin.php' );
 $rp_open = strpos( $rp_admin, '<?php if ( $show_external_validation ) : ?>' );
 $rp_field = strpos( $rp_admin, "bool_field( 'اعتبارسنجی خارجی Checkout'" );
-$rp_close = strpos( $rp_admin, '<?php endif; ?>', (int) strpos( $rp_admin, 'Fail-Closed فقط وقتی انتخاب شود' ) );
+$rp_close = strpos( $rp_admin, '<?php endif; ?>', (int) strpos( $rp_admin, 'حالت «متوقف شود» فقط برای خطای پیکربندی' ) );
 check( 'External Validation fields are wrapped by $show_external_validation', false !== $rp_open && false !== $rp_field && $rp_open < $rp_field && false !== $rp_close && $rp_close > $rp_field );
 check( 'shown when on, when a URL is saved, or by developer filter', false !== strpos( $rp_admin, "if ( \$enabled || '' !== trim( (string) \$url ) ) {" ) && false !== strpos( $rp_admin, "apply_filters( 'mobo_core_show_external_checkout_validation', false )" ) );
 check( 'save path skips absent keys (hiding never resets a stored value)', false !== strpos( $rp_admin, "if ( isset( \$_POST[ \$key ] ) ) {\n\t\t\t\tMobo_Core_Settings::update( \$key, \$this->sanitize_bool_value(" ) && false !== strpos( $rp_admin, "if ( isset( \$_POST[ \$key ] ) ) {\n\t\t\tMobo_Core_Settings::update( \$key, esc_url_raw(" ) );

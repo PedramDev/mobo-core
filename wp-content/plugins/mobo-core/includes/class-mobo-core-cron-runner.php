@@ -1958,25 +1958,10 @@ class Mobo_Core_Cron_Runner {
 			Mobo_Core_Request_Deadline::set_stage_deadline( $deadline );
 		}
 
-		/* Due configuration syncs only need one check per invocation. */
+		/* Due configuration syncs only need one check per invocation. The legacy
+		 * address snapshot stage is retired (10.34.86): orders resolve addresses
+		 * through the central Backend resolver, so addressMapping stays 'skipped'. */
 		if ( 1 === absint( $round_number ) ) {
-			if ( class_exists( 'Mobo_Core_Address_Mapping' ) && ! isset( $disabled_stages['addressMapping'] ) ) {
-				if ( ! $this->prepare_stage( $deadline, $config, $lock_token, $lock_renewals, $round, $disabled_stages ) ) {
-					return $round;
-				}
-
-				$round['addressMapping'] = $this->execute_stage(
-					'addressMapping',
-					function () use ( $source ) {
-						$mapping = new Mobo_Core_Address_Mapping();
-						return $mapping->maybe_sync_if_due( $source, false );
-					},
-					array( 'success' => false, 'status' => 'exception' ),
-					$disabled_stages,
-					$round['stageErrors']
-				);
-			}
-
 			if ( class_exists( 'Mobo_Core_Remote_Shipping_Methods' ) && ! isset( $disabled_stages['remoteShipping'] ) ) {
 				if ( ! $this->prepare_stage( $deadline, $config, $lock_token, $lock_renewals, $round, $disabled_stages ) ) {
 					return $round;
