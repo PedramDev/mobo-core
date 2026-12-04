@@ -7,7 +7,7 @@ Requires PHP: 7.4
 Requires Plugins: woocommerce
 WC requires at least: 8.2
 WC tested up to: 10.9
-Stable tag: 10.34.85
+Stable tag: 10.34.86
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -144,6 +144,11 @@ Yes. Legacy installations should run one full Repair so product maps, image queu
 Mobo Core always clears WooCommerce product transients, WordPress post/object caches, and the changed product URL. The site administrator can configure deferred archive cache invalidation for product-category/tag archives, Shop, and Home from the Product settings tab. New installations default to a 15-minute batching window; archive invalidation can still be disabled explicitly. LiteSpeed Cache, WP Rocket, W3 Total Cache, and WP Super Cache are handled through their targeted APIs when available; custom integrations can opt in through the warmup filter. Mobo Core does not call wp_cache_flush(), rocket_clean_domain(), litespeed_purge_all, or another full-site purge. Since 10.33.16.2, after a successful targeted page-cache purge, only the current product permalink is queued for an anonymous GET warmup by the real Mobo cron. Category, tag, Shop, Home, and old permalinks are not preloaded by this warmup queue.
 
 == Changelog ==
+
+= 10.34.86 =
+* Admin pages, order notes and admin e-mails now name the Source by the brand name the Backend provisions for each Connection, instead of a fixed «موبو». Texts shoppers see are unchanged, and shopper messages never show a Source brand.
+* Checkout tab: corrected help texts (the pre-payment Source cart check is not forced by automatic ordering; external validation outages never stop checkout; the Source shipping method comes from the WooCommerce method mapping).
+* Removed the legacy "update addresses and build checkout city files" tool and its weekly background sync; orders already resolve addresses through the central Backend.
 
 = 10.34.85 =
 * A retried older product update no longer puts back the stock or price of a simple product that a newer variant update already changed (seen when the Source API was briefly unreachable).
