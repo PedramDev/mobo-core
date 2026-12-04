@@ -7,7 +7,7 @@ Requires PHP: 7.4
 Requires Plugins: woocommerce
 WC requires at least: 8.2
 WC tested up to: 10.9
-Stable tag: 10.34.83
+Stable tag: 10.34.84
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -144,6 +144,12 @@ Yes. Legacy installations should run one full Repair so product maps, image queu
 Mobo Core always clears WooCommerce product transients, WordPress post/object caches, and the changed product URL. The site administrator can configure deferred archive cache invalidation for product-category/tag archives, Shop, and Home from the Product settings tab. New installations default to a 15-minute batching window; archive invalidation can still be disabled explicitly. LiteSpeed Cache, WP Rocket, W3 Total Cache, and WP Super Cache are handled through their targeted APIs when available; custom integrations can opt in through the warmup filter. Mobo Core does not call wp_cache_flush(), rocket_clean_domain(), litespeed_purge_all, or another full-site purge. Since 10.33.16.2, after a successful targeted page-cache purge, only the current product permalink is queued for an anonymous GET warmup by the real Mobo cron. Category, tag, Shop, Home, and old permalinks are not preloaded by this warmup queue.
 
 == Changelog ==
+
+= 10.34.84 =
+* Values that WordPress or WooCommerce store differently from what the sync wrote no longer make a product look changed on every sync or fail its after-save check: the store's "Out of stock threshold" (a quantity at or below it is saved out of stock, as WooCommerce does), price/title/stock checks that read display-filtered values (currency or multilingual plugins), WooCommerce's own variation titles, descriptions with backslashes or special references, long Persian slugs that WordPress shortened to make unique, and number-like metadata ("0012" is no longer equal to "12").
+* Category slugs from percent-encoded Source URLs are correct for new categories (existing category slugs are not changed).
+* A Source publish date in the future is no longer applied, so a published product is never turned into a scheduled (hidden) one.
+* Internal JSON metadata is stored without losing escaped characters.
 
 = 10.34.83 =
 * A product or variation whose source title contains "&" (or another character WordPress stores as an HTML reference, or a backslash) no longer fails its after-save check. In background requests WordPress stores "&" as "&amp;", so the old exact compare saw a different title every time: simple products with a variant stayed incomplete, and products and variations were saved again on every sync. Titles are now compared with HTML references decoded and backslashes ignored; a real title change is still a change.

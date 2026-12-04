@@ -5,7 +5,7 @@ if ( defined( 'ABSPATH' ) ) { require_once __DIR__ . '/includes/class-mobo-core-
  * Plugin Name: Mobo Core
  * Plugin URI: https://github.com/PedramDev/mobo-core
  * Description: همگام‌سازی محصولات و ثبت سفارش ووکامرس برای فروشگاه‌های ایران متصل به MoboCore و منبع mobomobo.ir.
- * Version: 10.34.83
+ * Version: 10.34.84
  * Author: Pedram Karimi
  * Author URI: https://codeya.ir/
  * Requires at least: 5.8
@@ -22,7 +22,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'MOBO_CORE_VERSION', '10.34.83' );
+define( 'MOBO_CORE_VERSION', '10.34.84' );
 /* Build-time switch: the staged NO-SEND path is permanently off in production builds. */
 define( 'MOBO_CORE_PUBLISH_STAGED_NO_SEND', false );
 define( 'MOBO_CORE_CONNECTION_SETTINGS_CONTRACT_VERSION', '5' );
