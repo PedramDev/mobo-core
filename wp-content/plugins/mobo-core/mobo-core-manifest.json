@@ -1,7 +1,7 @@
 {
   "version": "10.34.85",
   "algorithm": "sha256",
-  "generatedAt": "2026-12-04T19:37:37Z",
+  "generatedAt": "2026-12-04T20:19:16Z",
   "files": {
     "assets/admin/css/mobo-admin-components.css": "0a0589e2a37a5eee4e54e2008c41409ea4f9e5d44b6a614fc0409e8e8da360ed",
     "assets/admin/css/mobo-admin-core.css": "da27e853a70f179326d3a054d2ea2948afe5922abb79cc01c79910c431af263b",
@@ -244,7 +244,7 @@
     "includes/class-mobo-core-address-attention.php": "e4b5ba4df4841ccbe0da543e0c56f69d3f10b9485b1031ee07f6b70517b210d1",
     "includes/class-mobo-core-address-mapping.php": "7e301dde517ceb10f0ae44473484a0d08060a16c57277654a5253805e746e8fc",
     "includes/class-mobo-core-address-normalizer.php": "8ff74fabdaa1be3caa49a983f0848f2da4bd8940aab090e26bf480abe73bb86c",
-    "includes/class-mobo-core-admin.php": "3a67b86273fa7c955a563c6222fd1ed4d6339b367c3efd98d839a818def59af8",
+    "includes/class-mobo-core-admin.php": "fbd7cf588fc1c1cf7a7a41ef172a4938edeea1224e89cd2ad9c13b3c24c17613",
     "includes/class-mobo-core-api-client.php": "b8a86ec57ba4ab4f67565d1f01a432d819032e41011eeb7dbb13c246add22af9",
     "includes/class-mobo-core-attribute-hold.php": "638ecf189d2da7de0e1e213ebb76ce412d1bb2bf4c004cbd965750f1a4f6503a",
     "includes/class-mobo-core-autoloader.php": "f675db75ccadcbdffb9078709c4f2d313d127c8b42d12d13b9f48e759d5b6f64",
