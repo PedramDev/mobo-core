@@ -146,6 +146,7 @@ require $inc . 'class-mobo-core-product-pricing-policy.php';
 require $inc . 'class-mobo-core-pricing-legacy-semantics.php';
 require $inc . 'class-mobo-core-admin.php';
 require $inc . 'class-mobo-core-variation-fields.php';
+require_once $inc . 'class-mobo-core-source-brand.php';
 
 $failures = 0;
 $checks   = 0;

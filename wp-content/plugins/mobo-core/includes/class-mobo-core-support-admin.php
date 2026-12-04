@@ -367,7 +367,7 @@ final class Mobo_Core_Support_Admin {
 
 		<div class="mobo-card">
 			<div class="mobo-admin-card-heading">
-				<div><h2 class="mobo-admin-section-title">حساب منبع (موبو)</h2><p>با همان نام کاربری و رمز تنظیمات سفارش موبو یک ورود آزمایشی انجام می‌شود (حداکثر هر ۶ ساعت یک بار خودکار، بدون تلاش مجدد). اگر نام کاربری یا رمز اشتباه باشد، تا اصلاح آن دوباره امتحان نمی‌شود تا حساب شما قفل نشود.</p></div>
+				<div><h2 class="mobo-admin-section-title">حساب منبع (<?php echo esc_html( Mobo_Core_Source_Brand::name( Mobo_Core_Support_Access::default_connection_id() ) ); ?>)</h2><p>با همان نام کاربری و رمز تنظیمات سفارش <?php echo esc_html( Mobo_Core_Source_Brand::name( Mobo_Core_Support_Access::default_connection_id() ) ); ?> یک ورود آزمایشی انجام می‌شود (حداکثر هر ۶ ساعت یک بار خودکار، بدون تلاش مجدد). اگر نام کاربری یا رمز اشتباه باشد، تا اصلاح آن دوباره امتحان نمی‌شود تا حساب شما قفل نشود.</p></div>
 				<span class="mobo-admin-badge mobo-admin-badge--<?php echo esc_attr( 'ok' === $source['status'] ? 'success' : ( in_array( $source['status'], Mobo_Core_Support_Access::SOURCE_BAD_STATUSES, true ) ? 'danger' : 'info' ) ); ?>"><?php echo esc_html( isset( $source_labels[ $source['status'] ] ) ? $source_labels[ $source['status'] ] : $source['status'] ); ?></span>
 			</div>
 			<div class="mobo-ux-summary-grid mobo-ux-summary-grid--3">

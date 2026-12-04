@@ -113,7 +113,7 @@ final class Mobo_Core_Store_Currency_Guard {
 		$to   = self::unit( isset( $event['to'] ) ? $event['to'] : '' );
 		$from_label = self::unit_label( $from );
 		$to_label   = self::unit_label( $to );
-		$base = sprintf( 'ارز فروشگاه WooCommerce از «%1$s» به «%2$s» تغییر کرده است، اما قیمت محصولات موبو با «%1$s» نوشته شده‌اند.', $from_label, $to_label );
+		$base = sprintf( 'ارز فروشگاه WooCommerce از «%1$s» به «%2$s» تغییر کرده است، اما قیمت محصولات %3$s با «%1$s» نوشته شده‌اند.', $from_label, $to_label, Mobo_Core_Source_Brand::name() );
 		$factor = self::factor( $from, $to );
 		if ( null === $factor ) {
 			/* Unsupported pair: Reprice cannot convert, so the only fix is reverting the

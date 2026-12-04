@@ -610,7 +610,7 @@ final class Mobo_Core_Problem_Wiring {
 			$since = absint( $order->get_meta( '_mobo_order_owner_pending_since', true ) );
 			if ( $since > 0 && ( time() - $since ) >= self::OWNER_PENDING_AFTER ) {
 				$open[ (string) absint( $order_id ) ] = true;
-				self::record( 'order_owner_pending_stale', array( 'severity' => 'warn', 'scope' => 'order', 'object_type' => 'order', 'object_id' => (string) absint( $order_id ), 'title' => 'سفارش بیش از ۲۴ ساعت منتظر تأیید مالکیت اقلام موبو مانده است', 'detail' => 'owner_pending since ' . gmdate( 'c', $since ) ) );
+				self::record( 'order_owner_pending_stale', array( 'severity' => 'warn', 'scope' => 'order', 'object_type' => 'order', 'object_id' => (string) absint( $order_id ), 'title' => 'سفارش بیش از ۲۴ ساعت منتظر تأیید مالکیت اقلام ' . Mobo_Core_Source_Brand::name() . ' مانده است', 'detail' => 'owner_pending since ' . gmdate( 'c', $since ) ) );
 			}
 		}
 		foreach ( self::open_items_of( 'order_owner_pending_stale' ) as $item ) {

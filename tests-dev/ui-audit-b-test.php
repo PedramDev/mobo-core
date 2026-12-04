@@ -29,6 +29,7 @@ final class Mobo_Core_Settings {
 
 $inc = dirname( __DIR__ ) . '/wp-content/plugins/mobo-core/includes/';
 require $inc . 'class-mobo-core-circuit-breaker.php';
+require_once $inc . 'class-mobo-core-source-brand.php';
 require $inc . 'class-mobo-core-runtime-diagnostics.php';
 require $inc . 'class-mobo-core-shipping-diagnostics.php';
 require $inc . 'class-mobo-core-webhook-queue.php';
@@ -42,7 +43,7 @@ $adm = file_get_contents( $inc . 'class-mobo-core-admin.php' );
 echo "[5] circuit breaker: sales lanes vs non-critical lanes\n";
 check( 'sales lanes are exactly the five sales lanes', array( 'webhookQueue', 'orderSubmissions', 'parentFinalize', 'productSync', 'repriceQueue' ) === $C::sales_lanes() );
 check( 'cacheWarmup / imageQueue are not sales lanes', ! $C::is_sales_lane( 'cacheWarmup' ) && ! $C::is_sales_lane( 'imageQueue' ) && $C::is_sales_lane( 'productSync' ) );
-check( 'lane names are Persian', 'گرم‌کردن کش' === $C::lane_label( 'cacheWarmup' ) && 'ثبت سفارش در موبو' === $C::lane_label( 'orderSubmissions' ) );
+check( 'lane names are Persian', 'گرم‌کردن کش' === $C::lane_label( 'cacheWarmup' ) && 'ثبت سفارش در ' . Mobo_Core_Source_Brand::name() === $C::lane_label( 'orderSubmissions' ) );
 $sum = $C::summarize( array( 'stages' => array(
 	'webhookQueue' => array( 'state' => 'degraded' ),
 	'productSync'  => array( 'state' => 'half-open' ),

@@ -85,7 +85,7 @@ class Mobo_Core_Variation_Fields {
 				'id'                => 'mobo_additional_price_' . absint( $loop ),
 				'name'              => 'mobo_additional_price[' . absint( $loop ) . ']',
 				'value'             => '' === $value ? '' : esc_attr( $value ),
-				'label'             => 'سود اختصاصی موبو (مبلغ)',
+				'label'             => 'سود اختصاصی ' . esc_html( Mobo_Core_Source_Brand::name( absint( $context['ownerId'] ?? 0 ) ) ) . ' (مبلغ)',
 				'desc_tip'          => true,
 				'description'       => $description,
 				'type'              => 'number',
@@ -131,21 +131,22 @@ class Mobo_Core_Variation_Fields {
 		}
 
 		$context = $this->resolve_variation_context( $variation_id );
+		$brand   = Mobo_Core_Source_Brand::name( absint( $context['ownerId'] ?? 0 ) );
 		if ( empty( $context['available'] ) || empty( $context['isMobo'] ) ) {
-			$this->add_admin_error( 'سود اختصاصی موبو ذخیره نشد؛ مالکیت معتبر این واریانت در MoboCore قابل اثبات نیست.' );
+			$this->add_admin_error( 'سود اختصاصی ' . $brand . ' ذخیره نشد؛ مالکیت معتبر این واریانت در MoboCore قابل اثبات نیست.' );
 			return;
 		}
 
 		$posted = wp_unslash( $_POST['mobo_additional_price'][ $loop ] );
 		if ( ! is_scalar( $posted ) ) {
-			$this->add_admin_error( 'سود اختصاصی موبو باید یک عدد صفر یا بزرگ‌تر باشد.' );
+			$this->add_admin_error( 'سود اختصاصی ' . $brand . ' باید یک عدد صفر یا بزرگ‌تر باشد.' );
 			return;
 		}
 
 		$value = trim( sanitize_text_field( (string) $posted ) );
 		if ( '' === $value || preg_match( '/^0+(?:\.0*)?$/', $value ) ) {
 			if ( ! $this->delete_override_verified( $variation_id ) ) {
-				$this->add_admin_error( 'حذف سود اختصاصی موبو قابل تأیید نبود؛ مقدار قبلی حفظ/بازبینی شود.' );
+				$this->add_admin_error( 'حذف سود اختصاصی ' . $brand . ' قابل تأیید نبود؛ مقدار قبلی حفظ/بازبینی شود.' );
 				return;
 			}
 			$this->reprice_after_override_change( $variation_id );
@@ -155,7 +156,7 @@ class Mobo_Core_Variation_Fields {
 
 		$normalized = self::normalize_additional_price( $value );
 		if ( null === $normalized ) {
-			$this->add_admin_error( 'سود اختصاصی موبو باید عددی بزرگ‌تر از صفر باشد (اعشار با نقطه و حداکثر ۴ رقم؛ بدون علامت یا جداکننده). مقدار قبلی تغییر نکرد.' );
+			$this->add_admin_error( 'سود اختصاصی ' . $brand . ' باید عددی بزرگ‌تر از صفر باشد (اعشار با نقطه و حداکثر ۴ رقم؛ بدون علامت یا جداکننده). مقدار قبلی تغییر نکرد.' );
 			return;
 		}
 
@@ -174,7 +175,7 @@ class Mobo_Core_Variation_Fields {
 		update_post_meta( $variation_id, 'mobo_additional_price', $normalized );
 		clean_post_cache( $variation_id );
 		if ( $normalized !== (string) get_post_meta( $variation_id, 'mobo_additional_price', true ) || $normalized !== (string) get_post_meta( $variation_id, 'mobo_additional_price_as_written', true ) ) {
-			$this->add_admin_error( 'ذخیره سود اختصاصی موبو قابل تأیید نبود؛ قیمت‌گذاری بعدی نباید بر مقدار جدید تکیه کند.' );
+			$this->add_admin_error( 'ذخیره سود اختصاصی ' . $brand . ' قابل تأیید نبود؛ قیمت‌گذاری بعدی نباید بر مقدار جدید تکیه کند.' );
 			return;
 		}
 

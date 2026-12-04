@@ -133,9 +133,10 @@ final class Mobo_Core_Circuit_Breaker {
 
 	/** Persian owner-facing name of a lane. */
 	public static function lane_label( $stage ) {
+		$brand  = Mobo_Core_Source_Brand::name();
 		$labels = array(
-			'webhookQueue'      => 'صف وب‌هوک (به‌روزرسانی از موبو)',
-			'orderSubmissions'  => 'ثبت سفارش در موبو',
+			'webhookQueue'      => 'صف وب‌هوک (به‌روزرسانی از ' . $brand . ')',
+			'orderSubmissions'  => 'ثبت سفارش در ' . $brand,
 			'parentFinalize'    => 'تکمیل محصولات متغیر',
 			'productSync'       => 'همگام‌سازی محصولات',
 			'repriceQueue'      => 'به‌روزرسانی قیمت‌ها',

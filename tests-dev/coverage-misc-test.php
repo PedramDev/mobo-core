@@ -67,6 +67,7 @@ require $inc . 'class-mobo-core-sms-notifications.php';
 require $inc . 'class-mobo-core-maintenance.php';
 require $inc . 'class-mobo-core-revenue-ledger.php';
 require $inc . 'class-mobo-core-automatic-shipping.php';
+require_once $inc . 'class-mobo-core-source-brand.php';
 require $inc . 'class-mobo-core-cache-purger.php';
 require $inc . 'class-mobo-core-source-visibility.php';
 

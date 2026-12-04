@@ -1131,12 +1131,13 @@ final class Mobo_Core_Support_Access {
 	 * @return string
 	 */
 	public static function source_status_message( $status ) {
+		$brand    = Mobo_Core_Source_Brand::name( self::default_connection_id() );
 		$messages = array(
 			'ok'                  => 'ورود به حساب منبع با موفقیت انجام شد.',
-			'invalid_credentials' => 'نام کاربری یا رمز عبور حساب منبع (موبو) اشتباه است؛ آن را در تنظیمات سفارش موبو اصلاح کنید.',
-			'locked'              => 'حساب منبع (موبو) قفل یا محدود شده است؛ ابتدا حساب را در سایت منبع باز کنید.',
+			'invalid_credentials' => sprintf( 'نام کاربری یا رمز عبور حساب منبع (%1$s) اشتباه است؛ آن را در تنظیمات سفارش %1$s اصلاح کنید.', $brand ),
+			'locked'              => sprintf( 'حساب منبع (%1$s) قفل یا محدود شده است؛ ابتدا حساب را در سایت %1$s باز کنید.', $brand ),
 			'unreachable'         => 'سایت منبع در دسترس نبود؛ اتصال اینترنت/فایروال هاست را بررسی کنید.',
-			'not_configured'      => 'نام کاربری و رمز عبور حساب منبع در تنظیمات سفارش موبو وارد نشده است.',
+			'not_configured'      => 'نام کاربری و رمز عبور حساب منبع در تنظیمات سفارش ' . $brand . ' وارد نشده است.',
 			'unknown'             => 'وضعیت حساب منبع هنوز مشخص نیست.',
 		);
 		return isset( $messages[ $status ] ) ? $messages[ $status ] : $messages['unknown'];
@@ -1474,7 +1475,7 @@ final class Mobo_Core_Support_Access {
 		$admin_email = (string) get_option( 'admin_email', '' );
 		if ( function_exists( 'wp_mail' ) && function_exists( 'is_email' ) && is_email( $admin_email ) ) {
 			$site    = wp_specialchars_decode( (string) get_option( 'blogname', '' ), ENT_QUOTES );
-			$subject = sprintf( '[%s] مشکل در اتصال به حساب منبع موبو', $site );
+			$subject = sprintf( '[%1$s] مشکل در اتصال به حساب منبع %2$s', $site, Mobo_Core_Source_Brand::name( self::default_connection_id() ) );
 			$body    = implode(
 				"\n",
 				array(

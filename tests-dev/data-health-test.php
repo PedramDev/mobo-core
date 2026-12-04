@@ -119,6 +119,7 @@ final class Mobo_Core_Product_Map {
 
 $inc = MOBO_CORE_PLUGIN_DIR . 'includes/';
 require $inc . 'class-mobo-core-environment.php';
+require_once $inc . 'class-mobo-core-source-brand.php';
 require $inc . 'class-mobo-core-request-deadline.php';
 require $inc . 'class-mobo-core-table-cache.php';
 require $inc . 'class-mobo-core-shutdown-guard.php';

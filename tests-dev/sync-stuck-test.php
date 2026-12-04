@@ -206,6 +206,7 @@ $add( 608, array( 'cids' => array( 0 ), 'vmap' => array( 1 ), 'variants' => arra
 if ( ! function_exists( 'get_option' ) ) { function get_option( $k, $d = false ) { return array_key_exists( $k, $GLOBALS['t_opts'] ?? array() ) ? $GLOBALS['t_opts'][ $k ] : $d; } }
 if ( ! function_exists( 'update_option' ) ) { function update_option( $k, $v, $a = null ) { $GLOBALS['t_opts'][ $k ] = $v; return true; } }
 require $inc . 'class-mobo-core-stuck-variable-detector.php';
+require_once $inc . 'class-mobo-core-source-brand.php';
 $sql_runs = static function ( $tables ) use ( $db ) {
 	foreach ( array( 0, 1, 2 ) as $cid ) {
 		$st = $db->pdo->query( Mobo_Core_Stuck_Variable_Detector::sql( 'wp_', 100, $cid, $tables ) );

@@ -68,6 +68,7 @@ final class Mobo_Core_Order_Submission_Policy {
 
 $inc = dirname( __DIR__ ) . '/wp-content/plugins/mobo-core/includes/';
 require $inc . 'class-mobo-core-clone-guard.php';
+require_once $inc . 'class-mobo-core-source-brand.php';
 require $inc . 'class-mobo-core-checkout-validator.php';
 
 $C = 'Mobo_Core_Clone_Guard';

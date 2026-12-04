@@ -10470,7 +10470,7 @@ class Mobo_Core_Product_Sync {
 			return array(
 				'mode'       => 'authoritative_missing',
 				'totalCount' => 0,
-				'message'    => 'محصول ساده در موبو هیچ Variant قابل خریدی ندارد؛ state معتبر ولی غیرقابل‌خرید به‌صورت ناموجود ثبت شد.',
+				'message'    => 'محصول ساده در ' . Mobo_Core_Source_Brand::name() . ' هیچ Variant قابل خریدی ندارد؛ state معتبر ولی غیرقابل‌خرید به‌صورت ناموجود ثبت شد.',
 			);
 		}
 
