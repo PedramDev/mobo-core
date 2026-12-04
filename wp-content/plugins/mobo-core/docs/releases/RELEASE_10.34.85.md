@@ -88,6 +88,60 @@ No schema change. No change to price calculation, order or checkout logic.
   the hash of the delivery as received, tagged so it never equals a normal hash and
   never stored as the product's source hash (staging N4).
 
+## Displayed numbers and texts (owner-requested audit)
+
+An audit of everything the plugin shows found 11 High and 21 Medium issues. All are
+fixed. Most are text or display only. These change behaviour:
+
+- **Refused orders cannot be bought again.** An order the owner refused
+  (`dismissed_stale`) showed «آماده ارسال» with the «ارسال به موبو» button. It now
+  has its own label and no button, and the manual send handler refuses it
+  server-side (double-purchase risk).
+- **Identity-incomplete orders.** The failure e-mail now says when the plugin will
+  retry automatically, with the real remaining window, using the same rules as the
+  recovery sweep. Otherwise the old e-mail is sent.
+- **Owner-cancelled Mobo orders.** An order cancelled in Mobo stays listed in its
+  own warning notice until it is bought, cancelled or refunded.
+- **Address-attention notice.** It is cleared when the address is resolved, and
+  when the order is refused, cancelled, refunded or bought.
+- **Cache warm-up breaker.** It is held closed while warm-up is disabled. Sales
+  lanes are unchanged.
+- **New telemetry option.** `mobo_core_last_product_update_at` is written at most
+  once per 5 minutes, after a batch that fully applied an event.
+- **Owner-pending problem sweep.** It queries open orders only, and resolves the
+  problem for cancelled or refunded orders.
+- **Image refresh.** The automation read its scan state from the wrong store, so it
+  re-scanned forever. It now reads Settings, falling back to the State Store. On
+  upgrade, a workflow that was enabled is paused once, through the existing Stop
+  switch, with a notice. The owner decides whether to resume, because resuming
+  re-downloads and converts every image and uses extra disk temporarily.
+- **Reprice.** Products skipped without the new price are counted and shown, and
+  the run reads «کامل شده با محصولات ردشده». The stored status stays `done`.
+- **Store-currency event.** It stays open while a Reprice run skipped products. A
+  later clean run closes it.
+
+The display fixes:
+- Order labels: unproven purchase, wallet shortfall (no unverified balance shown),
+  owner-cancelled, identity-incomplete.
+- Persian notes with the real button names and Jalali times.
+- The circuit summary counts sales lanes only.
+- «آخرین Sync کامل موفق» and «آخرین تغییر موبو که کامل اعمال شد».
+- The shipping diagnostics report shows again.
+- Webhook tile, wallet card (with units), image and webhook failure counts, cron
+  tab, health totals, data-health «بررسی نشده», and the problems table (Jalali,
+  «دفعات تکرار»).
+- Pricing precedence text in legacy mode.
+- Currency-change notice: headline per case, real menu path, no Reprice advice
+  when Reprice cannot help.
+- Storage-migration notice with the product title.
+- A neutral money-passthrough notice.
+- Persian pricing-modal errors, and units on fixed profit.
+- Reprice and Recategorize texts and counts.
+
+Tests: `ui-audit-a` (61), `ui-audit-b` (67) and `ui-audit-c` (87), plus small
+updates to existing source-string tests. An independent review found no High; its
+five Mediums were fixed.
+
 ## Upgrade
 
 From 10.34.84: the database version is re-stamped by the normal migration slice. No
@@ -105,4 +159,4 @@ by the next category snapshot from the Portal. Existing category slugs never cha
 - New `tests-dev/save-compare-followup-test.php` (77).
 - Test updates: `attribute-guard3` (wider code window) and `attribute-hold-model`
   (the ProductUpdated upsert now receives `$upsert_data`).
-- Full suite on PHP 7.4 and 8.3: 116/116.
+- Full suite on PHP 7.4 and 8.3: 119/119.
