@@ -3934,7 +3934,7 @@ class Mobo_Core_Product_Sync {
 	/** G9. */
 	private function write_variant_checkpoint( $product_id, $page_key, $offset, $restarts ) {
 		if ( absint( $product_id ) > 0 && '' !== (string) $page_key ) {
-			update_post_meta( absint( $product_id ), self::VARIANT_CHECKPOINT_KEY, wp_json_encode( array( 'k' => (string) $page_key, 'o' => absint( $offset ), 'n' => absint( $restarts ) ) ) );
+			update_post_meta( absint( $product_id ), self::VARIANT_CHECKPOINT_KEY, wp_slash( wp_json_encode( array( 'k' => (string) $page_key, 'o' => absint( $offset ), 'n' => absint( $restarts ) ) ) ) );
 		}
 	}
 
@@ -4688,7 +4688,7 @@ class Mobo_Core_Product_Sync {
 				$data[ $kept ] = absint( $prev[ $kept ] );
 			}
 		}
-		update_post_meta( $product_id, self::CONVERSION_WAITING_META, wp_json_encode( $data ) );
+		update_post_meta( $product_id, self::CONVERSION_WAITING_META, wp_slash( wp_json_encode( $data ) ) );
 	}
 
 	/** @return void Lifted only by a successful full (authoritative) processing of the product. */
@@ -7463,10 +7463,40 @@ class Mobo_Core_Product_Sync {
 		if ( class_exists( 'Mobo_Core_Unicode_Guard' ) ) {
 			$description = (string) Mobo_Core_Unicode_Guard::prepare_post_field( $description, 'post_content', 'product-description' );
 		}
-		if ( (string) $product->get_description( 'edit' ) !== $description ) {
-			$product->set_description( $description );
-			$product->save();
+		$stored = (string) $product->get_description( 'edit' );
+		if ( $stored === $description ) {
+			return;
 		}
+		/*
+		 * 10.34.84: WordPress may store a description differently from what was written
+		 * (backslashes dropped by wp_unslash, &#128;-&#159; converted, kses in
+		 * background requests), so the plain compare saved it on every sync. When the
+		 * stored text is exactly what our last write of this same Source text produced,
+		 * nothing changed. A Source change or a manual edit still rewrites it.
+		 */
+		$source_hash = md5( $description );
+		if ( self::description_write_fingerprint( $source_hash, $stored ) === (string) $product->get_meta( self::META_DESCRIPTION_APPLIED, true, 'edit' ) ) {
+			return;
+		}
+		$product->set_description( $description );
+		$product->save();
+		$after = get_post_field( 'post_content', $product_id, 'raw' );
+		/* Record only a write that landed: an unchanged row (failed update) is retried next sync. */
+		if ( is_string( $after ) && ( $after !== $stored || $after === $description ) ) {
+			update_post_meta( $product_id, self::META_DESCRIPTION_APPLIED, self::description_write_fingerprint( $source_hash, $after ) );
+		}
+	}
+
+	/** 10.34.84: md5(Source description) . '|' . md5(post_content WordPress stored for it). */
+	const META_DESCRIPTION_APPLIED = '_mobo_description_applied';
+
+	/**
+	 * @param string $source_hash md5 of the description the plugin wrote.
+	 * @param string $stored      post_content as stored.
+	 * @return string
+	 */
+	public static function description_write_fingerprint( $source_hash, $stored ) {
+		return (string) $source_hash . '|' . md5( (string) $stored );
 	}
 
 	/**
@@ -9019,10 +9049,10 @@ class Mobo_Core_Product_Sync {
 				&& '' === (string) $object->get_sale_price( 'edit' )
 				&& '' === (string) $object->get_price( 'edit' );
 		}
-		if ( null !== $pair['regular_price'] && '' !== $pair['regular_price'] && wc_format_decimal( $object->get_regular_price() ) !== wc_format_decimal( $pair['regular_price'] ) ) {
+		if ( null !== $pair['regular_price'] && '' !== $pair['regular_price'] && wc_format_decimal( $object->get_regular_price( 'edit' ) ) !== wc_format_decimal( $pair['regular_price'] ) ) {
 			return false;
 		}
-		if ( isset( $pair['sale_price'] ) && wc_format_decimal( $object->get_sale_price() ) !== wc_format_decimal( $pair['sale_price'] ) ) {
+		if ( isset( $pair['sale_price'] ) && wc_format_decimal( $object->get_sale_price( 'edit' ) ) !== wc_format_decimal( $pair['sale_price'] ) ) {
 			return false;
 		}
 		return true;
@@ -9035,7 +9065,7 @@ class Mobo_Core_Product_Sync {
 
 		if ( $this->rules->should_update_title() ) {
 			$title = $this->source_post_title( $data );
-			if ( '' !== $title && ! self::stored_title_matches( $product->get_name(), $title ) ) {
+			if ( '' !== $title && ! self::stored_title_matches( $product->get_name( 'edit' ), $title ) ) {
 				return false;
 			}
 		}
@@ -9336,13 +9366,29 @@ class Mobo_Core_Product_Sync {
 		return true;
 	}
 
+	/**
+	 * 10.34.84: "unchanged" test for metadata. Scalars compare as strings, so a number
+	 * stored as a string still matches (12 vs "12") but PHP's numeric loose compare no
+	 * longer hides a real change ("0012" == "12", "1e3" == "1000" were equal).
+	 *
+	 * @param mixed $current Stored value.
+	 * @param mixed $value   New value.
+	 * @return bool
+	 */
+	public static function meta_values_equal( $current, $value ) {
+		if ( ( null === $current || is_scalar( $current ) ) && ( null === $value || is_scalar( $value ) ) ) {
+			return (string) $current === (string) $value;
+		}
+		return $current == $value; // Arrays/objects: unchanged behaviour.
+	}
+
 	private function update_post_meta_if_changed( $post_id, $key, $value ) {
 		$post_id = absint( $post_id );
 		if ( $post_id <= 0 ) {
 			return false;
 		}
 		$current = get_post_meta( $post_id, $key, true );
-		if ( $current == $value ) { // Intentional loose compare for numeric metadata stored as strings.
+		if ( self::meta_values_equal( $current, $value ) ) {
 			return false;
 		}
 		return false !== update_post_meta( $post_id, $key, $value );
@@ -9434,14 +9480,14 @@ class Mobo_Core_Product_Sync {
 		 * products still need WC's in-memory metadata queue until their first ID exists. */
 		if ( $typed_terminal_key ) {
 			$current = get_post_meta( $product_id, $key, true );
-			if ( $current == $value ) { // Intentional loose compare for numeric metadata stored as strings.
+			if ( self::meta_values_equal( $current, $value ) ) {
 				return false;
 			}
 			return false !== update_post_meta( $product_id, $key, $value );
 		}
 
 		$current = $product->get_meta( $key, true, 'edit' );
-		if ( $current == $value ) { // Intentional loose compare for numeric metadata stored as strings.
+		if ( self::meta_values_equal( $current, $value ) ) {
 			return false;
 		}
 
@@ -9822,13 +9868,19 @@ class Mobo_Core_Product_Sync {
 			return false;
 		}
 
-		if ( absint( $variation->get_parent_id() ) !== absint( $parent_id ) || 'publish' !== (string) $variation->get_status() ) {
+		if ( absint( $variation->get_parent_id() ) !== absint( $parent_id ) || 'publish' !== (string) $variation->get_status( 'edit' ) ) {
 			return false;
 		}
 
-		if ( $this->rules->should_update_title() ) {
-			$title = $this->source_post_title( $data );
-			if ( '' !== $title && ! self::stored_title_matches( $variation->get_name(), $title ) ) {
+		/*
+		 * 10.34.84: WooCommerce replaces a variation's name with its own generated title
+		 * on every save, so comparing with the Source variant title never matched and
+		 * every variation was saved on every sync. Compare with the title WooCommerce
+		 * would store (it changes when the parent title or the attributes change).
+		 */
+		if ( $this->rules->should_update_title() && '' !== $this->source_post_title( $data ) ) {
+			$generated = self::woo_variation_title( $variation );
+			if ( null !== $generated && ! self::stored_title_matches( $variation->get_name( 'edit' ), $generated ) ) {
 				return false;
 			}
 		}
@@ -10607,7 +10659,7 @@ class Mobo_Core_Product_Sync {
 		}
 		$saved = absint( $product->save() );
 		$fresh = $saved === $product_id ? wc_get_product( $product_id ) : false;
-		if ( $saved !== $product_id || ! $fresh instanceof WC_Product_Simple || 'outofstock' !== (string) $fresh->get_stock_status() || absint( get_post_meta( $product_id, '_mobo_portal_variant_id', true ) ) > 0 || '' !== trim( (string) get_post_meta( $product_id, 'variant_guid', true ) ) ) {
+		if ( $saved !== $product_id || ! $fresh instanceof WC_Product_Simple || 'outofstock' !== (string) $fresh->get_stock_status( 'edit' ) || absint( get_post_meta( $product_id, '_mobo_portal_variant_id', true ) ) > 0 || '' !== trim( (string) get_post_meta( $product_id, 'variant_guid', true ) ) ) {
 			return new WP_Error( 'mobo_core_authoritative_simple_empty_postcondition', 'Authoritative Simple zero-Variant state failed post-write verification.' );
 		}
 		wc_delete_product_transients( $product_id );
@@ -10677,7 +10729,7 @@ class Mobo_Core_Product_Sync {
 		}
 		if ( $this->rules->should_update_title() ) {
 			$title = $this->source_post_title( $data );
-			if ( '' !== $title && ! self::stored_title_matches( $product->get_name(), $title ) ) {
+			if ( '' !== $title && ! self::stored_title_matches( $product->get_name( 'edit' ), $title ) ) {
 				return false;
 			}
 		}
@@ -10957,7 +11009,7 @@ class Mobo_Core_Product_Sync {
 		}
 
 		if ( ! empty( $failed ) ) {
-			update_post_meta( $product_id, '_mobo_simple_conversion_failed_variations', wp_json_encode( $failed ) );
+			update_post_meta( $product_id, '_mobo_simple_conversion_failed_variations', wp_slash( wp_json_encode( $failed ) ) );
 			update_post_meta( $product_id, 'mobo_sync_incomplete', '1' );
 			return new WP_Error( 'mobo_core_simple_conversion_quarantine_failed', 'One or more Mobo variations could not be quarantined; product type was preserved for a safe retry.', array( 'variations' => $failed ) );
 		}
@@ -11449,10 +11501,17 @@ class Mobo_Core_Product_Sync {
 			return true;
 		}
 		$product_id = absint( $product->get_id() );
-		if ( '' === $expected || $product_id <= 0 || 0 !== strpos( $current, $expected . '-' ) || ! function_exists( 'wp_unique_post_slug' ) ) {
+		if ( '' === $expected || $product_id <= 0 || ! function_exists( 'wp_unique_post_slug' ) ) {
 			return false;
 		}
-		if ( ! preg_match( '/^[2-9][0-9]*$|^[1-9][0-9]+$/D', substr( $current, strlen( $expected ) + 1 ) ) ) {
+		/*
+		 * 10.34.84: the uniquified slug is not always "x-N". For a long slug
+		 * WordPress first cuts "x" to fit the suffix (_truncate_post_slug), so the
+		 * stored value is "x[shortened]-N" and a prefix test never matched (save on
+		 * every Sync). Only the suffix shape is required here; wp_unique_post_slug()
+		 * below decides.
+		 */
+		if ( ! preg_match( '/-(?:[2-9]|[1-9][0-9]+)$/D', $current ) ) {
 			return false;
 		}
 		$status = function_exists( 'get_post_status' ) ? (string) get_post_status( $product_id ) : '';
@@ -11486,6 +11545,18 @@ class Mobo_Core_Product_Sync {
 		$gmt_date   = gmdate( 'Y-m-d H:i:s', $timestamp );
 		$local_date = get_date_from_gmt( $gmt_date, 'Y-m-d H:i:s' );
 		$current_created = $product->get_date_created( 'edit' );
+
+		/*
+		 * 10.34.84: a publish date in the future (clock skew, or a time without its zone)
+		 * is never written: WordPress would turn a published product into "scheduled"
+		 * and hide it until then. Until it has passed nothing is recorded, so the no-op
+		 * check keeps the product on the normal path and a later sync applies it.
+		 */
+		$future = (int) $timestamp > time() + 50; /* WordPress schedules from 60 s ahead */
+		if ( $future ) {
+			/* Not recorded either, so the date is applied by a later sync once it has passed. */
+			return;
+		}
 
 		if ( ! $current_created instanceof WC_DateTime || (int) $current_created->getTimestamp() !== (int) $timestamp ) {
 			$date = new WC_DateTime( '@' . $timestamp );
@@ -11710,7 +11781,7 @@ class Mobo_Core_Product_Sync {
 		update_post_meta(
 			$object_id,
 			self::PRICE_HOLD_META,
-			wp_json_encode(
+			wp_slash( wp_json_encode(
 				array(
 					'price'    => (string) wc_format_decimal( (string) $raw_price ),
 					'compare'  => null === $raw_compare_price || '' === $raw_compare_price ? '' : (string) wc_format_decimal( (string) $raw_compare_price ),
@@ -11723,7 +11794,7 @@ class Mobo_Core_Product_Sync {
 					'kept'     => $same_hold && ! empty( $hold['kept'] ) ? absint( $hold['kept'] ) : 0,
 					'requested'=> $same_hold ? absint( isset( $hold['requested'] ) ? $hold['requested'] : $hold['at'] ) : $now,
 				)
-			)
+			) )
 		);
 		if ( ! self::price_hold_needs_notice( $hold, $incoming, $block ) ) {
 			return true; /* same held price (kept or not): no snapshot, no new report */
@@ -11797,7 +11868,7 @@ class Mobo_Core_Product_Sync {
 			return false;
 		}
 		$hold['kept'] = time();
-		update_post_meta( $object_id, self::PRICE_HOLD_META, wp_json_encode( $hold ) );
+		update_post_meta( $object_id, self::PRICE_HOLD_META, wp_slash( wp_json_encode( $hold ) ) );
 		/* Audit4: the admin decided; the problem is resolved. The hold stays (old
 		 * price) and a NEW different Source price is evaluated again. */
 		if ( class_exists( 'Mobo_Core_Problem_Report' ) ) {
@@ -12278,6 +12349,32 @@ class Mobo_Core_Product_Sync {
 	}
 
 	/**
+	 * Title WooCommerce gives a variation on its next save ("Parent - Value, Value"
+	 * or the parent title, WooCommerce filters included), or null when it cannot be
+	 * computed (then the caller skips the title compare).
+	 *
+	 * @param WC_Product_Variation $variation Variation.
+	 * @return string|null
+	 */
+	private static function woo_variation_title( $variation ) {
+		static $probe = null;
+		if ( null === $probe ) {
+			$probe = false;
+			if ( class_exists( 'WC_Product_Variation_Data_Store_CPT' ) && class_exists( 'Mobo_Core_Variation_Title_Probe' ) ) {
+				$probe = new Mobo_Core_Variation_Title_Probe();
+			}
+		}
+		if ( ! $probe || ! $variation instanceof WC_Product_Variation ) {
+			return null;
+		}
+		try {
+			return $probe->title_for( $variation );
+		} catch ( Throwable $e ) {
+			return null;
+		}
+	}
+
+	/**
 	 * Source product/variation title exactly as it will be stored in
 	 * wp_posts.post_title. On utf8/utf8mb3 tables four-byte characters become
 	 * numeric entities (deterministic), so the stored-vs-Source compare used by
@@ -12590,7 +12687,7 @@ class Mobo_Core_Product_Sync {
 		$row = json_decode( (string) get_post_meta( $product_id, '_mobo_incomplete_defers', true ), true );
 		$row = is_array( $row ) && isset( $row['sync'] ) && (string) $row['sync'] === (string) $sync_id ? $row : array( 'sync' => (string) $sync_id, 'n' => 0 );
 		$row['n'] = absint( $row['n'] ) + 1;
-		update_post_meta( $product_id, '_mobo_incomplete_defers', wp_json_encode( $row ) );
+		update_post_meta( $product_id, '_mobo_incomplete_defers', wp_slash( wp_json_encode( $row ) ) );
 		return $row['n'] > self::INCOMPLETE_DEFER_MAX;
 	}
 

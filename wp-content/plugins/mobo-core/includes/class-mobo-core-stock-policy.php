@@ -111,18 +111,51 @@ final class Mobo_Core_Stock_Policy {
 	}
 
 	/**
+	 * WooCommerce's "Out of stock threshold" (woocommerce_notify_no_stock_amount).
+	 *
+	 * @return int
+	 */
+	public static function out_of_stock_threshold() {
+		if ( ! function_exists( 'get_option' ) ) {
+			return 0;
+		}
+		return abs( (int) get_option( 'woocommerce_notify_no_stock_amount', 0 ) ); /* same as WooCommerce's absint() */
+	}
+
+	/**
+	 * Stock status WooCommerce persists for a state. On every save,
+	 * WC_Product::validate_props() sets a stock-managed object to 'instock' only when
+	 * its quantity is above the store's out-of-stock threshold (backorders are always
+	 * 'no' here), so a quantity at or below the threshold is saved 'outofstock'.
+	 * Writing or expecting anything else never converges (10.34.84).
+	 *
+	 * @param array    $state State.
+	 * @param int|null $threshold Threshold; null reads the store option.
+	 * @return string
+	 */
+	public static function woo_status( $state, $threshold = null ) {
+		$state = self::normalize_state( $state );
+		if ( ! $state['manage'] ) {
+			return $state['status'];
+		}
+		$threshold = null === $threshold ? self::out_of_stock_threshold() : max( 0, (int) $threshold );
+		return $state['qty'] > $threshold ? 'instock' : 'outofstock';
+	}
+
+	/**
 	 * Whether the current WooCommerce stock props equal the desired persisted state.
 	 *
 	 * @param array  $current Current props: manage, qty, status, backorders.
 	 * @param array  $desired Desired persisted state.
+	 * @param int|null $threshold Out-of-stock threshold; null reads the store option.
 	 * @return bool
 	 */
-	public static function props_match( $current, $desired ) {
+	public static function props_match( $current, $desired, $threshold = null ) {
 		$current = is_array( $current ) ? $current : array();
 		$desired = self::normalize_state( $desired );
 		$manage  = ! empty( $current['manage'] );
 		$status  = isset( $current['status'] ) ? (string) $current['status'] : '';
-		if ( $manage !== $desired['manage'] || $status !== $desired['status'] ) {
+		if ( $manage !== $desired['manage'] || $status !== self::woo_status( $desired, $threshold ) ) {
 			return false;
 		}
 		if ( ! $desired['manage'] ) {

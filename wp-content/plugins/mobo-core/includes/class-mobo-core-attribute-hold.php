@@ -519,7 +519,8 @@ final class Mobo_Core_Attribute_Hold {
 			wp_cache_delete( $product_id, 'post_meta' );
 			return is_int( $rows ) && $rows > 0;
 		}
-		return (bool) update_post_meta( $product_id, $key, $new, $old );
+		/* update_post_meta() unslashes the value but matches the previous value raw (10.34.84). */
+		return (bool) update_post_meta( $product_id, $key, wp_slash( (string) $new ), (string) $old );
 	}
 
 	/** Compare-and-delete of one meta row (same byte-exact WHERE as cas_update). @return bool */
@@ -538,7 +539,8 @@ final class Mobo_Core_Attribute_Hold {
 			wp_cache_delete( $product_id, 'post_meta' );
 			return is_int( $rows ) && $rows > 0;
 		}
-		return (bool) delete_post_meta( $product_id, $key, $old );
+		/* delete_post_meta() unslashes the value it matches (10.34.84). */
+		return (bool) delete_post_meta( $product_id, $key, wp_slash( (string) $old ) );
 	}
 
 	/**
@@ -741,7 +743,7 @@ final class Mobo_Core_Attribute_Hold {
 			}
 		}
 		if ( count( $kept ) !== count( $ledger ) ) {
-			update_post_meta( $product_id, self::LEDGER_META, wp_json_encode( $kept ) );
+			update_post_meta( $product_id, self::LEDGER_META, wp_slash( wp_json_encode( $kept ) ) );
 		}
 		return self::is_tainted_fresh( $product_id, $sync_id );
 	}
@@ -782,7 +784,7 @@ final class Mobo_Core_Attribute_Hold {
 		if ( $product_id <= 0 || '' === (string) $sync_id || ( ! self::exists( $product_id ) && ! self::is_tainted( $product_id, $sync_id ) ) ) {
 			return;
 		}
-		update_post_meta( $product_id, self::LEDGER_META, wp_json_encode( self::ledger_note( self::ledger( $product_id ), self::ledger_key( $sync_id, $revision ), $page, $is_last, $single, time() ) ) );
+		update_post_meta( $product_id, self::LEDGER_META, wp_slash( wp_json_encode( self::ledger_note( self::ledger( $product_id ), self::ledger_key( $sync_id, $revision ), $page, $is_last, $single, time() ) ) ) );
 	}
 
 	/**

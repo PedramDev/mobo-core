@@ -548,7 +548,7 @@ class Mobo_Core_Category_Map {
 		$now                = current_time( 'mysql', true );
 		$table              = self::table_name();
 		$remote_name        = sanitize_text_field( (string) $name );
-		$remote_url         = sanitize_text_field( (string) $url );
+		$remote_url         = Mobo_Core_Product_Exclusions::sanitize_source_url( $url );
 		$remote_slug        = sanitize_title( $this->slug_from_url( $remote_url ) );
 		$parent_remote_guid = sanitize_text_field( (string) $parent_guid );
 
@@ -640,7 +640,7 @@ class Mobo_Core_Category_Map {
 		$now                = current_time( 'mysql', true );
 		$table              = self::table_name();
 		$remote_name        = sanitize_text_field( (string) $name );
-		$remote_url         = sanitize_text_field( (string) $url );
+		$remote_url         = Mobo_Core_Product_Exclusions::sanitize_source_url( $url );
 		$remote_slug        = sanitize_title( $this->slug_from_url( $remote_url ) );
 		$parent_remote_guid = sanitize_text_field( (string) $parent_guid );
 
@@ -1022,7 +1022,7 @@ class Mobo_Core_Category_Map {
 		}
 
 		$remote_name        = sanitize_text_field( (string) $term->name );
-		$remote_url         = sanitize_text_field( (string) get_term_meta( $term_id, 'mobo_category_url', true ) );
+		$remote_url         = Mobo_Core_Product_Exclusions::sanitize_source_url( get_term_meta( $term_id, 'mobo_category_url', true ) );
 		$remote_slug        = sanitize_title( $this->slug_from_url( $remote_url ) );
 		$parent_remote_guid = sanitize_text_field( (string) get_term_meta( $term_id, 'mobo_parent_category_guid', true ) );
 		$now                = current_time( 'mysql', true );
@@ -1509,7 +1509,7 @@ class Mobo_Core_Category_Map {
 	 * @return string
 	 */
 	private function slug_from_url( $url ) {
-		$url = sanitize_text_field( (string) $url );
+		$url = Mobo_Core_Product_Exclusions::sanitize_source_url( $url ); /* 10.34.84: keeps %XX octets */
 		$url = trim( $url );
 
 		if ( '' === $url ) {

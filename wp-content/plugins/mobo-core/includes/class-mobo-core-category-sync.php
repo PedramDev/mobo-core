@@ -1968,7 +1968,7 @@ class Mobo_Core_Category_Sync {
 		}
 
 		return $this->set_term_meta_verified( $term_id, 'category_guid', sanitize_text_field( (string) $category_guid ) )
-			&& $this->set_term_meta_verified( $term_id, 'mobo_category_url', $this->termmeta_text( sanitize_text_field( (string) $url ) ) )
+			&& $this->set_term_meta_verified( $term_id, 'mobo_category_url', $this->termmeta_text( Mobo_Core_Product_Exclusions::sanitize_source_url( $url ) ) )
 			&& $this->set_term_meta_verified( $term_id, 'mobo_parent_category_guid', sanitize_text_field( (string) $parent_guid ) )
 			&& $this->set_term_meta_verified( $term_id, 'mobo_category_retired', '0' );
 	}
@@ -2002,7 +2002,7 @@ class Mobo_Core_Category_Sync {
 	}
 
 	private function slug_from_url( $url ) {
-		$url = sanitize_text_field( (string) $url );
+		$url = Mobo_Core_Product_Exclusions::sanitize_source_url( $url ); /* 10.34.84: sanitize_text_field() removed %XX octets */
 		$url = trim( $url );
 
 		if ( '' === $url ) {

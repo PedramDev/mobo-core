@@ -40,19 +40,20 @@ function t_interfere( $k ) {
 	}
 }
 /* WordPress semantics: with a previous value and no row for the key at all, update_metadata ADDS it. */
-function update_post_meta( $id, $k, $v, $prev = '' ) {
+if ( ! function_exists( 'wp_slash' ) ) { function wp_slash( $v ) { return is_string( $v ) ? addslashes( $v ) : $v; } }
+function update_post_meta( $id, $k, $v, $prev = '' ) { $v = is_string( $v ) ? stripslashes( $v ) : $v; /* like WordPress update_metadata(): the value is unslashed, the previous value is matched raw */
 	t_interfere( $k );
 	if ( '' !== $prev && isset( $GLOBALS['t_meta'][ $id ][ $k ] ) && $GLOBALS['t_meta'][ $id ][ $k ] !== $prev ) { return false; }
 	$GLOBALS['t_meta'][ $id ][ $k ] = $v;
 	return true;
 }
-function add_post_meta( $id, $k, $v, $unique = false ) {
+function add_post_meta( $id, $k, $v, $unique = false ) { $v = is_string( $v ) ? stripslashes( $v ) : $v;
 	t_interfere( $k );
 	if ( $unique && isset( $GLOBALS['t_meta'][ $id ][ $k ] ) ) { return false; }
 	$GLOBALS['t_meta'][ $id ][ $k ] = $v;
 	return true;
 }
-function delete_post_meta( $id, $k, $v = '' ) {
+function delete_post_meta( $id, $k, $v = '' ) { $v = is_string( $v ) ? stripslashes( $v ) : $v;
 	t_interfere( $k );
 	if ( '' !== $v && ( $GLOBALS['t_meta'][ $id ][ $k ] ?? null ) !== $v ) { return false; }
 	unset( $GLOBALS['t_meta'][ $id ][ $k ] );

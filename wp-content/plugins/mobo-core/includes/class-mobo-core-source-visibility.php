@@ -622,8 +622,10 @@ final class Mobo_Core_Source_Visibility {
 			$product->set_backorders( 'no' );
 			$changed = true;
 		}
-		if ( (string) $product->get_stock_status( 'edit' ) !== $state['status'] ) {
-			$product->set_stock_status( $state['status'] );
+		/* 10.34.84: the status WooCommerce's validate_props() will keep (out-of-stock threshold). */
+		$status = Mobo_Core_Stock_Policy::woo_status( $state );
+		if ( (string) $product->get_stock_status( 'edit' ) !== $status ) {
+			$product->set_stock_status( $status );
 			$changed = true;
 		}
 		return $changed;

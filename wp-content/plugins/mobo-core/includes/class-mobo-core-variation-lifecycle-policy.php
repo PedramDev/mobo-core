@@ -294,14 +294,14 @@ final class Mobo_Core_Variation_Lifecycle_Policy {
 			update_post_meta( $variation_id, '_mobo_repair_duplicate_canonical_id', absint( isset( $context['canonicalId'] ) ? $context['canonicalId'] : 0 ) );
 			update_post_meta( $variation_id, '_mobo_repair_duplicate_portal_variant_id', absint( isset( $context['portalVariantId'] ) ? $context['portalVariantId'] : 0 ) );
 			update_post_meta( $variation_id, '_mobo_repair_duplicate_quarantined_at', gmdate( 'c' ) );
-			update_post_meta( $variation_id, '_mobo_repair_previous_identity', wp_json_encode( $identity['snapshot'] ) );
+			update_post_meta( $variation_id, '_mobo_repair_previous_identity', wp_slash( wp_json_encode( $identity['snapshot'] ) ) );
 		}
 		if ( ! empty( $context['repairPostSyncReason'] ) && ! ( $already_trashed && $existing_quarantine ) ) {
 			update_post_meta( $variation_id, '_mobo_repair_post_sync_id', sanitize_text_field( (string) ( isset( $context['syncId'] ) ? $context['syncId'] : '' ) ) );
 			update_post_meta( $variation_id, '_mobo_repair_post_sync_reason', sanitize_key( (string) $context['repairPostSyncReason'] ) );
 			update_post_meta( $variation_id, '_mobo_repair_duplicate_canonical_id', absint( isset( $context['canonicalId'] ) ? $context['canonicalId'] : 0 ) );
 			update_post_meta( $variation_id, '_mobo_repair_duplicate_quarantined_at', gmdate( 'c' ) );
-			update_post_meta( $variation_id, '_mobo_repair_previous_identity', wp_json_encode( $identity['snapshot'] ) );
+			update_post_meta( $variation_id, '_mobo_repair_previous_identity', wp_slash( wp_json_encode( $identity['snapshot'] ) ) );
 		}
 
 		if ( ! $already_trashed ) {

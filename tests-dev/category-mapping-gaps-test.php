@@ -146,6 +146,7 @@ class Mobo_Core_Storage_Schema { public static function table_name( $k ) { retur
 $inc = dirname( __DIR__ ) . '/wp-content/plugins/mobo-core/includes/';
 require $inc . 'class-mobo-core-remote-identity-policy.php';
 require $inc . 'class-mobo-core-category-assignment-policy.php';
+require $inc . 'class-mobo-core-product-exclusions.php'; /* 10.34.84: category URLs use sanitize_source_url() */
 require $inc . 'class-mobo-core-category-map.php';
 require $inc . 'class-mobo-core-category-sync.php';
 require $inc . 'class-mobo-core-recategorize-queue.php';

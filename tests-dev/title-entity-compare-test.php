@@ -74,7 +74,7 @@ if ( is_file( $root . 'wp-includes/kses.php' ) && is_file( $root . 'wp-includes/
 echo "[3] wiring\n";
 $src = file_get_contents( dirname( __DIR__ ) . '/wp-content/plugins/mobo-core/includes/class-mobo-core-product-sync.php' );
 check( 'no raw get_name() compare against the source title remains', 0 === preg_match( '/get_name\([^)]*\)\s*!==\s*\$title/', $src ) );
-check( 'all five compare sites use the helper', 5 === preg_match_all( "/'' !== \\\$title && ! self::stored_title_matches\\( \\$(product|variation)->get_name\\(/", $src ) );
+check( 'the four source-title compare sites use the helper (10.34.84: the variation no-op check compares with the WooCommerce title)', 4 === preg_match_all( "/'' !== \\\$title && ! self::stored_title_matches\\( \\$(product|variation)->get_name\\(/", $src ) );
 
 echo "\n" . $GLOBALS['__pass'] . ' passed, ' . $GLOBALS['__fail'] . " failed\n";
 exit( $GLOBALS['__fail'] > 0 ? 1 : 0 );

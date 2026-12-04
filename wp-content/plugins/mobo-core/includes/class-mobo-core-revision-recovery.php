@@ -1474,7 +1474,7 @@ final class Mobo_Core_Revision_Recovery {
 			if ( $fresh['reasks'] >= self::CONVERSION_MAX_REASKS ) {
 				$fresh['reaskDone'] = 1;
 			}
-			update_post_meta( $product_id, self::CONVERSION_WAITING_META, wp_json_encode( $fresh ) );
+			update_post_meta( $product_id, self::CONVERSION_WAITING_META, wp_slash( wp_json_encode( $fresh ) ) );
 		}
 		return $asked;
 	}
