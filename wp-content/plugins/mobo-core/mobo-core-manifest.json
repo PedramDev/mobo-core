@@ -1,7 +1,7 @@
 {
   "version": "10.34.85",
   "algorithm": "sha256",
-  "generatedAt": "2026-12-04T17:04:19Z",
+  "generatedAt": "2026-12-04T17:39:08Z",
   "files": {
     "assets/admin/css/mobo-admin-components.css": "0a0589e2a37a5eee4e54e2008c41409ea4f9e5d44b6a614fc0409e8e8da360ed",
     "assets/admin/css/mobo-admin-core.css": "da27e853a70f179326d3a054d2ea2948afe5922abb79cc01c79910c431af263b",
@@ -237,7 +237,7 @@
     "docs/releases/RELEASE_10.34.82.md": "f2be5d0a38af27c1523bda2e354967669ed01d1ecc10c17fecbb8d9eb67caf8f",
     "docs/releases/RELEASE_10.34.83.md": "44b97d70fff10c73a94b3c8cf517ef30061ded4f2e9945c8064309ea8ea1e196",
     "docs/releases/RELEASE_10.34.84.md": "7ef3e0ed424caf8e7bb36486268891ea47909186d389bf949c553bcc622a02ae",
-    "docs/releases/RELEASE_10.34.85.md": "0ca630551e4e0220e2a8719782da1163e1e923727c10293158cbc0b6e1ff9cc9",
+    "docs/releases/RELEASE_10.34.85.md": "17d4274b5a1f0350b87888d15db888377c28e7bc17ce56f146f330325d4d3630",
     "FUNCTIONS.MD": "dda84d52cd9f318da221feff73ec9dbbb1b9642a21ff43e48f3d2d43bbfb4e66",
     "includes/class-mobo-core-adaptive-budget.php": "036ddd1742744b4194e9670e1d4517d093e878bd103ebfcf4fffcb3f73e92537",
     "includes/class-mobo-core-adaptive-tuner.php": "f972b01cf5dc33a4ec2d02267c0b9149e786a399c36b63f2946a28f6b41ed8d8",
@@ -348,7 +348,7 @@
     "includes/class-mobo-core-product-pricing-policy.php": "34c07bce8e39cd2b0f47e455a393abe0e7ca6cb7b969b96281f63360083504d9",
     "includes/class-mobo-core-product-recovery.php": "d39877a9d1e77dd8f90c85eb857115182ab5ae897d10a4018627b0e049bd06f7",
     "includes/class-mobo-core-product-state-repository.php": "b59cb39e030270726c8f5b565ceb243eee23c0b1ccbcfd2a2ac948234925b5c6",
-    "includes/class-mobo-core-product-sync.php": "4ef9cae56fe0b426c230031885882e2a594ebecdce78af7e8acc7771a49328d8",
+    "includes/class-mobo-core-product-sync.php": "bd0c1d5b6cf1b3aba27623afb31b4d06f244edfea72db72d0db9c0e51dd5185f",
     "includes/class-mobo-core-product-type-policy.php": "79387caf91aae37bfca0c6a861eb28b904d0e08ceb9b27b94416c28b47787902",
     "includes/class-mobo-core-provider-interface.php": "e280accca57b495d505da1c4798bffa54d9c861b90c2bd47009d4434f77cb7f0",
     "includes/class-mobo-core-provider-portal.php": "6e4a3ce995c956d6e2e29577aaa642e79d32ed9b8a3ff4eae065b5a45f491c8c",
