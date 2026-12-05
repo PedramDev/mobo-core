@@ -130,6 +130,9 @@ class Mobo_Core_Checkout_Validator {
 	/** @var int Active shared Mobo cart lock TTL. */
 	private $active_mobo_cart_lock_ttl = 60;
 
+	/** @var int 10.34.87: order id an administrator is retrying; its old mixed hold is lifted. */
+	private $admin_mixed_release_order_id = 0;
+
 	/**
 	 * True only after the current shared-cart lease has proven the remote cart
 	 * empty. Every add-to-cart mutation is fail-closed unless this rebuild gate
@@ -9119,6 +9122,18 @@ class Mobo_Core_Checkout_Validator {
 			$scope['status'] = 'all_mobo';
 		}
 
+		/* 10.34.87 (owner decision): a mixed order of ONE Connection is bought (its
+		 * Source lines only) when the shop mapped its WooCommerce shipping method in
+		 * the mixed-order mapping. An order already held as mixed stays held; only an
+		 * administrator retry lifts that hold. */
+		$scope['mixedShippingId'] = 0;
+		$scope['mixedHeld']       = false;
+		if ( 'mixed' === $scope['status'] && 1 === count( $scope['connectionIds'] ) ) {
+			$scope['mixedShippingId'] = $this->order_mixed_shipping_id( $order, absint( $scope['connectionId'] ) );
+			$scope['mixedHeld']       = 'blocked_mixed' === sanitize_key( (string) ( method_exists( $order, 'get_meta' ) ? $order->get_meta( '_mobo_order_submit_status', true ) : '' ) )
+				&& absint( $order->get_id() ) !== absint( $this->admin_mixed_release_order_id );
+		}
+
 		$scope['nonMoboNames'] = array_values( array_unique( array_filter( array_map( 'sanitize_text_field', $scope['nonMoboNames'] ) ) ) );
 		return $scope;
 	}
@@ -9153,12 +9168,52 @@ class Mobo_Core_Checkout_Validator {
 		return is_array( $scope ) && ( ( isset( $scope['mobo'] ) && absint( $scope['mobo'] ) > 0 ) || absint( $scope['quarantined'] ?? 0 ) > 0 || absint( $scope['ownerPending'] ?? 0 ) > 0 );
 	}
 
-	/** Only an all-Mobo order owned by exactly one Connection may mutate a remote Source. */
+	/**
+	 * Only an order owned by exactly one Connection may mutate a remote Source:
+	 * an all-Mobo order, or (10.34.87) a mixed order whose Source lines the shop
+	 * chose to buy through the mixed-order shipping mapping.
+	 */
 	private function order_scope_is_submittable( $scope ) {
+		if ( ! is_array( $scope ) || absint( $scope['connectionId'] ?? 0 ) <= 0
+			|| 1 !== count( is_array( $scope['connectionIds'] ?? null ) ? $scope['connectionIds'] : array() ) ) {
+			return false;
+		}
+		$status = sanitize_key( (string) ( $scope['status'] ?? '' ) );
+		if ( 'all_mobo' === $status ) {
+			return true;
+		}
+		return 'mixed' === $status && $this->mixed_scope_purchase_allowed( $scope );
+	}
+
+	/** Whether a single-Connection mixed scope may be bought (Source lines only). */
+	private function mixed_scope_purchase_allowed( $scope ) {
 		return is_array( $scope )
-			&& 'all_mobo' === sanitize_key( (string) ( $scope['status'] ?? '' ) )
+			&& 'mixed' === sanitize_key( (string) ( $scope['status'] ?? '' ) )
+			&& absint( $scope['mixedShippingId'] ?? 0 ) > 0
+			&& empty( $scope['mixedHeld'] )
 			&& absint( $scope['connectionId'] ?? 0 ) > 0
-			&& 1 === count( is_array( $scope['connectionIds'] ?? null ) ? $scope['connectionIds'] : array() );
+			&& ! $this->mixed_cart_blocked_for_connection_ids( array( absint( $scope['connectionId'] ) ) );
+	}
+
+	/**
+	 * Mixed-order Source shipping id mapped for the order's WooCommerce shipping
+	 * method, read in the owning Connection's settings. 0 = not mapped (hold).
+	 *
+	 * @param WC_Order $order Order.
+	 * @param int      $connection_id Owning Connection.
+	 * @return int
+	 */
+	private function order_mixed_shipping_id( $order, $connection_id ) {
+		if ( ! $order instanceof WC_Order || absint( $connection_id ) <= 0 || ! class_exists( 'Mobo_Core_Remote_Shipping_Methods' ) || ! class_exists( 'Mobo_Core_Connection_Context' ) ) {
+			return 0;
+		}
+		try {
+			return absint( Mobo_Core_Connection_Context::run( absint( $connection_id ), function () use ( $order ) {
+				return ( new Mobo_Core_Remote_Shipping_Methods() )->get_order_mixed_shipping_id( $order );
+			} ) );
+		} catch ( Throwable $e ) {
+			return 0; // Unreadable mapping: hold, never buy.
+		}
 	}
 
 	/**
@@ -9305,7 +9360,7 @@ class Mobo_Core_Checkout_Validator {
 		$status = sanitize_key( (string) ( is_array( $scope ) && isset( $scope['status'] ) ? $scope['status'] : 'invalid' ) );
 		$brand  = self::scope_brand( $scope );
 		if ( 'mixed' === $status ) {
-			return 'این سفارش شامل محصول ' . $brand . ' و محصولات دیگر است. سفارش ثبت شد، اما بخش ' . $brand . ' به‌صورت خودکار خریده نمی‌شود (خرید ناقص ممنوع است) و برای بررسی و ثبت دستی نگه داشته شد. هیچ خرید یا برداشتی از کیف پول انجام نشد.';
+			return 'این سفارش شامل محصول ' . $brand . ' و محصولات دیگر است. سفارش ثبت شد، اما بخش ' . $brand . ' به‌صورت خودکار خریده نشد و برای بررسی و ثبت دستی نگه داشته شد، چون برای روش ارسال این سفارش در «نگاشت سفارش ترکیبی» روش ارسالی انتخاب نشده بود (یا سبد ترکیبی روی «متوقف شود» است). هیچ خرید یا برداشتی از کیف پول انجام نشد. با انتخاب نگاشت، سفارش‌های ترکیبی بعدی خودکار خریده می‌شوند؛ این سفارش فقط با دکمه «ارسال مجدد به ' . $brand . '» ارسال می‌شود.';
 		}
 		if ( 'owner_pending' === $status ) {
 			return 'مالکیت یک یا چند قلم (' . $brand . ') هنوز در ذخیره‌سازی افزونه ثبت نشده است (مثلاً بلافاصله بعد از به‌روزرسانی). خریدی انجام نشد؛ افزونه هر چند دقیقه دوباره بررسی می‌کند و به‌محض ثبت مالکیت، سفارش خودکار ارسال می‌شود. محصول(ها): ' . implode( '، ', array_slice( is_array( $scope['nonMoboNames'] ?? null ) ? $scope['nonMoboNames'] : array(), 0, 5 ) );
@@ -10469,6 +10524,7 @@ class Mobo_Core_Checkout_Validator {
 	private function build_order_items_payload( $order, &$errors ) {
 		$errors = is_array( $errors ) ? $errors : array();
 		$items  = array();
+		$mixed_allowed = null; // 10.34.87: computed only when a non-Source line is met.
 
 		foreach ( $order->get_items( 'line_item' ) as $item_id => $line_item ) {
 			if ( ! $line_item instanceof WC_Order_Item_Product ) {
@@ -10489,6 +10545,12 @@ class Mobo_Core_Checkout_Validator {
 			$name         = wp_strip_all_tags( $line_item->get_name() );
 
 			if ( empty( $identity['isMobo'] ) ) {
+				if ( null === $mixed_allowed ) {
+					$mixed_allowed = $this->mixed_scope_purchase_allowed( $this->get_order_mobo_item_scope( $order ) );
+				}
+				if ( $mixed_allowed ) {
+					continue; // Approved mixed order: the shop ships its own products.
+				}
 				$errors[] = sprintf( 'سفارش ترکیبی است؛ آیتم غیرموبو «%s» اجازه ارسال جزئی سفارش به موبو را نمی‌دهد.', $name );
 				continue;
 			}
@@ -11350,6 +11412,10 @@ class Mobo_Core_Checkout_Validator {
 
 		$this->record_submission_in_ledger( absint( $fresh->get_id() ), absint( $mobo_order_id ), $fresh );
 		$fresh->add_order_note( sprintf( 'اقلام سفارش با موفقیت در %2$s ثبت شدند. Mobo Order ID: %1$s', absint( $mobo_order_id ), $this->order_brand( $fresh ) ) );
+		$fresh_scope = $this->get_order_mobo_item_scope( $fresh );
+		if ( 'mixed' === sanitize_key( (string) ( $fresh_scope['status'] ?? '' ) ) ) {
+			$fresh->add_order_note( sprintf( 'سفارش ترکیبی: فقط اقلام %1$s از %1$s خریده شد و به آدرس مشتری ارسال می‌شود. بقیه اقلام را خودتان ارسال کنید؛ وضعیت سفارش «در حال انجام» می‌ماند.', self::scope_brand( $fresh_scope ) ) );
+		}
 		$this->append_order_log( $fresh, 'order_submission_success', array( 'moboOrderId' => absint( $mobo_order_id ), 'shippingId' => absint( $shipping_id ) ) );
 		return true;
 	}
@@ -12836,8 +12902,8 @@ class Mobo_Core_Checkout_Validator {
 			$product    = $line_item->get_product();
 			$identity   = $this->get_order_line_item_identity( $line_item, $product );
 			$variant_id = absint( isset( $identity['portalVariantId'] ) ? $identity['portalVariantId'] : 0 );
-			if ( $variant_id <= 0 ) {
-				continue;
+			if ( $variant_id <= 0 || empty( $identity['isMobo'] ) ) {
+				continue; // 10.34.87: a mixed order's own products are never priced against the Source.
 			}
 			$origin   = 'checkout_snapshot';
 			$expected = Mobo_Core_Order_Price_Review::canonical_decimal( (string) $line_item->get_meta( $snapshot_key, true ) );
@@ -13256,6 +13322,8 @@ class Mobo_Core_Checkout_Validator {
 			exit;
 		}
 
+		/* 10.34.87: the administrator's retry is the only way to lift an old mixed hold. */
+		$this->admin_mixed_release_order_id = absint( $order_id );
 		$scope = $this->get_order_mobo_item_scope( $order );
 		if ( 'invalid' === sanitize_key( (string) ( isset( $scope['status'] ) ? $scope['status'] : '' ) ) ) {
 			$this->mark_order_scope_invalid( $order, $scope, 'admin_manual_retry' );
@@ -13548,7 +13616,7 @@ class Mobo_Core_Checkout_Validator {
 			return $state;
 		}
 		if ( ! $this->order_scope_is_submittable( $scope ) ) {
-			$state['label']   = 'multi_connection' === $scope_status ? 'چند اتصال؛ ارسال نمی‌شود' : ( 'mixed' === $scope_status ? 'ترکیبی؛ ارسال نمی‌شود' : 'ارسال مسدود است' );
+			$state['label']   = 'multi_connection' === $scope_status ? 'چند اتصال؛ ارسال نمی‌شود' : ( 'mixed' === $scope_status ? 'ترکیبی؛ برای بررسی دستی نگه داشته شد' : 'ارسال مسدود است' );
 			$state['tone']    = in_array( $scope_status, array( 'multi_connection', 'invalid' ), true ) ? 'error' : 'warning';
 			$state['message'] = $this->build_unsubmittable_order_message( $scope );
 			return $state;

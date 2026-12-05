@@ -2442,7 +2442,8 @@ class Mobo_Core_Repair_Integrity {
 			"SELECT option_name FROM {$wpdb->options}
 			WHERE option_name LIKE 'mobo_core_wc_shipping_method_map_zone_%'
 			OR option_name LIKE 'mobo_core_wc_shipping_method_map_mobo_only_zone_%'
-			OR option_name LIKE 'mobo_core_wc_shipping_method_map_mixed_zone_%'",
+			OR option_name LIKE 'mobo_core_wc_shipping_method_map_mixed_zone_%'
+			OR option_name LIKE 'mobo_core_wc_shipping_method_map_mixedsrc_zone_%'",
 			ARRAY_A
 		);
 		if ( '' !== trim( (string) $wpdb->last_error ) || ! is_array( $options ) ) {
@@ -2472,6 +2473,7 @@ class Mobo_Core_Repair_Integrity {
 				WHERE setting_key LIKE 'mobo_core_wc_shipping_method_map_zone_%'
 				OR setting_key LIKE 'mobo_core_wc_shipping_method_map_mobo_only_zone_%'
 				OR setting_key LIKE 'mobo_core_wc_shipping_method_map_mixed_zone_%'
+				OR setting_key LIKE 'mobo_core_wc_shipping_method_map_mixedsrc_zone_%'
 				LIMIT 2000",
 				ARRAY_A
 			);

@@ -408,8 +408,10 @@ class Mobo_Core_Remote_Shipping_Methods {
 		if ( 'non_mobo_only' === $scenario ) {
 			return new WP_Error( 'mobo_core_shipping_not_needed', sprintf( 'این سفارش محصول %1$s ندارد و نیازی به روش ارسال %1$s نیست.', Mobo_Core_Source_Brand::name() ) );
 		}
-		if ( 'mixed' === $scenario ) {
-			return new WP_Error( 'mobo_core_shipping_mixed_order_blocked', sprintf( 'سفارش ترکیبی طبق سیاست Fail-Closed قابل ارسال به %1$s نیست و نباید shipping_id %1$s برای آن resolve شود.', Mobo_Core_Source_Brand::name() ) );
+		$mixed = 'mixed' === $scenario;
+		if ( $mixed && $this->get_order_mixed_shipping_id( $order ) <= 0 ) {
+			/* 10.34.87: a mixed order is bought only through its own mixed mapping. */
+			return new WP_Error( 'mobo_core_shipping_mixed_order_blocked', sprintf( 'برای روش ارسال این سفارش ترکیبی، روش ارسال %1$s در «نگاشت سفارش ترکیبی» انتخاب نشده است؛ بخش %1$s خودکار خریده نمی‌شود.', Mobo_Core_Source_Brand::name() ) );
 		}
 
 		$available = $this->normalize_methods( $available_shippings );
@@ -436,7 +438,9 @@ class Mobo_Core_Remote_Shipping_Methods {
 		}
 
 		$zone_id = $this->determine_order_shipping_zone_id( $order );
-		$mapped  = $this->get_mapped_mobo_shipping_id_for_wc_method( $zone_id, $wc_method['methodId'], $wc_method['instanceId'] );
+		$mapped  = $mixed
+			? $this->get_mapped_mixed_shipping_id_for_wc_method( $zone_id, $wc_method['methodId'], $wc_method['instanceId'] )
+			: $this->get_mapped_mobo_shipping_id_for_wc_method( $zone_id, $wc_method['methodId'], $wc_method['instanceId'] );
 		$id      = absint( isset( $mapped['shippingId'] ) ? $mapped['shippingId'] : 0 );
 		$zone_id = absint( isset( $mapped['zoneId'] ) ? $mapped['zoneId'] : $zone_id );
 
@@ -532,11 +536,14 @@ class Mobo_Core_Remote_Shipping_Methods {
 		if ( is_wp_error( $wc_method ) ) {
 			return new WP_Error( 'mobo_core_shipping_method_mapping_missing', 'روش ارسال ووکامرس این سفارش قابل تشخیص نیست: ' . sanitize_text_field( $wc_method->get_error_message() ) );
 		}
-		if ( 'mobo_core_shipping' === $wc_method['methodId'] ) {
+		$mixed = 'mixed' === $this->classify_order( $order );
+		if ( 'mobo_core_shipping' === $wc_method['methodId'] && ! $mixed ) {
 			$id = absint( $wc_method['moboShippingId'] ?? 0 );
 		} else {
 			$zone_id = $this->determine_order_shipping_zone_id( $order );
-			$mapped  = $this->get_mapped_mobo_shipping_id_for_wc_method( $zone_id, $wc_method['methodId'], $wc_method['instanceId'] );
+			$mapped  = $mixed
+				? $this->get_mapped_mixed_shipping_id_for_wc_method( $zone_id, $wc_method['methodId'], $wc_method['instanceId'] )
+				: $this->get_mapped_mobo_shipping_id_for_wc_method( $zone_id, $wc_method['methodId'], $wc_method['instanceId'] );
 			$id      = absint( isset( $mapped['shippingId'] ) ? $mapped['shippingId'] : 0 );
 			if ( $id <= 0 ) {
 				return new WP_Error( 'mobo_core_shipping_method_mapping_missing', sprintf( 'برای روش ارسال ووکامرس «%1$s» در منطقه ارسال #%2$s هیچ روش ارسال %3$s نگاشت نشده است.', $wc_method['title'], absint( $zone_id ), Mobo_Core_Source_Brand::name() ) );
@@ -708,6 +715,69 @@ class Mobo_Core_Remote_Shipping_Methods {
 			}
 		}
 		return array( 'shippingId' => 0, 'zoneId' => $zone_id );
+	}
+
+	/**
+	 * 10.34.87 mixed-order mapping key: the Source shipping id used when an order
+	 * has this Connection's items plus the shop's own products. A different name
+	 * from the retired 10.32 `_mixed_zone_` keys, which adopt_legacy_scenario_mapping()
+	 * deletes. 0 or absent = do not buy; hold for manual review.
+	 *
+	 * @param int    $zone_id WooCommerce shipping zone ID.
+	 * @param string $method_id WooCommerce shipping method ID.
+	 * @param int    $instance_id WooCommerce shipping method instance ID.
+	 * @return string
+	 */
+	public function build_mixed_wc_method_rule_option_key( $zone_id, $method_id, $instance_id ) {
+		$method_id = sanitize_key( (string) $method_id );
+		return 'mobo_core_wc_shipping_method_map_mixedsrc_zone_' . absint( $zone_id ) . '_' . ( '' === $method_id ? 'unknown' : $method_id ) . '_' . absint( $instance_id );
+	}
+
+	/**
+	 * Mixed-order mapping of a WooCommerce method instance (same zone fallback as
+	 * the single-source mapping; no legacy adoption).
+	 *
+	 * @param int    $zone_id WooCommerce shipping zone ID.
+	 * @param string $method_id WooCommerce method ID.
+	 * @param int    $instance_id WooCommerce method instance ID.
+	 * @return array
+	 */
+	private function get_mapped_mixed_shipping_id_for_wc_method( $zone_id, $method_id, $instance_id ) {
+		$zone_id     = absint( $zone_id );
+		$method_id   = sanitize_key( (string) $method_id );
+		$instance_id = absint( $instance_id );
+		$id = absint( Mobo_Core_Settings::get( $this->build_mixed_wc_method_rule_option_key( $zone_id, $method_id, $instance_id ), 0 ) );
+		if ( $id > 0 ) {
+			return array( 'shippingId' => $id, 'zoneId' => $zone_id );
+		}
+		foreach ( $this->get_known_wc_shipping_zone_ids() as $candidate_zone_id ) {
+			$candidate_zone_id = absint( $candidate_zone_id );
+			if ( $candidate_zone_id === $zone_id ) {
+				continue;
+			}
+			$candidate_id = absint( Mobo_Core_Settings::get( $this->build_mixed_wc_method_rule_option_key( $candidate_zone_id, $method_id, $instance_id ), 0 ) );
+			if ( $candidate_id > 0 ) {
+				return array( 'shippingId' => $candidate_id, 'zoneId' => $candidate_zone_id );
+			}
+		}
+		return array( 'shippingId' => 0, 'zoneId' => $zone_id );
+	}
+
+	/**
+	 * Mixed-order Source shipping id configured for the order's WooCommerce shipping
+	 * method, read in the current Connection context. 0 = no mixed mapping (hold),
+	 * including an unreadable shipping line or the retired custom Mobo method.
+	 *
+	 * @param WC_Order $order Order.
+	 * @return int
+	 */
+	public function get_order_mixed_shipping_id( $order ) {
+		$wc_method = $this->get_order_wc_shipping_method_context( $order );
+		if ( is_wp_error( $wc_method ) || 'mobo_core_shipping' === $wc_method['methodId'] ) {
+			return 0;
+		}
+		$mapped = $this->get_mapped_mixed_shipping_id_for_wc_method( $this->determine_order_shipping_zone_id( $order ), $wc_method['methodId'], $wc_method['instanceId'] );
+		return absint( isset( $mapped['shippingId'] ) ? $mapped['shippingId'] : 0 );
 	}
 
 	/**

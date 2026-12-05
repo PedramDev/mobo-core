@@ -3414,7 +3414,7 @@ class Mobo_Core_Admin {
 							<div class="mobo-field">
 								<label for="mobo_core_mixed_cart_policy">سبد ترکیبی (<?php echo esc_html( $brand ); ?> + سایر محصولات)</label>
 								<select id="mobo_core_mixed_cart_policy" name="mobo_core_mixed_cart_policy">
-									<option value="review" <?php selected( (string) Mobo_Core_Settings::get( 'mobo_core_mixed_cart_policy', 'review' ), 'review' ); ?>>سفارش ثبت شود؛ بخش <?php echo esc_html( $brand ); ?> برای بررسی دستی نگه داشته شود</option>
+									<option value="review" <?php selected( (string) Mobo_Core_Settings::get( 'mobo_core_mixed_cart_policy', 'review' ), 'review' ); ?>>سفارش ثبت شود؛ بخش <?php echo esc_html( $brand ); ?> طبق «نگاشت سفارش ترکیبی» خریده یا برای بررسی دستی نگه داشته شود</option>
 									<option value="block" <?php selected( (string) Mobo_Core_Settings::get( 'mobo_core_mixed_cart_policy', 'review' ), 'block' ); ?>>پرداخت سبد ترکیبی متوقف شود (رفتار قبلی)</option>
 								</select>
 							</div>
@@ -7243,7 +7243,12 @@ https://source.example/products/test-product/
 		<?php endif; ?>
 		<div class="mobo-card mobo-card-wide mobo-shipping-scenario-card">
 			<h3>نگاشت روش‌های ارسال فروشگاه به <?php echo esc_html( $brand ); ?></h3>
-			<p class="mobo-help">این نگاشت فقط زمانی مصرف می‌شود که سفارش تماماً <?php echo esc_html( $brand ); ?> و متعلق به یک Connection باشد. سفارش ترکیبی یا Multi-Connection قبل از Resolve روش ارسال Fail-Closed می‌شود.</p>
+			<p class="mobo-help">برای هر روش ارسال ووکامرس دو انتخاب هست:</p>
+			<ul class="mobo-help">
+				<li><strong>سفارش تک‌منبع</strong>: همه اقلام سفارش از <?php echo esc_html( $brand ); ?> است. سفارش با همین روش ارسال از <?php echo esc_html( $brand ); ?> خریده می‌شود.</li>
+				<li><strong>سفارش ترکیبی</strong>: سفارش هم کالای <?php echo esc_html( $brand ); ?> دارد و هم محصولات خود فروشگاه. اگر روشی انتخاب کنید، فقط کالاهای <?php echo esc_html( $brand ); ?> با همان روش خریده می‌شوند و به آدرس مشتری می‌روند. بقیه اقلام را خودتان ارسال می‌کنید و وضعیت سفارش «در حال انجام» می‌ماند. اگر انتخاب نکنید، سفارش ترکیبی برای بررسی دستی نگه داشته می‌شود.</li>
+			</ul>
+			<p class="mobo-help">سفارشی که کالاهای چند منبع مختلف دارد خودکار خریده نمی‌شود و برای بررسی دستی نگه داشته می‌شود.</p>
 			<?php foreach ( $zones as $zone ) : ?>
 				<?php $zone_id = absint( isset( $zone['id'] ) ? $zone['id'] : 0 ); ?>
 				<details class="mobo-shipping-accordion" data-mobo-shipping-zone="<?php echo esc_attr( $zone_id ); ?>" open>
@@ -7271,7 +7276,13 @@ https://source.example/products/test-product/
 							?>
 							<div class="mobo-card mobo-shipping-method-map-card">
 								<div class="mobo-shipping-wc-method-info"><strong><?php echo esc_html( isset( $method['title'] ) && '' !== trim( (string) $method['title'] ) ? $method['title'] : 'روش حمل‌ونقل ووکامرس' ); ?></strong><span>نوع: <?php echo esc_html( isset( $method['methodTitle'] ) && '' !== trim( (string) $method['methodTitle'] ) ? $method['methodTitle'] : $method_id ); ?> | Instance #<?php echo esc_html( $instance_id ); ?></span></div>
-								<?php $this->render_shipping_method_single_select( 'روش ارسال ' . $brand, $ids_key, $methods, 'اگر مشتری این روش WooCommerce را انتخاب کند، هنگام ثبت بخش ' . $brand . ' سفارش همین shipping_id به ' . $brand . ' ارسال می‌شود.', array( 'required' => 'required', 'data-mobo-wc-shipping-zone-id' => $zone_id, 'data-mobo-wc-shipping-method-id' => $method_id, 'data-mobo-wc-shipping-instance-id' => $instance_id ) ); ?>
+								<?php $this->render_shipping_method_single_select( 'روش ارسال ' . $brand . ' — سفارش تک‌منبع', $ids_key, $methods, 'اگر مشتری این روش WooCommerce را انتخاب کند و همه اقلام از ' . $brand . ' باشد، همین روش ارسال برای خرید از ' . $brand . ' استفاده می‌شود.', array( 'required' => 'required', 'data-mobo-wc-shipping-zone-id' => $zone_id, 'data-mobo-wc-shipping-method-id' => $method_id, 'data-mobo-wc-shipping-instance-id' => $instance_id ) ); ?>
+								<?php
+								$mixed_key = $manager && method_exists( $manager, 'build_mixed_wc_method_rule_option_key' ) ? $manager->build_mixed_wc_method_rule_option_key( $zone_id, $method_id, $instance_id ) : '';
+								if ( '' !== $mixed_key ) {
+									$this->render_shipping_method_single_select( 'روش ارسال ' . $brand . ' — سفارش ترکیبی', $mixed_key, $methods, 'سفارش ترکیبی یعنی کالای ' . $brand . ' همراه محصولات خود فروشگاه. اگر روشی انتخاب شود، فقط کالاهای ' . $brand . ' با این روش خریده و به آدرس مشتری ارسال می‌شوند.', array(), 'خرید نشود؛ برای بررسی دستی نگه داشته شود' );
+								}
+								?>
 							</div>
 						<?php endforeach; ?>
 						</div>
@@ -7732,7 +7743,7 @@ https://source.example/products/test-product/
 	 * @param string $help Help.
 	 * @return void
 	 */
-	private function render_shipping_method_single_select( $label, $ids_key, $methods, $help, $extra_attrs = array() ) {
+	private function render_shipping_method_single_select( $label, $ids_key, $methods, $help, $extra_attrs = array(), $empty_label = '— انتخاب نشده —' ) {
 		$brand = $this->brand();
 		$selected_ids = $this->get_shipping_selected_ids_for_admin( $ids_key );
 		$selected_id  = ! empty( $selected_ids ) ? absint( $selected_ids[0] ) : 0;
@@ -7754,7 +7765,7 @@ https://source.example/products/test-product/
 			<?php else : ?>
 				<input type="hidden" name="<?php echo esc_attr( $ids_key ); ?>_posted" value="1">
 				<select name="<?php echo esc_attr( $ids_key ); ?>" class="mobo-shipping-select2 mobo-shipping-single-select" data-placeholder="<?php echo esc_attr( 'یک روش ارسال ' . $brand . ' انتخاب کنید' ); ?>" style="width:100%;"<?php echo $attr_html; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?>>
-					<option value="">— انتخاب نشده —</option>
+					<option value=""><?php echo esc_html( $empty_label ); ?></option>
 					<?php foreach ( $methods as $method ) : ?>
 						<?php $id = absint( isset( $method['id'] ) ? $method['id'] : 0 ); ?>
 						<?php if ( $id <= 0 ) { continue; } ?>
@@ -9712,7 +9723,7 @@ https://source.example/products/test-product/
 	private function save_mobo_shipping_rules_from_post() {
 		foreach ( $_POST as $key => $value ) {
 			$key = (string) $key;
-			if ( preg_match( '/^mobo_core_wc_shipping_method_map_(?:mobo_only|mixed)_zone_\d+_[a-z0-9_-]+_\d+(?:_posted)?$/', $key ) || preg_match( '/^mobo_core_wc_shipping_method_map_zone_\d+_[a-z0-9_-]+_\d+(?:_posted)?$/', $key ) || preg_match( '/^mobo_core_shipping_allowed_ids_(mobo_only|mixed)_state_\d+_(before12|after12)(?:_posted)?$/', $key ) ) {
+			if ( preg_match( '/^mobo_core_wc_shipping_method_map_(?:mobo_only|mixed)_zone_\d+_[a-z0-9_-]+_\d+(?:_posted)?$/', $key ) || preg_match( '/^mobo_core_wc_shipping_method_map_(?:mixedsrc_)?zone_\d+_[a-z0-9_-]+_\d+(?:_posted)?$/', $key ) || preg_match( '/^mobo_core_shipping_allowed_ids_(mobo_only|mixed)_state_\d+_(before12|after12)(?:_posted)?$/', $key ) ) {
 				if ( false !== substr( $key, -7 ) && '_posted' === substr( $key, -7 ) ) {
 					$ids_key = substr( $key, 0, -7 );
 					$this->save_shipping_ids_option_from_post( $ids_key );
