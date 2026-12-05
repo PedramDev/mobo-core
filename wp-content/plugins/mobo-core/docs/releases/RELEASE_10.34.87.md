@@ -65,6 +65,18 @@ orders behave exactly as in 10.34.86.
   - The checkout tab's mixed-cart option text points to the mapping.
   - The admin save allow-list and the repair cleanup cover the new key.
 
+## Staging
+
+8085 (griffinstore copy), report section «Staging 10.34.87»:
+- install, admin pages, mapping save, hold, held-order button, approved
+  payload/shipping, block policy and all-Source regression: PASS;
+- purchases were probed on real order objects, not end-to-end, because the clone
+  guard and staging guard stop every Source call;
+- multi-Connection: not verified on staging (unit-tested);
+- H87-1 (Medium): the saved approval did not fix the shipping id. Fixed after the
+  run: shipping resolve and the pre-submit status take the saved id first;
+- H87-2 (Low): the hold message now fits each case.
+
 ## Known limits (review Low, accepted)
 
 - **Classifier mismatch.** The shipping class decides "mixed" with its own
@@ -79,7 +91,7 @@ orders behave exactly as in 10.34.86.
 
 ## Tests
 
-- New test: `mixed-order-purchase-test.php`, 26 assertions. It covers:
+- New test: `mixed-order-purchase-test.php`, 28 assertions. It covers:
   - default hold;
   - Source-lines-only payload;
   - another Connection's mapping;
