@@ -181,7 +181,10 @@ $rsm = file_get_contents( dirname( __DIR__ ) . '/wp-content/plugins/mobo-core/in
 $adm = file_get_contents( dirname( __DIR__ ) . '/wp-content/plugins/mobo-core/includes/class-mobo-core-admin.php' );
 $rep = file_get_contents( dirname( __DIR__ ) . '/wp-content/plugins/mobo-core/includes/class-mobo-core-repair-integrity.php' );
 mobo_assert( false !== strpos( $rsm, "'mobo_core_wc_shipping_method_map_mixedsrc_zone_'" ) && false === strpos( $rsm, "'mixedsrc' =>" ), 'new key family, not the retired _mixed_zone_ keys that legacy adoption deletes' );
-mobo_assert( 2 === substr_count( $rsm, '$this->get_mapped_mixed_shipping_id_for_wc_method( $zone_id' ), 'resolve and submission status read the mixed map for mixed orders' );
+mobo_assert( 2 === substr_count( $rsm, "array( 'shippingId' => \$this->get_order_mixed_shipping_id( \$order )" ), 'H87-1: resolve and submission status take the mixed id through get_order_mixed_shipping_id() (saved id first)' );
+$getter = substr( $rsm, strpos( $rsm, 'public function get_order_mixed_shipping_id( $order )' ), 900 );
+mobo_assert( false !== strpos( $getter, "get_meta( '_mobo_order_mixed_shipping_id', true )" ) && strpos( $getter, 'if ( $frozen > 0 )' ) < strpos( $getter, 'get_order_wc_shipping_method_context' ), 'the saved id is returned before any live mapping read' );
+mobo_assert( "_mobo_order_mixed_shipping_id" === $V::ORDER_META_MIXED_SHIPPING_ID, 'validator and shipping class use the same order meta key' );
 mobo_assert( false !== strpos( $cv, "'all_mobo' === (string) \$scope['status']\n\t\t\t\t\t&& Mobo_Core_Settings::enabled( 'mobo_core_mobo_order_auto_complete_enabled'" ), 'auto-complete stays all-Source only (mixed stays processing)' );
 mobo_assert( false !== strpos( $cv, "if ( \$variant_id <= 0 || empty( \$identity['isMobo'] ) ) {" ), 'shop products are never priced against the Source' );
 mobo_assert( false !== strpos( $adm, "map_(?:mixedsrc_)?zone_" ) && false !== strpos( $adm, "'خرید نشود؛ برای بررسی دستی نگه داشته شود'" ), 'admin saves the key; empty choice means hold' );

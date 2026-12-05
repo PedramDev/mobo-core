@@ -439,7 +439,7 @@ class Mobo_Core_Remote_Shipping_Methods {
 
 		$zone_id = $this->determine_order_shipping_zone_id( $order );
 		$mapped  = $mixed
-			? $this->get_mapped_mixed_shipping_id_for_wc_method( $zone_id, $wc_method['methodId'], $wc_method['instanceId'] )
+			? array( 'shippingId' => $this->get_order_mixed_shipping_id( $order ), 'zoneId' => $zone_id ) // H87-1: the id saved at purchase start wins.
 			: $this->get_mapped_mobo_shipping_id_for_wc_method( $zone_id, $wc_method['methodId'], $wc_method['instanceId'] );
 		$id      = absint( isset( $mapped['shippingId'] ) ? $mapped['shippingId'] : 0 );
 		$zone_id = absint( isset( $mapped['zoneId'] ) ? $mapped['zoneId'] : $zone_id );
@@ -542,7 +542,7 @@ class Mobo_Core_Remote_Shipping_Methods {
 		} else {
 			$zone_id = $this->determine_order_shipping_zone_id( $order );
 			$mapped  = $mixed
-				? $this->get_mapped_mixed_shipping_id_for_wc_method( $zone_id, $wc_method['methodId'], $wc_method['instanceId'] )
+				? array( 'shippingId' => $this->get_order_mixed_shipping_id( $order ) ) // H87-1: the id saved at purchase start wins.
 				: $this->get_mapped_mobo_shipping_id_for_wc_method( $zone_id, $wc_method['methodId'], $wc_method['instanceId'] );
 			$id      = absint( isset( $mapped['shippingId'] ) ? $mapped['shippingId'] : 0 );
 			if ( $id <= 0 ) {

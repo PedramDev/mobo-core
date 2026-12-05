@@ -1607,7 +1607,7 @@ class Mobo_Core_Checkout_Validator {
 	private function mixed_cart_blocked_for_connection_ids( $connection_ids ) {
 		$connection_ids = array_values( array_unique( array_filter( array_map( 'absint', is_array( $connection_ids ) ? $connection_ids : array() ) ) ) );
 		$read = static function () {
-			return 'block' === sanitize_key( (string) Mobo_Core_Settings::get( 'mobo_core_mixed_cart_policy', 'review' ) );
+			return class_exists( 'Mobo_Core_Settings' ) && 'block' === sanitize_key( (string) Mobo_Core_Settings::get( 'mobo_core_mixed_cart_policy', 'review' ) );
 		};
 		if ( empty( $connection_ids ) || ! class_exists( 'Mobo_Core_Connection_Context' ) ) {
 			return $read();
@@ -9376,7 +9376,13 @@ class Mobo_Core_Checkout_Validator {
 		$status = sanitize_key( (string) ( is_array( $scope ) && isset( $scope['status'] ) ? $scope['status'] : 'invalid' ) );
 		$brand  = self::scope_brand( $scope );
 		if ( 'mixed' === $status ) {
-			return 'این سفارش شامل محصول ' . $brand . ' و محصولات دیگر است. سفارش ثبت شد، اما بخش ' . $brand . ' به‌صورت خودکار خریده نشد و برای بررسی و ثبت دستی نگه داشته شد، چون برای روش ارسال این سفارش در «نگاشت سفارش ترکیبی» روش ارسالی انتخاب نشده بود (یا سبد ترکیبی روی «متوقف شود» است). هیچ خرید یا برداشتی از کیف پول انجام نشد. با انتخاب نگاشت، سفارش‌های ترکیبی بعدی خودکار خریده می‌شوند؛ این سفارش فقط با دکمه «ارسال به ' . $brand . '» ارسال می‌شود.';
+			if ( absint( $scope['mixedShippingId'] ?? 0 ) > 0 && ! empty( $scope['mixedHeld'] ) && ! $this->mixed_cart_blocked_for_connection_ids( array( absint( $scope['connectionId'] ?? 0 ) ) ) ) {
+				return 'این سفارش شامل محصول ' . $brand . ' و محصولات دیگر است و پیش از انتخاب «نگاشت سفارش ترکیبی» برای بررسی دستی نگه داشته شده بود؛ خودکار خریده نمی‌شود. اگر بخش ' . $brand . ' آن را دستی نخریده‌اید، «ارسال به ' . $brand . '» را بزنید تا فقط کالاهای ' . $brand . ' خریده شوند. هیچ خرید یا برداشتی از کیف پول انجام نشده است.';
+			}
+			if ( $this->mixed_cart_blocked_for_connection_ids( array( absint( $scope['connectionId'] ?? 0 ) ) ) ) {
+				return 'این سفارش شامل محصول ' . $brand . ' و محصولات دیگر است. سبد ترکیبی روی «متوقف شود» تنظیم شده، پس بخش ' . $brand . ' خودکار خریده نشد و سفارش برای بررسی و ثبت دستی نگه داشته شد. هیچ خرید یا برداشتی از کیف پول انجام نشد.';
+			}
+			return 'این سفارش شامل محصول ' . $brand . ' و محصولات دیگر است. سفارش ثبت شد، اما بخش ' . $brand . ' به‌صورت خودکار خریده نشد و برای بررسی و ثبت دستی نگه داشته شد، چون برای روش ارسال این سفارش در «نگاشت سفارش ترکیبی» روش ارسالی انتخاب نشده است. هیچ خرید یا برداشتی از کیف پول انجام نشد. با انتخاب نگاشت، سفارش‌های ترکیبی بعدی خودکار خریده می‌شوند و برای همین سفارش هم دکمه «ارسال به ' . $brand . '» نمایش داده می‌شود.';
 		}
 		if ( 'owner_pending' === $status ) {
 			return 'مالکیت یک یا چند قلم (' . $brand . ') هنوز در ذخیره‌سازی افزونه ثبت نشده است (مثلاً بلافاصله بعد از به‌روزرسانی). خریدی انجام نشد؛ افزونه هر چند دقیقه دوباره بررسی می‌کند و به‌محض ثبت مالکیت، سفارش خودکار ارسال می‌شود. محصول(ها): ' . implode( '، ', array_slice( is_array( $scope['nonMoboNames'] ?? null ) ? $scope['nonMoboNames'] : array(), 0, 5 ) );
