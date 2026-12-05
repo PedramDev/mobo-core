@@ -772,6 +772,12 @@ class Mobo_Core_Remote_Shipping_Methods {
 	 * @return int
 	 */
 	public function get_order_mixed_shipping_id( $order ) {
+		/* Review 87-1: the id fixed on the order when its purchase started wins, so a
+		 * later mapping change cannot change or strand an in-flight purchase. */
+		$frozen = is_object( $order ) && method_exists( $order, 'get_meta' ) ? absint( $order->get_meta( '_mobo_order_mixed_shipping_id', true ) ) : 0;
+		if ( $frozen > 0 ) {
+			return $frozen;
+		}
 		$wc_method = $this->get_order_wc_shipping_method_context( $order );
 		if ( is_wp_error( $wc_method ) || 'mobo_core_shipping' === $wc_method['methodId'] ) {
 			return 0;

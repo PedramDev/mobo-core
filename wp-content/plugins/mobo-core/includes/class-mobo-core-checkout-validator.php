@@ -130,6 +130,9 @@ class Mobo_Core_Checkout_Validator {
 	/** @var int Active shared Mobo cart lock TTL. */
 	private $active_mobo_cart_lock_ttl = 60;
 
+	/** 10.34.87: mixed-order Source shipping id fixed on the order when its purchase starts. */
+	const ORDER_META_MIXED_SHIPPING_ID = '_mobo_order_mixed_shipping_id';
+
 	/** @var int 10.34.87: order id an administrator is retrying; its old mixed hold is lifted. */
 	private $admin_mixed_release_order_id = 0;
 
@@ -9128,10 +9131,19 @@ class Mobo_Core_Checkout_Validator {
 		 * administrator retry lifts that hold. */
 		$scope['mixedShippingId'] = 0;
 		$scope['mixedHeld']       = false;
+		$scope['mixedFrozen']     = false;
 		if ( 'mixed' === $scope['status'] && 1 === count( $scope['connectionIds'] ) ) {
-			$scope['mixedShippingId'] = $this->order_mixed_shipping_id( $order, absint( $scope['connectionId'] ) );
-			$scope['mixedHeld']       = 'blocked_mixed' === sanitize_key( (string) ( method_exists( $order, 'get_meta' ) ? $order->get_meta( '_mobo_order_submit_status', true ) : '' ) )
-				&& absint( $order->get_id() ) !== absint( $this->admin_mixed_release_order_id );
+			/* Review 87-1: once a purchase started, its approval is fixed on the order,
+			 * so later mapping/policy changes cannot strand a remote order. */
+			$frozen = absint( method_exists( $order, 'get_meta' ) ? $order->get_meta( self::ORDER_META_MIXED_SHIPPING_ID, true ) : 0 );
+			if ( $frozen > 0 ) {
+				$scope['mixedShippingId'] = $frozen;
+				$scope['mixedFrozen']     = true;
+			} else {
+				$scope['mixedShippingId'] = $this->order_mixed_shipping_id( $order, absint( $scope['connectionId'] ) );
+				$scope['mixedHeld']       = 'blocked_mixed' === sanitize_key( (string) ( method_exists( $order, 'get_meta' ) ? $order->get_meta( '_mobo_order_submit_status', true ) : '' ) )
+					&& absint( $order->get_id() ) !== absint( $this->admin_mixed_release_order_id );
+			}
 		}
 
 		$scope['nonMoboNames'] = array_values( array_unique( array_filter( array_map( 'sanitize_text_field', $scope['nonMoboNames'] ) ) ) );
@@ -9187,6 +9199,10 @@ class Mobo_Core_Checkout_Validator {
 
 	/** Whether a single-Connection mixed scope may be bought (Source lines only). */
 	private function mixed_scope_purchase_allowed( $scope ) {
+		if ( is_array( $scope ) && 'mixed' === sanitize_key( (string) ( $scope['status'] ?? '' ) ) && ! empty( $scope['mixedFrozen'] )
+			&& absint( $scope['mixedShippingId'] ?? 0 ) > 0 && absint( $scope['connectionId'] ?? 0 ) > 0 ) {
+			return true; // The purchase already started under this approval.
+		}
 		return is_array( $scope )
 			&& 'mixed' === sanitize_key( (string) ( $scope['status'] ?? '' ) )
 			&& absint( $scope['mixedShippingId'] ?? 0 ) > 0
@@ -9360,7 +9376,7 @@ class Mobo_Core_Checkout_Validator {
 		$status = sanitize_key( (string) ( is_array( $scope ) && isset( $scope['status'] ) ? $scope['status'] : 'invalid' ) );
 		$brand  = self::scope_brand( $scope );
 		if ( 'mixed' === $status ) {
-			return 'این سفارش شامل محصول ' . $brand . ' و محصولات دیگر است. سفارش ثبت شد، اما بخش ' . $brand . ' به‌صورت خودکار خریده نشد و برای بررسی و ثبت دستی نگه داشته شد، چون برای روش ارسال این سفارش در «نگاشت سفارش ترکیبی» روش ارسالی انتخاب نشده بود (یا سبد ترکیبی روی «متوقف شود» است). هیچ خرید یا برداشتی از کیف پول انجام نشد. با انتخاب نگاشت، سفارش‌های ترکیبی بعدی خودکار خریده می‌شوند؛ این سفارش فقط با دکمه «ارسال مجدد به ' . $brand . '» ارسال می‌شود.';
+			return 'این سفارش شامل محصول ' . $brand . ' و محصولات دیگر است. سفارش ثبت شد، اما بخش ' . $brand . ' به‌صورت خودکار خریده نشد و برای بررسی و ثبت دستی نگه داشته شد، چون برای روش ارسال این سفارش در «نگاشت سفارش ترکیبی» روش ارسالی انتخاب نشده بود (یا سبد ترکیبی روی «متوقف شود» است). هیچ خرید یا برداشتی از کیف پول انجام نشد. با انتخاب نگاشت، سفارش‌های ترکیبی بعدی خودکار خریده می‌شوند؛ این سفارش فقط با دکمه «ارسال به ' . $brand . '» ارسال می‌شود.';
 		}
 		if ( 'owner_pending' === $status ) {
 			return 'مالکیت یک یا چند قلم (' . $brand . ') هنوز در ذخیره‌سازی افزونه ثبت نشده است (مثلاً بلافاصله بعد از به‌روزرسانی). خریدی انجام نشد؛ افزونه هر چند دقیقه دوباره بررسی می‌کند و به‌محض ثبت مالکیت، سفارش خودکار ارسال می‌شود. محصول(ها): ' . implode( '، ', array_slice( is_array( $scope['nonMoboNames'] ?? null ) ? $scope['nonMoboNames'] : array(), 0, 5 ) );
@@ -9860,6 +9876,9 @@ class Mobo_Core_Checkout_Validator {
 		$order->update_meta_data( '_mobo_order_submit_attempted_at', $attempted_at );
 		$order->update_meta_data( '_mobo_order_submit_attempt_key', $attempt_key );
 		$order->update_meta_data( '_mobo_order_submit_status', 'running' );
+		if ( 'mixed' === sanitize_key( (string) ( $scope['status'] ?? '' ) ) && absint( $scope['mixedShippingId'] ?? 0 ) > 0 ) {
+			$order->update_meta_data( self::ORDER_META_MIXED_SHIPPING_ID, absint( $scope['mixedShippingId'] ) );
+		}
 		$order->delete_meta_data( '_mobo_order_last_error' );
 		$saved_id = absint( $order->save() );
 		if ( $saved_id <= 0 ) {
@@ -10548,8 +10567,14 @@ class Mobo_Core_Checkout_Validator {
 				if ( null === $mixed_allowed ) {
 					$mixed_allowed = $this->mixed_scope_purchase_allowed( $this->get_order_mobo_item_scope( $order ) );
 				}
-				if ( $mixed_allowed ) {
+				if ( $mixed_allowed && $this->resolve_woo_item_connection_id( $product_id, $variation_id ) <= 0 ) {
 					continue; // Approved mixed order: the shop ships its own products.
+				}
+				if ( $mixed_allowed ) {
+					/* Review 87-4: a line recorded as the shop's but now owned by a Source is
+					 * never silently left out; the order goes to the administrator. */
+					$errors[] = sprintf( 'آیتم «%s» در زمان سفارش محصول فروشگاه ثبت شده اما اکنون مالک منبع دارد؛ سفارش ترکیبی برای بررسی دستی نگه داشته شد.', $name );
+					continue;
 				}
 				$errors[] = sprintf( 'سفارش ترکیبی است؛ آیتم غیرموبو «%s» اجازه ارسال جزئی سفارش به موبو را نمی‌دهد.', $name );
 				continue;
@@ -13613,6 +13638,18 @@ class Mobo_Core_Checkout_Validator {
 		if ( ! $this->order_scope_has_mobo_items( $scope ) ) {
 			$state['label']   = 'مربوط به ' . $brand . ' نیست';
 			$state['message'] = 'این سفارش آیتم قابل ارسال به ' . $brand . ' ندارد و هیچ عملیات ارسال به ' . $brand . ' برای آن لازم نیست.';
+			return $state;
+		}
+		if ( 'mixed' === $scope_status && ! empty( $scope['mixedHeld'] ) && absint( $scope['mixedShippingId'] ?? 0 ) > 0
+			&& ! $this->mixed_cart_blocked_for_connection_ids( array( absint( $scope['connectionId'] ?? 0 ) ) )
+			&& $this->order_status_allows_submission( $order ) && ! $currently_queued && 'running_recent' !== $attempt_state ) {
+			/* Review 87-2: an order held as mixed before its mapping existed is bought
+			 * only when the administrator presses the button. */
+			$state['label']       = 'ترکیبی؛ منتظر تصمیم شما';
+			$state['tone']        = 'warning';
+			$state['message']     = 'این سفارش ترکیبی پیش از انتخاب «نگاشت سفارش ترکیبی» برای بررسی نگه داشته شده بود و خودکار خریده نمی‌شود. اگر بخش ' . $brand . ' آن را دستی نخریده‌اید، «ارسال به ' . $brand . '» را بزنید تا فقط کالاهای ' . $brand . ' خریده شوند.';
+			$state['canRetry']    = true;
+			$state['confirmText'] = 'مطمئن هستید بخش ' . $brand . ' این سفارش قبلاً دستی خریده نشده است؟ فقط کالاهای ' . $brand . ' خریده و به آدرس مشتری ارسال می‌شوند.';
 			return $state;
 		}
 		if ( ! $this->order_scope_is_submittable( $scope ) ) {

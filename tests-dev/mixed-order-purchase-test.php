@@ -54,6 +54,12 @@ final class Mobo_Core_Connection_Context {
 	}
 	public static function get_effective_connection_id() { return self::$current; }
 }
+/* Live ownership rows (Custom Storage). */
+$GLOBALS['t_live_owner'] = array();
+final class Mobo_Core_Storage_Schema { public static function is_ready() { return true; } }
+final class Mobo_Core_Product_State_Repository {
+	public function get_owner_by_woo_product_id( $id ) { $o = $GLOBALS['t_live_owner'][ (int) $id ] ?? 0; return $o > 0 ? array( 'connection_id' => $o ) : null; }
+}
 /* Mixed mapping per Connection: the real lookup is in Mobo_Core_Remote_Shipping_Methods. */
 final class Mobo_Core_Remote_Shipping_Methods {
 	public static $mixed = array(); // connection id => Source shipping id
@@ -142,6 +148,32 @@ $order->items = array( 11 => new WC_Order_Item_Product( 60, 0, 'Source hat', $sr
 Mobo_Core_Remote_Shipping_Methods::$mixed = array();
 $scope = $scope_of->invoke( $validator, $order );
 mobo_assert( 'all_mobo' === $scope['status'] && true === $submittable->invoke( $validator, $scope ), 'all-Source order still submittable without any mixed mapping' );
+
+echo "Review 87-1: approval fixed on the order once the purchase started\n";
+$order->items = array( 11 => new WC_Order_Item_Product( 60, 0, 'Source hat', $src( 1, 501 ) ), 12 => new WC_Order_Item_Product( 70, 0, 'Shop mug', $own ) );
+$order->meta = array( $V::ORDER_META_MIXED_SHIPPING_ID => 7, '_mobo_order_submit_status' => 'running' );
+Mobo_Core_Remote_Shipping_Methods::$mixed = array(); // mapping cleared mid-flight
+Mobo_Core_Connection_Context::$policy = array( 1 => 'block' ); // and policy switched to block
+$scope = $scope_of->invoke( $validator, $order );
+mobo_assert( 7 === $scope['mixedShippingId'] && true === $scope['mixedFrozen'] && true === $submittable->invoke( $validator, $scope ), 'in-flight purchase keeps its approval and shipping id' );
+$errors = array();
+$items  = Mobo_Core_Connection_Context::run( 1, function () use ( $payload, $validator, $order, &$errors ) { return $payload->invokeArgs( $validator, array( $order, &$errors ) ); } );
+mobo_assert( array() === $errors && 1 === count( $items ), 'payload (reconcile / pre-Wallet / divergence) still Source lines only' );
+$order->meta = array( '_mobo_order_submit_status' => 'blocked_mixed', $V::ORDER_META_MIXED_SHIPPING_ID => 7 );
+mobo_assert_same( true, $submittable->invoke( $validator, $scope_of->invoke( $validator, $order ) ), 'a later blocked_mixed write cannot strand an in-flight purchase' );
+Mobo_Core_Connection_Context::$policy = array();
+$order->meta = array();
+
+echo "Review 87-4: a line recorded as the shop's but now Source-owned holds the order\n";
+Mobo_Core_Remote_Shipping_Methods::$mixed = array( 1 => 7 );
+$GLOBALS['t_live_owner'] = array( 70 => 1 );
+$errors = array();
+$items  = Mobo_Core_Connection_Context::run( 1, function () use ( $payload, $validator, $order, &$errors ) { return $payload->invokeArgs( $validator, array( $order, &$errors ) ); } );
+mobo_assert( array() === $items && 1 === count( $errors ), 'never silently left out: payload refuses' );
+$GLOBALS['t_live_owner'] = array();
+$errors = array();
+$items  = Mobo_Core_Connection_Context::run( 1, function () use ( $payload, $validator, $order, &$errors ) { return $payload->invokeArgs( $validator, array( $order, &$errors ) ); } );
+mobo_assert( array() === $errors && 1 === count( $items ), 'with no live Source owner the shop line is skipped' );
 
 echo "Wiring (static)\n";
 $cv  = file_get_contents( dirname( __DIR__ ) . '/wp-content/plugins/mobo-core/includes/class-mobo-core-checkout-validator.php' );
