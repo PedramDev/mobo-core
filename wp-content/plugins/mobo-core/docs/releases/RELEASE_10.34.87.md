@@ -62,6 +62,9 @@ orders behave exactly as in 10.34.86.
   - A successful mixed purchase adds a note telling the shop to ship its own items.
   - The hold message and the order-box label explain the mixed mapping.
 - **Admin.**
+  - The checkout tab guides and status box, `docs/MOBO_SHIPPING_MAPPING_FA.md` and
+    the privacy doc describe the mixed-order mapping (they used to say mixed orders
+    are never bought).
   - The checkout tab's mixed-cart option text points to the mapping.
   - The admin save allow-list and the repair cleanup cover the new key.
 
@@ -102,3 +105,10 @@ orders behave exactly as in 10.34.86.
   - the fixed approval;
   - the line defence.
 - Suite: 124/124 on PHP 7.4.33 and 8.3.14.
+
+## SMS
+
+Order SMS are unchanged. They are sent at checkout by order type (`non_mobo`,
+`mobo_only`, `mixed`), independent of whether or when the Source part is bought.
+The order-type labels behind `{mobo_order_type_label}` still say «موبو» and are
+waiting for an owner decision.
