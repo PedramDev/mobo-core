@@ -154,18 +154,18 @@ function answer_all() {
 	$GLOBALS['t_options']['mobo_core_delta_full_snapshot_requests'] = $req;
 }
 
-// --- 1. scheduling (policy 2, 10.34.91)
+// --- 1. scheduling (policy 3, 10.34.92)
 $L::schedule( '' );
 check( ! $L::due(), 'schedule: fresh install is not armed' );
+$L::schedule( '10.34.92' );
+check( ! $L::due(), 'schedule: 10.34.92 is not armed' );
 $L::schedule( '10.34.91' );
-check( ! $L::due(), 'schedule: 10.34.91 is not armed' );
-$L::schedule( '10.34.90' );
-check( $L::due(), 'schedule: upgrade from 10.34.90 is armed' );
+check( $L::due(), 'schedule: upgrade from 10.34.91 is armed' );
 $st = get_option( $L::STATE_OPTION );
-check( 'requesting' === $st['phase'] && 0 === $st['cursor'] && '10.34.90' === $st['from'] && 2 === $st['policy'], 'schedule: initial state (policy 2)' );
+check( 'requesting' === $st['phase'] && 0 === $st['cursor'] && '10.34.91' === $st['from'] && 3 === $st['policy'], 'schedule: initial state (policy 3)' );
 $GLOBALS['t_options'][ $L::STATE_OPTION ]['cursor'] = 7;
 $L::schedule( '10.33.95' );
-check( 7 === get_option( $L::STATE_OPTION )['cursor'], 'schedule: a running policy-2 pass is left alone' );
+check( 7 === get_option( $L::STATE_OPTION )['cursor'], 'schedule: a running policy-3 pass is left alone' );
 
 /* A 10.34.90 (policy 1) pass still running on the site. */
 $GLOBALS['t_options'] = array(
@@ -174,20 +174,36 @@ $GLOBALS['t_options'] = array(
 );
 $L::schedule( '10.34.90' );
 $st = get_option( $L::STATE_OPTION );
-check( $L::due() && 2 === $st['policy'] && 'requesting' === $st['phase'] && 0 === $st['cursor'] && 0 === $st['lastTickAt'] && ! isset( $st['scanDoneAt'] ), 'schedule: running 10.34.90 pass switched to policy 2 from the start' );
+check( $L::due() && 3 === $st['policy'] && 'requesting' === $st['phase'] && 0 === $st['cursor'] && 0 === $st['lastTickAt'] && ! isset( $st['scanDoneAt'] ), 'schedule: running 10.34.90 pass switched to policy 3 from the start' );
 check( array( 'g1' => 5170 ) === $st['open'] && 135 === $st['requested'] && 85 === $st['answered'], 'schedule: open requests and counters kept' );
 
 /* A finished 10.34.90 (policy 1) pass: run again once, its report resolved. */
 $GLOBALS['t_options']  = array( $L::RESULT_OPTION => array( 'completedAt' => 1, 'stillUnknown' => 2656 ) );
 $GLOBALS['t_resolved'] = array();
 $L::schedule( '10.34.90' );
-check( $L::due() && 0 === get_option( $L::STATE_OPTION )['requested'] && 2 === get_option( $L::STATE_OPTION )['policy'], 'schedule: finished 10.34.90 pass re-armed (policy 2)' );
+check( $L::due() && 0 === get_option( $L::STATE_OPTION )['requested'] && 3 === get_option( $L::STATE_OPTION )['policy'], 'schedule: finished 10.34.90 pass re-armed (policy 3)' );
 check( array( array( 'legacy_stock_unknown', 'site' ) ) === $GLOBALS['t_resolved'], 'schedule: the 10.34.90 report (parents + unlimited counted) is resolved' );
 
-/* Finished under policy 2: never again. */
-$GLOBALS['t_options'] = array( $L::RESULT_OPTION => array( 'completedAt' => 1, 'policy' => 2 ) );
+/* A finished 10.34.91 (policy 2) pass, as on griffin (2357 correct objects
+ * reported because the no-op path kept their old tag): run once more. */
+$GLOBALS['t_options']  = array( $L::RESULT_OPTION => array( 'completedAt' => 1, 'policy' => 2, 'stillUnknown' => 2357 ) );
+$GLOBALS['t_resolved'] = array();
+$L::schedule( '10.34.91' );
+check( $L::due() && 3 === get_option( $L::STATE_OPTION )['policy'], 'schedule: finished 10.34.91 (policy 2) pass re-armed (policy 3)' );
+check( array( array( 'legacy_stock_unknown', 'site' ) ) === $GLOBALS['t_resolved'], 'schedule: the 10.34.91 report (2357 stale tags) is resolved' );
+
+/* A running 10.34.91 (policy 2) pass: switched to policy 3. */
+$GLOBALS['t_options'] = array(
+	$L::PENDING_OPTION => '1',
+	$L::STATE_OPTION   => array( 'phase' => 'requesting', 'cursor' => 4000, 'open' => array(), 'requested' => 300, 'policy' => 2 ),
+);
+$L::schedule( '10.34.91' );
+check( 3 === get_option( $L::STATE_OPTION )['policy'] && 0 === get_option( $L::STATE_OPTION )['cursor'] && 300 === get_option( $L::STATE_OPTION )['requested'], 'schedule: running policy-2 pass switched to policy 3 from the start' );
+
+/* Finished under policy 3: never again. */
+$GLOBALS['t_options'] = array( $L::RESULT_OPTION => array( 'completedAt' => 1, 'policy' => 3 ) );
 $L::schedule( '10.34.80' );
-check( ! $L::due(), 'schedule: never armed again after a policy-2 pass completed' );
+check( ! $L::due(), 'schedule: never armed again after a policy-3 pass completed' );
 $GLOBALS['t_options']  = array();
 $GLOBALS['t_resolved'] = array();
 
@@ -339,7 +355,7 @@ check( 'complete' === $L::tick( $now ), 'complete after every answer' );
 check( ! $L::due() && false === get_option( $L::STATE_OPTION, false ), 'pending + state removed' );
 $res = get_option( $L::RESULT_OPTION );
 check( 2 === $res['stillUnknown'] && array( 1001, 5201 ) === $res['samples'], 'result: 2 objects not refreshed (kept and legacy tag); variable parent and unlimited ones not counted' );
-check( 2 === $res['policy'], 'result: stored with policy 2' );
+check( 3 === $res['policy'], 'result: stored with policy 3' );
 check( 1 === count( $GLOBALS['t_problems'] ) && 'legacy_stock_unknown' === $GLOBALS['t_problems'][0][0], 'report: one site-level problem recorded' );
 $pa = $GLOBALS['t_problems'][0][1];
 check( 'warn' === $pa['severity'] && 'preexisting' === $pa['origin'] && 2 === $pa['data']['count'], 'report: warn, preexisting, count 2 (report only)' );
@@ -391,6 +407,15 @@ check( 0 === preg_match( '/apply_api_stock\( \$[a-z]+, null \)/', $ps ), 'sync: 
 check( false !== strpos( $ps, "\$unlimited = (bool) \$present && ( null === \$stock || '' === \$stock );" ), 'sync: a present null/empty stock is unlimited' );
 check( false !== strpos( $ps, 'null === $normalized );' ), 'sync: read-side convergence uses the same unlimited rule' );
 check( false !== strpos( $ps, "make_variable_parent_unmanaged( \$product );\n\t\t\t\$this->delete_product_meta_if_present( \$product, '_mobo_stock_update_source' );" ), 'sync: an old stock tag on a variable parent is removed' );
+
+// --- 9. 10.34.92: the no-op paths refresh the stock tag (stock already verified)
+check( false !== strpos( $ps, "\$this->cleanup_stock_diagnostic_meta_fast( \$variation_id, \$data );\n\t\t\t\t\$this->refresh_stock_source_tag_fast( \$variation_id, \$data, false );" ), 'no-op: variation path refreshes the tag' );
+check( false !== strpos( $ps, "if ( ! \$this->variant_stream_newer ) {\n\t\t\t\t\t\$this->refresh_stock_source_tag_fast( \$product_id, \$data, \$product->is_type( 'variable' ) );" ), 'no-op: product path refreshes the tag only when its stock was verified (variable parent: tag removed)' );
+check( false !== strpos( $ps, "\$this->store_simple_variant_identity_meta_fast( \$product_id, \$variant_data, \$product_guid );\n\t\t\t\$this->refresh_stock_source_tag_fast( \$product_id, \$variant_data, false );" ), 'no-op: simple-variant path refreshes the tag' );
+$fn = substr( $ps, strpos( $ps, 'private function refresh_stock_source_tag_fast' ), 1400 );
+check( false !== strpos( $fn, 'Mobo_Core_Stock_Policy::SOURCE_UNLIMITED' ) && false !== strpos( $fn, 'Mobo_Core_Stock_Policy::SOURCE_NUMERIC' ), 'no-op: null -> api-unlimited-stock, number -> api-stock' );
+check( false !== strpos( $fn, "if ( ! \$present ) {\n\t\t\treturn;" ) && false !== strpos( $fn, 'should_update_stock()' ), 'no-op: absent stock or stock updates off -> tag untouched' );
+check( false === strpos( $fn, 'set_stock' ) && false === strpos( $fn, '_manage_stock' ) && false === strpos( $fn, '_stock_status' ), 'no-op: only the tag is written, never stock' );
 
 echo PHP_EOL . ( 0 === $failures ? 'ALL PASS' : $failures . ' FAILURE(S)' ) . PHP_EOL;
 exit( 0 === $failures ? 0 : 1 );

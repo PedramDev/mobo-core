@@ -7826,6 +7826,10 @@ class Mobo_Core_Product_Sync {
 					throw new RuntimeException( 'Could not durably refresh product source bookkeeping on the no-op path.' );
 				}
 				$this->cleanup_stock_diagnostic_meta_fast( $product_id, $data );
+				/* The stock was verified above only when the variant stream is not newer. */
+				if ( ! $this->variant_stream_newer ) {
+					$this->refresh_stock_source_tag_fast( $product_id, $data, $product->is_type( 'variable' ) );
+				}
 				if ( $this->product_attributes_field_present( $data ) && ! $this->store_product_attribute_guids_if_changed( $product_id, $this->get_value( $data, 'attributes', array() ) ) ) {
 					throw new RuntimeException( 'Could not durably persist product attribute identity metadata.' );
 				}
@@ -8332,6 +8336,7 @@ class Mobo_Core_Product_Sync {
 					throw new Mobo_Core_Variation_Write_Failure( 'Could not durably refresh variation source bookkeeping on the no-op path.' );
 				}
 				$this->cleanup_stock_diagnostic_meta_fast( $variation_id, $data );
+				$this->refresh_stock_source_tag_fast( $variation_id, $data, false );
 				if ( $old_hash !== $incoming_hash ) {
 					$this->update_post_meta_if_changed( $variation_id, '_mobo_variant_source_hash_updated_at', gmdate( 'c' ) );
 				}
@@ -9826,6 +9831,45 @@ class Mobo_Core_Product_Sync {
 		}
 	}
 
+	/**
+	 * 10.34.92: on a no-op path the stock was verified to equal the payload, but
+	 * nothing was written, so a stock source tag from an older rule
+	 * (api-empty-stock, api-unknown-stock-new/-kept) stayed. Write the tag
+	 * apply_api_stock() would write for this payload: a number -> api-stock, a
+	 * present null/'' -> api-unlimited-stock. A variable parent has no own stock:
+	 * its tag is removed. Absent or invalid stock: nothing is changed.
+	 *
+	 * @param int   $post_id            Product or variation id.
+	 * @param array $data               Payload whose stock was verified.
+	 * @param bool  $is_variable_parent Variable parent product.
+	 * @return void
+	 */
+	private function refresh_stock_source_tag_fast( $post_id, $data, $is_variable_parent ) {
+		if ( ! $this->rules->should_update_stock() ) {
+			return;
+		}
+		if ( $is_variable_parent ) {
+			$this->delete_post_meta_if_present( $post_id, '_mobo_stock_update_source' );
+			return;
+		}
+		if ( ! is_array( $data ) ) {
+			return;
+		}
+		$present = false;
+		$stock   = $this->get_stock_value_from_payload( $data, $present );
+		if ( ! $present ) {
+			return;
+		}
+		if ( null === $stock || '' === $stock ) {
+			$tag = Mobo_Core_Stock_Policy::SOURCE_UNLIMITED;
+		} elseif ( null !== $this->normalize_api_stock_quantity( $stock ) ) {
+			$tag = Mobo_Core_Stock_Policy::SOURCE_NUMERIC;
+		} else {
+			return;
+		}
+		$this->update_post_meta_if_changed( $post_id, '_mobo_stock_update_source', $tag );
+	}
+
 	private function store_product_attribute_guids_if_changed( $product_id, $attributes ) {
 		$product_id = absint( $product_id );
 		if ( $product_id <= 0 ) {
@@ -10779,6 +10823,7 @@ class Mobo_Core_Product_Sync {
 
 		if ( $old_mapped && '1' !== $old_incomplete && '' !== $incoming_hash && $old_hash === $incoming_hash && $this->noop_fast_path_allowed( $product_id, $old_hash, $incoming_hash, 'product' ) && $current instanceof WC_Product_Simple && $this->simple_product_matches_variant_payload( $current, $variant_data ) ) {
 			$this->store_simple_variant_identity_meta_fast( $product_id, $variant_data, $product_guid );
+			$this->refresh_stock_source_tag_fast( $product_id, $variant_data, false );
 			return array(
 				'productId'         => $product_id,
 				'portalVariantId'   => $portal_variant_id,

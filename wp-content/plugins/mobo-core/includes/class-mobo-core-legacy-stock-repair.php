@@ -29,6 +29,10 @@
  *  - 10.34.91 re-arms it once (policy 2) on sites that ran or are running the
  *    10.34.90 pass, which only looked at api-empty-stock and reported variable
  *    parents and Source-unlimited objects by mistake.
+ *  - 10.34.92 re-arms it once more (policy 3): until then a snapshot that found
+ *    the stock already correct took the sync's no-op path, which did not rewrite
+ *    the stock tag, so the report counted correct objects (griffin: 2357, all
+ *    Source-unlimited). The no-op paths now refresh the tag.
  *
  * Runs from the real cron runner (after the stamp and after the release repairs),
  * at most once per TICK_INTERVAL. It is not one of the migration's deferred
@@ -51,7 +55,7 @@ final class Mobo_Core_Legacy_Stock_Repair {
 	const SOURCE_META    = '_mobo_stock_update_source';
 	const LEGACY_SOURCE  = 'api-empty-stock';
 	const CANDIDATE_TAGS = array( 'api-empty-stock', 'api-unknown-stock-new', 'api-unknown-stock-kept' );
-	const POLICY         = 2;
+	const POLICY         = 3;
 	const REASON         = 'legacy_empty_stock';
 	const PROBLEM_CODE   = 'legacy_stock_unknown';
 	const BATCH          = 50;
@@ -67,17 +71,17 @@ final class Mobo_Core_Legacy_Stock_Repair {
 	}
 
 	/**
-	 * Arm the repair (policy 2) for upgrades from a build older than 10.34.91. A
-	 * fresh install has no legacy objects. A 10.34.90 pass that is still running is
-	 * switched to policy 2 (cursor back to the start, open requests and counters
-	 * kept); a finished one is run again once.
+	 * Arm the repair (policy 3) for upgrades from a build older than 10.34.92. A
+	 * fresh install has no legacy objects. An older pass that is still running is
+	 * switched to policy 3 (cursor back to the start, open requests and counters
+	 * kept); a finished one is run again once and its report is resolved.
 	 *
 	 * @param string $previous_version Stored database version before this upgrade.
 	 * @return void
 	 */
 	public static function schedule( $previous_version ) {
 		$previous_version = trim( (string) $previous_version );
-		if ( '' === $previous_version || version_compare( $previous_version, '10.34.91', '>=' ) ) {
+		if ( '' === $previous_version || version_compare( $previous_version, '10.34.92', '>=' ) ) {
 			return;
 		}
 		$result = get_option( self::RESULT_OPTION, false );
@@ -99,7 +103,7 @@ final class Mobo_Core_Legacy_Stock_Repair {
 		}
 		update_option( self::PENDING_OPTION, '1', false );
 		update_option( self::STATE_OPTION, $state, false );
-		/* A 10.34.90 report counted variable parents and Source-unlimited objects. */
+		/* Older reports counted variable parents and correct objects with a stale tag. */
 		if ( is_array( $result ) && class_exists( 'Mobo_Core_Problem_Report' ) ) {
 			Mobo_Core_Problem_Report::resolve( self::PROBLEM_CODE, 'site' );
 		}
