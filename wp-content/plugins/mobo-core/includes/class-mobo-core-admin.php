@@ -4140,7 +4140,7 @@ class Mobo_Core_Admin {
 		$wallet_uncertain = ! empty( $wallet_status['uncertain'] );
 		$threshold        = isset( $wallet_status['threshold'] ) ? max( 0, (int) $wallet_status['threshold'] ) : 0;
 		$transport        = $this->get_sms_transport_admin_status();
-		$scenarios        = class_exists( 'Mobo_Core_SMS_Notifications' ) ? ( new Mobo_Core_SMS_Notifications() )->get_scenarios() : array( 'non_mobo' => 'بدون محصول ' . $brand, 'mobo_only' => 'فقط ' . $brand, 'mixed' => 'ترکیبی' );
+		$scenarios        = class_exists( 'Mobo_Core_SMS_Notifications' ) ? ( new Mobo_Core_SMS_Notifications() )->get_scenarios( $brand ) : array( 'non_mobo' => 'بدون محصول ' . $brand, 'mobo_only' => 'فقط ' . $brand, 'mixed' => 'ترکیبی' );
 		$enabled_scenarios = 0;
 		$ready_scenarios   = 0;
 
@@ -4253,7 +4253,7 @@ class Mobo_Core_Admin {
 			? trim( (string) $connection['display_name'] )
 			: ( is_array( $connection ) ? ( 'Connection #' . absint( $connection['id'] ?? 0 ) ) : 'اتصال انتخاب‌شده' );
 
-		$scenarios = class_exists( 'Mobo_Core_SMS_Notifications' ) ? ( new Mobo_Core_SMS_Notifications() )->get_scenarios() : array(
+		$scenarios = class_exists( 'Mobo_Core_SMS_Notifications' ) ? ( new Mobo_Core_SMS_Notifications() )->get_scenarios( $brand ) : array(
 			'non_mobo'  => 'سفارش بدون محصول ' . $brand,
 			'mobo_only' => 'سفارش فقط محصولات ' . $brand,
 			'mixed'     => 'سفارش ترکیبی ' . $brand . ' و سایر محصولات',
@@ -10044,7 +10044,7 @@ https://source.example/products/test-product/
 			$updates['mobo_core_wallet_alert_template'] = sanitize_textarea_field( wp_unslash( $_POST['mobo_core_wallet_alert_template'] ) );
 		}
 
-		$scenarios = class_exists( 'Mobo_Core_SMS_Notifications' ) ? ( new Mobo_Core_SMS_Notifications() )->get_scenarios() : array(
+		$scenarios = class_exists( 'Mobo_Core_SMS_Notifications' ) ? ( new Mobo_Core_SMS_Notifications() )->get_scenarios( $brand ) : array(
 			'non_mobo'  => 'سفارش بدون محصول ' . $brand,
 			'mobo_only' => 'سفارش فقط محصولات ' . $brand,
 			'mixed'     => 'سفارش ترکیبی ' . $brand . ' و سایر محصولات',

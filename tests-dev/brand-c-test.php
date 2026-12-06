@@ -59,9 +59,7 @@ $allowed = array(
 		"'محصولات موبو و سایر محصولات فروشگاه باید در دو سفارش جداگانه ثبت شوند.'", /* old default, compared in shipping-wizard */
 		"'ثبت خودکار سفارش موبو',", "'نگاشت آدرس موبو',",                          /* Portal settings labels feed settingsHash */
 	),
-	'class-mobo-core-sms-notifications.php'  => array(
-		"'سفارش غیر موبو',", "'سفارش فقط محصولات موبو',", "'سفارش ترکیبی موبو و غیرموبو',", /* customer SMS labels (undecided) */
-	),
+	'class-mobo-core-sms-notifications.php'  => array(), /* 10.34.87: SMS order-type labels use the brand (owner decision) */
 	'class-wc-mobo-core-shipping-method.php' => array( "'روش ارسال قدیمی موبو (غیرفعال)'", "'روش ارسال قدیمی موبو'" ), /* retired method */
 );
 $other_groups = array(
@@ -175,7 +173,7 @@ check( 'stuck-variable problem title uses the product\'s owning Connection', fal
 $ml = (string) file_get_contents( $inc . 'class-mobo-core-money-legacy-mode.php' );
 check( 'money notices: brand of the row being reported', false !== strpos( $ml, '$brand  = Mobo_Core_Source_Brand::from_row( $row );' ) );
 $sms = (string) file_get_contents( $inc . 'class-mobo-core-sms-notifications.php' );
-check( 'customer SMS labels unchanged (out of scope)', false !== strpos( $sms, "'mobo_only' => 'سفارش فقط محصولات موبو'," ) && false === strpos( $sms, 'Source_Brand' ) );
+check( 'SMS order-type labels name the brand (10.34.87 owner decision)', false !== strpos( $sms, "'mobo_only' => 'سفارش فقط محصولات ' . \$brand," ) && false !== strpos( $sms, 'Mobo_Core_Source_Brand::name( 1 === count( $ids )' ) && 4 === substr_count( $sms, 'get_scenario_label( $scenario, $order )' ) );
 
 /* ------------------------------------------------------------------ */
 echo "[3] label builders show the Connection's brand\n";

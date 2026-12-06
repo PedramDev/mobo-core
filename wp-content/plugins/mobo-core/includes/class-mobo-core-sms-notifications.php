@@ -117,12 +117,12 @@ class Mobo_Core_SMS_Notifications {
 			$template   = trim( (string) $config['template'] );
 
 			if ( empty( $recipients ) ) {
-				$this->add_order_note( $order, 'ارسال پیامک سفارش انجام نشد: برای نوع سفارش «' . $this->get_scenario_label( $scenario ) . '» شماره گیرنده معتبر تنظیم نشده است.' );
+				$this->add_order_note( $order, 'ارسال پیامک سفارش انجام نشد: برای نوع سفارش «' . $this->get_scenario_label( $scenario, $order ) . '» شماره گیرنده معتبر تنظیم نشده است.' );
 				return new WP_Error( 'mobo_core_sms_empty_recipients', 'SMS recipients are empty or invalid after normalization.' );
 			}
 
 			if ( '' === $template ) {
-				$this->add_order_note( $order, 'ارسال پیامک سفارش انجام نشد: برای نوع سفارش «' . $this->get_scenario_label( $scenario ) . '» متن/الگوی پیامک تنظیم نشده است.' );
+				$this->add_order_note( $order, 'ارسال پیامک سفارش انجام نشد: برای نوع سفارش «' . $this->get_scenario_label( $scenario, $order ) . '» متن/الگوی پیامک تنظیم نشده است.' );
 				return new WP_Error( 'mobo_core_sms_empty_template', 'SMS template is empty.' );
 			}
 
@@ -164,7 +164,7 @@ class Mobo_Core_SMS_Notifications {
 				/* The already-persisted fence intentionally remains in storage. */
 				return new WP_Error( 'mobo_core_sms_success_commit_uncertain', 'SMS gateway accepted the request, but the final sent marker could not be committed. Automatic replay remains blocked.' );
 			}
-			$this->add_order_note( $order, 'پیامک برای نوع سفارش «' . $this->get_scenario_label( $scenario ) . '» به این شماره ها توسط درگاه پذیرفته شد: ' . implode( ', ', $recipients ) );
+			$this->add_order_note( $order, 'پیامک برای نوع سفارش «' . $this->get_scenario_label( $scenario, $order ) . '» به این شماره ها توسط درگاه پذیرفته شد: ' . implode( ', ', $recipients ) );
 			return true;
 		} finally {
 			if ( class_exists( 'Mobo_Core_Lock' ) && 'no-lock' !== $lock ) {
@@ -178,11 +178,16 @@ class Mobo_Core_SMS_Notifications {
 	 *
 	 * @return array
 	 */
-	public function get_scenarios() {
+	public function get_scenarios( $brand = '' ) {
+		/* 10.34.87 (owner decision): labels name the Source brand. */
+		$brand = trim( (string) $brand );
+		if ( '' === $brand ) {
+			$brand = class_exists( 'Mobo_Core_Source_Brand' ) ? Mobo_Core_Source_Brand::name() : 'منبع';
+		}
 		return array(
-			'non_mobo'  => 'سفارش غیر موبو',
-			'mobo_only' => 'سفارش فقط محصولات موبو',
-			'mixed'     => 'سفارش ترکیبی موبو و غیرموبو',
+			'non_mobo'  => 'سفارش بدون محصول ' . $brand,
+			'mobo_only' => 'سفارش فقط محصولات ' . $brand,
+			'mixed'     => 'سفارش ترکیبی ' . $brand . ' و سایر محصولات',
 		);
 	}
 
@@ -192,9 +197,38 @@ class Mobo_Core_SMS_Notifications {
 	 * @param string $scenario Scenario.
 	 * @return string
 	 */
-	public function get_scenario_label( $scenario ) {
-		$scenarios = $this->get_scenarios();
+	public function get_scenario_label( $scenario, $order = null ) {
+		$scenarios = $this->get_scenarios( $order instanceof WC_Order ? $this->order_brand( $order ) : '' );
 		return isset( $scenarios[ $scenario ] ) ? $scenarios[ $scenario ] : (string) $scenario;
+	}
+
+	/**
+	 * Brand of the Source that owns the order's Source items (from the identity
+	 * captured at checkout); the neutral word when they belong to several Sources.
+	 *
+	 * @param WC_Order $order Order.
+	 * @return string
+	 */
+	private function order_brand( $order ) {
+		if ( ! class_exists( 'Mobo_Core_Source_Brand' ) ) {
+			return 'منبع';
+		}
+		$ids = array();
+		if ( $order instanceof WC_Order && method_exists( $order, 'get_items' ) ) {
+			foreach ( $order->get_items( 'line_item' ) as $line_item ) {
+				if ( ! $line_item instanceof WC_Order_Item_Product || 'yes' !== (string) $line_item->get_meta( '_mobo_identity_is_mobo', true ) ) {
+					continue;
+				}
+				$id = absint( $line_item->get_meta( '_mobo_identity_connection_id', true ) );
+				if ( $id > 0 ) {
+					$ids[ $id ] = true;
+				}
+			}
+		}
+		if ( count( $ids ) > 1 ) {
+			return Mobo_Core_Source_Brand::FALLBACK;
+		}
+		return Mobo_Core_Source_Brand::name( 1 === count( $ids ) ? (int) key( $ids ) : 0 );
 	}
 
 	/**
@@ -345,7 +379,7 @@ class Mobo_Core_SMS_Notifications {
 		$counts = $this->count_mobo_and_non_mobo_items( $order );
 		$custom_tags = array(
 			'{mobo_order_type}'       => $scenario,
-			'{mobo_order_type_label}' => $this->get_scenario_label( $scenario ),
+			'{mobo_order_type_label}' => $this->get_scenario_label( $scenario, $order ),
 			'{mobo_items_count}'      => (string) $counts['mobo'],
 			'{non_mobo_items_count}'  => (string) $counts['non'],
 		);
