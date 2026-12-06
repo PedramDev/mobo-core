@@ -3221,7 +3221,7 @@ class Mobo_Core_Admin {
 			<div class="mobo-ux-summary-grid">
 				<?php $this->status_box( 'ثبت خودکار سفارش', $order_enabled ? 'روشن' : 'خاموش' ); ?>
 				<?php $this->status_box( 'Trigger ثبت خودکار', 'WooCommerce processing' ); ?>
-				<?php $this->status_box( 'سفارش قابل ارسال', 'فقط تماماً ' . $brand . ' + یک Connection' ); ?>
+				<?php $this->status_box( 'سفارش قابل ارسال', 'تماماً ' . $brand . ' + یک Connection؛ ترکیبی فقط با نگاشت ترکیبی' ); ?>
 				<?php $this->status_box( 'کنترل‌های اختیاری قبل از پرداخت', $checkout_enabled ? ( $optional_checks . ' فعال' ) : 'خاموش' ); ?>
 				<?php $this->status_box( 'بررسی سبد ' . $brand, $cart_enabled ? 'روشن' : 'خاموش' ); ?>
 				<?php $this->status_box( 'اعتبارسنجی خارجی', $external_enabled ? ( '' !== $external_url ? 'روشن' : 'روشن / URL تنظیم نشده' ) : 'خاموش' ); ?>
@@ -3236,7 +3236,7 @@ class Mobo_Core_Admin {
 			<?php else : ?>
 				<div class="mobo-message mobo-message-info">ثبت خودکار خاموش است. Checkout طبق رفتار عادی WooCommerce ادامه می‌دهد و سفارش‌ها به <?php echo esc_html( $brand ); ?> ارسال نمی‌شوند.</div>
 			<?php endif; ?>
-			<div class="mobo-note"><strong>سیاست Fail-Closed سفارش:</strong> فقط سفارش <strong>تماماً <?php echo esc_html( $brand ); ?></strong> که مالکیت آن به یک Connection مشخص قابل انتساب باشد برای ثبت در <?php echo esc_html( $brand ); ?> واجد شرایط است. سفارش ترکیبی، سفارش بدون محصول <?php echo esc_html( $brand ); ?> یا Multi-Connection هیچ بخشی را به <?php echo esc_html( $brand ); ?> ارسال نمی‌کند.</div>
+			<div class="mobo-note"><strong>کدام سفارش خریده می‌شود:</strong> سفارشی که همه اقلامش از <strong><?php echo esc_html( $brand ); ?></strong> و از یک Connection است. سفارش ترکیبی (کالای <?php echo esc_html( $brand ); ?> همراه محصولات خود فروشگاه) فقط وقتی خریده می‌شود که برای روش ارسال آن در «نگاشت سفارش ترکیبی» روشی انتخاب شده باشد؛ در این حالت فقط کالاهای <?php echo esc_html( $brand ); ?> خریده می‌شوند. سفارش بدون محصول <?php echo esc_html( $brand ); ?> و سفارش چندمنبعی خریده نمی‌شوند.</div>
 		</div>
 		<details class="mobo-admin-details mobo-ux-secondary-details">
 			<summary>تنظیمات، نگاشت آدرس و روش‌های ارسال</summary>
@@ -3488,7 +3488,7 @@ class Mobo_Core_Admin {
 						array( 'title' => 'نگاشت', 'text' => 'برای هر روش فعال WooCommerce یک روش ' . $brand . ' انتخاب کنید. این انتخاب در Checkout نمایش داده نمی‌شود.' ),
 						array( 'title' => 'ثبت سفارش ' . $brand, 'text' => 'وقتی وضعیت سفارش شرایط ارسال به ' . $brand . ' را پیدا کند، افزونه Shipping Method ذخیره‌شده روی همان سفارش WooCommerce را می‌خواند و shipping_id نگاشت‌شده را در درخواست ' . $brand . ' قرار می‌دهد.' ),
 					),
-					'این نگاشت فقط برای سفارش تماماً ' . $brand . ' با یک Connection استفاده می‌شود. سفارش ترکیبی یا Multi-Connection هیچ بخشی را به ' . $brand . ' ارسال نمی‌کند.'
+					'نگاشت «سفارش تک‌منبع» برای سفارش تماماً ' . $brand . ' و نگاشت «سفارش ترکیبی» برای سفارشی است که کالای ' . $brand . ' و محصولات خود فروشگاه را با هم دارد. اگر نگاشت ترکیبی خالی باشد، سفارش ترکیبی برای بررسی دستی نگه داشته می‌شود. سفارش چندمنبعی هیچ‌وقت خودکار خریده نمی‌شود.'
 				);
 				?>
 
@@ -3507,8 +3507,8 @@ class Mobo_Core_Admin {
 					array( 'title' => 'اعتبارسنجی خارجی', 'text' => 'در صورت فعال‌سازی، payload سبد به URL تنظیم‌شده POST می‌شود. مقصد ثالث credentialهای Portal را دریافت نمی‌کند. قطعی یا timeout سرویس همیشه Checkout را ادامه می‌دهد؛ گزینه «متوقف شود» فقط برای خطای پیکربندی یا امضا است.' ),
 					array( 'title' => 'بررسی سبد ' . $brand, 'text' => 'اگر فعال شود، افزونه فقط هنگام submit checkout سبد مشترک ' . $brand . ' را lock، پاکسازی، بازسازی و با سبد ووکامرس مقایسه می‌کند. پیش‌فرض این گزینه نیز غیرفعال است.' ),
 					array( 'title' => 'گزارش عیب‌یابی سبد ' . $brand, 'text' => 'فقط برای زمانی است که می‌خواهید دلیل خطای بررسی سبد ' . $brand . ' را ببینید. در حالت عادی خاموش بماند.' ),
-					array( 'title' => 'ثبت سفارش خودکار', 'text' => 'اگر فعال باشد، فقط سفارش تماماً ' . $brand . ' با مالکیت یک Connection پس از ورود به وضعیت مجاز وارد صف ثبت ' . $brand . ' می‌شود. آدرس native سفارش با Resolver مرکزی تبدیل می‌شود و روش ارسالی که مشتری می‌بیند همچنان متعلق به WooCommerce است.' ),
-					array( 'title' => 'نوع سفارش', 'text' => 'فقط سفارش تماماً ' . $brand . ' با دقیقاً یک Connection قابل ارسال است. سفارش ترکیبی، سفارش بدون محصول ' . $brand . ' یا Multi-Connection به‌صورت Fail-Closed از ثبت در ' . $brand . ' خارج می‌شود و هیچ بخش جزئی از آن ارسال نمی‌شود.' ),
+					array( 'title' => 'ثبت سفارش خودکار', 'text' => 'اگر فعال باشد، سفارش تماماً ' . $brand . ' با مالکیت یک Connection، و سفارش ترکیبی که نگاشت ترکیبی دارد (فقط کالاهای ' . $brand . ')، پس از ورود به وضعیت مجاز وارد صف ثبت ' . $brand . ' می‌شود. آدرس native سفارش با Resolver مرکزی تبدیل می‌شود و روش ارسالی که مشتری می‌بیند همچنان متعلق به WooCommerce است.' ),
+					array( 'title' => 'نوع سفارش', 'text' => 'سفارش تماماً ' . $brand . ' با یک Connection خریده می‌شود. سفارش ترکیبی فقط اگر برای روش ارسالش «نگاشت سفارش ترکیبی» انتخاب شده باشد خریده می‌شود، و فقط کالاهای ' . $brand . ' آن. سفارش بدون محصول ' . $brand . ' یا چندمنبعی خریده نمی‌شود.' ),
 				),
 				'قبل از استفاده روی سایت اصلی، Connection، credentialهای ' . $brand . '، اطلاعات فرستنده، Resolver مرکزی و نگاشت روش‌های ارسال را با یک سفارش که همه اقلامش از ' . $brand . ' است آزمایش کنید.'
 			);
