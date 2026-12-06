@@ -278,8 +278,9 @@ mobo_assert_error( $G::ERR_RECIPIENT, $sms->send_test_for_scenario( 'mixed', '12
 echo "7 source guards\n";
 $admin = file_get_contents( $inc . 'class-mobo-core-admin.php' );
 mobo_assert( false !== strpos( $admin, 'name="mobo_core_sms_gateway_secret" value=""' ), 'admin never prints the stored key' );
-mobo_assert( false === strpos( $admin, 'افزایش موجودی یا تغییر حد هشدار، ارسال را خودکار re-arm نمی‌کند' ) && false !== strpos( $admin, 'وقتی موجودی دوباره از حد هشدار بالاتر برود، هشدار خودکار برای دفعه بعد آماده می‌شود' ), 'UI: wallet text matches the automatic re-arm above the threshold' );
-mobo_assert( false !== strpos( $admin, "'{connection_name}'                 => 'نام اتصالی که موجودی‌اش کم است'" ), 'UI: {connection_name} documented in the template guide' );
+mobo_assert( false === strpos( $admin, 'افزایش موجودی یا تغییر حد هشدار، ارسال را خودکار re-arm نمی‌کند' ) && false !== strpos( $admin, 'وقتی موجودی دوباره بالاتر برود، هشدار خودکار برای دفعه بعد آماده می‌شود' ), 'UI: wallet text matches the automatic re-arm above the threshold' );
+$notif_src = file_get_contents( $inc . 'class-mobo-core-sms-notifications.php' );
+mobo_assert( false !== strpos( $notif_src, "'{connection_name}'                 => 'نام اتصالی که موجودی‌اش کم است'" ) && false !== strpos( $admin, 'Mobo_Core_SMS_Notifications::internal_wallet_tag_help()' ), 'UI: {connection_name} documented in the template guide and offered in the editor' );
 mobo_assert( false === strpos( $admin, 'خطای یا نتیجه نامطمئن' ) && false === strpos( $admin, 'تست مستقیم transport' ), 'UI: old typo and jargon removed' );
 mobo_assert( false !== strpos( $admin, "admin_post_mobo_core_test_order_sms" ) && false !== strpos( $admin, "check_admin_referer( 'mobo_core_test_order_sms' )" ), 'test send handler registered and nonce-checked' );
 $settings = file_get_contents( $inc . 'class-mobo-core-settings.php' );

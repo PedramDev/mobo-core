@@ -537,6 +537,23 @@ class Mobo_Core_SMS_Notifications {
 	}
 
 	/**
+	 * Wallet alert placeholders of the built-in gateway (same keys as wallet_tags()).
+	 *
+	 * @return array Tag => admin description.
+	 */
+	public static function internal_wallet_tag_help() {
+		return array(
+			'{connection_name}'                 => 'نام اتصالی که موجودی‌اش کم است',
+			'{mobo_wallet_balance}'             => 'موجودی فعلی کیف پول (عدد)',
+			'{mobo_wallet_balance_formatted}'   => 'موجودی فعلی با جداکننده هزارگان',
+			'{mobo_wallet_threshold}'           => 'حد هشدار (عدد)',
+			'{mobo_wallet_threshold_formatted}' => 'حد هشدار با جداکننده هزارگان',
+			'{site_name}'                       => 'نام سایت',
+			'{site_url}'                        => 'آدرس سایت',
+		);
+	}
+
+	/**
 	 * Real values for one order.
 	 *
 	 * @return array

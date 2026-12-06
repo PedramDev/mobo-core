@@ -158,17 +158,17 @@ class Mobo_Core_SMS_Gateway {
 			}
 			$pos = strpos( $line, ':' );
 			if ( false === $pos ) {
-				return new WP_Error( self::ERR_PATTERN, 'خط «' . self::short( $line ) . '» در Template شکل «نام:مقدار» ندارد. سرویس داخلی فقط ارسال الگو (Pattern) دارد.' );
+				return new WP_Error( self::ERR_PATTERN, 'متن ذخیره‌شده شکل الگو ندارد (خط «' . self::short( $line ) . '»). سرویس پیامک فقط پیامک الگو می‌فرستد؛ کد الگو و متغیرها را در تب پیامک وارد کنید.' );
 			}
 			$name  = trim( substr( $line, 0, $pos ) );
 			$value = trim( substr( $line, $pos + 1 ) );
 			if ( 'pattern' === strtolower( $name ) ) {
 				if ( '' !== $code ) {
-					return new WP_Error( self::ERR_PATTERN, 'Template بیش از یک خط pattern دارد.' );
+					return new WP_Error( self::ERR_PATTERN, 'الگو بیش از یک کد الگو دارد.' );
 				}
 				$code = $value;
 				if ( '' === $code ) {
-					return new WP_Error( self::ERR_PATTERN, 'کد الگو بعد از pattern: خالی است.' );
+					return new WP_Error( self::ERR_PATTERN, 'کد الگو خالی است.' );
 				}
 				continue;
 			}
@@ -176,12 +176,12 @@ class Mobo_Core_SMS_Gateway {
 				return new WP_Error( self::ERR_PATTERN, 'نام متغیر «' . self::short( $name ) . '» معتبر نیست؛ نام متغیر فاصله یا آکولاد ندارد.' );
 			}
 			if ( array_key_exists( $name, $vars ) ) {
-				return new WP_Error( self::ERR_PATTERN, 'متغیر «' . self::short( $name ) . '» دو بار در Template آمده است.' );
+				return new WP_Error( self::ERR_PATTERN, 'متغیر «' . self::short( $name ) . '» دو بار در الگو آمده است.' );
 			}
 			$vars[ $name ] = $value;
 		}
 		if ( '' === $code ) {
-			return new WP_Error( self::ERR_PATTERN, 'خط «pattern:کد الگو» در Template نیست. سرویس داخلی فقط ارسال الگو (Pattern) دارد.' );
+			return new WP_Error( self::ERR_PATTERN, 'کد الگو وارد نشده است. در تب پیامک، کد الگوی پنل پیامک را وارد کنید.' );
 		}
 		return array( 'code' => $code, 'vars' => $vars );
 	}
@@ -206,7 +206,7 @@ class Mobo_Core_SMS_Gateway {
 			if ( preg_match_all( '/\{[A-Za-z0-9_\-]+\}/', (string) $raw, $found ) ) {
 				foreach ( $found[0] as $tag ) {
 					if ( ! array_key_exists( strtolower( $tag ), $map ) ) {
-						return new WP_Error( self::ERR_PLACEHOLDER, 'متغیر «' . self::short( (string) $name ) . '» شورت‌کد ناشناخته ' . $tag . ' دارد. فهرست شورت‌کدها در «راهنمای Template» همین صفحه است.' );
+						return new WP_Error( self::ERR_PLACEHOLDER, 'متغیر «' . self::short( (string) $name ) . '» شورت‌کد ناشناخته ' . $tag . ' دارد. فهرست شورت‌کدها در «راهنمای الگو و شورت‌کدها» در تب پیامک است.' );
 					}
 				}
 			}

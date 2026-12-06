@@ -4168,21 +4168,25 @@ class Mobo_Core_Admin {
 		);
 	}
 
-	/** Manager-friendly SMS overview. */
+	/**
+	 * SMS page (10.34.89, owner request "simpler"): one status bar, then four
+	 * cards (service, order SMS, wallet alert, closed guide) in one settings
+	 * form. Test and re-arm buttons sit next to what they test; they post their
+	 * own small forms (HTML form attribute), so they never submit the settings.
+	 */
 	private function render_sms_tab() {
-		$brand            = $this->brand();
-		$sms_enabled      = Mobo_Core_Settings::enabled( 'mobo_core_sms_notifications_enabled', '0' );
-		$wallet_status    = class_exists( 'Mobo_Core_Wallet_Alert' ) ? Mobo_Core_Wallet_Alert::get_status() : array();
-		$wallet_enabled   = ! empty( $wallet_status['enabled'] );
-		$wallet_supported = ! empty( $wallet_status['supported'] );
+		$brand                = $this->brand();
+		$sms_enabled          = Mobo_Core_Settings::enabled( 'mobo_core_sms_notifications_enabled', '0' );
+		$wallet_status        = class_exists( 'Mobo_Core_Wallet_Alert' ) ? Mobo_Core_Wallet_Alert::get_status() : array();
+		$wallet_enabled       = ! empty( $wallet_status['enabled'] );
+		$wallet_supported     = ! empty( $wallet_status['supported'] );
 		$wallet_runtime_ready = ! empty( $wallet_status['runtimeReady'] );
-		$wallet_notified  = ! empty( $wallet_status['notified'] );
-		$wallet_uncertain = ! empty( $wallet_status['uncertain'] );
-		$threshold        = isset( $wallet_status['threshold'] ) ? max( 0, (int) $wallet_status['threshold'] ) : 0;
-		$transport        = $this->get_sms_transport_admin_status();
-		$scenarios        = $this->sms_scenarios();
-		$enabled_scenarios = 0;
-		$ready_scenarios   = 0;
+		$wallet_notified      = ! empty( $wallet_status['notified'] );
+		$wallet_uncertain     = ! empty( $wallet_status['uncertain'] );
+		$transport            = $this->get_sms_transport_admin_status();
+		$scenarios            = $this->sms_scenarios();
+		$enabled_scenarios    = 0;
+		$ready_scenarios      = 0;
 
 		foreach ( array_keys( $scenarios ) as $scenario ) {
 			$key = sanitize_key( $scenario );
@@ -4197,11 +4201,11 @@ class Mobo_Core_Admin {
 			}
 		}
 
-		$wallet_recipients = trim( (string) Mobo_Core_Settings::get( 'mobo_core_wallet_alert_recipients', '' ) );
-		$wallet_template   = trim( (string) Mobo_Core_Settings::get( 'mobo_core_wallet_alert_template', '' ) );
-		$wallet_configured = '' !== $wallet_recipients && '' !== $wallet_template;
+		$wallet_recipients  = trim( (string) Mobo_Core_Settings::get( 'mobo_core_wallet_alert_recipients', '' ) );
+		$wallet_template    = trim( (string) Mobo_Core_Settings::get( 'mobo_core_wallet_alert_template', '' ) );
+		$wallet_configured  = '' !== $wallet_recipients && '' !== $wallet_template;
 		$has_active_feature = $sms_enabled || $wallet_enabled;
-		$has_blocker = false;
+		$has_blocker        = false;
 
 		if ( $sms_enabled && ( empty( $transport['available'] ) || 0 === $enabled_scenarios || $ready_scenarios < $enabled_scenarios ) ) {
 			$has_blocker = true;
@@ -4230,7 +4234,7 @@ class Mobo_Core_Admin {
 		if ( ! $sms_enabled ) {
 			$order_state = 'خاموش';
 		} elseif ( 0 === $enabled_scenarios ) {
-			$order_state = 'روشن، ولی هیچ نوع سفارشی فعال نیست';
+			$order_state = 'روشن، ولی هیچ نوع سفارشی روشن نیست';
 		} elseif ( $ready_scenarios === $enabled_scenarios ) {
 			$order_state = $ready_scenarios . ' نوع سفارش آماده';
 		} else {
@@ -4244,7 +4248,7 @@ class Mobo_Core_Admin {
 		} elseif ( ! $wallet_runtime_ready ) {
 			$wallet_state = 'اتصال هنوز آماده کار نیست';
 		} elseif ( ! $wallet_configured ) {
-			$wallet_state = 'گیرنده یا Template کامل نیست';
+			$wallet_state = 'گیرنده یا الگو کامل نیست';
 		} elseif ( $wallet_uncertain ) {
 			$wallet_state = 'نتیجه ارسال قبلی نامشخص';
 		} elseif ( $wallet_notified ) {
@@ -4253,184 +4257,89 @@ class Mobo_Core_Admin {
 			$wallet_state = 'آماده';
 		}
 
-		$connection_label  = $this->sms_connection_label();
-		$wallet_unit_label = class_exists( 'Mobo_Core_Wallet_Alert' ) && method_exists( 'Mobo_Core_Wallet_Alert', 'threshold_unit_label' ) ? Mobo_Core_Wallet_Alert::threshold_unit_label() : '';
-		$open_details      = empty( $transport['available'] ) || $has_blocker || ! $has_active_feature;
+		$connection_label = $this->sms_connection_label();
 		?>
 		<div class="mobo-card mobo-ux-primary-card">
-			<div class="mobo-admin-card-heading"><div><h2 class="mobo-admin-section-title">پیامک سفارش و هشدار موجودی کیف پول</h2><p>پیامک سفارش برای کل فروشگاه تنظیم می‌شود. هشدار موجودی کیف پول برای هر اتصال جداست؛ اتصال فعلی: <?php echo esc_html( $connection_label ); ?>.</p></div><span class="mobo-admin-badge mobo-admin-badge--<?php echo esc_attr( $badge_class ); ?>"><?php echo esc_html( $badge_label ); ?></span></div>
+			<div class="mobo-admin-card-heading"><div><h2 class="mobo-admin-section-title">پیامک</h2><p>پیامک سفارش برای کل فروشگاه است؛ هشدار کیف پول برای هر اتصال جداست.</p></div><span class="mobo-admin-badge mobo-admin-badge--<?php echo esc_attr( $badge_class ); ?>"><?php echo esc_html( $badge_label ); ?></span></div>
 			<div class="mobo-ux-summary-grid">
-				<?php $this->status_box( 'سرویس ارسال', (string) $transport['label'] ); ?>
+				<?php $this->status_box( 'سرویس پیامک', (string) $transport['label'] ); ?>
 				<?php $this->status_box( 'پیامک سفارش', $order_state ); ?>
 				<?php $this->status_box( 'هشدار کیف پول — ' . $connection_label, $wallet_state ); ?>
-				<?php $this->status_box( 'حد هشدار کیف پول', number_format_i18n( $threshold ) . ( '' !== $wallet_unit_label ? ' ' . $wallet_unit_label : '' ) ); ?>
 			</div>
 			<?php if ( empty( $transport['available'] ) && $has_active_feature ) : ?>
 				<div class="mobo-message mobo-message-warning"><?php echo esc_html( $transport['message'] ); ?></div>
-			<?php elseif ( $has_active_feature ) : ?>
-				<div class="mobo-note"><?php echo esc_html( $transport['message'] ); ?></div>
-			<?php else : ?>
-				<div class="mobo-note">هیچ پیامک خودکاری روشن نیست. می‌توانید سرویس و متن‌ها را آماده کنید و بعد فقط قابلیتی را که لازم دارید روشن کنید.</div>
+			<?php elseif ( ! $has_active_feature ) : ?>
+				<div class="mobo-note">هیچ پیامک خودکاری روشن نیست. سرویس و الگوها را آماده کنید و بعد فقط بخشی را که لازم دارید روشن کنید.</div>
 			<?php endif; ?>
 		</div>
-		<details class="mobo-admin-details mobo-ux-secondary-details"<?php echo $open_details ? ' open' : ''; ?>>
-			<summary>تنظیمات سرویس پیامک، پیامک سفارش و هشدار کیف پول</summary>
-			<div class="mobo-admin-details__body"><?php $this->render_sms_technical_tab(); ?></div>
-		</details>
-		<?php
-	}
-
-	private function render_sms_technical_tab() {
-		$brand             = $this->brand();
-		$transport         = $this->get_sms_transport_admin_status();
-		$sms_available     = ! empty( $transport['available'] );
-		$internal          = ! empty( $transport['internal'] );
-		$wallet_status     = class_exists( 'Mobo_Core_Wallet_Alert' ) ? Mobo_Core_Wallet_Alert::get_status() : array();
-		$wallet_supported  = ! empty( $wallet_status['supported'] );
-		$wallet_runtime_ready = ! empty( $wallet_status['runtimeReady'] );
-		$wallet_notified   = ! empty( $wallet_status['notified'] );
-		$wallet_uncertain  = ! empty( $wallet_status['uncertain'] );
-		$wallet_recipients = trim( (string) Mobo_Core_Settings::get( 'mobo_core_wallet_alert_recipients', '' ) );
-		$wallet_template   = trim( (string) Mobo_Core_Settings::get( 'mobo_core_wallet_alert_template', '' ) );
-		$wallet_test_ready = $sms_available && '' !== $wallet_recipients && '' !== $wallet_template;
-		$connection_label  = $this->sms_connection_label();
-		$wallet_unit_label = class_exists( 'Mobo_Core_Wallet_Alert' ) && method_exists( 'Mobo_Core_Wallet_Alert', 'threshold_unit_label' ) ? Mobo_Core_Wallet_Alert::threshold_unit_label() : '';
-		$scenarios         = $this->sms_scenarios();
-		?>
-		<form method="post" action="<?php echo esc_url( $this->admin_post_url() ); ?>">
-			<input type="hidden" name="action" value="mobo_core_save_settings">
-			<input type="hidden" name="mobo_active_tab" value="sms">
-			<?php wp_nonce_field( 'mobo_core_save_settings', 'mobo_core_nonce' ); ?>
-
-			<div class="mobo-grid">
-				<?php $this->render_sms_gateway_card( $transport ); ?>
-
-				<div class="mobo-card mobo-card-wide">
-					<div class="mobo-card-head">
-						<h2>پیامک سفارش <span class="mobo-admin-badge mobo-admin-badge--info">کل فروشگاه</span></h2>
-						<p>این تنظیمات برای کل فروشگاه است و با تغییر اتصال عوض نمی‌شود. پیامک همان لحظه ثبت سفارش فرستاده می‌شود و منتظر پرداخت موفق نمی‌ماند. نوع سفارش (بدون محصول <?php echo esc_html( $brand ); ?>، فقط محصولات <?php echo esc_html( $brand ); ?>، یا ترکیبی) تعیین می‌کند کدام پیامک فرستاده شود.</p>
-					</div>
-					<?php $this->bool_field( 'ارسال پیامک سفارش', 'mobo_core_sms_notifications_enabled', false, '', 'کلید اصلی پیامک‌های سفارش این افزونه. خاموش کردن آن به تنظیمات افزونه پیامک دیگری دست نمی‌زند.' ); ?>
-					<div class="mobo-message mobo-message-info">برای هر سفارش فقط یک بار پیامک فرستاده می‌شود. اگر ارسال ناموفق باشد یا نتیجه‌اش مشخص نباشد، دلیلش در یادداشت سفارش ثبت می‌شود و برای جلوگیری از پیامک تکراری، دوباره خودکار فرستاده نمی‌شود.</div>
-				</div>
-
-				<?php foreach ( $scenarios as $scenario => $label ) : ?>
-					<?php $this->render_sms_scenario_box( $scenario, $label, $internal ); ?>
-				<?php endforeach; ?>
-
-				<div class="mobo-card mobo-card-wide">
-					<div class="mobo-card-head">
-						<h2>هشدار موجودی کیف پول <span class="mobo-admin-badge mobo-admin-badge--info"><?php echo esc_html( $connection_label ); ?></span></h2>
-						<p>این تنظیمات فقط برای همین اتصال است. موجودی کیف پول بعد از هر خرید موفق از <?php echo esc_html( $brand ); ?> خوانده می‌شود؛ وقتی به حد هشدار یا کمتر برسد، یک پیامک هشدار فرستاده می‌شود. این هشدار هیچ‌وقت جلوی خرید را نمی‌گیرد.</p>
-					</div>
-
-					<?php if ( ! $wallet_supported ) : ?>
-						<div class="mobo-message mobo-message-warning"><?php echo esc_html( $brand ); ?> برای این اتصال امکان خواندن موجودی کیف پول را ندارد؛ پایش کیف پول برای این اتصال اجرا نمی‌شود.</div>
-					<?php elseif ( ! $wallet_runtime_ready ) : ?>
-						<div class="mobo-message mobo-message-warning">این اتصال هنوز کامل فعال نشده است؛ پایش کیف پول تا آماده شدن اتصال متوقف است.</div>
-					<?php endif; ?>
-
-					<?php $this->bool_field( 'ارسال هشدار موجودی کیف پول', 'mobo_core_wallet_alert_enabled', false, '', 'مستقل از کلید «ارسال پیامک سفارش» است. برای ارسال فقط سرویس پیامک آماده، گیرنده و Template لازم است.' ); ?>
-
-					<div class="mobo-field">
-						<label for="mobo_core_wallet_alert_threshold">حد هشدار موجودی<?php echo '' !== $wallet_unit_label ? ' (' . esc_html( $wallet_unit_label ) . ')' : ''; ?></label>
-						<input type="number" min="0" step="1" id="mobo_core_wallet_alert_threshold" name="mobo_core_wallet_alert_threshold" value="<?php echo esc_attr( (string) Mobo_Core_Settings::get_int( 'mobo_core_wallet_alert_threshold', 0, 0, PHP_INT_MAX ) ); ?>">
-						<div class="mobo-help">وقتی موجودی به این عدد یا کمتر برسد، هشدار فرستاده می‌شود. هر بار پایین آمدن موجودی فقط یک هشدار دارد؛ وقتی موجودی دوباره از این حد بالاتر برود، هشدار خودکار برای دفعه بعد آماده می‌شود. اگر سرویس پیامک خطا بدهد، با فاصله زمانی دوباره امتحان می‌شود.</div>
-					</div>
-
-					<div class="mobo-field mobo-field-full">
-						<label for="mobo_core_wallet_alert_recipients">شماره گیرنده هشدار</label>
-						<textarea id="mobo_core_wallet_alert_recipients" name="mobo_core_wallet_alert_recipients" rows="3" dir="ltr" style="text-align:left;"><?php echo esc_textarea( $wallet_recipients ); ?></textarea>
-						<div class="mobo-help">شماره موبایل مدیر یا مسئول شارژ کیف پول. چند شماره را با کاما یا خط جدید جدا کنید.</div>
-					</div>
-
-					<div class="mobo-field mobo-field-full">
-						<label for="mobo_core_wallet_alert_template">Template هشدار موجودی</label>
-						<textarea id="mobo_core_wallet_alert_template" name="mobo_core_wallet_alert_template" rows="6" dir="auto"><?php echo esc_textarea( $wallet_template ); ?></textarea>
-						<div class="mobo-help">برای اینکه معلوم باشد موجودی کدام اتصال کم است، <code dir="ltr">{connection_name}</code> (نام همین اتصال: <?php echo esc_html( $connection_label ); ?>) را در پیامک بگذارید. فهرست کامل شورت‌کدها در «راهنمای Template» پایین همین صفحه است.</div>
-					</div>
-				</div>
-
-				<?php $this->render_sms_template_guide( $transport ); ?>
-			</div>
-
-			<?php submit_button( 'ذخیره تنظیمات پیامک', 'primary' ); ?>
-		</form>
-
-		<?php $this->render_sms_order_test_card( $scenarios ); ?>
-
-		<div class="mobo-grid" style="margin-top:16px;">
-			<div class="mobo-card mobo-card-wide">
-				<div class="mobo-card-head">
-					<h2>وضعیت هشدار کیف پول — <?php echo esc_html( $connection_label ); ?></h2>
-					<p>برای هر بار پایین آمدن موجودی فقط یک هشدار فرستاده می‌شود. وقتی موجودی دوباره از حد هشدار بالاتر برود، هشدار خودکار برای دفعه بعد آماده می‌شود. با دکمه زیر می‌توانید زودتر آن را دوباره فعال کنید.</p>
-				</div>
-				<?php if ( $wallet_uncertain ) : ?>
-					<div class="mobo-message mobo-message-error">ارسال قبلی هشدار ناموفق بود یا نتیجه‌اش مشخص نیست (ممکن است پیامک رفته باشد). اگر هنوز تلاش مجددی باقی باشد، با فاصله زمانی دوباره امتحان می‌شود؛ در غیر این صورت تا تأیید شما چیزی فرستاده نمی‌شود. اول گزارش ارسال را در پنل پیامک بررسی کنید؛ دکمه زیر اجازه یک ارسال جدید را می‌دهد.</div>
-					<form method="post" action="<?php echo esc_url( $this->admin_post_url() ); ?>">
-						<input type="hidden" name="action" value="mobo_core_rearm_wallet_alert">
-						<input type="hidden" name="mobo_return_tab" value="sms">
-						<?php wp_nonce_field( 'mobo_core_rearm_wallet_alert' ); ?>
-						<?php submit_button( 'بررسی کردم؛ اجازه ارسال دوباره', 'secondary', 'submit', false ); ?>
-					</form>
-				<?php elseif ( $wallet_notified ) : ?>
-					<div class="mobo-message mobo-message-warning">هشدار کم بودن موجودی این اتصال فرستاده شده است. تا وقتی موجودی دوباره از حد هشدار بالاتر نرود یا آن را دستی دوباره فعال نکنید، هشدار دیگری فرستاده نمی‌شود.</div>
-					<form method="post" action="<?php echo esc_url( $this->admin_post_url() ); ?>">
-						<input type="hidden" name="action" value="mobo_core_rearm_wallet_alert">
-						<input type="hidden" name="mobo_return_tab" value="sms">
-						<?php wp_nonce_field( 'mobo_core_rearm_wallet_alert' ); ?>
-						<?php submit_button( 'فعال‌سازی دوباره هشدار', 'secondary', 'submit', false ); ?>
-					</form>
-				<?php elseif ( ! empty( $wallet_status['enabled'] ) ) : ?>
-					<div class="mobo-message mobo-message-success">هشدار آماده است: اولین باری که موجودی به حد هشدار یا کمتر برسد، پیامک فرستاده می‌شود.</div>
-				<?php else : ?>
-					<div class="mobo-message mobo-message-info">هشدار کیف پول برای این اتصال خاموش است.</div>
-				<?php endif; ?>
-			</div>
-
-			<div class="mobo-card mobo-card-wide">
-				<div class="mobo-card-head">
-					<h2>ارسال آزمایشی هشدار کیف پول — <?php echo esc_html( $connection_label ); ?></h2>
-					<p>با Template و گیرنده ذخیره‌شده، یک پیامک هشدار آزمایشی با سرویس فعال فرستاده می‌شود. موجودی از <?php echo esc_html( $brand ); ?> خوانده نمی‌شود و وضعیت هشدار واقعی تغییر نمی‌کند. هزینه پیامک از پنل شما کم می‌شود.</p>
-				</div>
-				<?php
-				$test_result  = isset( $wallet_status['testSmsLastResult'] ) ? sanitize_key( (string) $wallet_status['testSmsLastResult'] ) : '';
-				$test_attempt = ! empty( $wallet_status['testSmsLastAttemptAt'] ) ? Mobo_Core_Iran_Date::format( 'Y-m-d H:i:s', absint( $wallet_status['testSmsLastAttemptAt'] ) ) : '—';
-				$test_success = ! empty( $wallet_status['testSmsLastSuccessAt'] ) ? Mobo_Core_Iran_Date::format( 'Y-m-d H:i:s', absint( $wallet_status['testSmsLastSuccessAt'] ) ) : '—';
-				?>
-				<div class="mobo-status-grid">
-					<?php $this->status_box( 'آخرین تست', $test_attempt ); ?>
-					<?php $this->status_box( 'نتیجه آخرین تست', 'sent' === $test_result ? 'سرویس پیامک پذیرفت' : ( 'failed' === $test_result ? 'ناموفق' : ( 'attempting' === $test_result ? 'در حال ارسال' : '—' ) ) ); ?>
-					<?php $this->status_box( 'آخرین تست موفق', $test_success ); ?>
-				</div>
-				<?php if ( ! empty( $wallet_status['testSmsLastError'] ) ) : ?>
-					<div class="mobo-message mobo-message-error"><strong>خطای آخرین تست:</strong> <?php echo esc_html( $wallet_status['testSmsLastError'] ); ?></div>
-				<?php endif; ?>
-				<div class="mobo-help">در پیامک آزمایشی، موجودی همان آخرین مقدار خوانده‌شده است (اگر هنوز خوانده نشده باشد، حد هشدار). پذیرفته شدن توسط سرویس پیامک به معنی رسیدن پیام به گوشی نیست.</div>
-				<?php if ( $wallet_test_ready ) : ?>
-					<form method="post" action="<?php echo esc_url( $this->admin_post_url() ); ?>" style="margin-top:12px;">
-						<input type="hidden" name="action" value="mobo_core_test_wallet_sms">
-						<?php wp_nonce_field( 'mobo_core_test_wallet_sms' ); ?>
-						<?php submit_button( 'ارسال هشدار آزمایشی', 'secondary', 'submit', false ); ?>
-					</form>
-				<?php else : ?>
-					<div class="mobo-message mobo-message-warning">برای ارسال آزمایشی، سرویس پیامک باید آماده باشد و گیرنده و Template هشدار کیف پول ذخیره شده باشند.</div>
-				<?php endif; ?>
-			</div>
-		</div>
+		<?php $this->render_sms_settings_form( $transport, $scenarios ); ?>
 		<?php
 	}
 
 	/**
-	 * Built-in SMS gateway settings (10.34.88). Site-wide, not per Connection.
-	 * The stored API key is never printed back into the page. Fields a provider
-	 * does not use are hidden by a small script (without it, all stay visible
-	 * with labels naming their provider).
+	 * The one SMS settings form plus the small test/re-arm forms.
 	 *
 	 * @param array $transport get_sms_transport_admin_status().
+	 * @param array $scenarios Scenario => label.
 	 * @return void
 	 */
-	private function render_sms_gateway_card( $transport ) {
+	private function render_sms_settings_form( $transport, $scenarios ) {
+		$internal    = ! empty( $transport['internal'] );
+		$order_tags  = class_exists( 'Mobo_Core_SMS_Notifications' ) ? Mobo_Core_SMS_Notifications::internal_order_tag_help() : array();
+		$wallet_tags = class_exists( 'Mobo_Core_SMS_Notifications' ) ? Mobo_Core_SMS_Notifications::internal_wallet_tag_help() : array();
+		?>
+		<style>
+			.mobo-sms-table td { vertical-align: top; }
+			.mobo-sms-table .mobo-sms-col-type { width: 22%; }
+			.mobo-sms-table .mobo-sms-col-on { width: 7%; text-align: center; }
+			.mobo-sms-table .mobo-sms-col-to { width: 22%; }
+			.mobo-sms-table input[type="text"] { width: 100%; }
+			.mobo-sms-editor .mobo-sms-code { display: flex; gap: 6px; align-items: center; margin-bottom: 6px; }
+			.mobo-sms-editor .mobo-sms-code input { max-width: 220px; }
+			.mobo-sms-var { display: flex; gap: 6px; align-items: center; margin-bottom: 4px; flex-wrap: wrap; }
+			.mobo-sms-var input.mobo-sms-var-name { width: 130px !important; }
+			.mobo-sms-var select { max-width: 220px; }
+			.mobo-sms-var input.mobo-sms-var-custom { width: 200px !important; }
+			.mobo-sms-inline { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 12px; }
+			.mobo-sms-inline input[type="text"] { width: 160px; }
+		</style>
+		<form method="post" action="<?php echo esc_url( $this->admin_post_url() ); ?>">
+			<input type="hidden" name="action" value="mobo_core_save_settings">
+			<input type="hidden" name="mobo_active_tab" value="sms">
+			<?php wp_nonce_field( 'mobo_core_save_settings', 'mobo_core_nonce' ); ?>
+			<div class="mobo-grid">
+				<?php $this->render_sms_gateway_card(); ?>
+				<?php $this->render_sms_order_card( $scenarios, $order_tags ); ?>
+				<?php $this->render_sms_wallet_card( $wallet_tags ); ?>
+				<?php $this->render_sms_template_guide( $internal, $order_tags, $wallet_tags ); ?>
+			</div>
+			<?php submit_button( 'ذخیره تنظیمات پیامک', 'primary' ); ?>
+		</form>
+
+		<form id="mobo-sms-test-order" method="post" action="<?php echo esc_url( $this->admin_post_url() ); ?>">
+			<input type="hidden" name="action" value="mobo_core_test_order_sms">
+			<?php wp_nonce_field( 'mobo_core_test_order_sms' ); ?>
+		</form>
+		<form id="mobo-sms-test-wallet" method="post" action="<?php echo esc_url( $this->admin_post_url() ); ?>">
+			<input type="hidden" name="action" value="mobo_core_test_wallet_sms">
+			<?php wp_nonce_field( 'mobo_core_test_wallet_sms' ); ?>
+		</form>
+		<form id="mobo-sms-rearm-wallet" method="post" action="<?php echo esc_url( $this->admin_post_url() ); ?>">
+			<input type="hidden" name="action" value="mobo_core_rearm_wallet_alert">
+			<input type="hidden" name="mobo_return_tab" value="sms">
+			<?php wp_nonce_field( 'mobo_core_rearm_wallet_alert' ); ?>
+		</form>
+		<?php
+		$this->render_sms_page_script();
+	}
+
+	/**
+	 * Card 1: the sending service (site-wide). The stored API key is never
+	 * printed back into the page.
+	 *
+	 * @return void
+	 */
+	private function render_sms_gateway_card() {
 		if ( ! class_exists( 'Mobo_Core_SMS_Gateway' ) ) {
 			return;
 		}
@@ -4438,30 +4347,27 @@ class Mobo_Core_Admin {
 		$has_secret = Mobo_Core_SMS_Gateway::has_secret();
 		$all        = implode( ' ', array_keys( Mobo_Core_SMS_Gateway::providers() ) );
 		$notes      = array(
-			'kavenegar'    => 'کاوه‌نگار: کلید API پنل کاوه‌نگار را وارد کنید. شماره خط لازم نیست.',
-			'smsir'        => 'sms.ir: کلید API پنل sms.ir را وارد کنید. شماره خط لازم نیست.',
-			'ippanel_edge' => 'IPPanel Edge: کلید API پنل و شماره خطی که الگو با آن ارسال می‌شود را وارد کنید.',
-			'melipayamak'  => 'ملی پیامک: نام کاربری پنل و کلید API (رمز وب‌سرویس) را وارد کنید. شماره خط لازم نیست.',
-			'farazsms'     => 'فراز اس‌ام‌اس: کلید API پنل و شماره خط ارسال را وارد کنید. شماره خط را دقیقاً همان‌طور که در پنل فراز است وارد کنید. اگر فراز هشداری برگرداند (مثلاً ارسال الگوی خدماتی از خط غیرخدماتی)، در نتیجه ارسال نشان داده می‌شود.',
+			'kavenegar'    => 'کاوه‌نگار: فقط کلید API لازم است.',
+			'smsir'        => 'sms.ir: فقط کلید API لازم است.',
+			'ippanel_edge' => 'IPPanel Edge: کلید API و شماره خطی که الگو با آن فرستاده می‌شود.',
+			'melipayamak'  => 'ملی پیامک: نام کاربری پنل و کلید API (رمز وب‌سرویس).',
+			'farazsms'     => 'فراز اس‌ام‌اس: کلید API و شماره خط ارسال، دقیقاً همان‌طور که در پنل فراز است.',
 		);
 		?>
 		<div class="mobo-card mobo-card-wide">
 			<div class="mobo-card-head">
-				<h2>سرویس ارسال پیامک <span class="mobo-admin-badge mobo-admin-badge--info">کل فروشگاه</span></h2>
-				<p>پیامک سفارش و هشدار کیف پول را می‌توانید مستقیم با یکی از سرویس‌های زیر بفرستید؛ افزونه «پیامک حرفه‌ای ووکامرس» لازم نیست. اگر سرویسی انتخاب شود همیشه همان استفاده می‌شود. اگر «خاموش» باشد، پیامک‌ها مثل قبل با افزونه «پیامک حرفه‌ای ووکامرس» فرستاده می‌شوند. سرویس داخلی فقط پیامک الگو (Pattern) می‌فرستد.</p>
+				<h2>سرویس پیامک <span class="mobo-admin-badge mobo-admin-badge--info">کل فروشگاه</span></h2>
+				<p>پیامک‌ها با سرویسی که اینجا انتخاب می‌کنید فرستاده می‌شوند (فقط پیامک الگو). با «خاموش»، مثل قبل افزونه «پیامک حرفه‌ای ووکامرس» می‌فرستد.</p>
 			</div>
 
-			<div class="mobo-message mobo-message-<?php echo ! empty( $transport['available'] ) ? 'success' : 'warning'; ?>"><strong>وضعیت فعلی:</strong> <?php echo esc_html( (string) $transport['message'] ); ?></div>
-
 			<div class="mobo-field">
-				<label for="mobo_core_sms_gateway_provider">سرویس پیامک</label>
+				<label for="mobo_core_sms_gateway_provider">سرویس</label>
 				<select id="mobo_core_sms_gateway_provider" name="mobo_core_sms_gateway_provider">
 					<option value="" <?php selected( '', $provider ); ?>>خاموش — افزونه «پیامک حرفه‌ای ووکامرس»</option>
 					<?php foreach ( Mobo_Core_SMS_Gateway::providers() as $key => $label ) : ?>
 						<option value="<?php echo esc_attr( $key ); ?>" <?php selected( $key, $provider ); ?>><?php echo esc_html( $label ); ?></option>
 					<?php endforeach; ?>
 				</select>
-				<div class="mobo-help" data-mobo-sms-off="1">با «خاموش»، فیلدهای این کارت لازم نیست و پیامک‌ها با افزونه «پیامک حرفه‌ای ووکامرس» فرستاده می‌شوند.</div>
 				<?php foreach ( $notes as $key => $note ) : ?>
 					<div class="mobo-help" data-mobo-sms-providers="<?php echo esc_attr( $key ); ?>"><?php echo esc_html( $note ); ?></div>
 				<?php endforeach; ?>
@@ -4469,236 +4375,425 @@ class Mobo_Core_Admin {
 
 			<div class="mobo-field" data-mobo-sms-providers="<?php echo esc_attr( $all ); ?>">
 				<label for="mobo_core_sms_gateway_secret">کلید API</label>
-				<input type="password" autocomplete="new-password" spellcheck="false" autocapitalize="none" id="mobo_core_sms_gateway_secret" name="mobo_core_sms_gateway_secret" value="" dir="ltr" placeholder="<?php echo esc_attr( $has_secret ? 'کلید قبلی ذخیره شده؛ فقط برای تغییر، کلید جدید را وارد کنید' : 'کلید API پنل پیامک را وارد کنید' ); ?>">
+				<input type="password" autocomplete="new-password" spellcheck="false" autocapitalize="none" id="mobo_core_sms_gateway_secret" name="mobo_core_sms_gateway_secret" value="" dir="ltr" placeholder="<?php echo esc_attr( $has_secret ? 'ذخیره شده؛ فقط برای تغییر پر کنید' : 'کلید API پنل پیامک' ); ?>">
 				<?php if ( $has_secret ) : ?>
 					<label style="display:block;margin-top:6px;"><input type="checkbox" name="mobo_core_sms_gateway_secret_clear" value="1"> حذف کلید ذخیره‌شده</label>
 				<?php endif; ?>
-				<div class="mobo-help">کلید ذخیره‌شده دیگر در صفحه نشان داده نمی‌شود و در یادداشت‌ها و گزارش‌ها نمی‌آید. خالی گذاشتن این فیلد کلید قبلی را نگه می‌دارد.</div>
+				<div class="mobo-help">کلید ذخیره‌شده نشان داده نمی‌شود. خالی بگذارید تا همان بماند.</div>
 			</div>
 
 			<div class="mobo-field" data-mobo-sms-providers="melipayamak">
-				<label for="mobo_core_sms_gateway_username">نام کاربری پنل (ملی پیامک)</label>
+				<label for="mobo_core_sms_gateway_username">نام کاربری پنل</label>
 				<input type="text" id="mobo_core_sms_gateway_username" name="mobo_core_sms_gateway_username" dir="ltr" value="<?php echo esc_attr( (string) Mobo_Core_Settings::get( Mobo_Core_SMS_Gateway::OPTION_USERNAME, '' ) ); ?>">
 			</div>
 
 			<div class="mobo-field" data-mobo-sms-providers="ippanel_edge farazsms">
-				<label for="mobo_core_sms_gateway_sender">شماره خط ارسال (IPPanel Edge و فراز اس‌ام‌اس)</label>
+				<label for="mobo_core_sms_gateway_sender">شماره خط ارسال</label>
 				<input type="text" id="mobo_core_sms_gateway_sender" name="mobo_core_sms_gateway_sender" dir="ltr" placeholder="3000505" value="<?php echo esc_attr( (string) Mobo_Core_Settings::get( Mobo_Core_SMS_Gateway::OPTION_SENDER, '' ) ); ?>">
-				<div class="mobo-help">شماره خط را دقیقاً همان‌طور که در پنل نوشته شده وارد کنید، فقط رقم و بدون +؛ مثل <code dir="ltr">3000505</code>.</div>
+				<div class="mobo-help">فقط رقم و بدون +؛ مثل <code dir="ltr">3000505</code>.</div>
 			</div>
-
-			<div class="mobo-help" data-mobo-sms-providers="<?php echo esc_attr( $all ); ?>">بعد از ذخیره، با «ارسال آزمایشی پیامک سفارش» (پایین همین صفحه) درست بودن کلید و الگو را امتحان کنید. شکل Template سرویس داخلی در «راهنمای Template» آمده است.</div>
-			<script>
-			( function () {
-				var select = document.getElementById( 'mobo_core_sms_gateway_provider' );
-				if ( ! select ) { return; }
-				function update() {
-					var value = select.value;
-					document.querySelectorAll( '[data-mobo-sms-providers]' ).forEach( function ( el ) {
-						var list = ( el.getAttribute( 'data-mobo-sms-providers' ) || '' ).split( ' ' );
-						el.style.display = ( '' !== value && -1 !== list.indexOf( value ) ) ? '' : 'none';
-					} );
-					document.querySelectorAll( '[data-mobo-sms-off]' ).forEach( function ( el ) {
-						el.style.display = '' === value ? '' : 'none';
-					} );
-				}
-				select.addEventListener( 'change', update );
-				update();
-			} )();
-			</script>
 		</div>
 		<?php
 	}
 
 	/**
-	 * Template guide for the active transport.
+	 * Card 2: order SMS, one table row per order type, test send at the bottom.
 	 *
-	 * @param array $transport get_sms_transport_admin_status().
+	 * @param array $scenarios  Scenario => label.
+	 * @param array $order_tags Tag => description.
 	 * @return void
 	 */
-	private function render_sms_template_guide( $transport ) {
-		$internal = ! empty( $transport['internal'] );
-		$provider = $internal && class_exists( 'Mobo_Core_SMS_Gateway' ) ? Mobo_Core_SMS_Gateway::provider() : '';
-		$order_tags = class_exists( 'Mobo_Core_SMS_Notifications' ) ? Mobo_Core_SMS_Notifications::internal_order_tag_help() : array();
-		$wallet_tags = array(
-			'{connection_name}'                 => 'نام اتصالی که موجودی‌اش کم است',
-			'{mobo_wallet_balance}'             => 'موجودی فعلی کیف پول (عدد)',
-			'{mobo_wallet_balance_formatted}'   => 'موجودی فعلی با جداکننده هزارگان',
-			'{mobo_wallet_threshold}'           => 'حد هشدار (عدد)',
-			'{mobo_wallet_threshold_formatted}' => 'حد هشدار با جداکننده هزارگان',
-			'{site_name}'                       => 'نام سایت',
-			'{site_url}'                        => 'آدرس سایت',
-		);
-		$examples = array(
-			'kavenegar'    => array( "pattern:order-status\ntoken:{order_number}\ntoken10:{customer_name}", "pattern:wallet-low\ntoken:{mobo_wallet_balance}\ntoken10:{connection_name}" ),
-			'smsir'        => array( "pattern:123456\nORDER:{order_number}\nNAME:{first_name}", "pattern:654321\nBALANCE:{mobo_wallet_balance}\nCONNECTION:{connection_name}" ),
-			'ippanel_edge' => array( "pattern:YOUR_PATTERN_CODE\norder:{order_number}\nname:{customer_name}\nprice:{price}", "pattern:YOUR_PATTERN_CODE\nbalance:{mobo_wallet_balance_formatted}\nconnection:{connection_name}" ),
-			'melipayamak'  => array( "pattern:123456\nv1:{order_number}\nv2:{customer_name}", "pattern:654321\nv1:{mobo_wallet_balance_formatted}\nv2:{connection_name}" ),
-			'farazsms'     => array( "pattern:YOUR_PATTERN_CODE\norder:{order_number}\nname:{customer_name}\nprice:{price}", "pattern:YOUR_PATTERN_CODE\nbalance:{mobo_wallet_balance_formatted}\nconnection:{connection_name}" ),
-		);
-		$rules = array(
-			'kavenegar'    => 'کد الگو همان نام الگو در پنل کاوه‌نگار است. فقط متغیرهای token، token2 و token3 (بدون فاصله)، token10 (تا ۵ فاصله) و token20 (تا ۸ فاصله) مجازند و token اجباری است؛ برای نام کامل یا نام اتصال از token10 یا token20 استفاده کنید.',
-			'smsir'        => 'کد الگو شناسه عددی قالب در پنل sms.ir است. نام متغیر همان نام داخل قالب بدون # است. هر مقدار حداکثر ۲۵ کاراکتر است.',
-			'ippanel_edge' => 'کد الگو و نام متغیرها همان‌هایی است که در پنل IPPanel برای الگو تعریف کرده‌اید (حروف انگلیسی، عدد، _ و -).',
-			'melipayamak'  => 'کد الگو عدد (bodyId) الگو در پنل ملی پیامک است. نام متغیرها مهم نیست؛ ترتیب خط‌ها باید همان ترتیب متغیرها در الگوی ملی پیامک باشد. مقدار نباید «;» داشته باشد.',
-			'farazsms'     => 'کد الگو و نام متغیرها همان‌هایی است که در پنل فراز اس‌ام‌اس برای الگو تعریف کرده‌اید (فقط حروف انگلیسی، عدد و _).',
+	private function render_sms_order_card( $scenarios, $order_tags ) {
+		$brand        = $this->brand();
+		$descriptions = array(
+			'non_mobo'  => 'هیچ محصولی از ' . $brand . ' ندارد.',
+			'mobo_only' => 'همه محصولات از ' . $brand . ' است.',
+			'mixed'     => 'هم محصول ' . $brand . ' و هم محصول خود فروشگاه.',
 		);
 		?>
 		<div class="mobo-card mobo-card-wide">
 			<div class="mobo-card-head">
-				<h2>راهنمای Template و شورت‌کدها</h2>
-				<?php if ( $internal ) : ?>
-					<p>سرویس فعال: <?php echo esc_html( (string) $transport['gatewayLabel'] ); ?>. سرویس داخلی فقط پیامک الگو می‌فرستد؛ متن الگو در پنل سرویس پیامک تعریف و تأیید می‌شود و اینجا فقط کد الگو و مقدار متغیرها را می‌نویسید.</p>
-				<?php else : ?>
-					<p>با افزونه «پیامک حرفه‌ای ووکامرس» هم متن ساده و هم الگوی آن افزونه قابل استفاده است. اگر سرویس داخلی را انتخاب کنید، فقط الگو پشتیبانی می‌شود و این راهنما بعد از ذخیره به‌روز می‌شود.</p>
-				<?php endif; ?>
+				<h2>پیامک سفارش <span class="mobo-admin-badge mobo-admin-badge--info">کل فروشگاه</span></h2>
+				<p>همان لحظه ثبت سفارش، بر اساس نوع سفارش فرستاده می‌شود. برای هر سفارش فقط یک بار؛ اگر ناموفق باشد، دلیلش در یادداشت سفارش می‌آید و دوباره فرستاده نمی‌شود.</p>
 			</div>
 
-			<?php if ( $internal ) : ?>
-				<div class="mobo-message mobo-message-info">
-					خط اول <code dir="ltr">pattern:کد الگو</code> است و هر خط بعد <code dir="ltr">نام متغیر:مقدار</code>. در مقدار می‌توانید شورت‌کدهای جدول زیر را بگذارید. مقدار خالی به‌صورت «-» فرستاده می‌شود.
-					<?php if ( isset( $rules[ $provider ] ) ) : ?>
-						<br><?php echo esc_html( $rules[ $provider ] ); ?>
-					<?php endif; ?>
-				</div>
-				<?php if ( isset( $examples[ $provider ] ) ) : ?>
-					<div class="mobo-field mobo-field-full">
-						<label>نمونه پیامک سفارش</label>
-						<textarea rows="4" readonly dir="ltr" onclick="this.select();"><?php echo esc_textarea( $examples[ $provider ][0] ); ?></textarea>
-					</div>
-					<div class="mobo-field mobo-field-full">
-						<label>نمونه هشدار کیف پول</label>
-						<textarea rows="3" readonly dir="ltr" onclick="this.select();"><?php echo esc_textarea( $examples[ $provider ][1] ); ?></textarea>
-					</div>
-				<?php endif; ?>
-				<div class="mobo-message mobo-message-warning">اگر Template شورت‌کد ناشناخته داشته باشد یا مقداری داشته باشد که سرویس پیامک نمی‌پذیرد، پیامک فرستاده نمی‌شود و دلیلش در یادداشت سفارش (یا نتیجه ارسال آزمایشی) ثبت می‌شود.</div>
-			<?php else : ?>
-				<div class="mobo-message mobo-message-info">برای ارسال الگو، متن را با ساختار همان افزونه وارد کنید. شورت‌کدهای سفارش آن افزونه (مثل <code dir="ltr">{order_id}</code>، <code dir="ltr">{price}</code>، <code dir="ltr">{all_items}</code>، <code dir="ltr">{phone}</code> و <code dir="ltr">{shipping_method}</code>) را خود افزونه جایگزین می‌کند.</div>
-				<div class="mobo-field mobo-field-full">
-					<label>نمونه</label>
-					<textarea rows="4" readonly dir="ltr" onclick="this.select();">pattern:12345
-order_id:{order_id}
-price:{price}
-type:{mobo_order_type_label}</textarea>
-				</div>
-			<?php endif; ?>
+			<?php $this->bool_field( 'ارسال پیامک سفارش', 'mobo_core_sms_notifications_enabled' ); ?>
 
-			<table class="widefat striped" style="margin-top:12px;">
-				<thead><tr><th>شورت‌کد پیامک سفارش</th><th>مقدار</th></tr></thead>
+			<table class="widefat striped mobo-sms-table">
+				<thead>
+					<tr>
+						<th class="mobo-sms-col-type">نوع سفارش</th>
+						<th class="mobo-sms-col-on">روشن</th>
+						<th class="mobo-sms-col-to">گیرنده</th>
+						<th>الگو</th>
+					</tr>
+				</thead>
 				<tbody>
-					<?php
-					$rows = $internal ? $order_tags : array_intersect_key( $order_tags, array_flip( array( '{mobo_order_type}', '{mobo_order_type_label}', '{mobo_items_count}', '{non_mobo_items_count}' ) ) );
-					foreach ( $rows as $tag => $description ) :
+					<?php foreach ( $scenarios as $scenario => $label ) : ?>
+						<?php
+						$scenario       = sanitize_key( $scenario );
+						$enabled_key    = 'mobo_core_sms_' . $scenario . '_enabled';
+						$recipients_key = 'mobo_core_sms_' . $scenario . '_recipients';
+						$template_key   = 'mobo_core_sms_' . $scenario . '_template';
 						?>
-						<tr><td><code dir="ltr"><?php echo esc_html( $tag ); ?></code></td><td><?php echo esc_html( $description ); ?></td></tr>
+						<tr>
+							<td><strong><?php echo esc_html( $label ); ?></strong><div class="mobo-help"><?php echo esc_html( isset( $descriptions[ $scenario ] ) ? $descriptions[ $scenario ] : '' ); ?></div></td>
+							<td class="mobo-sms-col-on">
+								<input type="hidden" name="<?php echo esc_attr( $enabled_key ); ?>" value="0">
+								<input type="checkbox" name="<?php echo esc_attr( $enabled_key ); ?>" value="1" aria-label="<?php echo esc_attr( 'روشن: ' . $label ); ?>" <?php checked( self::effective_bool_value( $enabled_key ), '1' ); ?>>
+							</td>
+							<td><input type="text" name="<?php echo esc_attr( $recipients_key ); ?>" dir="ltr" placeholder="{customer_mobile}" aria-label="<?php echo esc_attr( 'گیرنده: ' . $label ); ?>" value="<?php echo esc_attr( $this->sms_recipients_for_input( Mobo_Core_Settings::get( $recipients_key, '' ) ) ); ?>"></td>
+							<td><?php $this->render_sms_template_editor( $template_key, (string) Mobo_Core_Settings::get( $template_key, '' ), $order_tags ); ?></td>
+						</tr>
 					<?php endforeach; ?>
 				</tbody>
 			</table>
-			<table class="widefat striped" style="margin-top:12px;">
-				<thead><tr><th>شورت‌کد هشدار کیف پول</th><th>مقدار</th></tr></thead>
-				<tbody>
-					<?php foreach ( $wallet_tags as $tag => $description ) : ?>
-						<tr><td><code dir="ltr"><?php echo esc_html( $tag ); ?></code></td><td><?php echo esc_html( $description ); ?></td></tr>
-					<?php endforeach; ?>
-				</tbody>
-			</table>
-			<div class="mobo-help" style="margin-top:8px;">در شماره گیرنده پیامک سفارش، <code dir="ltr">{customer_mobile}</code> یعنی موبایل مشتری از آدرس صورتحساب.</div>
+			<div class="mobo-help" style="margin-top:8px;">گیرنده: شماره موبایل (مثل <code dir="ltr">09123456789</code>) یا <code dir="ltr">{customer_mobile}</code> برای موبایل مشتری. چند شماره را با کاما جدا کنید.</div>
+
+			<?php $this->render_sms_order_test_row( $scenarios ); ?>
 		</div>
 		<?php
 	}
 
 	/**
-	 * Test send of one order scenario through the built-in gateway.
+	 * Test send of one order type, under the order table. Uses the saved
+	 * settings, so it is shown only for a saved built-in service.
 	 *
 	 * @param array $scenarios Scenario => label.
 	 * @return void
 	 */
-	private function render_sms_order_test_card( $scenarios ) {
+	private function render_sms_order_test_row( $scenarios ) {
 		if ( ! class_exists( 'Mobo_Core_SMS_Gateway' ) || ! Mobo_Core_SMS_Gateway::selected() ) {
 			return;
 		}
-		$ready = Mobo_Core_SMS_Gateway::is_ready();
+		if ( ! Mobo_Core_SMS_Gateway::is_ready() ) {
+			?>
+			<div class="mobo-message mobo-message-warning">برای ارسال آزمایشی، اول سرویس پیامک را کامل و ذخیره کنید: <?php echo esc_html( implode( '، ', Mobo_Core_SMS_Gateway::missing_settings() ) ); ?>.</div>
+			<?php
+			return;
+		}
 		?>
-		<div class="mobo-grid" style="margin-top:16px;">
-			<div class="mobo-card mobo-card-wide">
-				<div class="mobo-card-head">
-					<h2>ارسال آزمایشی پیامک سفارش — <?php echo esc_html( Mobo_Core_SMS_Gateway::provider_label() ); ?></h2>
-					<p>Template ذخیره‌شده نوع سفارشی که انتخاب می‌کنید، با مقادیر نمونه (سفارش 1001، مبلغ 1,250,000، مشتری «تست آزمایشی») به شماره‌ای که وارد می‌کنید فرستاده می‌شود. به سفارش‌های واقعی کاری ندارد. هزینه یک پیامک از پنل شما کم می‌شود.</p>
-				</div>
-				<?php if ( ! $ready ) : ?>
-					<div class="mobo-message mobo-message-warning">سرویس پیامک کامل نیست: <?php echo esc_html( implode( '، ', Mobo_Core_SMS_Gateway::missing_settings() ) ); ?>. اول تنظیمات را کامل و ذخیره کنید.</div>
-				<?php else : ?>
-					<form method="post" action="<?php echo esc_url( $this->admin_post_url() ); ?>">
-						<input type="hidden" name="action" value="mobo_core_test_order_sms">
-						<?php wp_nonce_field( 'mobo_core_test_order_sms' ); ?>
-						<div class="mobo-field">
-							<label for="mobo_core_test_order_sms_scenario">نوع سفارش</label>
-							<select id="mobo_core_test_order_sms_scenario" name="mobo_core_test_order_sms_scenario">
-								<?php foreach ( $scenarios as $scenario => $label ) : ?>
-									<option value="<?php echo esc_attr( sanitize_key( $scenario ) ); ?>"><?php echo esc_html( $label ); ?></option>
-								<?php endforeach; ?>
-							</select>
-						</div>
-						<div class="mobo-field">
-							<label for="mobo_core_test_order_sms_mobile">شماره موبایل تست</label>
-							<input type="text" id="mobo_core_test_order_sms_mobile" name="mobo_core_test_order_sms_mobile" dir="ltr" placeholder="09123456789" required>
-						</div>
-						<?php submit_button( 'ارسال پیامک آزمایشی', 'secondary', 'submit', false ); ?>
-					</form>
+		<div class="mobo-sms-inline">
+			<strong>ارسال آزمایشی</strong>
+			<select name="mobo_core_test_order_sms_scenario" form="mobo-sms-test-order" aria-label="نوع سفارش">
+				<?php foreach ( $scenarios as $scenario => $label ) : ?>
+					<option value="<?php echo esc_attr( sanitize_key( $scenario ) ); ?>"><?php echo esc_html( $label ); ?></option>
+				<?php endforeach; ?>
+			</select>
+			<input type="text" name="mobo_core_test_order_sms_mobile" form="mobo-sms-test-order" dir="ltr" placeholder="09123456789" aria-label="شماره موبایل تست" required>
+			<button type="submit" class="button button-secondary" form="mobo-sms-test-order">ارسال پیامک آزمایشی</button>
+		</div>
+		<div class="mobo-help">الگوی ذخیره‌شده با مقادیر نمونه (سفارش 1001، مشتری «تست آزمایشی») فرستاده می‌شود و به سفارش واقعی کاری ندارد. اول تغییرات را ذخیره کنید. هزینه یک پیامک از پنل شما کم می‌شود.</div>
+		<?php
+	}
+
+	/**
+	 * Card 3: wallet low-balance alert of the selected Connection, with its
+	 * status, re-arm and test buttons.
+	 *
+	 * @param array $wallet_tags Tag => description.
+	 * @return void
+	 */
+	private function render_sms_wallet_card( $wallet_tags ) {
+		$brand                = $this->brand();
+		$transport            = $this->get_sms_transport_admin_status();
+		$wallet_status        = class_exists( 'Mobo_Core_Wallet_Alert' ) ? Mobo_Core_Wallet_Alert::get_status() : array();
+		$wallet_supported     = ! empty( $wallet_status['supported'] );
+		$wallet_runtime_ready = ! empty( $wallet_status['runtimeReady'] );
+		$wallet_notified      = ! empty( $wallet_status['notified'] );
+		$wallet_uncertain     = ! empty( $wallet_status['uncertain'] );
+		$wallet_recipients    = trim( (string) Mobo_Core_Settings::get( 'mobo_core_wallet_alert_recipients', '' ) );
+		$wallet_template      = (string) Mobo_Core_Settings::get( 'mobo_core_wallet_alert_template', '' );
+		$wallet_test_ready    = ! empty( $transport['available'] ) && '' !== $wallet_recipients && '' !== trim( $wallet_template );
+		$connection_label     = $this->sms_connection_label();
+		$wallet_unit_label    = class_exists( 'Mobo_Core_Wallet_Alert' ) && method_exists( 'Mobo_Core_Wallet_Alert', 'threshold_unit_label' ) ? Mobo_Core_Wallet_Alert::threshold_unit_label() : '';
+		$test_result          = isset( $wallet_status['testSmsLastResult'] ) ? sanitize_key( (string) $wallet_status['testSmsLastResult'] ) : '';
+		$test_attempt         = ! empty( $wallet_status['testSmsLastAttemptAt'] ) ? Mobo_Core_Iran_Date::format( 'Y-m-d H:i:s', absint( $wallet_status['testSmsLastAttemptAt'] ) ) : '';
+		$test_label           = 'sent' === $test_result ? 'سرویس پیامک پذیرفت' : ( 'failed' === $test_result ? 'ناموفق' : ( 'attempting' === $test_result ? 'در حال ارسال' : '' ) );
+		?>
+		<div class="mobo-card mobo-card-wide">
+			<div class="mobo-card-head">
+				<h2>هشدار کیف پول <span class="mobo-admin-badge mobo-admin-badge--info"><?php echo esc_html( $connection_label ); ?></span></h2>
+				<p>فقط برای همین اتصال. بعد از هر خرید موفق از <?php echo esc_html( $brand ); ?> موجودی خوانده می‌شود؛ اگر به حد هشدار یا کمتر برسد، یک پیامک فرستاده می‌شود. وقتی موجودی دوباره بالاتر برود، هشدار خودکار برای دفعه بعد آماده می‌شود. این هشدار هیچ‌وقت جلوی خرید را نمی‌گیرد.</p>
+			</div>
+
+			<?php if ( ! $wallet_supported ) : ?>
+				<div class="mobo-message mobo-message-warning"><?php echo esc_html( $brand ); ?> برای این اتصال امکان خواندن موجودی کیف پول را ندارد؛ هشدار کیف پول برای این اتصال کار نمی‌کند.</div>
+			<?php elseif ( ! $wallet_runtime_ready ) : ?>
+				<div class="mobo-message mobo-message-warning">این اتصال هنوز کامل فعال نشده است؛ هشدار کیف پول تا آماده شدن اتصال کار نمی‌کند.</div>
+			<?php endif; ?>
+
+			<?php $this->bool_field( 'ارسال هشدار کیف پول', 'mobo_core_wallet_alert_enabled' ); ?>
+
+			<div class="mobo-field">
+				<label for="mobo_core_wallet_alert_threshold">حد هشدار<?php echo '' !== $wallet_unit_label ? ' (' . esc_html( $wallet_unit_label ) . ')' : ''; ?></label>
+				<input type="number" min="0" step="1" id="mobo_core_wallet_alert_threshold" name="mobo_core_wallet_alert_threshold" value="<?php echo esc_attr( (string) Mobo_Core_Settings::get_int( 'mobo_core_wallet_alert_threshold', 0, 0, PHP_INT_MAX ) ); ?>">
+			</div>
+
+			<div class="mobo-field">
+				<label for="mobo_core_wallet_alert_recipients">گیرنده</label>
+				<input type="text" id="mobo_core_wallet_alert_recipients" name="mobo_core_wallet_alert_recipients" dir="ltr" placeholder="09123456789" value="<?php echo esc_attr( $this->sms_recipients_for_input( $wallet_recipients ) ); ?>">
+				<div class="mobo-help">موبایل مدیر یا مسئول شارژ کیف پول. چند شماره را با کاما جدا کنید.</div>
+			</div>
+
+			<div class="mobo-field mobo-field-full">
+				<label>الگو</label>
+				<?php $this->render_sms_template_editor( 'mobo_core_wallet_alert_template', $wallet_template, $wallet_tags ); ?>
+				<div class="mobo-help">برای اینکه معلوم باشد موجودی کدام اتصال کم است، یک متغیر با مقدار «نام اتصالی که موجودی‌اش کم است» بگذارید (برای این اتصال: <?php echo esc_html( $connection_label ); ?>).</div>
+			</div>
+
+			<?php if ( $wallet_uncertain ) : ?>
+				<div class="mobo-message mobo-message-error">نتیجه ارسال قبلی هشدار مشخص نیست (ممکن است پیامک رفته باشد). اگر تلاش دیگری مانده باشد، با فاصله زمانی دوباره امتحان می‌شود؛ وگرنه تا تأیید شما چیزی فرستاده نمی‌شود. اول گزارش ارسال را در پنل پیامک ببینید.</div>
+				<button type="submit" class="button button-secondary" form="mobo-sms-rearm-wallet">بررسی کردم؛ اجازه ارسال دوباره</button>
+			<?php elseif ( $wallet_notified ) : ?>
+				<div class="mobo-message mobo-message-warning">هشدار این اتصال فرستاده شده است. تا وقتی موجودی دوباره از حد هشدار بالاتر نرود یا دستی دوباره فعالش نکنید، هشدار دیگری فرستاده نمی‌شود.</div>
+				<button type="submit" class="button button-secondary" form="mobo-sms-rearm-wallet">فعال‌سازی دوباره هشدار</button>
+			<?php elseif ( ! empty( $wallet_status['enabled'] ) ) : ?>
+				<div class="mobo-message mobo-message-success">هشدار آماده است: اولین باری که موجودی به حد هشدار یا کمتر برسد، پیامک فرستاده می‌شود.</div>
+			<?php endif; ?>
+
+			<div class="mobo-sms-inline">
+				<?php if ( $wallet_test_ready ) : ?>
+					<button type="submit" class="button button-secondary" form="mobo-sms-test-wallet">ارسال هشدار آزمایشی</button>
+				<?php endif; ?>
+				<?php if ( '' !== $test_attempt ) : ?>
+					<span class="mobo-help">آخرین تست: <?php echo esc_html( $test_attempt . ( '' !== $test_label ? ' — ' . $test_label : '' ) ); ?></span>
 				<?php endif; ?>
 			</div>
+			<?php if ( ! empty( $wallet_status['testSmsLastError'] ) ) : ?>
+				<div class="mobo-message mobo-message-error"><strong>خطای آخرین تست:</strong> <?php echo esc_html( $wallet_status['testSmsLastError'] ); ?></div>
+			<?php endif; ?>
+			<?php if ( $wallet_test_ready ) : ?>
+				<div class="mobo-help">با الگو و گیرنده ذخیره‌شده فرستاده می‌شود و وضعیت هشدار واقعی را تغییر نمی‌دهد. پذیرفته شدن توسط سرویس پیامک به معنی رسیدن پیام به گوشی نیست.</div>
+			<?php else : ?>
+				<div class="mobo-help">برای ارسال آزمایشی، سرویس پیامک باید آماده باشد و گیرنده و الگوی هشدار ذخیره شده باشند.</div>
+			<?php endif; ?>
 		</div>
 		<?php
 	}
 
 	/**
-	 * Render one order-type SMS card.
+	 * Pattern editor: one "pattern code" field plus variable rows (name and a
+	 * value picked from the placeholder list, or free text). The saved option
+	 * keeps the same "pattern:CODE / name:value" text, built on save, so the
+	 * sending code is unchanged. With Persian WooCommerce SMS (service off) the
+	 * plain text box is used instead; a small script shows the right one.
 	 *
-	 * @param string $scenario Scenario key.
-	 * @param string $label Scenario label.
-	 * @param bool   $internal Built-in gateway active.
+	 * @param string $key      Option key of the template.
+	 * @param string $template Saved template text.
+	 * @param array  $tags     Tag => description allowed as a value.
 	 * @return void
 	 */
-	private function render_sms_scenario_box( $scenario, $label, $internal = false ) {
-		$scenario       = sanitize_key( $scenario );
-		$enabled_key    = 'mobo_core_sms_' . $scenario . '_enabled';
-		$recipients_key = 'mobo_core_sms_' . $scenario . '_recipients';
-		$template_key   = 'mobo_core_sms_' . $scenario . '_template';
-		$recipients     = (string) Mobo_Core_Settings::get( $recipients_key, '' );
-		$template       = (string) Mobo_Core_Settings::get( $template_key, '' );
-		$brand          = $this->brand();
-		$descriptions   = array(
-			'non_mobo'  => 'سفارش‌هایی که هیچ محصولی از ' . $brand . ' ندارند (فقط محصولات خود فروشگاه).',
-			'mobo_only' => 'سفارش‌هایی که همه محصولاتشان از ' . $brand . ' است.',
-			'mixed'     => 'سفارش‌هایی که هم محصول ' . $brand . ' و هم محصول خود فروشگاه دارند.',
+	private function render_sms_template_editor( $key, $template, $tags ) {
+		$template = (string) $template;
+		$code     = '';
+		$rows     = array();
+		$legacy   = false;
+		if ( '' !== trim( $template ) && class_exists( 'Mobo_Core_SMS_Gateway' ) ) {
+			$parsed = Mobo_Core_SMS_Gateway::parse_pattern_template( $template );
+			if ( is_wp_error( $parsed ) ) {
+				$legacy = true;
+			} else {
+				$code = (string) $parsed['code'];
+				foreach ( $parsed['vars'] as $name => $value ) {
+					$rows[] = array( (string) $name, (string) $value );
+				}
+			}
+		}
+		if ( empty( $rows ) ) {
+			$rows[] = array( '', '' );
+		}
+		?>
+		<div class="mobo-sms-editor" data-mobo-sms-mode="pattern">
+			<?php if ( $legacy ) : ?>
+				<input type="hidden" name="<?php echo esc_attr( $key . '_plegacy' ); ?>" value="1">
+				<div class="mobo-message mobo-message-warning">متن ذخیره‌شده شکل الگو ندارد (احتمالاً برای افزونه «پیامک حرفه‌ای ووکامرس» نوشته شده) و با این سرویس فرستاده نمی‌شود. کد الگو و متغیرها را وارد کنید. تا وقتی کد الگو را پر نکنید، متن قبلی دست نمی‌خورد.</div>
+			<?php endif; ?>
+			<div class="mobo-sms-code">
+				<label>کد الگو <input type="text" name="<?php echo esc_attr( $key . '_pcode' ); ?>" dir="ltr" placeholder="کد الگو در پنل" value="<?php echo esc_attr( $code ); ?>"></label>
+			</div>
+			<div data-mobo-sms-rows>
+				<?php foreach ( $rows as $row ) : ?>
+					<?php $this->render_sms_template_row( $key, $row[0], $row[1], $tags ); ?>
+				<?php endforeach; ?>
+			</div>
+			<button type="button" class="button button-small" data-mobo-sms-add>+ افزودن متغیر</button>
+		</div>
+		<div data-mobo-sms-mode="text">
+			<textarea name="<?php echo esc_attr( $key ); ?>" rows="4" dir="auto" style="width:100%;"><?php echo esc_textarea( $template ); ?></textarea>
+			<div class="mobo-help">متن ساده یا الگوی افزونه «پیامک حرفه‌ای ووکامرس».</div>
+		</div>
+		<?php
+	}
+
+	/**
+	 * One variable row of the pattern editor.
+	 *
+	 * @param string $key   Option key of the template.
+	 * @param string $name  Variable name.
+	 * @param string $value Saved value (one placeholder, or free text).
+	 * @param array  $tags  Tag => description.
+	 * @return void
+	 */
+	private function render_sms_template_row( $key, $name, $value, $tags ) {
+		$custom = '' !== $value && ! isset( $tags[ $value ] );
+		?>
+		<div class="mobo-sms-var" data-mobo-sms-row>
+			<input type="text" class="mobo-sms-var-name" name="<?php echo esc_attr( $key . '_pname[]' ); ?>" dir="ltr" placeholder="نام متغیر" aria-label="نام متغیر" value="<?php echo esc_attr( $name ); ?>">
+			<select name="<?php echo esc_attr( $key . '_pval[]' ); ?>" aria-label="مقدار" data-mobo-sms-val>
+				<?php foreach ( $tags as $tag => $description ) : ?>
+					<option value="<?php echo esc_attr( $tag ); ?>" <?php selected( $custom ? '' : $value, $tag ); ?>><?php echo esc_html( $description ); ?></option>
+				<?php endforeach; ?>
+				<option value="__custom" <?php selected( $custom ? '__custom' : '', '__custom' ); ?>>متن دلخواه…</option>
+			</select>
+			<input type="text" class="mobo-sms-var-custom" name="<?php echo esc_attr( $key . '_pcustom[]' ); ?>" dir="auto" placeholder="متن، یا ترکیب شورت‌کدها" aria-label="متن دلخواه" value="<?php echo esc_attr( $custom ? $value : '' ); ?>" data-mobo-sms-custom>
+			<button type="button" class="button-link" data-mobo-sms-remove aria-label="حذف متغیر">حذف</button>
+		</div>
+		<?php
+	}
+
+	/**
+	 * Recipients as one line for a text input (older values may use new lines).
+	 *
+	 * @param string $raw Saved recipients.
+	 * @return string
+	 */
+	private function sms_recipients_for_input( $raw ) {
+		$parts = array_filter( array_map( 'trim', preg_split( '/[\r\n]+/', (string) $raw ) ), 'strlen' );
+		return implode( ', ', $parts );
+	}
+
+	/**
+	 * Card 4: the guide, closed by default.
+	 *
+	 * @param bool  $internal    Built-in service saved.
+	 * @param array $order_tags  Tag => description.
+	 * @param array $wallet_tags Tag => description.
+	 * @return void
+	 */
+	private function render_sms_template_guide( $internal, $order_tags, $wallet_tags ) {
+		$rules = array(
+			'kavenegar'    => 'کاوه‌نگار: کد الگو همان نام الگو در پنل است. نام متغیرها فقط token، token2 و token3 (بدون فاصله)، token10 (تا ۵ فاصله) و token20 (تا ۸ فاصله) است و token اجباری است؛ برای نام کامل یا نام اتصال از token10 یا token20 استفاده کنید.',
+			'smsir'        => 'sms.ir: کد الگو شناسه عددی قالب است. نام متغیر همان نام داخل قالب بدون # است. هر مقدار حداکثر ۲۵ کاراکتر است.',
+			'ippanel_edge' => 'IPPanel Edge: کد الگو و نام متغیرها همان‌هایی است که در پنل برای الگو تعریف کرده‌اید.',
+			'melipayamak'  => 'ملی پیامک: کد الگو عدد (bodyId) الگو است. نام متغیرها مهم نیست (مثلاً v1، v2) ولی ترتیب ردیف‌ها باید همان ترتیب متغیرها در الگو باشد. مقدار نباید «;» داشته باشد.',
+			'farazsms'     => 'فراز اس‌ام‌اس: کد الگو و نام متغیرها همان‌هایی است که در پنل فراز برای الگو تعریف کرده‌اید (فقط حروف انگلیسی، عدد و _).',
 		);
 		?>
 		<div class="mobo-card mobo-card-wide">
-			<div class="mobo-card-head">
-				<h2><?php echo esc_html( $label ); ?></h2>
-				<p><?php echo esc_html( isset( $descriptions[ $scenario ] ) ? $descriptions[ $scenario ] : '' ); ?></p>
-			</div>
-
-			<?php $this->bool_field( 'ارسال پیامک برای این نوع سفارش', $enabled_key, false, '', 'وقتی روشن است، گیرنده و Template هر دو باید پر باشند.' ); ?>
-
-			<div class="mobo-field mobo-field-full">
-				<label for="<?php echo esc_attr( $recipients_key ); ?>">شماره گیرنده</label>
-				<textarea id="<?php echo esc_attr( $recipients_key ); ?>" name="<?php echo esc_attr( $recipients_key ); ?>" rows="3" dir="ltr" style="text-align:left;"><?php echo esc_textarea( $recipients ); ?></textarea>
-				<div class="mobo-help">شماره ثابت (مثل <code dir="ltr">09123456789</code>) یا <code dir="ltr">{customer_mobile}</code> برای موبایل مشتری. چند شماره را با کاما یا خط جدید جدا کنید؛ به هر شماره یک پیامک جدا فرستاده می‌شود.</div>
-			</div>
-
-			<div class="mobo-field mobo-field-full">
-				<label for="<?php echo esc_attr( $template_key ); ?>">Template پیامک</label>
-				<textarea id="<?php echo esc_attr( $template_key ); ?>" name="<?php echo esc_attr( $template_key ); ?>" rows="6" dir="auto"><?php echo esc_textarea( $template ); ?></textarea>
-				<div class="mobo-help">
-					<?php if ( $internal ) : ?>
-						فقط الگو: خط اول <code dir="ltr">pattern:کد الگو</code> و هر خط بعد <code dir="ltr">نام متغیر:مقدار</code>. نمونه و شورت‌کدها در «راهنمای Template» پایین همین صفحه است.
-					<?php else : ?>
-						متن ساده یا الگوی افزونه «پیامک حرفه‌ای ووکامرس». نمونه و شورت‌کدها در «راهنمای Template» پایین همین صفحه است.
-					<?php endif; ?>
+			<details>
+				<summary><strong>راهنمای الگو و شورت‌کدها</strong></summary>
+				<div data-mobo-sms-mode="pattern">
+					<p>متن پیامک در پنل سرویس پیامک به‌عنوان الگو تعریف و تأیید می‌شود. اینجا کد الگو را می‌نویسید و برای هر متغیر الگو، مقدارش را از فهرست انتخاب می‌کنید. با «متن دلخواه» می‌توانید متن ثابت یا ترکیب چند شورت‌کد (مثل <code dir="ltr">{first_name} {last_name}</code>) بنویسید. مقدار خالی به‌صورت «-» فرستاده می‌شود.</p>
+					<?php foreach ( $rules as $key => $rule ) : ?>
+						<div class="mobo-message mobo-message-info" data-mobo-sms-providers="<?php echo esc_attr( $key ); ?>"><?php echo esc_html( $rule ); ?></div>
+					<?php endforeach; ?>
+					<p>اگر مقداری را سرویس نپذیرد یا شورت‌کد ناشناخته باشد، پیامک فرستاده نمی‌شود و دلیلش در یادداشت سفارش (یا نتیجه ارسال آزمایشی) می‌آید.</p>
 				</div>
-			</div>
+				<div data-mobo-sms-mode="text">
+					<p>با افزونه «پیامک حرفه‌ای ووکامرس» متن ساده یا الگوی همان افزونه را بنویسید. شورت‌کدهای سفارش آن افزونه (مثل <code dir="ltr">{order_id}</code>، <code dir="ltr">{price}</code> و <code dir="ltr">{phone}</code>) را خود افزونه جایگزین می‌کند. نمونه الگو:</p>
+					<pre dir="ltr" style="text-align:left;">pattern:12345
+order_id:{order_id}
+price:{price}
+type:{mobo_order_type_label}</pre>
+				</div>
+				<table class="widefat striped" style="margin-top:12px;">
+					<thead><tr><th>شورت‌کد پیامک سفارش</th><th>مقدار</th></tr></thead>
+					<tbody>
+						<?php foreach ( $order_tags as $tag => $description ) : ?>
+							<tr><td><code dir="ltr"><?php echo esc_html( $tag ); ?></code></td><td><?php echo esc_html( $description ); ?></td></tr>
+						<?php endforeach; ?>
+					</tbody>
+				</table>
+				<table class="widefat striped" style="margin-top:12px;">
+					<thead><tr><th>شورت‌کد هشدار کیف پول</th><th>مقدار</th></tr></thead>
+					<tbody>
+						<?php foreach ( $wallet_tags as $tag => $description ) : ?>
+							<tr><td><code dir="ltr"><?php echo esc_html( $tag ); ?></code></td><td><?php echo esc_html( $description ); ?></td></tr>
+						<?php endforeach; ?>
+					</tbody>
+				</table>
+				<div class="mobo-help" style="margin-top:8px;">در گیرنده پیامک سفارش، <code dir="ltr">{customer_mobile}</code> یعنی موبایل مشتری از آدرس صورتحساب. با افزونه «پیامک حرفه‌ای ووکامرس»، شورت‌کدهای عمومی سفارش را خود آن افزونه جایگزین می‌کند.</div>
+			</details>
 		</div>
+		<?php
+	}
+
+	/**
+	 * Page script: show only the fields of the selected service, switch the
+	 * template editor (pattern rows / plain text) with the service, add and
+	 * remove variable rows, show the free-text box only for "متن دلخواه".
+	 * Without JavaScript every field stays visible and still saves correctly.
+	 *
+	 * @return void
+	 */
+	private function render_sms_page_script() {
+		?>
+		<script>
+		( function () {
+			var select = document.getElementById( 'mobo_core_sms_gateway_provider' );
+			function updateCustom( row ) {
+				var val = row.querySelector( '[data-mobo-sms-val]' );
+				var custom = row.querySelector( '[data-mobo-sms-custom]' );
+				if ( val && custom ) {
+					custom.style.display = '__custom' === val.value ? '' : 'none';
+				}
+			}
+			function update() {
+				var value = select ? select.value : '';
+				document.querySelectorAll( '[data-mobo-sms-providers]' ).forEach( function ( el ) {
+					var list = ( el.getAttribute( 'data-mobo-sms-providers' ) || '' ).split( ' ' );
+					el.style.display = ( '' !== value && -1 !== list.indexOf( value ) ) ? '' : 'none';
+				} );
+				document.querySelectorAll( '[data-mobo-sms-mode]' ).forEach( function ( el ) {
+					var mode = el.getAttribute( 'data-mobo-sms-mode' );
+					el.style.display = ( '' !== value ? 'pattern' === mode : 'text' === mode ) ? '' : 'none';
+				} );
+			}
+			document.querySelectorAll( '[data-mobo-sms-row]' ).forEach( updateCustom );
+			document.addEventListener( 'change', function ( event ) {
+				if ( event.target && event.target.matches( '[data-mobo-sms-val]' ) ) {
+					updateCustom( event.target.closest( '[data-mobo-sms-row]' ) );
+				}
+			} );
+			document.addEventListener( 'click', function ( event ) {
+				var target = event.target;
+				if ( ! target || ! target.closest ) {
+					return;
+				}
+				var add = target.closest( '[data-mobo-sms-add]' );
+				if ( add ) {
+					var rows = add.parentNode.querySelector( '[data-mobo-sms-rows]' );
+					var last = rows ? rows.querySelector( '[data-mobo-sms-row]:last-child' ) : null;
+					if ( last ) {
+						var copy = last.cloneNode( true );
+						copy.querySelectorAll( 'input' ).forEach( function ( input ) { input.value = ''; } );
+						var val = copy.querySelector( '[data-mobo-sms-val]' );
+						if ( val ) { val.selectedIndex = 0; }
+						rows.appendChild( copy );
+						updateCustom( copy );
+					}
+					event.preventDefault();
+					return;
+				}
+				var remove = target.closest( '[data-mobo-sms-remove]' );
+				if ( remove ) {
+					var row = remove.closest( '[data-mobo-sms-row]' );
+					var list = row ? row.parentNode : null;
+					if ( list && list.querySelectorAll( '[data-mobo-sms-row]' ).length > 1 ) {
+						list.removeChild( row );
+					} else if ( row ) {
+						row.querySelectorAll( 'input' ).forEach( function ( input ) { input.value = ''; } );
+					}
+					event.preventDefault();
+				}
+			} );
+			if ( select ) {
+				select.addEventListener( 'change', update );
+			}
+			update();
+		} )();
+		</script>
 		<?php
 	}
 
@@ -10297,10 +10392,6 @@ https://source.example/products/test-product/
 		if ( isset( $_POST['mobo_core_wallet_alert_recipients'] ) ) {
 			$updates['mobo_core_wallet_alert_recipients'] = sanitize_textarea_field( wp_unslash( $_POST['mobo_core_wallet_alert_recipients'] ) );
 		}
-		if ( isset( $_POST['mobo_core_wallet_alert_template'] ) ) {
-			$updates['mobo_core_wallet_alert_template'] = sanitize_textarea_field( wp_unslash( $_POST['mobo_core_wallet_alert_template'] ) );
-		}
-
 		/* 10.34.88 built-in gateway (site-wide). An empty key field keeps the stored key. */
 		if ( class_exists( 'Mobo_Core_SMS_Gateway' ) ) {
 			if ( isset( $_POST['mobo_core_sms_gateway_provider'] ) ) {
@@ -10326,6 +10417,22 @@ https://source.example/products/test-product/
 			}
 		}
 
+		/*
+		 * 10.34.89: with a built-in service posted, templates come from the
+		 * pattern editor (code + variable rows) and are stored in the same
+		 * "pattern:CODE / name:value" text; otherwise from the plain text box.
+		 */
+		$pattern_mode = class_exists( 'Mobo_Core_SMS_Gateway' ) && ! empty( $updates[ Mobo_Core_SMS_Gateway::OPTION_PROVIDER ] );
+		$order_tags   = class_exists( 'Mobo_Core_SMS_Notifications' ) ? Mobo_Core_SMS_Notifications::internal_order_tag_help() : array();
+		$wallet_tags  = class_exists( 'Mobo_Core_SMS_Notifications' ) ? Mobo_Core_SMS_Notifications::internal_wallet_tag_help() : array();
+
+		$built = $pattern_mode ? $this->sms_pattern_template_from_post( 'mobo_core_wallet_alert_template', $wallet_tags ) : null;
+		if ( null !== $built ) {
+			$updates['mobo_core_wallet_alert_template'] = $built;
+		} elseif ( isset( $_POST['mobo_core_wallet_alert_template'] ) ) {
+			$updates['mobo_core_wallet_alert_template'] = sanitize_textarea_field( wp_unslash( $_POST['mobo_core_wallet_alert_template'] ) );
+		}
+
 		$scenarios = class_exists( 'Mobo_Core_SMS_Notifications' ) ? ( new Mobo_Core_SMS_Notifications() )->get_scenarios( $brand ) : array(
 			'non_mobo'  => 'سفارش بدون محصول ' . $brand,
 			'mobo_only' => 'سفارش فقط محصولات ' . $brand,
@@ -10344,7 +10451,10 @@ https://source.example/products/test-product/
 			if ( isset( $_POST[ $recipients_key ] ) ) {
 				$updates[ $recipients_key ] = sanitize_textarea_field( wp_unslash( $_POST[ $recipients_key ] ) );
 			}
-			if ( isset( $_POST[ $template_key ] ) ) {
+			$built = $pattern_mode ? $this->sms_pattern_template_from_post( $template_key, $order_tags ) : null;
+			if ( null !== $built ) {
+				$updates[ $template_key ] = $built;
+			} elseif ( isset( $_POST[ $template_key ] ) ) {
 				$updates[ $template_key ] = sanitize_textarea_field( wp_unslash( $_POST[ $template_key ] ) );
 			}
 		}
@@ -10375,22 +10485,22 @@ https://source.example/products/test-product/
 				$recipients = trim( (string) Mobo_Core_Settings::get( 'mobo_core_sms_' . $scenario . '_recipients', '' ) );
 				$template   = trim( (string) Mobo_Core_Settings::get( 'mobo_core_sms_' . $scenario . '_template', '' ) );
 				if ( '' === $recipients || '' === $template ) {
-					$warnings[] = 'سناریوی «' . sanitize_text_field( (string) $label ) . '» فعال است اما گیرنده یا Template کامل نیست.';
+					$warnings[] = 'پیامک «' . sanitize_text_field( (string) $label ) . '» روشن است ولی گیرنده یا الگوی آن کامل نیست.';
 				}
 			}
 			if ( 0 === $enabled_count ) {
-				$warnings[] = 'master پیامک سفارش روشن است اما هیچ سناریوی سفارشی فعال نیست.';
+				$warnings[] = 'پیامک سفارش روشن است ولی هیچ نوع سفارشی روشن نیست.';
 			}
 		}
 
 		if ( Mobo_Core_Settings::enabled( 'mobo_core_wallet_alert_enabled', '0' ) ) {
 			if ( '' === trim( (string) Mobo_Core_Settings::get( 'mobo_core_wallet_alert_recipients', '' ) ) || '' === trim( (string) Mobo_Core_Settings::get( 'mobo_core_wallet_alert_template', '' ) ) ) {
-				$warnings[] = 'هشدار کیف پول روشن است اما گیرنده یا Template آن کامل نیست.';
+				$warnings[] = 'هشدار کیف پول روشن است ولی گیرنده یا الگوی آن کامل نیست.';
 			}
 			if ( class_exists( 'Mobo_Core_Wallet_Alert' ) && ! Mobo_Core_Wallet_Alert::is_wallet_supported_for_current_connection() ) {
-				$warnings[] = 'Provider انتخاب‌شده قابلیت خواندن موجودی کیف پول را ارائه نمی‌کند.';
+				$warnings[] = $brand . ' برای این اتصال امکان خواندن موجودی کیف پول را ندارد؛ هشدار کیف پول کار نمی‌کند.';
 			} elseif ( class_exists( 'Mobo_Core_Wallet_Alert' ) && ! Mobo_Core_Wallet_Alert::is_wallet_runtime_ready_for_current_connection() ) {
-				$warnings[] = 'Connection انتخاب‌شده هنوز برای runtime فعال/provisioned/ownership-ready نیست.';
+				$warnings[] = 'این اتصال هنوز کامل فعال نشده است؛ هشدار کیف پول تا آماده شدن اتصال کار نمی‌کند.';
 			}
 		}
 
@@ -10402,7 +10512,7 @@ https://source.example/products/test-product/
 		if ( ( Mobo_Core_Settings::enabled( 'mobo_core_sms_notifications_enabled', '0' ) || Mobo_Core_Settings::enabled( 'mobo_core_wallet_alert_enabled', '0' ) ) && empty( $transport['available'] ) ) {
 			$warnings[] = ! empty( $transport['internal'] )
 				? (string) $transport['message']
-				: 'API افزونه Persian WooCommerce SMS در دسترس نیست؛ تنظیمات ذخیره شده‌اند اما ارسال فعلاً انجام نمی‌شود.';
+				: 'افزونه «پیامک حرفه‌ای ووکامرس» در دسترس نیست؛ تنظیمات ذخیره شد ولی فعلاً پیامکی فرستاده نمی‌شود. آن افزونه را فعال کنید یا در «سرویس پیامک» یک سرویس انتخاب کنید.';
 		}
 		if ( ! empty( $transport['internal'] ) && class_exists( 'Mobo_Core_SMS_Gateway' ) && class_exists( 'Mobo_Core_SMS_Notifications' ) ) {
 			/* Only the pattern format is checked here (no send, no network). */
@@ -10425,12 +10535,70 @@ https://source.example/products/test-product/
 				}
 				$parsed = Mobo_Core_SMS_Gateway::parse_pattern_template( $template );
 				if ( is_wp_error( $parsed ) ) {
-					$warnings[] = 'Template «' . $label . '» برای سرویس داخلی معتبر نیست: ' . $parsed->get_error_message();
+					$warnings[] = 'الگوی «' . $label . '» کامل نیست: ' . $parsed->get_error_message();
 				}
 			}
 		}
 
 		return array( 'warnings' => array_values( array_unique( $warnings ) ) );
+	}
+
+	/**
+	 * Build the stored "pattern:CODE / name:value" text from the pattern
+	 * editor fields of one template. Rows without a name are skipped; a value
+	 * is either one allowed placeholder or the free text of that row.
+	 *
+	 * @param string $key          Option key of the template.
+	 * @param array  $allowed_tags Tag => description.
+	 * @return string|null Null when the editor was not posted, or when it is
+	 *                     empty over an older non-pattern text (kept as is).
+	 */
+	private function sms_pattern_template_from_post( $key, $allowed_tags ) {
+		if ( ! isset( $_POST[ $key . '_pcode' ] ) || ! is_scalar( $_POST[ $key . '_pcode' ] ) ) {
+			return null;
+		}
+		$code    = trim( sanitize_text_field( (string) wp_unslash( $_POST[ $key . '_pcode' ] ) ) );
+		$names   = $this->sms_posted_list( $key . '_pname' );
+		$values  = $this->sms_posted_list( $key . '_pval' );
+		$customs = $this->sms_posted_list( $key . '_pcustom' );
+		$lines   = array();
+		if ( '' !== $code ) {
+			$lines[] = 'pattern:' . $code;
+		}
+		foreach ( $names as $i => $name ) {
+			$name = trim( str_replace( ':', '', sanitize_text_field( $name ) ) );
+			if ( '' === $name ) {
+				continue;
+			}
+			$picked = isset( $values[ $i ] ) ? $values[ $i ] : '';
+			if ( '__custom' === $picked ) {
+				$value = trim( sanitize_text_field( isset( $customs[ $i ] ) ? $customs[ $i ] : '' ) );
+			} elseif ( isset( $allowed_tags[ $picked ] ) ) {
+				$value = $picked;
+			} else {
+				$value = '';
+			}
+			$lines[] = $name . ':' . $value;
+		}
+		if ( '' === $code && ! empty( $_POST[ $key . '_plegacy' ] ) ) {
+			return null;
+		}
+		return implode( "\n", $lines );
+	}
+
+	/**
+	 * A posted array field as a list of strings (anything else is dropped).
+	 *
+	 * @param string $field POST field name without [].
+	 * @return array
+	 */
+	private function sms_posted_list( $field ) {
+		$raw = isset( $_POST[ $field ] ) ? wp_unslash( $_POST[ $field ] ) : array();
+		$out = array();
+		foreach ( is_array( $raw ) ? array_values( $raw ) : array() as $item ) {
+			$out[] = is_scalar( $item ) ? (string) $item : '';
+		}
+		return $out;
 	}
 
 

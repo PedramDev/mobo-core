@@ -7,7 +7,7 @@ Requires PHP: 7.4
 Requires Plugins: woocommerce
 WC requires at least: 8.2
 WC tested up to: 10.9
-Stable tag: 10.34.88
+Stable tag: 10.34.89
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -144,6 +144,11 @@ Yes. Legacy installations should run one full Repair so product maps, image queu
 Mobo Core always clears WooCommerce product transients, WordPress post/object caches, and the changed product URL. The site administrator can configure deferred archive cache invalidation for product-category/tag archives, Shop, and Home from the Product settings tab. New installations default to a 15-minute batching window; archive invalidation can still be disabled explicitly. LiteSpeed Cache, WP Rocket, W3 Total Cache, and WP Super Cache are handled through their targeted APIs when available; custom integrations can opt in through the warmup filter. Mobo Core does not call wp_cache_flush(), rocket_clean_domain(), litespeed_purge_all, or another full-site purge. Since 10.33.16.2, after a successful targeted page-cache purge, only the current product permalink is queued for an anonymous GET warmup by the real Mobo cron. Category, tag, Shop, Home, and old permalinks are not preloaded by this warmup queue.
 
 == Changelog ==
+
+= 10.34.89 =
+* SMS tab simplified (owner request): one status bar and four cards (service, order SMS, wallet alert, guide). Order types are rows of one table, the test send sits under it, and the wallet status, re-arm and test buttons sit in the wallet card. The guide is closed by default.
+* Pattern editor: a «کد الگو» field plus variable rows, where each value is picked from the placeholder list or typed as free text. Nothing to type in `pattern:` form any more; saved templates open in the editor as they are, and the sending code is unchanged.
+* Clearer save warnings and error messages, without technical words.
 
 = 10.34.88 =
 * Order SMS and the wallet low-balance SMS can now be sent without the Persian WooCommerce SMS plugin. A new «سرویس ارسال پیامک» card in the SMS tab supports pattern sends through کاوه‌نگار, sms.ir, IPPanel Edge, ملی پیامک and فراز اس‌ام‌اس. When a service is selected there it is always used; when it is off, Persian WooCommerce SMS is used as before.
