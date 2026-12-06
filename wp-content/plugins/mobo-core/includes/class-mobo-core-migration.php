@@ -209,6 +209,7 @@ class Mobo_Core_Migration {
 		self::apply_103467_variant_checkpoint_order_residue_finalization_schedule( $previous_version );
 		self::apply_103473_post_upgrade_convergence_recovery_schedule( $previous_version );
 		self::apply_103479_simple_identity_repair_schedule( $previous_version );
+		self::apply_103490_legacy_stock_repair_schedule( $previous_version );
 		self::maybe_mark_legacy_repair_required( '' );
 		self::seed_product_map_from_legacy_meta();
 		$operational_meta_ready = self::migrate_103394_operational_postmeta_retirement();
@@ -361,6 +362,7 @@ class Mobo_Core_Migration {
 		self::apply_103467_variant_checkpoint_order_residue_finalization_schedule( $current );
 		self::apply_103473_post_upgrade_convergence_recovery_schedule( $current );
 		self::apply_103479_simple_identity_repair_schedule( $current );
+		self::apply_103490_legacy_stock_repair_schedule( $current );
 		self::maybe_mark_legacy_repair_required( $current );
 		if ( self::pass_deadline_reached() ) { return; }
 		self::seed_product_map_from_legacy_meta();
@@ -1379,6 +1381,7 @@ class Mobo_Core_Migration {
 			'singletonCursor' => absint( get_option( 'mobo_core_103454_singleton_meta_dedupe_cursor', 0 ) ),
 			'simpleIdentityPending' => '1' === (string) get_option( 'mobo_core_103479_simple_identity_repair_pending', '0' ),
 			'simpleIdentityState' => get_option( 'mobo_core_103479_simple_identity_repair_state', array() ),
+			'legacyStock' => class_exists( 'Mobo_Core_Legacy_Stock_Repair' ) ? Mobo_Core_Legacy_Stock_Repair::summary() : array(),
 			'marked' => class_exists( 'Mobo_Core_Migration_Quarantine' ) ? Mobo_Core_Migration_Quarantine::count() : 0,
 		) );
 		if ( class_exists( 'Mobo_Core_Storage_Backfill' ) && method_exists( 'Mobo_Core_Storage_Backfill', 'progress_state' ) ) {
@@ -5863,6 +5866,20 @@ class Mobo_Core_Migration {
 	private static function apply_103479_simple_identity_repair_schedule( $previous_version ) {
 		if ( class_exists( 'Mobo_Core_Simple_Identity_Repair' ) ) {
 			Mobo_Core_Simple_Identity_Repair::schedule( $previous_version );
+		}
+	}
+
+	/**
+	 * 10.34.90: arm the legacy "empty stock" repair (Mobo_Core_Legacy_Stock_Repair)
+	 * for upgrades from an older build. It runs from the real cron runner after the
+	 * stamp and the release repairs; it is not a deferred release repair.
+	 *
+	 * @param string $previous_version Previously stored plugin DB version.
+	 * @return void
+	 */
+	private static function apply_103490_legacy_stock_repair_schedule( $previous_version ) {
+		if ( class_exists( 'Mobo_Core_Legacy_Stock_Repair' ) ) {
+			Mobo_Core_Legacy_Stock_Repair::schedule( $previous_version );
 		}
 	}
 

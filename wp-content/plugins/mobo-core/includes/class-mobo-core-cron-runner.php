@@ -1242,6 +1242,22 @@ class Mobo_Core_Cron_Runner {
 		}
 
 		/*
+		 * 10.34.90: one-time legacy "empty stock" repair - asks the Backend for full
+		 * snapshots of products still carrying the old unlimited state, a few at a
+		 * time (self-throttled, option-gated no-op once done; never writes stock).
+		 */
+		if ( ! $lock_lost && ! $upgrade_paused && class_exists( 'Mobo_Core_Legacy_Stock_Repair' ) && Mobo_Core_Legacy_Stock_Repair::due()
+			&& $this->has_time_remaining( $deadline, (float) $config['safetyMarginSeconds'] + 2.0 ) ) {
+			self::set_stage( 'legacy-stock-repair' );
+			try {
+				$aggregate['legacyStockRepair'] = Mobo_Core_Legacy_Stock_Repair::maybe_tick();
+			} catch ( Throwable $e ) {
+				$aggregate['legacyStockRepair'] = $this->exception_result( 'legacy-stock-repair-exception', $e );
+			}
+			self::set_stage( 'runner-tail' );
+		}
+
+		/*
 		 * Backfill maintenance: the one-time cleanup / heal continue after the
 		 * version is stamped, and gone exclusions are pruned without an admin page
 		 * view. Option-gated no-ops once done; leftover budget only.

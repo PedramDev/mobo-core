@@ -7,7 +7,7 @@ Requires PHP: 7.4
 Requires Plugins: woocommerce
 WC requires at least: 8.2
 WC tested up to: 10.9
-Stable tag: 10.34.89
+Stable tag: 10.34.90
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -144,6 +144,11 @@ Yes. Legacy installations should run one full Repair so product maps, image queu
 Mobo Core always clears WooCommerce product transients, WordPress post/object caches, and the changed product URL. The site administrator can configure deferred archive cache invalidation for product-category/tag archives, Shop, and Home from the Product settings tab. New installations default to a 15-minute batching window; archive invalidation can still be disabled explicitly. LiteSpeed Cache, WP Rocket, W3 Total Cache, and WP Super Cache are handled through their targeted APIs when available; custom integrations can opt in through the warmup filter. Mobo Core does not call wp_cache_flush(), rocket_clean_domain(), litespeed_purge_all, or another full-site purge. Since 10.33.16.2, after a successful targeted page-cache purge, only the current product permalink is queued for an anonymous GET warmup by the real Mobo cron. Category, tag, Shop, Home, and old permalinks are not preloaded by this warmup queue.
 
 == Changelog ==
+
+= 10.34.90 =
+* Legacy stock fix: products and variations whose stock was saved by the old "empty stock = unlimited, in stock" rule stayed purchasable without limit even when the Source stock was 0. After the update the plugin finds them by itself and asks the Backend for a full snapshot of each product, about 50 at a time, so the Source number is applied. The plugin never changes stock itself.
+* Objects whose Source stock is still unknown after that are reported once (problem «legacy_stock_unknown»); nothing is blocked.
+* Runs once per site, from the real cron, after the update has finished. No WP-CLI is needed.
 
 = 10.34.89 =
 * SMS tab simplified (owner request): one status bar and four cards (service, order SMS, wallet alert, guide). Order types are rows of one table, the test send sits under it, and the wallet status, re-arm and test buttons sit in the wallet card. The guide is closed by default.
