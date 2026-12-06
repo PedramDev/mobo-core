@@ -7947,7 +7947,7 @@ class Mobo_Core_Product_Sync {
 					throw new RuntimeException( 'Invalid Mobo stock payload for product.' );
 				}
 			} elseif ( $is_new_product ) {
-				$this->apply_api_stock( $product, null );
+				$this->apply_api_stock( $product, null, false );
 			}
 		}
 
@@ -8425,7 +8425,7 @@ class Mobo_Core_Product_Sync {
 
 				$this->apply_api_stock( $variation, $stock_value );
 			} elseif ( $is_new_variation ) {
-				$this->apply_api_stock( $variation, null );
+				$this->apply_api_stock( $variation, null, false );
 			}
 		}
 
@@ -9420,11 +9420,10 @@ class Mobo_Core_Product_Sync {
 			if ( null === $normalized ) {
 				return false;
 			}
-		} elseif ( ! $this->product_has_known_stock_state( $product ) ) {
-			return false;
 		}
 
-		$natural = Mobo_Core_Stock_Policy::natural_state( $normalized, true, $this->current_natural_stock_state( $product ) );
+		/* Every caller passes a PRESENT stock field: null/'' is unlimited (10.34.91). */
+		$natural = Mobo_Core_Stock_Policy::natural_state( $normalized, true, $this->current_natural_stock_state( $product ), null === $normalized );
 		$blocked = Mobo_Core_Source_Visibility::is_blocked( $product );
 		$stored  = Mobo_Core_Source_Visibility::stored_natural_stock( $product );
 		if ( $blocked ? ( null === $stored || Mobo_Core_Stock_Policy::normalize_state( $natural ) !== $stored ) : null !== $stored ) {
@@ -10809,9 +10808,9 @@ class Mobo_Core_Product_Sync {
 			$stock_present = false;
 			$stock_value   = $this->get_stock_value_from_payload( $variant_data, $stock_present );
 			/* Portal exposes stock as a nullable integer. An explicit JSON null is not a
-			 * malformed value; it means stock is unspecified and must follow the same
-			 * semantics already implemented by apply_api_stock( null ). Only non-empty
-			 * values that cannot be normalized are rejected fail-closed. */
+			 * malformed value; it means UNLIMITED (Portal D3, 10.34.91) and follows
+			 * apply_api_stock( null ). Only non-empty values that cannot be normalized
+			 * are rejected fail-closed. */
 			if ( $stock_present && ! $this->is_valid_api_stock_payload_value( $stock_value ) ) {
 				return new WP_Error( 'mobo_core_simple_stock_invalid', 'Simple Mobo product stock is present but invalid.' );
 			}
@@ -10862,7 +10861,7 @@ class Mobo_Core_Product_Sync {
 					return new WP_Error( 'mobo_core_simple_stock_invalid', 'Simple Mobo product stock is present but invalid.' );
 				}
 			} elseif ( ! $was_mapped ) {
-				$this->apply_api_stock( $product, null );
+				$this->apply_api_stock( $product, null, false );
 			}
 		}
 
@@ -11644,15 +11643,26 @@ class Mobo_Core_Product_Sync {
 		return (int) $digits;
 	}
 
-	private function apply_api_stock( $product, $stock ) {
+	/**
+	 * @param WC_Product $product Product or variation.
+	 * @param mixed      $stock   Source stock value.
+	 * @param bool       $present Whether the payload carried a stock field. A present
+	 *                            null (or '') is UNLIMITED (Portal D3, 10.34.91); an
+	 *                            absent field is unknown.
+	 * @return bool
+	 */
+	private function apply_api_stock( $product, $stock, $present = true ) {
 		if ( ! $product instanceof WC_Product ) {
 			return false;
 		}
 
 		/* A2-4: product-level stock never lands on a variable parent; it is made
-		 * unmanaged and its status follows the variations on save. */
+		 * unmanaged and its status follows the variations on save. A stock source tag
+		 * left on the parent by an older build (e.g. api-empty-stock) means nothing
+		 * there and is removed (10.34.91). */
 		if ( $product->is_type( 'variable' ) ) {
 			Mobo_Core_Source_Visibility::make_variable_parent_unmanaged( $product );
+			$this->delete_product_meta_if_present( $product, '_mobo_stock_update_source' );
 			return true;
 		}
 
@@ -11678,9 +11688,10 @@ class Mobo_Core_Product_Sync {
 		 * stock with backorders 'no'; unknown stock never makes a NEW object purchasable
 		 * and keeps the last known state of an existing one; a Source-hidden/inactive
 		 * object is persisted out of stock while its Source state is remembered. */
-		$natural = Mobo_Core_Stock_Policy::natural_state( $stock_quantity, $this->product_has_known_stock_state( $product ), $this->current_natural_stock_state( $product ) );
-		$blocked = Mobo_Core_Source_Visibility::is_blocked( $product );
-		$changed = Mobo_Core_Source_Visibility::set_stock_props( $product, Mobo_Core_Stock_Policy::persisted_state( $natural, $blocked ) );
+		$unlimited = (bool) $present && ( null === $stock || '' === $stock );
+		$natural   = Mobo_Core_Stock_Policy::natural_state( $stock_quantity, $this->product_has_known_stock_state( $product ), $this->current_natural_stock_state( $product ), $unlimited );
+		$blocked   = Mobo_Core_Source_Visibility::is_blocked( $product );
+		$changed   = Mobo_Core_Source_Visibility::set_stock_props( $product, Mobo_Core_Stock_Policy::persisted_state( $natural, $blocked ) );
 		if ( $blocked ) {
 			$changed = Mobo_Core_Source_Visibility::remember_natural_stock( $product, $natural ) || $changed;
 		} else {

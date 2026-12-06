@@ -77,11 +77,15 @@ class T_WPDB {
 			return null;
 		}
 		$this->last_error = '';
-		$src = $this->src_key( $sql );
-		$out = array();
+		$src  = $this->src_key( $sql );
+		$out  = array();
+		$tags = array();
+		if ( preg_match( '/m\.meta_value IN \(([^)]*)\)/', $sql, $t ) ) {
+			$tags = array_map( function ( $s ) { return trim( $s, " '" ); }, explode( ',', $t[1] ) );
+		}
 		if ( preg_match( '/t\.pid>(\d+) ORDER BY t\.pid ASC LIMIT (\d+)/', $sql, $m ) ) {
 			foreach ( $GLOBALS['t_objects'] as $id => $o ) {
-				if ( ( $o[ $src ] ?? '' ) !== 'api-empty-stock' ) {
+				if ( ! in_array( $o[ $src ] ?? '', $tags, true ) ) {
 					continue;
 				}
 				$pid = 'product_variation' === $o['type'] ? $o['parent'] : $id;
@@ -92,15 +96,27 @@ class T_WPDB {
 			ksort( $out );
 			return array_map( 'strval', array_slice( array_values( $out ), 0, (int) $m[2] ) );
 		}
-		if ( false !== strpos( $sql, "meta_key='_manage_stock'" ) ) {
+		if ( false !== strpos( $sql, 'NOT EXISTS' ) ) {
 			foreach ( $GLOBALS['t_objects'] as $id => $o ) {
-				if ( in_array( $o[ $src ] ?? '', array( 'api-empty-stock', 'api-unknown-stock-kept' ), true ) && 'yes' !== $o['manage'] && 'instock' === $o['stock'] && 'trash' !== $o['status'] ) {
-					$out[] = (string) $id;
+				if ( ! in_array( $o[ $src ] ?? '', $tags, true ) || in_array( $o['status'], array( 'trash', 'auto-draft' ), true ) ) {
+					continue;
 				}
+				if ( 'product' === $o['type'] && self::has_children( $id ) ) {
+					continue;
+				}
+				$out[] = (string) $id;
 			}
 			return $out;
 		}
 		return array();
+	}
+	private static function has_children( $id ) {
+		foreach ( $GLOBALS['t_objects'] as $o ) {
+			if ( 'product_variation' === $o['type'] && $o['parent'] === $id ) {
+				return true;
+			}
+		}
+		return false;
 	}
 	public function get_var( $sql ) {
 		if ( preg_match( "/FROM wp_mobo_products WHERE woo_product_id = (\\d+)/", $sql, $m ) ) {
@@ -138,23 +154,42 @@ function answer_all() {
 	$GLOBALS['t_options']['mobo_core_delta_full_snapshot_requests'] = $req;
 }
 
-// --- 1. scheduling
+// --- 1. scheduling (policy 2, 10.34.91)
 $L::schedule( '' );
 check( ! $L::due(), 'schedule: fresh install is not armed' );
+$L::schedule( '10.34.91' );
+check( ! $L::due(), 'schedule: 10.34.91 is not armed' );
 $L::schedule( '10.34.90' );
-check( ! $L::due(), 'schedule: 10.34.90 is not armed' );
-$L::schedule( '10.34.89' );
-check( $L::due(), 'schedule: upgrade from 10.34.89 is armed' );
+check( $L::due(), 'schedule: upgrade from 10.34.90 is armed' );
 $st = get_option( $L::STATE_OPTION );
-check( 'requesting' === $st['phase'] && 0 === $st['cursor'] && '10.34.89' === $st['from'], 'schedule: initial state' );
+check( 'requesting' === $st['phase'] && 0 === $st['cursor'] && '10.34.90' === $st['from'] && 2 === $st['policy'], 'schedule: initial state (policy 2)' );
 $GLOBALS['t_options'][ $L::STATE_OPTION ]['cursor'] = 7;
 $L::schedule( '10.33.95' );
-check( 7 === get_option( $L::STATE_OPTION )['cursor'], 'schedule: re-arming keeps the running state' );
-$GLOBALS['t_options'] = array();
-$GLOBALS['t_options'][ $L::RESULT_OPTION ] = array( 'completedAt' => 1 );
+check( 7 === get_option( $L::STATE_OPTION )['cursor'], 'schedule: a running policy-2 pass is left alone' );
+
+/* A 10.34.90 (policy 1) pass still running on the site. */
+$GLOBALS['t_options'] = array(
+	$L::PENDING_OPTION => '1',
+	$L::STATE_OPTION   => array( 'phase' => 'waiting', 'cursor' => 9000, 'open' => array( 'g1' => 5170 ), 'requested' => 135, 'answered' => 85, 'lastTickAt' => 123, 'scanDoneAt' => 456 ),
+);
+$L::schedule( '10.34.90' );
+$st = get_option( $L::STATE_OPTION );
+check( $L::due() && 2 === $st['policy'] && 'requesting' === $st['phase'] && 0 === $st['cursor'] && 0 === $st['lastTickAt'] && ! isset( $st['scanDoneAt'] ), 'schedule: running 10.34.90 pass switched to policy 2 from the start' );
+check( array( 'g1' => 5170 ) === $st['open'] && 135 === $st['requested'] && 85 === $st['answered'], 'schedule: open requests and counters kept' );
+
+/* A finished 10.34.90 (policy 1) pass: run again once, its report resolved. */
+$GLOBALS['t_options']  = array( $L::RESULT_OPTION => array( 'completedAt' => 1, 'stillUnknown' => 2656 ) );
+$GLOBALS['t_resolved'] = array();
+$L::schedule( '10.34.90' );
+check( $L::due() && 0 === get_option( $L::STATE_OPTION )['requested'] && 2 === get_option( $L::STATE_OPTION )['policy'], 'schedule: finished 10.34.90 pass re-armed (policy 2)' );
+check( array( array( 'legacy_stock_unknown', 'site' ) ) === $GLOBALS['t_resolved'], 'schedule: the 10.34.90 report (parents + unlimited counted) is resolved' );
+
+/* Finished under policy 2: never again. */
+$GLOBALS['t_options'] = array( $L::RESULT_OPTION => array( 'completedAt' => 1, 'policy' => 2 ) );
 $L::schedule( '10.34.80' );
-check( ! $L::due(), 'schedule: never armed again after it completed once' );
-$GLOBALS['t_options'] = array();
+check( ! $L::due(), 'schedule: never armed again after a policy-2 pass completed' );
+$GLOBALS['t_options']  = array();
+$GLOBALS['t_resolved'] = array();
 
 // --- 2. pure backpressure
 check( 50 === $L::free_slots( 0, 0 ), 'slots: empty window -> BATCH' );
@@ -202,6 +237,13 @@ $GLOBALS['t_objects'][5201] = array( 'type' => 'product_variation', 'parent' => 
 $GLOBALS['t_objects'][5300] = array( 'type' => 'product', 'parent' => 0, 'status' => 'publish', 'em' => '', 'manage' => 'yes', 'stock' => 'outofstock' );
 $GLOBALS['t_objects'][5301] = array( 'type' => 'product_variation', 'parent' => 5300, 'status' => 'publish', 'em' => 'api-stock', 'manage' => 'yes', 'stock' => 'outofstock' );
 $GLOBALS['t_guids'][5300]   = guid_of( 5300 );
+/* 10.34.75-10.34.90 "unknown" tags: a Source-unlimited simple product created out
+ * of stock, and a variation whose last state was kept. */
+$GLOBALS['t_objects'][6000] = array( 'type' => 'product', 'parent' => 0, 'status' => 'publish', 'em' => 'api-unknown-stock-new', 'manage' => 'no', 'stock' => 'outofstock' );
+$GLOBALS['t_guids'][6000]   = guid_of( 6000 );
+$GLOBALS['t_objects'][6100] = array( 'type' => 'product', 'parent' => 0, 'status' => 'publish', 'em' => '', 'manage' => 'no', 'stock' => 'instock' );
+$GLOBALS['t_objects'][6101] = array( 'type' => 'product_variation', 'parent' => 6100, 'status' => 'publish', 'em' => 'api-unknown-stock-kept', 'manage' => 'no', 'stock' => 'instock' );
+$GLOBALS['t_guids'][6100]   = guid_of( 6100 );
 
 $L::schedule( '10.34.89' );
 
@@ -249,11 +291,12 @@ foreach ( $big as $g => $row ) {
 }
 $GLOBALS['t_options']['mobo_core_delta_full_snapshot_requests'] = $big;
 
-/* Rest of the scan: 20 normal parents + 5000 (postmeta) + 5100 trash + 5200 no GUID. */
+/* Rest of the scan: 20 normal parents + 5000 (postmeta) + 5100 trash + 5200 no GUID + 6000 + 6100. */
 $L::tick( $now );
 $st = get_option( $L::STATE_OPTION );
 check( 'waiting' === $st['phase'], 'scan finished -> waiting' );
-check( 121 === $st['requested'], 'all 120 live parents with a GUID + the postmeta-only product requested' );
+check( 123 === $st['requested'], 'all 120 live parents + the postmeta-only product + the 2 "unknown" products requested' );
+check( isset( $R::requests()[ guid_of( 6000 ) ] ) && isset( $R::requests()[ guid_of( 6100 ) ] ), 'api-unknown-stock-new / -kept objects are candidates too (policy 2)' );
 check( isset( $R::requests()[ guid_of( 5000 ) ] ), 'legacy postmeta tag found (site not moved to custom tables)' );
 check( 1 === $st['skipped'], 'trashed parent skipped' );
 check( 1 === $st['noGuid'] && array( 5200 ) === $st['samplesNoGuid'], 'parent without GUID counted and sampled' );
@@ -262,12 +305,13 @@ $per = array();
 foreach ( $R::requests() as $g => $row ) {
 	$per[ $g ] = true;
 }
-check( 121 === count( $per ), 'one request per parent product (variations deduped)' );
+check( 123 === count( $per ), 'one request per parent product (variations deduped)' );
 
 /* Still waiting while requests are open. */
 check( 'waiting' === $L::tick( $now ), 'waiting while answers are pending' );
 
-/* Snapshots applied: most converge; 3 objects keep unknown stock. */
+/* Snapshots applied: most converge (a number, or null = unlimited); 2 objects are
+ * not refreshed, and a variable parent keeps an old tag (not counted). */
 answer_all();
 foreach ( $GLOBALS['t_objects'] as $oid => $o ) {
 	if ( 'api-empty-stock' === ( $o['em'] ?? '' ) || 'api-empty-stock' === ( $o['pm'] ?? '' ) ) {
@@ -277,6 +321,11 @@ foreach ( $GLOBALS['t_objects'] as $oid => $o ) {
 		$GLOBALS['t_objects'][ $oid ]['stock']  = 'outofstock';
 	}
 }
+foreach ( array( 6000, 6101 ) as $oid ) {
+	$GLOBALS['t_objects'][ $oid ]['em']    = 'api-unlimited-stock';
+	$GLOBALS['t_objects'][ $oid ]['stock'] = 'instock';
+}
+$GLOBALS['t_objects'][1000]['em'] = 'api-empty-stock'; /* variable parent: stock follows its variations */
 $GLOBALS['t_objects'][1001]['em'] = 'api-unknown-stock-kept';
 $GLOBALS['t_objects'][1001]['manage'] = 'no';
 $GLOBALS['t_objects'][1001]['stock'] = 'instock';
@@ -289,7 +338,8 @@ $GLOBALS['t_objects'][5101]['status'] = 'trash';
 check( 'complete' === $L::tick( $now ), 'complete after every answer' );
 check( ! $L::due() && false === get_option( $L::STATE_OPTION, false ), 'pending + state removed' );
 $res = get_option( $L::RESULT_OPTION );
-check( 2 === $res['stillUnknown'] && array( 1001, 5201 ) === $res['samples'], 'result: 2 objects still unknown + unlimited (kept and legacy tag)' );
+check( 2 === $res['stillUnknown'] && array( 1001, 5201 ) === $res['samples'], 'result: 2 objects not refreshed (kept and legacy tag); variable parent and unlimited ones not counted' );
+check( 2 === $res['policy'], 'result: stored with policy 2' );
 check( 1 === count( $GLOBALS['t_problems'] ) && 'legacy_stock_unknown' === $GLOBALS['t_problems'][0][0], 'report: one site-level problem recorded' );
 $pa = $GLOBALS['t_problems'][0][1];
 check( 'warn' === $pa['severity'] && 'preexisting' === $pa['origin'] && 2 === $pa['data']['count'], 'report: warn, preexisting, count 2 (report only)' );
@@ -320,6 +370,27 @@ check( false !== strpos( $cron, 'Mobo_Core_Legacy_Stock_Repair::maybe_tick()' ) 
 check( false !== strpos( $mig, "'legacyStock' => class_exists( 'Mobo_Core_Legacy_Stock_Repair' )" ), 'wiring: progress in migration diagnostics' );
 $src = file_get_contents( $base . 'class-mobo-core-legacy-stock-repair.php' );
 check( false === strpos( $src, 'set_stock' ) && false === strpos( $src, '_manage_stock\', ' ) && false === strpos( $src, 'update_post_meta' ), 'source: the repair has no stock write' );
+
+// --- 8. 10.34.91 policy: a Source null is unlimited (Portal D3, owner decision)
+$S = 'Mobo_Core_Stock_Policy';
+$n = $S::natural_state( null, false, array(), true );
+check( false === $n['manage'] && null === $n['qty'] && 'instock' === $n['status'] && 'api-unlimited-stock' === $n['source'], 'policy: Source null on a NEW object => unlimited, in stock' );
+$n = $S::natural_state( null, true, array( 'manage' => true, 'qty' => 0, 'status' => 'outofstock' ), true );
+check( false === $n['manage'] && 'instock' === $n['status'] && 'api-unlimited-stock' === $n['source'], 'policy: Source null on an EXISTING sold-out object => unlimited, in stock' );
+$n = $S::natural_state( 0, true, array(), true );
+check( true === $n['manage'] && 0 === $n['qty'] && 'outofstock' === $n['status'], 'policy: a number always wins (0 = out of stock)' );
+$n = $S::natural_state( null, false, array() );
+check( 'outofstock' === $n['status'] && 'api-unknown-stock-new' === $n['source'], 'policy: ABSENT field on a new object stays unknown => out of stock' );
+$n = $S::natural_state( null, true, array( 'manage' => true, 'qty' => 4, 'status' => 'instock' ) );
+check( 4 === $n['qty'] && 'api-unknown-stock-kept' === $n['source'], 'policy: ABSENT field on an existing object keeps the last state' );
+check( array( 'manage' => false, 'qty' => null, 'status' => 'outofstock' ) === $S::persisted_state( $S::natural_state( null, true, array(), true ), true ), 'policy: Source-hidden unlimited object is still persisted out of stock' );
+
+$ps = file_get_contents( $base . 'class-mobo-core-product-sync.php' );
+check( 3 === substr_count( $ps, 'apply_api_stock( $product, null, false )' ) + substr_count( $ps, 'apply_api_stock( $variation, null, false )' ), 'sync: the 3 absent-field paths pass present=false (unknown)' );
+check( 0 === preg_match( '/apply_api_stock\( \$[a-z]+, null \)/', $ps ), 'sync: no other call passes null as "absent"' );
+check( false !== strpos( $ps, "\$unlimited = (bool) \$present && ( null === \$stock || '' === \$stock );" ), 'sync: a present null/empty stock is unlimited' );
+check( false !== strpos( $ps, 'null === $normalized );' ), 'sync: read-side convergence uses the same unlimited rule' );
+check( false !== strpos( $ps, "make_variable_parent_unmanaged( \$product );\n\t\t\t\$this->delete_product_meta_if_present( \$product, '_mobo_stock_update_source' );" ), 'sync: an old stock tag on a variable parent is removed' );
 
 echo PHP_EOL . ( 0 === $failures ? 'ALL PASS' : $failures . ' FAILURE(S)' ) . PHP_EOL;
 exit( 0 === $failures ? 0 : 1 );

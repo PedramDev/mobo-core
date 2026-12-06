@@ -6,9 +6,13 @@
  * - Source stock 0 (or a negative balance) is ALWAYS out of stock. Backorders are
  *   forced to 'no' on every Mobo-managed object, so WooCommerce can never turn a
  *   zero quantity into 'onbackorder' (B13).
- * - Unknown stock (field absent or JSON null) never makes a NEW product/variation
+ * - An explicit Source stock null (or '') means UNLIMITED (Portal contract D3: a
+ *   present "stock": null is a value, unlimited): manage_stock=no + instock, on new
+ *   and existing objects alike (10.34.91, owner decision; the 10.34.75-10.34.90
+ *   rule treated it as unknown).
+ * - Unknown stock (the stock field ABSENT) never makes a NEW product/variation
  *   purchasable without limit: it is created out of stock until the Source sends a
- *   numeric quantity. An EXISTING object keeps its last known stock state (B16).
+ *   value. An EXISTING object keeps its last known stock state (B16).
  * - An object the Source hides/deactivates is persisted out of stock in the database
  *   (manage_stock=no, stock_status=outofstock) so feeds, lookup tables and REST see the
  *   same state as the storefront. The natural (Source) state is remembered separately
@@ -28,6 +32,7 @@ final class Mobo_Core_Stock_Policy {
 	const SOURCE_NUMERIC     = 'api-stock';
 	const SOURCE_UNKNOWN_NEW = 'api-unknown-stock-new';
 	const SOURCE_UNKNOWN_KEPT = 'api-unknown-stock-kept';
+	const SOURCE_UNLIMITED   = 'api-unlimited-stock';
 
 	/**
 	 * Normalize an arbitrary state array.
@@ -62,12 +67,23 @@ final class Mobo_Core_Stock_Policy {
 	/**
 	 * Natural (Source-driven) state for a Source stock value.
 	 *
-	 * @param int|null $quantity Normalized Source quantity; null = unknown.
+	 * @param int|null $quantity Normalized Source quantity; null = unknown or unlimited.
 	 * @param bool     $has_known_state Whether Mobo already applied a stock state to the object.
 	 * @param array    $current Current natural state of the object.
+	 * @param bool     $unlimited The Source sent an explicit null (unlimited); ignored
+	 *                            when a quantity is given.
 	 * @return array State plus 'source' diagnostic code.
 	 */
-	public static function natural_state( $quantity, $has_known_state, $current ) {
+	public static function natural_state( $quantity, $has_known_state, $current, $unlimited = false ) {
+		if ( null === $quantity && $unlimited ) {
+			return array(
+				'manage' => false,
+				'qty'    => null,
+				'status' => 'instock',
+				'source' => self::SOURCE_UNLIMITED,
+			);
+		}
+
 		if ( null !== $quantity ) {
 			$quantity = max( 0, (int) $quantity );
 			return array(

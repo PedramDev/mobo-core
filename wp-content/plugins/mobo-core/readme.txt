@@ -7,7 +7,7 @@ Requires PHP: 7.4
 Requires Plugins: woocommerce
 WC requires at least: 8.2
 WC tested up to: 10.9
-Stable tag: 10.34.90
+Stable tag: 10.34.91
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -144,6 +144,11 @@ Yes. Legacy installations should run one full Repair so product maps, image queu
 Mobo Core always clears WooCommerce product transients, WordPress post/object caches, and the changed product URL. The site administrator can configure deferred archive cache invalidation for product-category/tag archives, Shop, and Home from the Product settings tab. New installations default to a 15-minute batching window; archive invalidation can still be disabled explicitly. LiteSpeed Cache, WP Rocket, W3 Total Cache, and WP Super Cache are handled through their targeted APIs when available; custom integrations can opt in through the warmup filter. Mobo Core does not call wp_cache_flush(), rocket_clean_domain(), litespeed_purge_all, or another full-site purge. Since 10.33.16.2, after a successful targeted page-cache purge, only the current product permalink is queued for an anonymous GET warmup by the real Mobo cron. Category, tag, Shop, Home, and old permalinks are not preloaded by this warmup queue.
 
 == Changelog ==
+
+= 10.34.91 =
+* Stock: an empty (null) stock from the Source now means unlimited, as in the Backend. The product or variation is sellable without a quantity limit (manage stock off, in stock), whether it is new or existing. Before, a new one was created out of stock and an existing one kept its last state, so a Source-unlimited item could stay out of stock. A missing stock field is still "unknown", as before.
+* The one-time stock repair from 10.34.90 now also covers items saved under that older rule, and runs once more after this update. It asks the Backend for a full snapshot of each such product, about 50 at a time, and never changes stock itself.
+* Its final report no longer counts variable-product parents (their stock follows the variations) or items that are unlimited at the Source. An old stock tag left on a variable parent is removed on the next sync.
 
 = 10.34.90 =
 * Legacy stock fix: products and variations whose stock was saved by the old "empty stock = unlimited, in stock" rule stayed purchasable without limit even when the Source stock was 0. After the update the plugin finds them by itself and asks the Backend for a full snapshot of each product, about 50 at a time, so the Source number is applied. The plugin never changes stock itself.
