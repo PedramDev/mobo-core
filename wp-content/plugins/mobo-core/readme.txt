@@ -7,7 +7,7 @@ Requires PHP: 7.4
 Requires Plugins: woocommerce
 WC requires at least: 8.2
 WC tested up to: 10.9
-Stable tag: 10.34.92
+Stable tag: 10.34.93
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -144,6 +144,9 @@ Yes. Legacy installations should run one full Repair so product maps, image queu
 Mobo Core always clears WooCommerce product transients, WordPress post/object caches, and the changed product URL. The site administrator can configure deferred archive cache invalidation for product-category/tag archives, Shop, and Home from the Product settings tab. New installations default to a 15-minute batching window; archive invalidation can still be disabled explicitly. LiteSpeed Cache, WP Rocket, W3 Total Cache, and WP Super Cache are handled through their targeted APIs when available; custom integrations can opt in through the warmup filter. Mobo Core does not call wp_cache_flush(), rocket_clean_domain(), litespeed_purge_all, or another full-site purge. Since 10.33.16.2, after a successful targeted page-cache purge, only the current product permalink is queued for an anonymous GET warmup by the real Mobo cron. Category, tag, Shop, Home, and old permalinks are not preloaded by this warmup queue.
 
 == Changelog ==
+
+= 10.34.93 =
+* One-time cleanup after this update: removes the old internal stock tag from variable products (their stock always follows the variations, so the tag meant nothing there). Only the tag is removed; stock and status are not changed. It runs in the background, 200 products a minute.
 
 = 10.34.92 =
 * When a sync finds a product's stock already correct, it now also refreshes the internal stock tag (a number or "unlimited"), and removes the tag from variable parents. Before, the old tag stayed, so the stock repair report counted correct items as a problem (2357 on one site, all unlimited at the Source). Stock itself is not changed by this.

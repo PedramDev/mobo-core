@@ -1258,6 +1258,21 @@ class Mobo_Core_Cron_Runner {
 		}
 
 		/*
+		 * 10.34.93: one-time removal of the stock source tag from variable parents
+		 * (diagnostics only; self-throttled, option-gated no-op once done).
+		 */
+		if ( ! $lock_lost && ! $upgrade_paused && class_exists( 'Mobo_Core_Parent_Stock_Tag_Cleanup' ) && Mobo_Core_Parent_Stock_Tag_Cleanup::due()
+			&& $this->has_time_remaining( $deadline, (float) $config['safetyMarginSeconds'] + 2.0 ) ) {
+			self::set_stage( 'parent-stock-tag-cleanup' );
+			try {
+				$aggregate['parentStockTagCleanup'] = Mobo_Core_Parent_Stock_Tag_Cleanup::maybe_tick();
+			} catch ( Throwable $e ) {
+				$aggregate['parentStockTagCleanup'] = $this->exception_result( 'parent-stock-tag-cleanup-exception', $e );
+			}
+			self::set_stage( 'runner-tail' );
+		}
+
+		/*
 		 * Backfill maintenance: the one-time cleanup / heal continue after the
 		 * version is stamped, and gone exclusions are pruned without an admin page
 		 * view. Option-gated no-ops once done; leftover budget only.
