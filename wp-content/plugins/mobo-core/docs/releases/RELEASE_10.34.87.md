@@ -108,7 +108,17 @@ orders behave exactly as in 10.34.86.
 
 ## SMS
 
-Order SMS are unchanged. They are sent at checkout by order type (`non_mobo`,
-`mobo_only`, `mixed`), independent of whether or when the Source part is bought.
-The order-type labels behind `{mobo_order_type_label}` still say «موبو» and are
-waiting for an owner decision.
+- Order SMS are sent at checkout by order type (`non_mobo`, `mobo_only`,
+  `mixed`), whether or not, and whenever, the Source part is bought. That is
+  unchanged.
+- Owner decision: the order-type labels now name the Source brand. This covers
+  `{mobo_order_type_label}`, the SMS order notes and the SMS tab:
+  - «سفارش بدون محصول <brand>»;
+  - «سفارش فقط محصولات <brand>»;
+  - «سفارش ترکیبی <brand> و سایر محصولات».
+- The brand comes from the Connection that owns the order's Source items, taken
+  from the identity captured at checkout. With several Sources the neutral word
+  «منبع» is used.
+- Note: if a template sends `{mobo_order_type_label}` to the customer, the
+  customer now sees the brand.
+- Sending without Persian WooCommerce is planned for 10.34.88.

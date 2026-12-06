@@ -148,6 +148,7 @@ Mobo Core always clears WooCommerce product transients, WordPress post/object ca
 = 10.34.87 =
 * Mixed orders (Source items plus the shop's own products): the shipping mapping now has a second choice per WooCommerce method, «سفارش ترکیبی». When the shop picks a Source shipping method there, only the Source items of a mixed order are bought automatically, with that method, to the customer's address; the order stays «در حال انجام» for the shop's own items. Left empty (the default), mixed orders are held for manual review as before.
 * Orders held as mixed before the mapping was set stay held; the order box now shows the send button with a confirmation for them.
+* SMS order-type labels (`{mobo_order_type_label}`, SMS notes and the SMS tab) now name the Source brand instead of «موبو».
 
 = 10.34.86 =
 * Admin pages, order notes and admin e-mails now name the Source by the brand name the Backend provisions for each Connection, instead of a fixed «موبو». Texts shoppers see are unchanged, and shopper messages never show a Source brand.
