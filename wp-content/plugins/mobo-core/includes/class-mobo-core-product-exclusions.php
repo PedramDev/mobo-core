@@ -391,7 +391,7 @@ final class Mobo_Core_Product_Exclusions {
 		if ( $post_id <= 0 || ! self::is_local_product_excluded( $post_id, false ) ) {
 			return;
 		}
-		echo '<div class="notice notice-warning"><p><strong>' . esc_html( 'MoboCore: این محصول در فهرست استثناهای همگام‌سازی است.' ) . '</strong> ';
+		echo '<div class="notice notice-warning"><p><strong>' . esc_html( 'منبع‌یار: این محصول در فهرست استثناهای همگام‌سازی است.' ) . '</strong> ';
 		echo esc_html( self::exclusion_warning_fa() ) . '</p></div>';
 	}
 

@@ -18,7 +18,7 @@ if ( class_exists( 'WC_Shipping_Method' ) && ! class_exists( 'WC_Mobo_Core_Shipp
 			$this->id                 = Mobo_Core_Automatic_Shipping::METHOD_ID;
 			$this->instance_id        = absint( $instance_id );
 			$this->method_title       = 'روش ارسال قدیمی موبو (غیرفعال)';
-			$this->method_description = 'این روش قدیمی بازنشسته شده است. MoboCore فقط نگاشت روش‌های ارسال WooCommerce به shipping_id منبع را نگه می‌دارد.';
+			$this->method_description = 'این روش قدیمی بازنشسته شده است. منبع‌یار فقط نگاشت روش‌های ارسال WooCommerce به shipping_id منبع را نگه می‌دارد.';
 			$this->supports           = array();
 
 			$this->init_instance_form_fields();

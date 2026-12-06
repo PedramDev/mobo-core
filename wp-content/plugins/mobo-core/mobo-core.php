@@ -2,10 +2,10 @@
 if ( defined( 'ABSPATH' ) ) { require_once __DIR__ . '/includes/class-mobo-core-health-read-cache.php'; } // MOBO-HEALTH-SYNC-LICENSE-HARDENING-r1
 
 /**
- * Plugin Name: Mobo Core
+ * Plugin Name: منبع‌یار
  * Plugin URI: https://github.com/PedramDev/mobo-core
- * Description: همگام‌سازی محصولات و ثبت سفارش ووکامرس برای فروشگاه‌های ایران متصل به MoboCore و منبع mobomobo.ir.
- * Version: 10.34.93
+ * Description: همگام‌سازی محصولات و ثبت سفارش ووکامرس برای فروشگاه‌های ایران متصل به منبع‌یار و منبع mobomobo.ir.
+ * Version: 10.34.94
  * Author: Pedram Karimi
  * Author URI: https://codeya.ir/
  * Requires at least: 5.8
@@ -22,7 +22,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'MOBO_CORE_VERSION', '10.34.93' );
+define( 'MOBO_CORE_VERSION', '10.34.94' );
 /* Build-time switch: the staged NO-SEND path is permanently off in production builds. */
 define( 'MOBO_CORE_PUBLISH_STAGED_NO_SEND', false );
 define( 'MOBO_CORE_CONNECTION_SETTINGS_CONTRACT_VERSION', '5' );
@@ -77,7 +77,7 @@ function mobo_core_plugin_action_links( $links ) {
 	}
 
 	if ( ! $platform_ready && $can_manage_plugins ) {
-		$prepend[] = '<span dir="rtl" aria-label="' . esc_attr__( 'Mobo Core requires 64-bit PHP.', 'mobo-core' ) . '">' . esc_html__( 'نیازمند PHP 64-bit', 'mobo-core' ) . '</span>';
+		$prepend[] = '<span dir="rtl" aria-label="' . esc_attr__( 'Manbayar requires 64-bit PHP.', 'mobo-core' ) . '">' . esc_html__( 'نیازمند PHP 64-bit', 'mobo-core' ) . '</span>';
 	}
 
 	if ( $can_manage_plugins && ! empty( $missing ) ) {
@@ -136,8 +136,8 @@ add_action( 'admin_init', function() {
 	}
 
 	wp_add_privacy_policy_content(
-		'Mobo Core',
-		'<p>این سایت از افزونه Mobo Core برای همگام سازی محصولات ووکامرس، دریافت وب هوک، بررسی لایسنس، گزارش سلامت فنی و ثبت سفارش استفاده می کند. Source و آدرس سرویس مربوط به هر Connection پس از ثبت Token توسط Backend مجاز provision می شود و در بسته افزونه از قبل تعیین نشده است. بسته به تنظیمات مدیر سایت، داده هایی مانند دامنه سایت، Token اتصال، اطلاعات محصول و تنوع، وضعیت صف ها، اطلاعات لازم برای ثبت سفارش، آدرس ارسال، روش ارسال انتخاب شده و گزارش سلامت فنی ممکن است ارسال یا دریافت شود. این افزونه برای فروشگاه های فعال در ایران طراحی شده است.</p>'
+		'منبع‌یار',
+		'<p>این سایت از افزونه منبع‌یار برای همگام سازی محصولات ووکامرس، دریافت وب هوک، بررسی لایسنس، گزارش سلامت فنی و ثبت سفارش استفاده می کند. Source و آدرس سرویس مربوط به هر Connection پس از ثبت Token توسط Backend مجاز provision می شود و در بسته افزونه از قبل تعیین نشده است. بسته به تنظیمات مدیر سایت، داده هایی مانند دامنه سایت، Token اتصال، اطلاعات محصول و تنوع، وضعیت صف ها، اطلاعات لازم برای ثبت سفارش، آدرس ارسال، روش ارسال انتخاب شده و گزارش سلامت فنی ممکن است ارسال یا دریافت شود. این افزونه برای فروشگاه های فعال در ایران طراحی شده است.</p>'
 	);
 } );
 

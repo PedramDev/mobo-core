@@ -57,8 +57,8 @@ $bad     = $G::evaluate_change( 'IRT', 'USD', null, 1000 );
 t_check( empty( $bad['supported'] ), 'IRT -> USD is unsupported' );
 $m_ok  = $G::message_fa( $irt_irr );
 $m_bad = $G::message_fa( $bad );
-t_check( false !== strpos( $m_ok, '«همگام‌سازی منبع ← قیمت‌گذاری»' ) && false !== strpos( $m_ok, '«اعمال قیمت روی همه کاندیداها از ابتدا»' ) && false !== strpos( $m_ok, '«اعمال قیمت جدید روی محصولات موجود»' ), 'supported: real menu path, section and button label' );
-t_check( false !== strpos( $m_ok, '«بروزرسانی قیمت از منبع»' ) && false !== strpos( $m_ok, '«اعمال قیمت تخفیف منبع»' ) && false !== strpos( $m_ok, '«همگام‌سازی منبع ← تنظیمات محصول»' ), 'supported: mentions the price-update switches with their real labels' );
+t_check( false !== strpos( $m_ok, '«منبع‌یار ← قیمت‌گذاری»' ) && false !== strpos( $m_ok, '«اعمال قیمت روی همه کاندیداها از ابتدا»' ) && false !== strpos( $m_ok, '«اعمال قیمت جدید روی محصولات موجود»' ), 'supported: real menu path, section and button label' );
+t_check( false !== strpos( $m_ok, '«بروزرسانی قیمت از منبع»' ) && false !== strpos( $m_ok, '«اعمال قیمت تخفیف منبع»' ) && false !== strpos( $m_ok, '«منبع‌یار ← تنظیمات محصول»' ), 'supported: mentions the price-update switches with their real labels' );
 t_check( false === strpos( $m_ok . $m_bad, 'تنظیمات MoboCore' ), 'old menu path gone' );
 t_check( false !== strpos( $m_bad, 'به «تومان» برگردانید' ) && false === strpos( $m_bad, 'اعمال قیمت روی همه کاندیداها' ) && false === strpos( $m_bad, 'همین حالا از' ), 'unsupported: tells the owner to switch the currency back, not to run Reprice' );
 t_check( false === strpos( $m_ok . $m_bad, 'fail-closed' ), 'no internal jargon' );
@@ -66,7 +66,7 @@ t_check( false !== strpos( $G::headline_fa( $irt_irr ), '۱۰ برابر ارز�
 t_check( false !== strpos( $G::headline_fa( $bad ), 'برگردانید' ) && false === strpos( $G::headline_fa( $bad ), 'قیمت‌ها اشتباه‌اند' ), 'headline for an unsupported pair asks to revert' );
 $guard_src = (string) file_get_contents( $t_inc . 'class-mobo-core-store-currency-guard.php' );
 t_check( false !== strpos( $guard_src, 'esc_html( self::headline_fa( $event ) )' ) && false !== strpos( $guard_src, "admin.php?page=wc-settings&tab=general" ), 'notice uses the case headline and links WooCommerce settings when unsupported' );
-t_check( false !== strpos( $admin, "add_menu_page(\n\t\t\t'همگام‌سازی منبع'," ) && false !== strpos( $admin, "'pricing'     => 'قیمت‌گذاری'," ) && false !== strpos( $admin, "'product'     => 'تنظیمات محصول'," ), 'menu «همگام‌سازی منبع» and tabs «قیمت‌گذاری» / «تنظیمات محصول» are real' );
+t_check( false !== strpos( $admin, "add_menu_page(\n\t\t\t'منبع‌یار'," ) && false !== strpos( $admin, "'pricing'     => 'قیمت‌گذاری'," ) && false !== strpos( $admin, "'product'     => 'تنظیمات محصول'," ), 'menu «منبع‌یار» and tabs «قیمت‌گذاری» / «تنظیمات محصول» are real' );
 t_check( false !== strpos( $admin, "'بروزرسانی قیمت از منبع', 'global_product_auto_price'" ) && false !== strpos( $admin, "'اعمال قیمت تخفیف منبع', 'global_product_auto_compare_price'" ) && false !== strpos( $admin, '>اعمال قیمت روی همه کاندیداها از ابتدا</button>' ), 'quoted switch and button labels are the real ones' );
 
 echo "\n[10] image-refresh scan state store\n";

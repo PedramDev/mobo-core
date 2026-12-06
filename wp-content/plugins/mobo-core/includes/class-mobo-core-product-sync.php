@@ -1060,7 +1060,7 @@ class Mobo_Core_Product_Sync {
 			}
 
 			if ( 'waiting_for_portal' !== $status || '' === $sync_id ) {
-				return $this->result( false, 'فقط Sync منتظر اتصال به MoboCore قابل Resume است. برای وضعیت فعلی Start جدید انجام دهید.', $this->get_manual_sync_status() );
+				return $this->result( false, 'فقط Sync منتظر اتصال به منبع‌یار قابل Resume است. برای وضعیت فعلی Start جدید انجام دهید.', $this->get_manual_sync_status() );
 			}
 
 			$state['status']                = 'running';
@@ -1652,7 +1652,7 @@ class Mobo_Core_Product_Sync {
 					return $this->result( false, 'Checkpoint همگام‌سازی به‌صورت پایدار ذخیره نشد؛ عملیات در اجرای بعد از آخرین state تأییدشده ادامه می‌یابد.', $this->get_manual_sync_status() );
 				}
 
-				return $this->result( true, 'MoboCore هنوز آماده تلاش مجدد نیست. وضعیت sync حفظ شده است.', $this->get_manual_sync_status() );
+				return $this->result( true, 'منبع‌یار هنوز آماده تلاش مجدد نیست. وضعیت sync حفظ شده است.', $this->get_manual_sync_status() );
 			}
 
 			$waiting_reason = sanitize_key( (string) ( $state['waitingForPortalReason'] ?? '' ) );
@@ -1664,7 +1664,7 @@ class Mobo_Core_Product_Sync {
 			}
 			$state['waitingForPortalReason'] = '';
 			$state['lastError']              = '';
-			$state['lastMessage']            = 'اتصال به MoboCore دوباره بررسی می‌شود؛ ادامه از آخرین نقطه ذخیره‌شده.';
+			$state['lastMessage']            = 'اتصال به منبع‌یار دوباره بررسی می‌شود؛ ادامه از آخرین نقطه ذخیره‌شده.';
 			$state['updatedAt']              = time();
 			if ( ! $this->save_manual_sync_state( $state ) ) {
 				return $this->result( false, 'Checkpoint همگام‌سازی به‌صورت پایدار ذخیره نشد؛ عملیات در اجرای بعد از آخرین state تأییدشده ادامه می‌یابد.', $this->get_manual_sync_status() );
@@ -1786,7 +1786,7 @@ class Mobo_Core_Product_Sync {
 
 				$categories = $this->normalize_categories_api_response( $response );
 				if ( is_wp_error( $categories ) ) {
-					return $this->handle_transient_request_error( $state, $categories, 'پاسخ دسته‌بندی MoboCore نامعتبر بود.' );
+					return $this->handle_transient_request_error( $state, $categories, 'پاسخ دسته‌بندی منبع‌یار نامعتبر بود.' );
 				}
 				$category_result = $this->category_sync->sync_categories_payload( $categories, $category_snapshot_started_us );
 				if ( empty( $category_result['complete'] ) || absint( $category_result['skipped'] ) > 0 ) {
@@ -1869,11 +1869,11 @@ class Mobo_Core_Product_Sync {
 
 			$items = $this->extract_explicit_list_data( $response, 'products page' );
 			if ( is_wp_error( $items ) ) {
-				return $this->handle_transient_request_error( $state, $items, 'پاسخ صفحه محصولات MoboCore نامعتبر بود.' );
+				return $this->handle_transient_request_error( $state, $items, 'پاسخ صفحه محصولات منبع‌یار نامعتبر بود.' );
 			}
 			$has_more_result = $this->validated_page_has_more( $response, absint( $state['productPage'] ) );
 			if ( is_wp_error( $has_more_result ) ) {
-				return $this->handle_transient_request_error( $state, $has_more_result, 'صفحه‌بندی محصولات MoboCore نامعتبر بود.' );
+				return $this->handle_transient_request_error( $state, $has_more_result, 'صفحه‌بندی محصولات منبع‌یار نامعتبر بود.' );
 			}
 			$has_more = (bool) $has_more_result;
 			$this->clear_transient_request_error( $state );
@@ -2499,11 +2499,11 @@ class Mobo_Core_Product_Sync {
 
 		$variant_items = $this->validated_variant_page_items( $response );
 		if ( is_wp_error( $variant_items ) ) {
-			return $this->handle_transient_request_error( $state, $variant_items, 'پاسخ تنوع‌های MoboCore نامعتبر بود.' );
+			return $this->handle_transient_request_error( $state, $variant_items, 'پاسخ تنوع‌های منبع‌یار نامعتبر بود.' );
 		}
 		$variant_has_more_result = $this->validated_page_has_more( $response, absint( $state['variantPage'] ) );
 		if ( is_wp_error( $variant_has_more_result ) ) {
-			return $this->handle_transient_request_error( $state, $variant_has_more_result, 'صفحه‌بندی تنوع‌های MoboCore نامعتبر بود.' );
+			return $this->handle_transient_request_error( $state, $variant_has_more_result, 'صفحه‌بندی تنوع‌های منبع‌یار نامعتبر بود.' );
 		}
 		$variant_has_more = (bool) $variant_has_more_result;
 
@@ -12145,7 +12145,7 @@ class Mobo_Core_Product_Sync {
 					'object_id'   => (string) $object_id,
 					'remote_guid' => $guid,
 					'title'       => $block ? 'جهش غیرعادی قیمت منبع؛ قیمت قبلی نگه داشته شد و فروش تا تأیید مدیر بسته است' : 'جهش غیرعادی قیمت منبع؛ قیمت قبلی تا تأیید مدیر نگه داشته شد',
-					'detail'      => sprintf( 'previous=%s incoming=%s%s — تأیید یا نگه‌داشتن: همگام‌سازی منبع ← بازیابی Revision ← قیمت‌های نگه‌داشته‌شده', (string) $previous, (string) $incoming, $fleet ? ' (fleet-shaped jump)' : '' ),
+					'detail'      => sprintf( 'previous=%s incoming=%s%s — تأیید یا نگه‌داشتن: منبع‌یار ← بازیابی Revision ← قیمت‌های نگه‌داشته‌شده', (string) $previous, (string) $incoming, $fleet ? ' (fleet-shaped jump)' : '' ),
 					'data'        => array( 'previous' => (string) $previous, 'incoming' => (string) $incoming, 'fleet' => (bool) $fleet, 'blocked' => (bool) $block, 'parentId' => $parent_id ),
 				)
 			);
@@ -12413,7 +12413,7 @@ class Mobo_Core_Product_Sync {
 			$state['waitingForPortalReason'] = 'retry_budget';
 			$state['nextRetryAt']            = time() + $delay_seconds;
 			$state['lastError']              = '';
-			$state['lastMessage']            = sprintf( '%s اتصال به MoboCore پس از %d تلاش واقعی برقرار نشد. sync متوقف نشده؛ از همین نقطه در تلاش بعدی ادامه می‌دهد.', $message, $max_try );
+			$state['lastMessage']            = sprintf( '%s اتصال به منبع‌یار پس از %d تلاش واقعی برقرار نشد. sync متوقف نشده؛ از همین نقطه در تلاش بعدی ادامه می‌دهد.', $message, $max_try );
 			if ( ! $this->save_manual_sync_state( $state ) ) {
 				return $this->result( false, 'Checkpoint همگام‌سازی به‌صورت پایدار ذخیره نشد؛ عملیات در اجرای بعد از آخرین state تأییدشده ادامه می‌یابد.', $this->get_manual_sync_status() );
 			}

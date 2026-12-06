@@ -93,7 +93,7 @@ class Mobo_Core_Dependencies {
 			self::load_plugin_api();
 			if ( function_exists( 'deactivate_plugins' ) ) { deactivate_plugins( plugin_basename( MOBO_CORE_PLUGIN_FILE ) ); }
 			wp_die(
-				wp_kses_post( '<p><strong>' . esc_html__( 'Mobo Core فعال نشد.', 'mobo-core' ) . '</strong></p><p>' . esc_html__( 'نسخه 10.33.97 و جدیدتر برای نگهداری امن شناسه های متادیتای WooCommerce به PHP 64-bit نیاز دارد.', 'mobo-core' ) . '</p>' ),
+				wp_kses_post( '<p><strong>' . esc_html__( 'منبع‌یار فعال نشد.', 'mobo-core' ) . '</strong></p><p>' . esc_html__( 'نسخه 10.33.97 و جدیدتر برای نگهداری امن شناسه های متادیتای WooCommerce به PHP 64-bit نیاز دارد.', 'mobo-core' ) . '</p>' ),
 				esc_html__( 'معماری PHP پشتیبانی نمی شود', 'mobo-core' ),
 				array( 'back_link' => true )
 			);
@@ -108,7 +108,7 @@ class Mobo_Core_Dependencies {
 			deactivate_plugins( plugin_basename( MOBO_CORE_PLUGIN_FILE ) );
 		}
 
-		$message  = '<p><strong>' . esc_html__( 'Mobo Core فعال نشد.', 'mobo-core' ) . '</strong></p>';
+		$message  = '<p><strong>' . esc_html__( 'منبع‌یار فعال نشد.', 'mobo-core' ) . '</strong></p>';
 		$message .= '<p>' . esc_html__( 'برای استفاده از این افزونه، پیش نیازهای زیر باید نصب و فعال باشند:', 'mobo-core' ) . '</p>';
 		$message .= '<ul style="list-style:disc;padding-right:22px;">';
 		foreach ( $missing as $dependency ) {
@@ -120,7 +120,7 @@ class Mobo_Core_Dependencies {
 
 		wp_die(
 			wp_kses_post( $message ),
-			esc_html__( 'پیش نیازهای Mobo Core کامل نیست', 'mobo-core' ),
+			esc_html__( 'پیش نیازهای منبع‌یار کامل نیست', 'mobo-core' ),
 			array( 'back_link' => true )
 		);
 	}
@@ -139,7 +139,7 @@ class Mobo_Core_Dependencies {
 	public static function register_platform_notice() {
 		$callback = function () {
 			if ( ! self::current_user_can_manage_plugins() ) { return; }
-			echo '<div class="notice notice-error"><p><strong>' . esc_html__( 'Mobo Core غیرفعال است:', 'mobo-core' ) . '</strong> ' . esc_html__( 'این نسخه برای متادیتای terminal WooCommerce به PHP 64-bit نیاز دارد.', 'mobo-core' ) . '</p></div>';
+			echo '<div class="notice notice-error"><p><strong>' . esc_html__( 'منبع‌یار غیرفعال است:', 'mobo-core' ) . '</strong> ' . esc_html__( 'این نسخه برای متادیتای terminal WooCommerce به PHP 64-bit نیاز دارد.', 'mobo-core' ) . '</p></div>';
 		};
 		add_action( 'admin_notices', $callback );
 		add_action( 'network_admin_notices', $callback );
@@ -271,7 +271,7 @@ class Mobo_Core_Dependencies {
 		}
 
 		echo '<div class="notice notice-error"><p><strong>';
-		echo esc_html__( 'Mobo Core غیرفعال است:', 'mobo-core' );
+		echo esc_html__( 'منبع‌یار غیرفعال است:', 'mobo-core' );
 		echo '</strong> ';
 		echo esc_html( 'پیش نیازها کامل نیستند: ' . implode( '، ', $states ) . '.' );
 		echo ' <a href="' . esc_url( self_admin_url( 'plugins.php' ) ) . '">';

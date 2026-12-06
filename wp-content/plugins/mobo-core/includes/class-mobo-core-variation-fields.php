@@ -133,7 +133,7 @@ class Mobo_Core_Variation_Fields {
 		$context = $this->resolve_variation_context( $variation_id );
 		$brand   = Mobo_Core_Source_Brand::name( absint( $context['ownerId'] ?? 0 ) );
 		if ( empty( $context['available'] ) || empty( $context['isMobo'] ) ) {
-			$this->add_admin_error( 'سود اختصاصی ' . $brand . ' ذخیره نشد؛ مالکیت معتبر این واریانت در MoboCore قابل اثبات نیست.' );
+			$this->add_admin_error( 'سود اختصاصی ' . $brand . ' ذخیره نشد؛ مالکیت معتبر این واریانت در منبع‌یار قابل اثبات نیست.' );
 			return;
 		}
 

@@ -55,7 +55,7 @@ class Mobo_Core_Shipping_Wizard {
 		return array(
 			'success' => false,
 			'status' => 'deprecated',
-			'message' => 'ویزارد حمل‌ونقل حذف شده است؛ Checkout فقط توسط WooCommerce مدیریت می‌شود و Mobo Core فقط نگاشت روش ارسال را نگه می‌دارد.',
+			'message' => 'ویزارد حمل‌ونقل حذف شده است؛ Checkout فقط توسط WooCommerce مدیریت می‌شود و منبع‌یار فقط نگاشت روش ارسال را نگه می‌دارد.',
 		);
 
 		/* Legacy implementation below is intentionally unreachable. */

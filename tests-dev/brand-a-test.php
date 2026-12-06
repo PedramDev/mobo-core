@@ -4,7 +4,7 @@
  * (Mobo_Core_Source_Brand) instead of a hard-coded «موبو» in admin texts.
  *
  *  1 no «موبو» is left: the plugin's own name, menu, page titles and vendor support use
- *    neutral wording («همگام‌سازی منبع», «پلاگین», «پشتیبانی پلاگین»);
+ *    neutral wording («منبع‌یار», «پلاگین», «پشتیبانی پلاگین»);
  *  2 one private brand() helper backed by Mobo_Core_Source_Brand, defined before use in every
  *    method that uses $brand, never echoed raw;
  *  3 the brand is used where expected (tab label, page title, credentials, JS confirm, ...);
@@ -47,10 +47,10 @@ foreach ( $lines as $i => $line ) {
 }
 check( array() === $left, 'no «موبو» line left: ' . implode( ', ', array_keys( $left ) ) );
 $neutral = array(
-	"add_menu_page(\n\t\t\t'همگام‌سازی منبع',\n\t\t\t'همگام‌سازی منبع'," => 'admin menu: neutral name',
-	"'dashboard' === \$tab ? \$label . ' — همگام‌سازی منبع' : \$label," => 'submenu page titles: the tab label (overview disambiguated)',
+	"add_menu_page(\n\t\t\t'منبع‌یار',\n\t\t\t'منبع‌یار'," => 'admin menu: brand name (منبع‌یار, 10.34.94)',
+	"'dashboard' === \$tab ? \$label . ' — منبع‌یار' : \$label," => 'submenu page titles: the tab label (overview disambiguated)',
 	"\t\t\t'تنظیمات پیشرفته',\n\t\t\t'تنظیمات پیشرفته',"                  => 'advanced settings page title',
-	'<span class="ab-label">همگام‌سازی منبع</span>'                          => 'admin-bar node',
+	'<span class="ab-label">منبع‌یار</span>'                          => 'admin-bar node',
 	'aria-label="زبانه‌های تنظیمات"'                                        => 'settings tabs aria-label',
 	'دسترسی امن پشتیبانی پلاگین بدون'                                      => 'support tab: vendor support',
 	'و پشتیبانی پلاگین تأیید کرده'                                        => 'price guard help: vendor support',

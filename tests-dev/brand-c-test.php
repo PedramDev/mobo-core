@@ -39,7 +39,7 @@ $M   = 'موبو';
 /* ------------------------------------------------------------------ */
 echo "[1] no «موبو» left outside the listed exclusions\n";
 
-/* 10.34.86 owner decision: the plugin's own name «موبو» is neutral wording («همگام‌سازی منبع»,
+/* 10.34.86 owner decision: the plugin's own name «موبو» is neutral wording («منبع‌یار»,
  * «پلاگین», «این افزونه»), the vendor support team is «پشتیبانی پلاگین». What remains is only
  * matched/stored identifiers, Portal-hashed labels, undecided customer-facing texts and dead code. */
 
@@ -105,9 +105,9 @@ $neutral = array(
 	'class-mobo-core-support-access.php'          => array( "const DISPLAY_NAME   = 'پشتیبانی پلاگین';", "'افزونه نتوانست با حساب منبع شما وارد شود.'" ),
 	'class-mobo-core-support-admin.php'           => array( '<strong>افزونه نتوانست با حساب منبع شما وارد شود.', 'ارسال امن برای پشتیبانی پلاگین' ),
 	'class-mobo-core-rest-controller.php'         => array( '<title>ورود پشتیبانی پلاگین</title>', 'از پشتیبانی پلاگین لینک جدید بخواهید' ),
-	'class-mobo-core-store-currency-guard.php'    => array( "'رفتن به «همگام‌سازی منبع ← قیمت‌گذاری»'" ),
-	'class-mobo-core-image-refresh-automation.php' => array( '«همگام‌سازی منبع ← تنظیمات پیشرفته ← نوسازی تصاویر»' ),
-	'class-mobo-core-product-sync.php'            => array( 'نگه‌داشتن: همگام‌سازی منبع ← بازیابی Revision' ),
+	'class-mobo-core-store-currency-guard.php'    => array( "'رفتن به «منبع‌یار ← قیمت‌گذاری»'" ),
+	'class-mobo-core-image-refresh-automation.php' => array( '«منبع‌یار ← تنظیمات پیشرفته ← نوسازی تصاویر»' ),
+	'class-mobo-core-product-sync.php'            => array( 'نگه‌داشتن: منبع‌یار ← بازیابی Revision' ),
 	'class-mobo-core-clone-guard.php'             => array( 'هنگام اتصال مرکزی (%s)', 'از پنل مدیریت مرکزی دوباره Provision' ),
 	'class-mobo-core-problem-report.php'          => array( 'برای پنل مدیریت مرکزی هم گزارش' ),
 	'class-mobo-core-platform-guard.php'          => array( '<strong>فروش محصولات منبع متوقف شده است.</strong>', 'یا با پشتیبانی پلاگین تماس بگیرید' ),
@@ -122,7 +122,7 @@ foreach ( $neutral as $base => $needles ) {
 	}
 }
 $main = (string) file_get_contents( dirname( $inc ) . '/mobo-core.php' );
-check( 'plugin action link and network-activation message are neutral', false !== strpos( $main, '" dir="rtl">تنظیمات</a>' ) && false !== strpos( $main, "'این افزونه برای شبکه (Network Activate)" ) && false !== strpos( $main, 'Plugin Name: Mobo Core' ) );
+check( 'plugin action link and network-activation message are neutral', false !== strpos( $main, '" dir="rtl">تنظیمات</a>' ) && false !== strpos( $main, "'این افزونه برای شبکه (Network Activate)" ) && false !== strpos( $main, 'Plugin Name: منبع‌یار' ) );
 $prefix_left = array();
 foreach ( $files as $path ) {
 	$src = (string) file_get_contents( $path );

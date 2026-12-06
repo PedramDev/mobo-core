@@ -228,7 +228,7 @@ final class Mobo_Core_Portal_Request_Signer {
 
 			$new_id = function_exists( 'wp_generate_uuid4' ) ? wp_generate_uuid4() : self::fallback_uuid4();
 			if ( ! self::is_uuid( $new_id ) ) {
-				return new WP_Error( 'mobo_core_installation_id_failed', 'ساخت شناسه نصب MoboCore ناموفق بود.' );
+				return new WP_Error( 'mobo_core_installation_id_failed', 'ساخت شناسه نصب منبع‌یار ناموفق بود.' );
 			}
 
 			update_option( self::OPTION_INSTALLATION_ID, strtolower( $new_id ), false );
@@ -238,7 +238,7 @@ final class Mobo_Core_Portal_Request_Signer {
 
 			$written = self::read_complete_identity();
 			if ( ! is_array( $written ) ) {
-				return new WP_Error( 'mobo_core_installation_identity_persist_failed', 'ذخیره پایدار شناسه رمزنگاری‌شده نصب MoboCore ناموفق بود.' );
+				return new WP_Error( 'mobo_core_installation_identity_persist_failed', 'ذخیره پایدار شناسه رمزنگاری‌شده نصب منبع‌یار ناموفق بود.' );
 			}
 
 			self::$identity_cache = $written;
@@ -436,8 +436,8 @@ final class Mobo_Core_Portal_Request_Signer {
 		return new WP_Error(
 			$saw_generated_key ? 'mobo_core_installation_key_export_failed' : 'mobo_core_installation_keygen_failed',
 			$saw_generated_key
-				? 'خروجی کلید نصب MoboCore قابل تولید نیست.'
-				: 'ساخت کلید رمزنگاری‌شده نصب MoboCore ناموفق بود.',
+				? 'خروجی کلید نصب منبع‌یار قابل تولید نیست.'
+				: 'ساخت کلید رمزنگاری‌شده نصب منبع‌یار ناموفق بود.',
 			array( 'status' => 500 )
 		);
 	}

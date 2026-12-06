@@ -349,8 +349,8 @@ class Mobo_Core_Admin {
 	 */
 	public function register_menu() {
 		add_menu_page(
-			'همگام‌سازی منبع',
-			'همگام‌سازی منبع',
+			'منبع‌یار',
+			'منبع‌یار',
 			'manage_options',
 			self::MENU_SLUG,
 			array( $this, 'render' ),
@@ -363,7 +363,7 @@ class Mobo_Core_Admin {
 			$menu_slug = 'dashboard' === $tab ? self::MENU_SLUG : self::MENU_SLUG . '&tab=' . $tab;
 			add_submenu_page(
 				self::MENU_SLUG,
-				'dashboard' === $tab ? $label . ' — همگام‌سازی منبع' : $label,
+				'dashboard' === $tab ? $label . ' — منبع‌یار' : $label,
 				$label,
 				'manage_options',
 				$menu_slug,
@@ -438,7 +438,7 @@ class Mobo_Core_Admin {
 		$wp_admin_bar->add_node(
 			array(
 				'id'    => 'mobo-core',
-				'title' => '<span class="ab-icon dashicons-update-alt" aria-hidden="true"></span><span class="ab-label">همگام‌سازی منبع</span>',
+				'title' => '<span class="ab-icon dashicons-update-alt" aria-hidden="true"></span><span class="ab-label">منبع‌یار</span>',
 				'href'  => $this->admin_page_url(),
 				'meta'  => array( 'class' => 'mobo-core-admin-bar' ),
 			)
@@ -504,7 +504,7 @@ class Mobo_Core_Admin {
 			<option value="non_mobo" <?php selected( 'non_mobo', $selected ); ?>>محصولات بدون منبع</option>
 		</select>
 		<?php if ( empty( $authority['available'] ) ) : ?>
-			<span class="description mobo-product-source-filter-note">هویت منبع محصولات موقتاً قابل خواندن نیست؛ فیلتر اعمال نشده است. ابتدا سلامت ذخیره‌سازی MoboCore را بررسی کنید.</span>
+			<span class="description mobo-product-source-filter-note">هویت منبع محصولات موقتاً قابل خواندن نیست؛ فیلتر اعمال نشده است. ابتدا سلامت ذخیره‌سازی منبع‌یار را بررسی کنید.</span>
 		<?php endif; ?>
 		<?php
 	}
@@ -935,7 +935,7 @@ class Mobo_Core_Admin {
 			$post_states['mobo_core_excluded'] = '<span class="mobo-excluded-state" title="این محصول از ' . esc_attr( $brand ) . ' است اما از تغییرات خودکار منبع مستثنا شده است">مستثنا از همگام‌سازی</span>';
 		}
 		if ( empty( $context['mutationReady'] ) ) {
-			$post_states['mobo_core_connection_unavailable'] = '<span class="mobo-connection-state" title="اتصال مالک این محصول برای تغییرات MoboCore آماده نیست">اتصال آماده نیست</span>';
+			$post_states['mobo_core_connection_unavailable'] = '<span class="mobo-connection-state" title="اتصال مالک این محصول برای تغییرات منبع‌یار آماده نیست">اتصال آماده نیست</span>';
 		}
 		$pricing = isset( $context['pricing'] ) && is_array( $context['pricing'] ) ? $context['pricing'] : array();
 		if ( 'custom' === (string) ( $pricing['mode'] ?? '' ) ) {
@@ -1346,8 +1346,8 @@ class Mobo_Core_Admin {
 		$this->render_scripts();
 
 		$page_titles = array(
-			'dashboard'   => array( 'نمای کلی', 'وضعیت کلی همگام‌سازی، سلامت اتصال و عملیات روزمره MoboCore.' ),
-			'connection'  => array( 'اتصال و لایسنس', 'اتصال‌های MoboCore، وضعیت سرویس مرکزی و اطلاعات لایسنس را از این بخش مدیریت کنید.' ),
+			'dashboard'   => array( 'نمای کلی', 'وضعیت کلی همگام‌سازی، سلامت اتصال و عملیات روزمره منبع‌یار.' ),
+			'connection'  => array( 'اتصال و لایسنس', 'اتصال‌های منبع‌یار، وضعیت سرویس مرکزی و اطلاعات لایسنس را از این بخش مدیریت کنید.' ),
 			'purchase'    => array( 'خرید و فعال‌سازی', 'مدیریت خرید، فعال‌سازی و راهنمای راه‌اندازی سرویس.' ),
 			'product'     => array( 'تنظیمات محصول', 'کنترل رفتار همگام‌سازی محصول، موجودی، قیمت و تصاویر.' ),
 			'categories'  => array( 'دسته‌بندی‌ها', 'مدیریت نگاشت و سیاست همگام‌سازی دسته‌بندی‌های ووکامرس.' ),
@@ -1356,10 +1356,10 @@ class Mobo_Core_Admin {
 			'queue'       => array( 'سرعت و صف‌ها', 'تنظیم ظرفیت پردازش برای هماهنگی با توان هاست.' ),
 			'sync-health' => array( 'سلامت همگام‌سازی', 'وضعیت عملیاتی فعلی محصولات ' . $brand . ' و مسیر بازیابی موارد ناهماهنگ.' ),
 			'image-refresh' => array( 'نوسازی تصاویر', 'اجرای چرخه امن دریافت مجدد، جایگزینی WebP و پاک‌سازی کنترل‌شده رسانه‌های قدیمی.' ),
-			'cron'        => array( 'Cron و Worker', 'بررسی اجرای زمان‌بندی‌شده و Workerهای MoboCore.' ),
+			'cron'        => array( 'Cron و Worker', 'بررسی اجرای زمان‌بندی‌شده و Workerهای منبع‌یار.' ),
 			'checkout'    => array( 'سفارش ' . $brand, 'کنترل ثبت خودکار، اعتبارسنجی، آدرس و روش ارسال سفارش‌های ' . $brand . '.' ),
 			'sms'         => array( 'پیامک', 'مدیریت پیامک سفارش و هشدار موجودی کیف پول.' ),
-			'health'      => array( 'سلامت سایت', 'بررسی پیش‌نیازهای فنی اثرگذار بر اجرای MoboCore.' ),
+			'health'      => array( 'سلامت سایت', 'بررسی پیش‌نیازهای فنی اثرگذار بر اجرای منبع‌یار.' ),
 			'data-health' => array( 'سلامت داده', 'یافتن و ترمیم امن داده‌های خراب‌شده محصولات، با پیش‌نمایش، پشتیبان و امکان بازگردانی.' ),
 			'support'     => array( 'پشتیبانی', 'دسترسی امن پشتیبانی پلاگین بدون رد و بدل کردن رمز عبور، و بررسی مواردی که باید قبل از پشتیبانی اصلاح شوند.' ),
 		);
@@ -1609,7 +1609,7 @@ class Mobo_Core_Admin {
 			|| $sync_has_issue;
 
 		?>
-		<div class="mobo-dashboard-summary" aria-label="خلاصه وضعیت MoboCore">
+		<div class="mobo-dashboard-summary" aria-label="خلاصه وضعیت منبع‌یار">
 			<div class="mobo-dashboard-summary__item <?php echo esc_attr( $sync_summary_class ); ?>">
 				<span class="mobo-dashboard-summary__label"><span class="dashicons dashicons-update" aria-hidden="true"></span>همگام‌سازی</span>
 				<strong class="mobo-dashboard-summary__value" data-mobo-dashboard-sync-summary><?php echo esc_html( $sync_summary_label ); ?></strong>
@@ -1858,7 +1858,7 @@ class Mobo_Core_Admin {
 					<?php elseif ( $legacy_repair_required ) : ?>
 						<div class="mobo-dashboard-action-copy">
 							<strong>برای این نصب یک Repair کامل پیشنهاد می‌شود.</strong>
-							<span>این مرحله برای همگام‌کردن ساختار قدیمی با وضعیت فعلی MoboCore است.</span>
+							<span>این مرحله برای همگام‌کردن ساختار قدیمی با وضعیت فعلی منبع‌یار است.</span>
 						</div>
 						<form method="post" action="<?php echo esc_url( $this->admin_post_url() ); ?>" data-mobo-busy-submit="1" onsubmit="return confirm('Repair محصولات اجرا شود؟ ابتدا داده‌های قدیمیِ قابل‌ترمیم به‌صورت محافظه‌کارانه اصلاح می‌شوند، سپس Sync کامل با وضعیت فعلی Mobo انجام می‌شود. موارد مبهم حذف نمی‌شوند.');">
 							<input type="hidden" name="action" value="mobo_core_start_repair">
@@ -2031,11 +2031,11 @@ class Mobo_Core_Admin {
 		<div class="mobo-purchase-layout">
 			<div class="mobo-purchase-primary">
 				<section class="mobo-purchase-callout" aria-labelledby="mobo-purchase-title">
-					<div class="mobo-purchase-callout__eyebrow"><span class="dashicons dashicons-cart" aria-hidden="true"></span>راه‌اندازی سرویس MoboCore</div>
+					<div class="mobo-purchase-callout__eyebrow"><span class="dashicons dashicons-cart" aria-hidden="true"></span>راه‌اندازی سرویس منبع‌یار</div>
 					<h2 id="mobo-purchase-title">خرید لایسنس و فعال‌سازی اتصال</h2>
 					<p>برای شروع، لایسنس را تهیه کنید و توکن همان لایسنس را در بخش «اتصال و لایسنس» وارد کنید. اطلاعات منبع، ارائه‌دهنده و سرویس مرکزی بعد از تأیید، توسط Backend مجاز روی همان اتصال ثبت می‌شوند. وضعیت زنده سرویس مرکزی و لایسنس نیز از همان صفحه «اتصال و لایسنس» بررسی می‌شود.</p>
 					<div class="mobo-purchase-actions">
-						<a class="mobo-btn mobo-btn-primary" href="<?php echo esc_url( $purchase_url ); ?>" target="_blank" rel="noopener noreferrer"><span class="dashicons dashicons-external" aria-hidden="true"></span>خرید یا ورود به پنل MoboCore</a>
+						<a class="mobo-btn mobo-btn-primary" href="<?php echo esc_url( $purchase_url ); ?>" target="_blank" rel="noopener noreferrer"><span class="dashicons dashicons-external" aria-hidden="true"></span>خرید یا ورود به پنل منبع‌یار</a>
 						<a class="mobo-btn mobo-btn-light" href="<?php echo esc_url( $connection_url ); ?>"><span class="dashicons dashicons-admin-links" aria-hidden="true"></span>رفتن به تنظیمات اتصال</a>
 					</div>
 				</section>
@@ -2075,9 +2075,9 @@ class Mobo_Core_Admin {
 						<p>ترتیب پیشنهادی برای یک اتصال جدید؛ بدون نیاز به واردکردن Provider یا آدرس Backend داخل افزونه.</p>
 					</div>
 					<div class="mobo-purchase-steps">
-						<div class="mobo-purchase-step"><div><strong>تهیه لایسنس</strong><span>از پنل فروش MoboCore لایسنس مناسب منبع موردنظر را تهیه کنید.</span></div></div>
+						<div class="mobo-purchase-step"><div><strong>تهیه لایسنس</strong><span>از پنل فروش منبع‌یار لایسنس مناسب منبع موردنظر را تهیه کنید.</span></div></div>
 						<div class="mobo-purchase-step"><div><strong>ثبت توکن در وردپرس</strong><span>در «اتصال و لایسنس» توکن را وارد کنید تا اتصال در وضعیت انتظار ساخته شود.</span></div></div>
-						<div class="mobo-purchase-step"><div><strong>ثبت دامنه در Backend</strong><span>دامنه همین فروشگاه را برای همان لایسنس در پنل MoboCore ثبت کنید.</span></div></div>
+						<div class="mobo-purchase-step"><div><strong>ثبت دامنه در Backend</strong><span>دامنه همین فروشگاه را برای همان لایسنس در پنل منبع‌یار ثبت کنید.</span></div></div>
 						<div class="mobo-purchase-step"><div><strong>ارسال آماده‌سازی اتصال</strong><span>Backend اطلاعات منبع، ارائه‌دهنده و آدرس سرویس را با امضای معتبر به WordPress ارسال می‌کند.</span></div></div>
 						<div class="mobo-purchase-step"><div><strong>ثبت کد امنیتی وب‌هوک</strong><span>کد امنیتی همان اتصال را در WordPress ذخیره کنید و وضعیت را بررسی کنید.</span></div></div>
 						<div class="mobo-purchase-step"><div><strong>تکمیل تنظیمات فروشگاه</strong><span>تنظیمات محصول را تکمیل کنید و اگر ثبت خودکار سفارش را فعال می‌کنید، اطلاعات فرستنده و نگاشت روش‌های ارسال را هم بررسی کنید. Location Resolver مرکزی برای مقصد سفارش استفاده می‌شود و نگاشت دستی آدرس پیش‌نیاز نیست.</span></div></div>
@@ -2679,7 +2679,7 @@ class Mobo_Core_Admin {
 				<div class="mobo-admin-settings-grid">
 					<div class="mobo-admin-settings-panel">
 						<h3><span class="dashicons dashicons-admin-network" aria-hidden="true"></span>توکن اتصال</h3>
-						<p>این توکن سایت را به لایسنس و اتصال شما در MoboCore مرتبط می‌کند. برای هر سایت و لایسنس باید اختصاصی باشد.</p>
+						<p>این توکن سایت را به لایسنس و اتصال شما در منبع‌یار مرتبط می‌کند. برای هر سایت و لایسنس باید اختصاصی باشد.</p>
 						<?php $this->secret_field( 'توکن اتصال', 'mobo_core_token', $has_token ? 'توکن قبلاً ثبت شده است. فقط برای تغییر، مقدار جدید وارد کنید.' : 'توکن هنوز ثبت نشده است.' ); ?>
 					</div>
 					<div class="mobo-admin-settings-panel">
@@ -2749,7 +2749,7 @@ class Mobo_Core_Admin {
 					$this->guide_box(
 						'این صفحه چه چیزی را مدیریت می‌کند؟',
 						array(
-							array( 'title' => '۱. توکن اتصال را ثبت کنید', 'text' => 'توکن، این سایت را به لایسنس شما در MoboCore مرتبط می‌کند. برای هر اتصال باید توکن اختصاصی خودش استفاده شود.' ),
+							array( 'title' => '۱. توکن اتصال را ثبت کنید', 'text' => 'توکن، این سایت را به لایسنس شما در منبع‌یار مرتبط می‌کند. برای هر اتصال باید توکن اختصاصی خودش استفاده شود.' ),
 							array( 'title' => '۲. منتظر آماده‌شدن اتصال بمانید', 'text' => 'سرویس مرکزی اطلاعات منبع، ارائه‌دهنده و نشانی‌های لازم را به‌صورت خودکار روی همین اتصال ثبت می‌کند.' ),
 							array( 'title' => '۳. کد امنیتی وب‌هوک را ثبت کنید', 'text' => 'همان کدی که برای این اتصال در سرویس مرکزی تعریف شده است در وردپرس ذخیره شود تا درخواست‌های ورودی قابل تأیید باشند.' ),
 							array( 'title' => '۴. وضعیت اتصال را بررسی کنید', 'text' => 'پس از فعال‌شدن اتصال، وضعیت سرویس مرکزی، لایسنس و آخرین تست وب‌هوک از همین صفحه قابل مشاهده است.' ),
@@ -2939,7 +2939,7 @@ class Mobo_Core_Admin {
 			<?php endif; ?>
 
 			<?php if ( $webhook_suspended ) : ?>
-				<div class="mobo-alert mobo-alert-warning">ارسال webhook از MoboCore برای این سایت موقتاً معلق شده است<?php echo '—' !== $webhook_suspended_until ? ' تا ' . esc_html( $webhook_suspended_until ) : ''; ?>. دلیل: <?php echo esc_html( '—' !== $webhook_suspension_reason ? $webhook_suspension_reason : 'خطاهای متوالی در دریافت webhook' ); ?></div>
+				<div class="mobo-alert mobo-alert-warning">ارسال webhook از منبع‌یار برای این سایت موقتاً معلق شده است<?php echo '—' !== $webhook_suspended_until ? ' تا ' . esc_html( $webhook_suspended_until ) : ''; ?>. دلیل: <?php echo esc_html( '—' !== $webhook_suspension_reason ? $webhook_suspension_reason : 'خطاهای متوالی در دریافت webhook' ); ?></div>
 			<?php endif; ?>
 
 			<?php if ( ! empty( $details ) ) : ?>
@@ -2955,7 +2955,7 @@ class Mobo_Core_Admin {
 				</div>
 			<?php endif; ?>
 
-			<div class="mobo-note">اگر این بخش خطای اتصال نشان دهد، معمولاً Token یا API Base URL مشکل دارد. این بخش sync را متوقف نمی‌کند، فقط وضعیت لایسنس را از MoboCore نمایش می‌دهد.</div>
+			<div class="mobo-note">اگر این بخش خطای اتصال نشان دهد، معمولاً Token یا API Base URL مشکل دارد. این بخش sync را متوقف نمی‌کند، فقط وضعیت لایسنس را از منبع‌یار نمایش می‌دهد.</div>
 		</div>
 		<?php
 	}
@@ -3098,7 +3098,7 @@ class Mobo_Core_Admin {
 					</div>
 					<div class="mobo-fields-grid">
 						<?php $this->bool_field( 'بروزرسانی موجودی', 'global_product_auto_stock', false, '', 'اگر روشن باشد، موجودی محصول و تنوع‌ها در همگام‌سازی‌های بعدی با منبع اصلی هماهنگ می‌شود.' ); ?>
-						<?php $this->bool_field( 'بروزرسانی قیمت از منبع', 'global_product_auto_price', false, '', 'اگر روشن باشد، تغییر قیمت پایه در منبع روی محصول موجود اعمال می‌شود و سپس قوانین قیمت‌گذاری MoboCore روی قیمت نهایی اثر می‌گذارند.' ); ?>
+						<?php $this->bool_field( 'بروزرسانی قیمت از منبع', 'global_product_auto_price', false, '', 'اگر روشن باشد، تغییر قیمت پایه در منبع روی محصول موجود اعمال می‌شود و سپس قوانین قیمت‌گذاری منبع‌یار روی قیمت نهایی اثر می‌گذارند.' ); ?>
 						<?php $this->bool_field( 'اعمال قیمت تخفیف منبع', 'global_product_auto_compare_price', false, '', 'اگر منبع قیمت عادی و قیمت فروش معتبر ارسال کند، WooCommerce آن را به‌صورت قیمت عادی و قیمت فروش ثبت می‌کند. روشن بودن این گزینه می‌تواند جفت قیمت محصول را حتی مستقل از گزینه «بروزرسانی قیمت از منبع» دوباره محاسبه کند.' ); ?>
 						<?php $this->bool_field( 'دریافت فقط محصولات موجود', 'mobo_core_only_in_stock', false, '', 'اگر روشن باشد، در دریافت فهرست محصولات فقط کالاهای موجود درخواست می‌شوند. این گزینه پوشش کاتالوگ فروشگاه را کمتر می‌کند و معمولاً باید خاموش بماند.' ); ?>
 					</div>
@@ -3156,7 +3156,7 @@ class Mobo_Core_Admin {
 							array(
 								array( 'title' => 'محصول جدید', 'text' => 'محصول جدید در اولین دریافت با اطلاعات اصلی منبع ساخته می‌شود. گزینه‌های این صفحه عمدتاً تعیین می‌کنند در دفعات بعد کدام اطلاعات اجازه بازنویسی داشته باشند.' ),
 								array( 'title' => 'محصول موجود', 'text' => 'اگر یک گزینه خاموش باشد، همان بخش از محصول موجود در همگام‌سازی‌های بعدی حفظ می‌شود و تغییر دستی فروشگاه بازنویسی نمی‌شود.' ),
-								array( 'title' => 'قیمت', 'text' => 'قیمت منبع مبنای محاسبه است و سیاست قیمت‌گذاری MoboCore بعد از آن اعمال می‌شود. گزینه «قیمت تخفیف منبع» نیز می‌تواند جفت قیمت عادی/فروش را دوباره محاسبه کند.' ),
+								array( 'title' => 'قیمت', 'text' => 'قیمت منبع مبنای محاسبه است و سیاست قیمت‌گذاری منبع‌یار بعد از آن اعمال می‌شود. گزینه «قیمت تخفیف منبع» نیز می‌تواند جفت قیمت عادی/فروش را دوباره محاسبه کند.' ),
 								array( 'title' => 'تصاویر', 'text' => 'تصاویر در صف مستقل پردازش می‌شوند تا همگام‌سازی محصول منتظر دانلود تصویر نماند. خطای تصویر به‌تنهایی محصول را متوقف نمی‌کند.' ),
 							),
 							'اگر فروشگاه فعال و SEO شده است، عنوان و نامک را خاموش نگه دارید مگر اینکه منبع مالک قطعی محتوای محصول باشد.'
@@ -3173,7 +3173,7 @@ class Mobo_Core_Admin {
 							'تنظیمات پیشنهادی بروزرسانی محصول',
 							array(
 								array( 'setting' => 'موجودی', 'value' => 'روشن', 'reason' => 'موجودی یک داده عملیاتی است و معمولاً باید با منبع اصلی هماهنگ بماند.' ),
-								array( 'setting' => 'قیمت از منبع', 'value' => 'روشن', 'reason' => 'تغییر قیمت پایه منبع روی محصول موجود اعمال می‌شود و سیاست قیمت‌گذاری MoboCore بعد از آن اجرا می‌شود.' ),
+								array( 'setting' => 'قیمت از منبع', 'value' => 'روشن', 'reason' => 'تغییر قیمت پایه منبع روی محصول موجود اعمال می‌شود و سیاست قیمت‌گذاری منبع‌یار بعد از آن اجرا می‌شود.' ),
 								array( 'setting' => 'قیمت تخفیف منبع', 'value' => 'روشن', 'reason' => 'از price/comparePrice منبع برای ساخت قیمت عادی و فروش WooCommerce استفاده می‌شود؛ این گزینه می‌تواند جفت قیمت را مستقل از گزینه قیمت پایه نیز بازحساب کند.' ),
 								array( 'setting' => 'عنوان محصول', 'value' => 'خاموش برای سایت فعال', 'reason' => 'روشن بودن آن می‌تواند عنوانی را که در WooCommerce ویرایش کرده‌اید بازنویسی کند.' ),
 								array( 'setting' => 'نامک و آدرس محصول', 'value' => 'خاموش برای سایت فعال', 'reason' => 'تغییر نامک URL محصول را عوض می‌کند و ممکن است به redirect نیاز داشته باشد.' ),
@@ -3281,13 +3281,13 @@ class Mobo_Core_Admin {
 
 			<?php if ( ! empty( $poina_allowlist_status['installed'] ) ) : ?>
 				<div class="mobo-alert mobo-alert-warning">
-					افزونه <code>poina-domain-allowlist</code> روی این سایت پیدا شد<?php echo ! empty( $poina_allowlist_status['active'] ) ? ' و فعال است' : ' اما فعال نیست'; ?>. اگر این افزونه درخواست‌های خروجی را محدود می‌کند، دامنه‌های provision‌شده روی Connection باید به allowlist آن اضافه شوند؛ در غیر این صورت عملیات‌هایی مثل دریافت اطلاعات لایسنس/MoboCore، ورود به <?php echo esc_html( $brand ); ?>، بررسی سبد <?php echo esc_html( $brand ); ?> و ثبت سفارش خودکار ممکن است انجام نشوند.
+					افزونه <code>poina-domain-allowlist</code> روی این سایت پیدا شد<?php echo ! empty( $poina_allowlist_status['active'] ) ? ' و فعال است' : ' اما فعال نیست'; ?>. اگر این افزونه درخواست‌های خروجی را محدود می‌کند، دامنه‌های provision‌شده روی Connection باید به allowlist آن اضافه شوند؛ در غیر این صورت عملیات‌هایی مثل دریافت اطلاعات لایسنس/منبع‌یار، ورود به <?php echo esc_html( $brand ); ?>، بررسی سبد <?php echo esc_html( $brand ); ?> و ثبت سفارش خودکار ممکن است انجام نشوند.
 				</div>
 			<?php endif; ?>
 
 			<?php if ( ! empty( $persian_wc_plugins ) ) : ?>
 				<div class="mobo-alert mobo-alert-info">
-					افزونه فارسی‌ساز/پرشین ووکامرس روی سایت فعال است: <?php echo esc_html( implode( '، ', $persian_wc_plugins ) ); ?>. Mobo Core مالک فیلدهای آدرس Checkout نیست؛ این افزونه‌ها می‌توانند فیلدهای خودشان را مدیریت کنند و هنگام ثبت سفارش، country/state/city ذخیره‌شده روی سفارش به Resolver مرکزی ارسال می‌شود.
+					افزونه فارسی‌ساز/پرشین ووکامرس روی سایت فعال است: <?php echo esc_html( implode( '، ', $persian_wc_plugins ) ); ?>. منبع‌یار مالک فیلدهای آدرس Checkout نیست؛ این افزونه‌ها می‌توانند فیلدهای خودشان را مدیریت کنند و هنگام ثبت سفارش، country/state/city ذخیره‌شده روی سفارش به Resolver مرکزی ارسال می‌شود.
 				</div>
 			<?php endif; ?>
 
@@ -3305,19 +3305,19 @@ class Mobo_Core_Admin {
 					</div>
 
 					<div class="mobo-note">
-						اگر ثبت خودکار سفارش در <?php echo esc_html( $brand ); ?> خاموش باشد، Checkout کاملاً با رفتار عادی WooCommerce کار می‌کند. برای ثبت خودکار، آدرس native سفارش توسط Resolver مرکزی MoboCore تبدیل می‌شود؛ در این صفحه فقط credentialها، اطلاعات فرستنده و نگاشت روش‌های ارسال را کامل کنید.
+						اگر ثبت خودکار سفارش در <?php echo esc_html( $brand ); ?> خاموش باشد، Checkout کاملاً با رفتار عادی WooCommerce کار می‌کند. برای ثبت خودکار، آدرس native سفارش توسط Resolver مرکزی منبع‌یار تبدیل می‌شود؛ در این صفحه فقط credentialها، اطلاعات فرستنده و نگاشت روش‌های ارسال را کامل کنید.
 					</div>
 				</div>
 
 				<?php if ( ! empty( $portal_webhook_delivery_status ) || ! empty( $remote_shipping_snapshot ) ) : ?>
 					<div class="mobo-card">
 						<div class="mobo-card-head">
-							<h2>وضعیت MoboCore و روش‌های ارسال <?php echo esc_html( $brand ); ?></h2>
-							<p>این بخش تغییراتی را نشان می‌دهد که از MoboCore مرکزی یا webhook سیستمی دریافت شده‌اند. اعمال نهایی تغییرات روش ارسال باید توسط مدیر انجام شود.</p>
+							<h2>وضعیت منبع‌یار و روش‌های ارسال <?php echo esc_html( $brand ); ?></h2>
+							<p>این بخش تغییراتی را نشان می‌دهد که از منبع‌یار مرکزی یا webhook سیستمی دریافت شده‌اند. اعمال نهایی تغییرات روش ارسال باید توسط مدیر انجام شود.</p>
 						</div>
 						<div class="mobo-status-grid">
 							<?php if ( ! empty( $portal_webhook_delivery_status ) && is_array( $portal_webhook_delivery_status ) ) : ?>
-								<?php $this->status_box( 'وضعیت ارسال webhook از MoboCore', isset( $portal_webhook_delivery_status['status'] ) ? $portal_webhook_delivery_status['status'] : 'دریافت شده' ); ?>
+								<?php $this->status_box( 'وضعیت ارسال webhook از منبع‌یار', isset( $portal_webhook_delivery_status['status'] ) ? $portal_webhook_delivery_status['status'] : 'دریافت شده' ); ?>
 								<?php $this->status_box( 'تعلیق تا', ! empty( $portal_webhook_delivery_status['suspendedUntil'] ) ? $portal_webhook_delivery_status['suspendedUntil'] : '—' ); ?>
 								<?php $this->status_box( 'دلیل', ! empty( $portal_webhook_delivery_status['reason'] ) ? $portal_webhook_delivery_status['reason'] : ( ! empty( $portal_webhook_delivery_status['suspensionReason'] ) ? $portal_webhook_delivery_status['suspensionReason'] : '—' ) ); ?>
 							<?php endif; ?>
@@ -3328,7 +3328,7 @@ class Mobo_Core_Admin {
 							<?php endif; ?>
 						</div>
 						<?php if ( ! empty( $remote_shipping_snapshot['shippings'] ) && is_array( $remote_shipping_snapshot['shippings'] ) ) : ?>
-							<div class="mobo-note">روش‌های ارسال جدید از MoboCore دریافت شده‌اند. این لیست فقط برای نگاشت روش‌های WooCommerce به shipping_id <?php echo esc_html( $brand ); ?> استفاده می‌شود و هیچ گزینه‌ای به Checkout اضافه نمی‌کند.</div>
+							<div class="mobo-note">روش‌های ارسال جدید از منبع‌یار دریافت شده‌اند. این لیست فقط برای نگاشت روش‌های WooCommerce به shipping_id <?php echo esc_html( $brand ); ?> استفاده می‌شود و هیچ گزینه‌ای به Checkout اضافه نمی‌کند.</div>
 							<div style="max-height:240px;overflow:auto;border:1px solid #e5e7eb;background:#fff;border-radius:10px;padding:10px;">
 								<?php foreach ( array_slice( $remote_shipping_snapshot['shippings'], 0, 12 ) as $shipping_item ) : ?>
 									<div style="padding:8px 0;border-bottom:1px solid #f3f4f6;">
@@ -3439,7 +3439,7 @@ class Mobo_Core_Admin {
 			<div class="mobo-card mobo-card-wide" data-mobo-ui-card="auto-order">
 				<div class="mobo-card-head">
 					<h2>Location Resolver مرکزی</h2>
-					<p>ثبت سفارش اتوماتیک country/state/city ذخیره‌شده روی سفارش WooCommerce را به Resolver مرکزی Backend می‌فرستد. MoboCore دیگر فایل یا انتخابگر شهر برای Checkout تولید نمی‌کند.</p>
+					<p>ثبت سفارش اتوماتیک country/state/city ذخیره‌شده روی سفارش WooCommerce را به Resolver مرکزی Backend می‌فرستد. منبع‌یار دیگر فایل یا انتخابگر شهر برای Checkout تولید نمی‌کند.</p>
 				</div>
 
 				<div class="mobo-status-grid">
@@ -3450,22 +3450,22 @@ class Mobo_Core_Admin {
 				</div>
 
 				<div class="mobo-note">
-					فیلدهای آدرس WooCommerce دست‌نخورده باقی می‌مانند. در زمان ثبت خودکار سفارش، Mobo Core country/state/city ذخیره‌شده را به Resolver مرکزی می‌فرستد. موارد نامشخص برای بررسی مدیر در Backend متوقف می‌شوند؛ این عملیات به فایل شهر یا Mapping محلی Checkout وابسته نیست.
+					فیلدهای آدرس WooCommerce دست‌نخورده باقی می‌مانند. در زمان ثبت خودکار سفارش، منبع‌یار country/state/city ذخیره‌شده را به Resolver مرکزی می‌فرستد. موارد نامشخص برای بررسی مدیر در Backend متوقف می‌شوند؛ این عملیات به فایل شهر یا Mapping محلی Checkout وابسته نیست.
 				</div>
 			</div>
 
 			<div class="mobo-card mobo-card-wide mobo-shipping-admin-card">
 				<div class="mobo-card-head">
 					<h2>نگاشت روش‌های ارسال WooCommerce به <?php echo esc_html( $brand ); ?></h2>
-					<p>روش‌های ارسال <?php echo esc_html( $brand ); ?> فقط به‌عنوان مقصد نگاشت ذخیره می‌شوند. Mobo Core هیچ نرخ یا روش ارسالی در Checkout ایجاد نمی‌کند.</p>
+					<p>روش‌های ارسال <?php echo esc_html( $brand ); ?> فقط به‌عنوان مقصد نگاشت ذخیره می‌شوند. منبع‌یار هیچ نرخ یا روش ارسالی در Checkout ایجاد نمی‌کند.</p>
 				</div>
 
 				<div class="mobo-fields-grid">
-					<?php $this->int_field( 'بازه بروزرسانی روش‌های ارسال از MoboCore / ساعت', 'mobo_core_remote_shipping_sync_interval_hours', 1, 168, 1 ); ?>
+					<?php $this->int_field( 'بازه بروزرسانی روش‌های ارسال از منبع‌یار / ساعت', 'mobo_core_remote_shipping_sync_interval_hours', 1, 168, 1 ); ?>
 				</div>
 
 				<div class="mobo-note">
-					<strong>سیاست جدید حمل‌ونقل:</strong> Mobo Core هیچ Shipping Zone، Shipping Method، Package یا Rate در Checkout ایجاد یا تغییر نمی‌دهد. مشتری فقط روش‌های ارسال عادی خود فروشگاه را می‌بیند. این صفحه فقط همان روش انتخاب‌شده در WooCommerce را به <code>shipping_id</code> <?php echo esc_html( $brand ); ?> نگاشت می‌کند تا هنگام ارسال سفارش به <?php echo esc_html( $brand ); ?> استفاده شود.
+					<strong>سیاست جدید حمل‌ونقل:</strong> منبع‌یار هیچ Shipping Zone، Shipping Method، Package یا Rate در Checkout ایجاد یا تغییر نمی‌دهد. مشتری فقط روش‌های ارسال عادی خود فروشگاه را می‌بیند. این صفحه فقط همان روش انتخاب‌شده در WooCommerce را به <code>shipping_id</code> <?php echo esc_html( $brand ); ?> نگاشت می‌کند تا هنگام ارسال سفارش به <?php echo esc_html( $brand ); ?> استفاده شود.
 				</div>
 
 				<div class="mobo-status-grid">
@@ -3473,7 +3473,7 @@ class Mobo_Core_Admin {
 					<?php $this->status_box( 'کاربرد روش‌های ' . $brand, 'فقط Mapping هنگام Submit Order' ); ?>
 					<?php $this->status_box( 'تعداد روش‌های ارسال cache شده', isset( $remote_shipping_status['count'] ) ? absint( $remote_shipping_status['count'] ) : 0 ); ?>
 					<?php $this->status_box( 'آخرین بروزرسانی موفق', ! empty( $remote_shipping_status['lastSuccessAt'] ) ? Mobo_Core_Iran_Date::format( 'Y-m-d H:i:s', absint( $remote_shipping_status['lastSuccessAt'] ) ) : '—' ); ?>
-					<?php $this->status_box( 'آخرین تغییر از MoboCore', ! empty( $remote_shipping_status['lastChangedAt'] ) ? Mobo_Core_Iran_Date::format( 'Y-m-d H:i:s', absint( $remote_shipping_status['lastChangedAt'] ) ) : '—' ); ?>
+					<?php $this->status_box( 'آخرین تغییر از منبع‌یار', ! empty( $remote_shipping_status['lastChangedAt'] ) ? Mobo_Core_Iran_Date::format( 'Y-m-d H:i:s', absint( $remote_shipping_status['lastChangedAt'] ) ) : '—' ); ?>
 					<?php $this->status_box( 'آخرین خطا', ! empty( $remote_shipping_status['lastError'] ) ? $remote_shipping_status['lastError'] : '—' ); ?>
 				</div>
 
@@ -3517,9 +3517,9 @@ class Mobo_Core_Admin {
 			$this->guide_box(
 				'راهنمای سازگاری افزونه‌های جانبی',
 				array(
-					array( 'title' => 'poina-domain-allowlist', 'text' => 'اگر این افزونه روی سایت نصب است و خروجی‌های HTTP را محدود می‌کند، دامنه Backend و Source provision‌شده باید به allowlist اضافه شوند. در غیر این صورت ارتباط با MoboCore، ورود به ' . $brand . '، بررسی سبد ' . $brand . ' یا ثبت سفارش خودکار ممکن است fail شود.' ),
-					array( 'title' => 'آدرس استاندارد WooCommerce', 'text' => 'MoboCore برای شهرها JavaScript یا selector اختصاصی ووکامرس فارسی ندارد. فقط مقادیر native آدرس سفارش به Resolver مرکزی Backend برای خرید خودکار فرستاده می‌شوند.' ),
-					array( 'title' => 'مالکیت فیلدهای آدرس', 'text' => 'فیلدهای آدرس همیشه در اختیار WooCommerce/افزونه آدرس فروشگاه می‌مانند. Mobo Core در زمان ثبت سفارش country/state/city ذخیره‌شده را به Resolver مرکزی می‌فرستد و مالک Checkout نمی‌شود.' ),
+					array( 'title' => 'poina-domain-allowlist', 'text' => 'اگر این افزونه روی سایت نصب است و خروجی‌های HTTP را محدود می‌کند، دامنه Backend و Source provision‌شده باید به allowlist اضافه شوند. در غیر این صورت ارتباط با منبع‌یار، ورود به ' . $brand . '، بررسی سبد ' . $brand . ' یا ثبت سفارش خودکار ممکن است fail شود.' ),
+					array( 'title' => 'آدرس استاندارد WooCommerce', 'text' => 'منبع‌یار برای شهرها JavaScript یا selector اختصاصی ووکامرس فارسی ندارد. فقط مقادیر native آدرس سفارش به Resolver مرکزی Backend برای خرید خودکار فرستاده می‌شوند.' ),
+					array( 'title' => 'مالکیت فیلدهای آدرس', 'text' => 'فیلدهای آدرس همیشه در اختیار WooCommerce/افزونه آدرس فروشگاه می‌مانند. منبع‌یار در زمان ثبت سفارش country/state/city ذخیره‌شده را به Resolver مرکزی می‌فرستد و مالک Checkout نمی‌شود.' ),
 				),
 				'اگر افزونه دیگری فیلدهای Checkout را تغییر می‌دهد، یک سفارش تست با country/state/city واقعی ثبت کنید و نتیجه Resolver مرکزی را در مسیر ثبت سفارش بررسی کنید.'
 			);
@@ -3970,7 +3970,7 @@ class Mobo_Core_Admin {
 					<div class="mobo-help">این دکمه‌ها تنظیمات فرم را ذخیره نمی‌کنند. اگر تغییری در تنظیمات داده‌اید، ابتدا دکمه «ذخیره تنظیمات» همین تب را بزنید.</div>
 					<div class="mobo-support-tools-actions">
 						<span data-mobo-ui-group="mobo-login"><?php $this->admin_tool_button( 'mobo_core_tool_test_mobo_login', 'تست اتصال به ' . $brand ); ?></span>
-						<?php $this->admin_tool_button( 'mobo_core_tool_sync_remote_shipping_methods', 'بروزرسانی روش‌های ارسال از MoboCore' ); ?>
+						<?php $this->admin_tool_button( 'mobo_core_tool_sync_remote_shipping_methods', 'بروزرسانی روش‌های ارسال از منبع‌یار' ); ?>
 						<span data-mobo-ui-group="mobo-cart-debug"><?php $this->admin_tool_button( 'mobo_core_tool_clear_mobo_debug_log', 'پاک کردن گزارش سبد ' . $brand, 'button button-secondary', 'گزارش‌های بررسی سبد ' . $brand . ' پاک شود؟' ); ?></span>
 						<?php $this->admin_tool_button( 'mobo_core_tool_clear_shipping_diagnostics', 'پاک کردن گزارش ارسال', 'button button-secondary', 'گزارش مشکل ارسال پاک شود؟' ); ?>
 					</div>
@@ -3997,7 +3997,7 @@ class Mobo_Core_Admin {
 				<div class="mobo-support-tools-body">
 					<div class="mobo-help"><strong>این عملیات Diagnostic-only نیست.</strong> یک slice واقعی از همان Runner اجرا می‌شود و می‌تواند Webhook/Product/Variation/Image/Repair و سایر صف‌های آماده را تغییر دهد. اجرای دستی، سالم بودن Cron Job هاست را اثبات نمی‌کند. اگر تنظیمات را تغییر داده‌اید، ابتدا ذخیره کنید.</div>
 					<div class="mobo-support-tools-actions">
-						<?php $this->admin_tool_button( 'mobo_core_tool_run_cron_now', 'اجرای دستی یک Slice واقعی Worker', 'button button-secondary', 'یک Slice واقعی Worker اجرا شود؟ این عملیات می‌تواند صف‌های واقعی MoboCore را پردازش و داده‌های فروشگاه را تغییر دهد.' ); ?>
+						<?php $this->admin_tool_button( 'mobo_core_tool_run_cron_now', 'اجرای دستی یک Slice واقعی Worker', 'button button-secondary', 'یک Slice واقعی Worker اجرا شود؟ این عملیات می‌تواند صف‌های واقعی منبع‌یار را پردازش و داده‌های فروشگاه را تغییر دهد.' ); ?>
 					</div>
 				</div>
 			</details>
@@ -5181,10 +5181,10 @@ type:{mobo_order_type_label}</pre>
 			$danger_notices[] = 'پیکربندی احراز هویت Health برای Connection فعلی آماده نیست؛ فعال بودن Connection، آمادگی مالکیت Multi-Connection و کد امنیتی X-SEC را در «اتصال و لایسنس» بررسی کنید.';
 		}
 		if ( ! $versions_ok ) {
-			$danger_notices[] = sprintf( 'حداقل نسخه‌های پشتیبانی‌شده MoboCore رعایت نشده است: WordPress 5.8+، PHP 7.4+ و WooCommerce 8.2+ لازم است. وضعیت فعلی: WP %s، PHP %s، WC %s.', $wp_version ?: 'نامشخص', PHP_VERSION, $wc_version ?: 'نامشخص' );
+			$danger_notices[] = sprintf( 'حداقل نسخه‌های پشتیبانی‌شده منبع‌یار رعایت نشده است: WordPress 5.8+، PHP 7.4+ و WooCommerce 8.2+ لازم است. وضعیت فعلی: WP %s، PHP %s، WC %s.', $wp_version ?: 'نامشخص', PHP_VERSION, $wc_version ?: 'نامشخص' );
 		}
 		if ( ! $schema_ok ) {
-			$danger_notices[] = 'Schema دیتابیس MoboCore با نسخه فعلی افزونه آماده/هماهنگ نیست. قبل از اتکا به عملیات پس‌زمینه، وضعیت Upgrade/Schema باید بررسی شود.';
+			$danger_notices[] = 'Schema دیتابیس منبع‌یار با نسخه فعلی افزونه آماده/هماهنگ نیست. قبل از اتکا به عملیات پس‌زمینه، وضعیت Upgrade/Schema باید بررسی شود.';
 		}
 		if ( 'failed' === $database_unicode_migration_status ) {
 			$danger_notices[] = 'فرآیند تبدیل utf8mb4 در یک checkpoint متوقف شده است. خطای ثبت‌شده را بررسی و فقط پس از رفع علت، Resume کنید.';
@@ -5251,7 +5251,7 @@ type:{mobo_order_type_label}</pre>
 		$state_label = 'success' === $state ? 'مناسب' : ( 'warning' === $state ? 'نیازمند بررسی تنظیمات' : 'نیازمند اقدام' );
 		?>
 		<div class="mobo-card mobo-ux-primary-card">
-			<div class="mobo-admin-card-heading"><div><h2 class="mobo-admin-section-title">سلامت فنی سایت</h2><p>فقط پیش‌نیازها و خرابی‌هایی که می‌توانند روی اجرای MoboCore اثر عملیاتی بگذارند در این خلاصه آمده‌اند.</p></div><span class="mobo-admin-badge mobo-admin-badge--<?php echo esc_attr( $state ); ?>"><?php echo esc_html( $state_label ); ?></span></div>
+			<div class="mobo-admin-card-heading"><div><h2 class="mobo-admin-section-title">سلامت فنی سایت</h2><p>فقط پیش‌نیازها و خرابی‌هایی که می‌توانند روی اجرای منبع‌یار اثر عملیاتی بگذارند در این خلاصه آمده‌اند.</p></div><span class="mobo-admin-badge mobo-admin-badge--<?php echo esc_attr( $state ); ?>"><?php echo esc_html( $state_label ); ?></span></div>
 			<div class="mobo-ux-summary-grid mobo-ux-summary-grid--3">
 				<?php $this->status_box( 'سازگاری نسخه‌ها', $versions_ok ? 'آماده' : 'نیازمند بررسی' ); ?>
 				<?php $this->status_box( 'Schema دیتابیس', $schema_ok ? 'آماده' : 'نیازمند بررسی' ); ?>
@@ -5820,9 +5820,9 @@ type:{mobo_order_type_label}</pre>
 		}
 		?>
 		<div class="mobo-card mobo-ux-primary-card">
-			<div class="mobo-admin-card-heading"><div><h2 class="mobo-admin-section-title">Cron و Worker MoboCore</h2><p>Cron واقعی MoboCore مسیر اصلی اجرای صف‌هاست. Worker داخلی فقط برای ادامه سریع‌تر صف‌هاست و جای Cron واقعی هاست را نمی‌گیرد.</p></div><span class="mobo-admin-badge mobo-admin-badge--<?php echo esc_attr( $state ); ?>"><?php echo esc_html( $state_label ); ?></span></div>
+			<div class="mobo-admin-card-heading"><div><h2 class="mobo-admin-section-title">Cron و Worker منبع‌یار</h2><p>Cron واقعی منبع‌یار مسیر اصلی اجرای صف‌هاست. Worker داخلی فقط برای ادامه سریع‌تر صف‌هاست و جای Cron واقعی هاست را نمی‌گیرد.</p></div><span class="mobo-admin-badge mobo-admin-badge--<?php echo esc_attr( $state ); ?>"><?php echo esc_html( $state_label ); ?></span></div>
 			<div class="mobo-ux-summary-grid">
-				<?php $this->status_box( 'Cron واقعی MoboCore', $active ? ( $overdue ? 'اجرای قبلی ثبت شده؛ اکنون عقب افتاده' : 'اجرای اخیر ثبت شده' ) : ( $driver_active ? 'Cron سرور تشخیص داده نشد؛ کارها با Heartbeat بک‌اند اجرا می‌شوند' : 'تشخیص داده نشده' ) ); ?>
+				<?php $this->status_box( 'Cron واقعی منبع‌یار', $active ? ( $overdue ? 'اجرای قبلی ثبت شده؛ اکنون عقب افتاده' : 'اجرای اخیر ثبت شده' ) : ( $driver_active ? 'Cron سرور تشخیص داده نشد؛ کارها با Heartbeat بک‌اند اجرا می‌شوند' : 'تشخیص داده نشده' ) ); ?>
 				<?php $this->status_box( 'نتیجه آخر پردازش', $cron_result_label ); ?>
 				<?php $this->status_box( 'آخرین اجرای کاملاً سالم', ! empty( $status['lastSuccessAt'] ) ? Mobo_Core_Iran_Date::format( 'Y-m-d H:i:s', absint( $status['lastSuccessAt'] ) ) : 'ثبت نشده' ); ?>
 				<?php $this->status_box( 'WP-Cron داخلی', $wp_cron_disabled ? 'خاموش؛ Job خارجی باید جدا تنظیم شود' : 'روشن / تنظیم نشده' ); ?>
@@ -5831,7 +5831,7 @@ type:{mobo_order_type_label}</pre>
 			<?php if ( $driver_active ) : ?>
 				<div class="mobo-message mobo-message-warning">Cron واقعی هاست دیده نشد، اما کارها در یک ساعت اخیر با Heartbeat بک‌اند اجرا شده‌اند؛ پس صف‌ها متوقف نیستند. برای اجرای سریع‌تر و مطمئن‌تر، دستور Cron هاست را در بخش فنی تنظیم کنید.</div>
 			<?php elseif ( ! $active ) : ?>
-				<div class="mobo-message mobo-message-warning">هیچ اجرای تازه‌ای از Cron واقعی MoboCore ثبت نشده است. دستور هاست را در بخش فنی تنظیم کنید؛ اجرای دستی این صفحه جای Cron هاست نیست.</div>
+				<div class="mobo-message mobo-message-warning">هیچ اجرای تازه‌ای از Cron واقعی منبع‌یار ثبت نشده است. دستور هاست را در بخش فنی تنظیم کنید؛ اجرای دستی این صفحه جای Cron هاست نیست.</div>
 			<?php elseif ( $overdue ) : ?>
 				<div class="mobo-message mobo-message-warning">اجرای Cron قبلاً ثبت شده، اما اجرای بعدی از فاصله مورد انتظار عقب افتاده است. Cron Job هاست و مقدار «فاصله مورد انتظار» را با زمان‌بندی واقعی تطبیق دهید.</div>
 			<?php elseif ( $last_partial ) : ?>
@@ -5841,11 +5841,11 @@ type:{mobo_order_type_label}</pre>
 			<?php elseif ( ! $last_healthy ) : ?>
 				<div class="mobo-message mobo-message-warning">رسیدن Cron ثبت شده است، اما هنوز یک پردازش زمان‌بندی‌شده کاملاً سالم برای وضعیت فعلی اثبات نشده است.</div>
 			<?php elseif ( ! $wp_cron_disabled ) : ?>
-				<div class="mobo-message mobo-message-warning">Cron اصلی MoboCore سالم است، اما WP-Cron داخلی هنوز خاموش نشده و ممکن است اجرای موازی بسازد.</div>
+				<div class="mobo-message mobo-message-warning">Cron اصلی منبع‌یار سالم است، اما WP-Cron داخلی هنوز خاموش نشده و ممکن است اجرای موازی بسازد.</div>
 			<?php elseif ( $self_problem ) : ?>
-				<div class="mobo-message mobo-message-warning">Cron اصلی MoboCore سالم است، اما Worker داخلی اخیراً خطا یا تأخیر خودکار داشته است. Cron واقعی همچنان مسیر اصلی است؛ جزئیات فنی Worker داخلی را بررسی کنید.</div>
+				<div class="mobo-message mobo-message-warning">Cron اصلی منبع‌یار سالم است، اما Worker داخلی اخیراً خطا یا تأخیر خودکار داشته است. Cron واقعی همچنان مسیر اصلی است؛ جزئیات فنی Worker داخلی را بررسی کنید.</div>
 			<?php else : ?>
-				<div class="mobo-message mobo-message-success">Cron اصلی MoboCore و آخرین Runner سالم هستند. خاموش بودن WP-Cron داخلی فقط تنظیم محلی را ثابت می‌کند؛ افزونه نمی‌تواند از داخل سایت ثابت کند Cron خارجی <code dir="ltr">wp-cron.php</code> در هاست واقعاً ثبت شده است.</div>
+				<div class="mobo-message mobo-message-success">Cron اصلی منبع‌یار و آخرین Runner سالم هستند. خاموش بودن WP-Cron داخلی فقط تنظیم محلی را ثابت می‌کند؛ افزونه نمی‌تواند از داخل سایت ثابت کند Cron خارجی <code dir="ltr">wp-cron.php</code> در هاست واقعاً ثبت شده است.</div>
 			<?php endif; ?>
 			<?php $this->render_cron_support_tools_box(); ?>
 		</div>
@@ -5904,7 +5904,7 @@ type:{mobo_order_type_label}</pre>
 					</div>
 
 					<div class="mobo-status-grid">
-						<?php $this->status_box( 'Cron واقعی MoboCore', ! empty( $status['isActive'] ) ? ( ! empty( $status['isOverdue'] ) ? 'Hit قبلی ثبت شده؛ اکنون عقب افتاده' : 'Hit اخیر ثبت شده' ) : ( ! empty( $status['driverActive'] ) ? 'Cron سرور تشخیص داده نشد؛ کارها با Heartbeat بک‌اند اجرا می‌شوند' : 'تشخیص داده نشده' ) ); ?>
+						<?php $this->status_box( 'Cron واقعی منبع‌یار', ! empty( $status['isActive'] ) ? ( ! empty( $status['isOverdue'] ) ? 'Hit قبلی ثبت شده؛ اکنون عقب افتاده' : 'Hit اخیر ثبت شده' ) : ( ! empty( $status['driverActive'] ) ? 'Cron سرور تشخیص داده نشد؛ کارها با Heartbeat بک‌اند اجرا می‌شوند' : 'تشخیص داده نشده' ) ); ?>
 						<?php $this->status_box( 'آخرین اجرای کران واقعی', ! empty( $status['lastHitAt'] ) ? Mobo_Core_Iran_Date::format( 'Y-m-d H:i:s', absint( $status['lastHitAt'] ) ) : '—' ); ?>
 						<?php $this->status_box( 'آخرین اجرای کاملاً سالم Runner', ! empty( $status['lastSuccessAt'] ) ? Mobo_Core_Iran_Date::format( 'Y-m-d H:i:s', absint( $status['lastSuccessAt'] ) ) : '—' ); ?>
 						<?php $this->status_box( 'اجرای بعدی Cron، تقریبی', ! empty( $status['lastHitAt'] ) && ! empty( $status['nextEstimatedAt'] ) ? Mobo_Core_Iran_Date::format( 'Y-m-d H:i:s', absint( $status['nextEstimatedAt'] ) ) : '—' ); ?>
@@ -6075,11 +6075,11 @@ type:{mobo_order_type_label}</pre>
 						<?php $this->bool_field( 'پردازش صف وب‌هوک در Runner', 'mobo_core_real_cron_process_webhooks' ); ?>
 						<?php $this->bool_field( 'تنظیم تطبیقی ظرفیت Worker بر اساس سرعت/حافظه', 'mobo_core_adaptive_execution_enabled' ); ?>
 						<?php $this->bool_field( 'پردازش فوری وب‌هوک هنگام دریافت', 'mobo_core_process_webhook_on_receive' ); ?>
-						<?php $this->bool_field( 'دریافت payload اصلی از MoboCore', 'mobo_core_pull_payload_enabled' ); ?>
+						<?php $this->bool_field( 'دریافت payload اصلی از منبع‌یار', 'mobo_core_pull_payload_enabled' ); ?>
 						<?php $this->int_field( 'Timeout دریافت payload / ثانیه', 'mobo_core_payload_pull_timeout_seconds', 5, 180 ); ?>
 						<?php $this->int_field( 'Timeout درخواست‌های sync API / ثانیه', 'mobo_core_api_request_timeout_seconds', 5, 180 ); ?>
 						<?php $this->int_field( 'حداکثر تلاش مجدد خطاهای موقت sync', 'mobo_core_transient_retry_max_try', 1, 50 ); ?>
-						<?php $this->int_field( 'فاصله تلاش مجدد پس از انتظار MoboCore / ثانیه', 'mobo_core_waiting_for_portal_retry_delay_seconds', 10, 3600 ); ?>
+						<?php $this->int_field( 'فاصله تلاش مجدد پس از انتظار منبع‌یار / ثانیه', 'mobo_core_waiting_for_portal_retry_delay_seconds', 10, 3600 ); ?>
 					</div>
 					<div class="mobo-help"><strong>فاصله مورد انتظار Cron</strong> فقط برای مانیتورینگ است و schedule هاست را تغییر نمی‌دهد. اگر Cron Job را از هر ۱ دقیقه به هر ۲ یا ۵ دقیقه تغییر می‌دهید، این مقدار را نیز به‌ترتیب روی ۱۲۰ یا ۳۰۰ ثانیه قرار دهید.</div>
 
@@ -6103,10 +6103,10 @@ type:{mobo_order_type_label}</pre>
 							array( 'setting' => 'حداقل TTL قفل Cron', 'value' => '۱۲۰ ثانیه', 'reason' => 'Runner آن را با توجه به طولانی‌ترین Timeout شبکه افزایش می‌دهد، در طول اجرا Heartbeat می‌زند و پس از Crash در زمان محدود منقضی می‌شود.' ),
 							array( 'setting' => 'Cron واقعی پلاگین', 'value' => 'mobo-cron.php هر ۱ دقیقه', 'reason' => 'اگر worker داخلی تکان نخورد، Cron واقعی صف webhook، محصول، واریانت و تصویر را جلو می‌برد.' ),
 							array( 'setting' => 'اجرای داخلی و ادامه خودکار', 'value' => 'روشن', 'reason' => 'بعد از webhook تلاش می‌کند صف را سریع‌تر جلو ببرد، اما جایگزین Cron واقعی نیست.' ),
-							array( 'setting' => 'پردازش فوری وب‌هوک هنگام دریافت', 'value' => 'خاموش', 'reason' => 'درخواست ورودی MoboCore نباید منتظر پردازش سنگین وردپرس بماند.' ),
+							array( 'setting' => 'پردازش فوری وب‌هوک هنگام دریافت', 'value' => 'خاموش', 'reason' => 'درخواست ورودی منبع‌یار نباید منتظر پردازش سنگین وردپرس بماند.' ),
 							array( 'setting' => 'Timeout API و payload', 'value' => '۶۰ ثانیه', 'reason' => 'برای payloadهای بزرگ و هاست کند معقول است؛ مقادیر خیلی بالا worker را قفل می‌کند.' ),
 						),
-						'برای جلوگیری از pending ماندن webhookها، mobo-cron.php را ترجیحاً هر ۱ دقیقه اجرا کنید. برای رویدادهای استاندارد وردپرس نیز wp-cron.php را هر ۵ دقیقه اجرا کنید و DISABLE_WP_CRON را true بگذارید. اگر schedule واقعی MoboCore را به ۲ یا ۵ دقیقه افزایش می‌دهید، «فاصله مورد انتظار Cron» را هم دقیقاً با همان schedule هماهنگ کنید.'
+						'برای جلوگیری از pending ماندن webhookها، mobo-cron.php را ترجیحاً هر ۱ دقیقه اجرا کنید. برای رویدادهای استاندارد وردپرس نیز wp-cron.php را هر ۵ دقیقه اجرا کنید و DISABLE_WP_CRON را true بگذارید. اگر schedule واقعی منبع‌یار را به ۲ یا ۵ دقیقه افزایش می‌دهید، «فاصله مورد انتظار Cron» را هم دقیقاً با همان schedule هماهنگ کنید.'
 					);
 					?>
 				</div>
@@ -6166,7 +6166,7 @@ type:{mobo_order_type_label}</pre>
 			<input type="hidden" name="mobo_active_tab" value="categories">
 			<?php wp_nonce_field( 'mobo_core_save_settings', 'mobo_core_nonce' ); ?>
 			<div class="mobo-card">
-				<div class="mobo-card-head"><h2>رفتار دسته‌بندی محصولات</h2><p>مشخص کنید MoboCore هنگام همگام‌سازی اجازه ساخت دسته، استفاده از نگاشت دستی و استفاده از دسته جایگزین را داشته باشد یا نه.</p></div>
+				<div class="mobo-card-head"><h2>رفتار دسته‌بندی محصولات</h2><p>مشخص کنید منبع‌یار هنگام همگام‌سازی اجازه ساخت دسته، استفاده از نگاشت دستی و استفاده از دسته جایگزین را داشته باشد یا نه.</p></div>
 				<?php $this->render_category_fallback_warning( false ); ?>
 				<div class="mobo-fields-grid mobo-ux-settings-grid">
 					<?php $this->bool_field( 'همگام‌سازی خودکار دسته‌بندی محصول', 'global_update_categories', false, '', 'اگر روشن باشد، دسته‌بندی محصولات موجود با وضعیت منبع هماهنگ می‌شود و در صورت نیاز دسته جدید ساخته می‌شود. اگر خاموش باشد، محصول موجود بدون نگاشت دستی تغییر دسته نمی‌دهد.' ); ?>
@@ -6322,7 +6322,7 @@ type:{mobo_order_type_label}</pre>
 			<?php wp_nonce_field( 'mobo_core_save_settings', 'mobo_core_nonce' ); ?>
 			<div class="mobo-card">
 				<div class="mobo-admin-card-heading">
-					<div><h2 class="mobo-admin-section-title">استثناهای همگام‌سازی محصول</h2><p>برای محصولاتی که می‌خواهید محلی و دستی نگه دارید، URL یا مسیر منبع را وارد کنید. MoboCore پیش از هر تغییر خودکار از سمت منبع، این فهرست را دوباره بررسی می‌کند.</p></div>
+					<div><h2 class="mobo-admin-section-title">استثناهای همگام‌سازی محصول</h2><p>برای محصولاتی که می‌خواهید محلی و دستی نگه دارید، URL یا مسیر منبع را وارد کنید. منبع‌یار پیش از هر تغییر خودکار از سمت منبع، این فهرست را دوباره بررسی می‌کند.</p></div>
 					<span class="mobo-admin-badge mobo-admin-badge--<?php echo $excluded_count > 0 ? 'info' : 'success'; ?>"><?php echo esc_html( $excluded_count > 0 ? number_format_i18n( $excluded_count ) . ' استثنای فعال' : 'بدون استثنا' ); ?></span>
 				</div>
 
@@ -6662,7 +6662,7 @@ https://source.example/products/test-product/
 						<?php $this->int_field( 'فاصله پایه Retry سریع تصویر / ثانیه', 'mobo_core_image_retry_base_seconds', 30, 900 ); ?>
 						<?php $this->int_field( 'فاصله Retry بلندمدت تصویر / ثانیه', 'mobo_core_image_long_retry_seconds', 3600, 604800 ); ?>
 					</div>
-					<div class="mobo-message mobo-message-warning"><strong>خاموش‌کردن صف به معنی خاموش‌کردن تصاویر نیست.</strong> MoboCore به مسیر مستقیم/synchronous برمی‌گردد و latency همگام‌سازی می‌تواند بیشتر شود. برای حالت عادی صف را روشن نگه دارید.</div>
+					<div class="mobo-message mobo-message-warning"><strong>خاموش‌کردن صف به معنی خاموش‌کردن تصاویر نیست.</strong> منبع‌یار به مسیر مستقیم/synchronous برمی‌گردد و latency همگام‌سازی می‌تواند بیشتر شود. برای حالت عادی صف را روشن نگه دارید.</div>
 					<div class="mobo-help">مقدار تصویر در هر اجرا حداقل ۱ است. مقدار قدیمی ۰ دیگر به‌عنوان «هیچ تصویری پردازش نشود» پذیرفته نمی‌شود، چون می‌توانست Desired State را بدون enqueue به‌اشتباه converged جلو ببرد.</div>
 				</div>
 
@@ -7587,7 +7587,7 @@ https://source.example/products/test-product/
 		?>
 		<div class="mobo-note">Checkout کاملاً در اختیار WooCommerce است. این نگاشت فقط هنگام ثبت سفارش در <?php echo esc_html( $brand ); ?> خوانده می‌شود و هیچ Rate یا روش ارسالی به مشتری اضافه نمی‌کند.</div>
 		<?php if ( empty( $methods ) ) : ?>
-			<div class="mobo-alert mobo-alert-warning">هنوز روش ارسال <?php echo esc_html( $brand ); ?> در cache پلاگین وجود ندارد. ابتدا «بروزرسانی روش‌های ارسال از MoboCore» را اجرا کنید.</div>
+			<div class="mobo-alert mobo-alert-warning">هنوز روش ارسال <?php echo esc_html( $brand ); ?> در cache پلاگین وجود ندارد. ابتدا «بروزرسانی روش‌های ارسال از منبع‌یار» را اجرا کنید.</div>
 		<?php endif; ?>
 		<?php if ( empty( $zones ) ) : ?>
 			<div class="mobo-alert mobo-alert-warning"><strong>الزامی:</strong> هیچ روش حمل‌ونقل فعالی در Shipping Zoneهای WooCommerce پیدا نشد. ابتدا روش‌های واقعی فروشگاه را در WooCommerce تعریف کنید.</div>
@@ -7971,7 +7971,7 @@ https://source.example/products/test-product/
 			if ( $id > 0 ) { $remote_ids[ $id ] = true; }
 		}
 		if ( empty( $remote_ids ) ) {
-			$result['issues'][] = 'هنوز هیچ روش ارسال فعلی از MoboCore دریافت نشده است.';
+			$result['issues'][] = 'هنوز هیچ روش ارسال فعلی از منبع‌یار دریافت نشده است.';
 		}
 
 		$zones = $this->get_woocommerce_shipping_zones_for_admin();
@@ -8019,7 +8019,7 @@ https://source.example/products/test-product/
 			if ( ! empty( $stale ) ) {
 				$preview = implode( '، ', array_slice( $stale, 0, 4 ) );
 				if ( count( $stale ) > 4 ) { $preview .= ' و ' . ( count( $stale ) - 4 ) . ' مورد دیگر'; }
-				$result['issues'][] = 'بعضی نگاشت‌ها به shipping_idای اشاره می‌کنند که دیگر در snapshot فعلی MoboCore وجود ندارد: ' . $preview;
+				$result['issues'][] = 'بعضی نگاشت‌ها به shipping_idای اشاره می‌کنند که دیگر در snapshot فعلی منبع‌یار وجود ندارد: ' . $preview;
 			}
 		}
 
@@ -8113,7 +8113,7 @@ https://source.example/products/test-product/
 		<div class="mobo-field mobo-field-full">
 			<label><?php echo esc_html( $label ); ?></label>
 			<?php if ( empty( $methods ) ) : ?>
-				<div class="mobo-help">هنوز روش ارسال <?php echo esc_html( $brand ); ?> در cache پلاگین وجود ندارد. از دکمه «بروزرسانی روش‌های ارسال از MoboCore» استفاده کنید.</div>
+				<div class="mobo-help">هنوز روش ارسال <?php echo esc_html( $brand ); ?> در cache پلاگین وجود ندارد. از دکمه «بروزرسانی روش‌های ارسال از منبع‌یار» استفاده کنید.</div>
 			<?php else : ?>
 				<input type="hidden" name="<?php echo esc_attr( $ids_key ); ?>_posted" value="1">
 				<select name="<?php echo esc_attr( $ids_key ); ?>" class="mobo-shipping-select2 mobo-shipping-single-select" data-placeholder="<?php echo esc_attr( 'یک روش ارسال ' . $brand . ' انتخاب کنید' ); ?>" style="width:100%;"<?php echo $attr_html; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?>>
@@ -8535,11 +8535,11 @@ https://source.example/products/test-product/
 			<div class="mobo-guide-flow">
 				<span>۱) اگر برای دسته منبع نگاشت دستی انتخاب کرده باشید و نگاشت روشن باشد، همان دسته استفاده می‌شود.</span>
 				<span>۲) در غیر این صورت، اگر دسته متناظر منبع قبلاً در ووکامرس وجود داشته باشد، همان استفاده می‌شود.</span>
-				<span>۳) اگر همگام‌سازی خودکار روشن باشد و دسته‌ای وجود نداشته باشد، MoboCore در صورت داشتن اطلاعات کامل آن را می‌سازد.</span>
+				<span>۳) اگر همگام‌سازی خودکار روشن باشد و دسته‌ای وجود نداشته باشد، منبع‌یار در صورت داشتن اطلاعات کامل آن را می‌سازد.</span>
 				<span>۴) اگر نتیجه معتبری پیدا نشود، محصول موجود بی‌دلیل جابه‌جا نمی‌شود؛ برای محصول جدید می‌توان از دسته جایگزین استفاده کرد.</span>
 				<span>۵) اگر نگاشت دستی اجباری باشد، این قانون بر مراحل خودکار اولویت دارد: بدون نگاشت دستی معتبر، حتی دسته متناظر یا ساخت خودکار جای آن را نمی‌گیرد.</span>
 			</div>
-			<div class="mobo-guide-warning">بعد از تغییر نگاشت‌ها، محصولات جدید و همگام‌سازی‌های بعدی از تنظیم جدید استفاده می‌کنند. برای اعمال فوری روی محصولات موجود، بخش «اعمال نگاشت فعلی روی محصولات موجود» را اجرا کنید.</div><div class="mobo-note">دسته‌های موجود ووکامرس به‌صورت محافظه‌کارانه حفظ می‌شوند؛ MoboCore معمولاً نام، نامک و والد دسته‌ای را که قبلاً در فروشگاه وجود دارد بازنویسی نمی‌کند و فقط در صورت نیاز دسته تازه می‌سازد یا وضعیت داخلی دسته‌های ساخته‌شده توسط خودش را ترمیم می‌کند.</div>
+			<div class="mobo-guide-warning">بعد از تغییر نگاشت‌ها، محصولات جدید و همگام‌سازی‌های بعدی از تنظیم جدید استفاده می‌کنند. برای اعمال فوری روی محصولات موجود، بخش «اعمال نگاشت فعلی روی محصولات موجود» را اجرا کنید.</div><div class="mobo-note">دسته‌های موجود ووکامرس به‌صورت محافظه‌کارانه حفظ می‌شوند؛ منبع‌یار معمولاً نام، نامک و والد دسته‌ای را که قبلاً در فروشگاه وجود دارد بازنویسی نمی‌کند و فقط در صورت نیاز دسته تازه می‌سازد یا وضعیت داخلی دسته‌های ساخته‌شده توسط خودش را ترمیم می‌کند.</div>
 			<details class="mobo-admin-inline-details">
 				<summary>جزئیات فنی</summary>
 				<div class="mobo-note">هویت دسته منبع با شناسه پایدار منبع نگهداری می‌شود. نام، مسیر و slug فقط برای نمایش و تشخیص بهتر مدیر هستند و جای شناسه پایدار را نمی‌گیرند. دسته‌ای که از snapshot معتبر منبع حذف شود، از فهرست فعال نگاشت کنار گذاشته می‌شود؛ سابقه نگاشت آن برای audit حذف نمی‌شود.</div>
@@ -9243,7 +9243,7 @@ https://source.example/products/test-product/
 			<details class="mobo-admin-inline-details"><summary>جزئیات فنی اجرا</summary><div class="mobo-status-grid"><div class="mobo-status-box"><span>بدون تغییر / ردشده</span><strong data-mobo-recategorize-field="skipped"><?php echo esc_html( absint( $status['skipped'] ?? 0 ) ); ?></strong></div><div class="mobo-status-box"><span>آخرین شناسه محصول</span><strong data-mobo-recategorize-field="lastPostId"><?php echo esc_html( absint( $status['lastPostId'] ?? 0 ) ); ?></strong></div></div></details>
 			<?php endif; ?>
 			<?php $this->render_job_diagnostics_block( 'recategorize', $status, 'recategorize', $queue ); ?>
-			<div class="mobo-note">این عملیات فقط محصولات اصلی منتشرشده‌ای را بررسی می‌کند که قبلاً با MoboCore همگام شده‌اند. واریانت‌ها دسته مستقل ندارند.</div>
+			<div class="mobo-note">این عملیات فقط محصولات اصلی منتشرشده‌ای را بررسی می‌کند که قبلاً با منبع‌یار همگام شده‌اند. واریانت‌ها دسته مستقل ندارند.</div>
 		</div>
 		<?php
 	}
@@ -11022,7 +11022,7 @@ https://source.example/products/test-product/
 					$this->redirect_with_message( 'بروزرسانی روش‌های ارسال ' . $brand . ' ناموفق بود: ' . $message, 'error', 'checkout' );
 				}
 
-				$this->redirect_with_message( 'روش‌های ارسال ' . $brand . ' از MoboCore بروزرسانی شدند.', 'success', 'checkout' );
+				$this->redirect_with_message( 'روش‌های ارسال ' . $brand . ' از منبع‌یار بروزرسانی شدند.', 'success', 'checkout' );
 				break;
 
 			case 'mobo_core_tool_install_automatic_shipping':
@@ -11521,7 +11521,7 @@ https://source.example/products/test-product/
 				$this->redirect_with_message( 'بروزرسانی روش‌های ارسال ' . $brand . ' ناموفق بود: ' . $message, 'error', 'checkout' );
 			}
 
-			$this->redirect_with_message( 'روش‌های ارسال ' . $brand . ' از MoboCore بروزرسانی شدند.', 'success', 'checkout' );
+			$this->redirect_with_message( 'روش‌های ارسال ' . $brand . ' از منبع‌یار بروزرسانی شدند.', 'success', 'checkout' );
 		}
 
 		if ( isset( $_POST['mobo_core_test_mobo_login'] ) && 'checkout' === $tab ) {

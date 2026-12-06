@@ -82,7 +82,7 @@ class Mobo_Core_Automatic_Shipping {
 		}
 		delete_option( self::OPTION_RETIRED_NOTICE );
 		$text = sprintf(
-			'Mobo Core %1$d روش ارسال قدیمی خود را یک‌بار غیرفعال کرد (ارسال اکنون فقط از نگاشت روش‌های ارسال %2$s استفاده می‌کند). اگر یکی از آن‌ها را دوباره فعال کنید، دیگر تغییری داده نمی‌شود.',
+			'منبع‌یار %1$d روش ارسال قدیمی خود را یک‌بار غیرفعال کرد (ارسال اکنون فقط از نگاشت روش‌های ارسال %2$s استفاده می‌کند). اگر یکی از آن‌ها را دوباره فعال کنید، دیگر تغییری داده نمی‌شود.',
 			absint( $notice['count'] ),
 			Mobo_Core_Source_Brand::name()
 		);
@@ -570,7 +570,7 @@ class Mobo_Core_Automatic_Shipping {
 			'success' => ! empty( $cleanup['success'] ),
 			'status' => ! empty( $cleanup['success'] ) ? 'mapping-only' : 'mapping-only-cleanup-failed',
 			'message' => ! empty( $cleanup['success'] )
-				? 'سیاست حمل‌ونقل Mobo Core روی حالت فقط نگاشت است؛ هیچ روش یا Zone اختصاصی پلاگین در WooCommerce ساخته نمی‌شود.'
+				? 'سیاست حمل‌ونقل منبع‌یار روی حالت فقط نگاشت است؛ هیچ روش یا Zone اختصاصی پلاگین در WooCommerce ساخته نمی‌شود.'
 				: 'پاکسازی روش‌های حمل‌ونقل قدیمی پلاگین کامل نشد و برای جلوگیری از ثبت وضعیت اشتباه باید دوباره تلاش شود.',
 			'cleanup' => $cleanup,
 		);
