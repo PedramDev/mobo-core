@@ -106,6 +106,7 @@ class Mobo_Core_Admin {
 		add_action( 'admin_post_mobo_core_cancel_pending_connection', array( $this, 'handle_cancel_pending_connection' ) );
 		add_action( 'admin_post_mobo_core_rearm_wallet_alert', array( $this, 'handle_rearm_wallet_alert' ) );
 		add_action( 'admin_post_mobo_core_test_wallet_sms', array( $this, 'handle_test_wallet_sms' ) );
+		add_action( 'admin_post_mobo_core_test_order_sms', array( $this, 'handle_test_order_sms' ) );
 		add_action( 'admin_post_mobo_core_php_diagnostics', array( $this, 'handle_php_diagnostics' ) );
 		add_action( 'admin_post_mobo_core_start_database_unicode_migration', array( $this, 'handle_start_database_unicode_migration' ) );
 		add_action( 'admin_post_mobo_core_resume_database_unicode_migration', array( $this, 'handle_resume_database_unicode_migration' ) );
@@ -4093,8 +4094,23 @@ class Mobo_Core_Admin {
 		$status = array(
 			'available'    => false,
 			'gatewayLabel' => '—',
-			'message'      => 'افزونه «پیامک حرفه‌ای ووکامرس» یا API ارسال آن در دسترس نیست.',
+			'message'      => 'نه سرویس پیامک داخلی انتخاب شده و نه افزونه «پیامک حرفه‌ای ووکامرس» در دسترس است.',
+			'internal'     => false,
 		);
+
+		/* 10.34.88: the built-in gateway, when selected, always wins. */
+		if ( class_exists( 'Mobo_Core_SMS_Gateway' ) && Mobo_Core_SMS_Gateway::selected() ) {
+			$status['internal']     = true;
+			$status['gatewayLabel'] = Mobo_Core_SMS_Gateway::provider_label() . ' (سرویس داخلی)';
+			$missing                = Mobo_Core_SMS_Gateway::missing_settings();
+			if ( empty( $missing ) ) {
+				$status['available'] = true;
+				$status['message']   = 'سرویس پیامک داخلی (' . Mobo_Core_SMS_Gateway::provider_label() . ') تنظیم شده است. با دکمه ارسال آزمایشی، کلید و الگو را واقعاً امتحان کنید.';
+			} else {
+				$status['message'] = 'سرویس پیامک داخلی (' . Mobo_Core_SMS_Gateway::provider_label() . ') انتخاب شده ولی کامل نیست: ' . implode( '، ', $missing ) . '. تا کامل شدن، پیامکی ارسال نمی‌شود (به افزونه پیامک دیگر برنمی‌گردد).';
+			}
+			return $status;
+		}
 
 		if ( ! function_exists( 'PWSMS' ) ) {
 			return $status;
@@ -4265,13 +4281,17 @@ class Mobo_Core_Admin {
 			<?php wp_nonce_field( 'mobo_core_save_settings', 'mobo_core_nonce' ); ?>
 
 			<div class="mobo-grid">
+				<?php $this->render_sms_gateway_card(); ?>
+
 				<div class="mobo-card mobo-card-wide">
 					<div class="mobo-card-head">
 						<h2>پیامک سفارش <span class="mobo-admin-badge mobo-admin-badge--info">سراسری فروشگاه</span></h2>
 						<p>این تنظیمات global هستند و با تغییر Connection عوض نمی‌شوند. پیامک در زمان ساخته‌شدن سفارش توسط Checkout ارسال می‌شود؛ منتظر پرداخت موفق نمی‌ماند.</p>
 					</div>
 
-					<?php if ( $sms_available ) : ?>
+					<?php if ( $sms_available && ! empty( $transport['internal'] ) ) : ?>
+						<div class="mobo-message mobo-message-success"><?php echo esc_html( $transport['message'] ); ?></div>
+					<?php elseif ( $sms_available ) : ?>
 						<div class="mobo-message mobo-message-success">API افزونه «پیامک حرفه‌ای ووکامرس» در دسترس است<?php echo '—' !== $gateway_label ? '؛ درگاه گزارش‌شده: ' . esc_html( $gateway_label ) : ''; ?>. این وضعیت تحویل واقعی SMS را اثبات نمی‌کند.</div>
 					<?php else : ?>
 						<div class="mobo-message mobo-message-warning"><?php echo esc_html( $transport['message'] ); ?> تنظیمات ذخیره می‌شوند اما ارسال انجام نمی‌شود.</div>
@@ -4327,7 +4347,7 @@ site:{site_name}</textarea>
 				<div class="mobo-card mobo-card-wide">
 					<div class="mobo-card-head">
 						<h2>راهنمای Template</h2>
-						<p>هم متن ساده و هم الگوی pattern افزونه پیامک فارسی ووکامرس قابل استفاده است.</p>
+						<p>با افزونه «پیامک حرفه‌ای ووکامرس» هم متن ساده و هم الگوی pattern آن قابل استفاده است. با سرویس داخلی فقط الگو؛ شکل Template و شورت‌کدهایش در کارت «سرویس ارسال پیامک» است.</p>
 					</div>
 
 					<div class="mobo-message mobo-message-info">برای ارسال الگو، متن را با ساختار همان افزونه وارد کنید. شورت‌کدهای سفارش مثل <code dir="ltr">{order_id}</code>، <code dir="ltr">{price}</code>، <code dir="ltr">{all_items}</code>، <code dir="ltr">{phone}</code> و <code dir="ltr">{shipping_method}</code> توسط افزونه پیامک جایگزین می‌شوند.</div>
@@ -4344,6 +4364,8 @@ type:{mobo_order_type_label}</textarea>
 
 			<?php submit_button( 'ذخیره تنظیمات پیامک و هشدار', 'primary' ); ?>
 		</form>
+
+		<?php $this->render_sms_order_test_card( $scenarios ); ?>
 
 		<div class="mobo-grid" style="margin-top:16px;">
 			<div class="mobo-card mobo-card-wide">
@@ -4377,7 +4399,7 @@ type:{mobo_order_type_label}</textarea>
 			<div class="mobo-card mobo-card-wide">
 				<div class="mobo-card-head">
 					<h2>تست مستقیم transport پیامک کیف پول</h2>
-					<p>این تست فقط مسیر MoboCore → Persian WooCommerce SMS → درگاه را امتحان می‌کند؛ موجودی را از Provider نمی‌خواند و one-shot واقعی را مصرف یا پاک نمی‌کند.</p>
+					<p>این تست فقط مسیر MoboCore → سرویس پیامک فعال (سرویس داخلی یا افزونه «پیامک حرفه‌ای ووکامرس») را امتحان می‌کند؛ موجودی را از Provider نمی‌خواند و one-shot واقعی را مصرف یا پاک نمی‌کند.</p>
 				</div>
 				<?php
 				$test_result  = isset( $wallet_status['testSmsLastResult'] ) ? sanitize_key( (string) $wallet_status['testSmsLastResult'] ) : '';
@@ -4400,7 +4422,131 @@ type:{mobo_order_type_label}</textarea>
 						<?php submit_button( 'ارسال SMS آزمایشی', 'secondary', 'submit', false ); ?>
 					</form>
 				<?php else : ?>
-					<div class="mobo-message mobo-message-warning">برای تست، ابتدا API افزونه پیامک باید در دسترس باشد و گیرنده و Template هشدار کیف پول ذخیره شده باشند.</div>
+					<div class="mobo-message mobo-message-warning">برای تست، ابتدا سرویس پیامک (داخلی یا افزونه پیامک) باید آماده باشد و گیرنده و Template هشدار کیف پول ذخیره شده باشند.</div>
+				<?php endif; ?>
+			</div>
+		</div>
+		<?php
+	}
+
+	/**
+	 * Built-in SMS gateway settings (10.34.88). Site-wide, not per Connection.
+	 * The stored API key is never printed back into the page.
+	 *
+	 * @return void
+	 */
+	private function render_sms_gateway_card() {
+		if ( ! class_exists( 'Mobo_Core_SMS_Gateway' ) ) {
+			return;
+		}
+		$provider   = Mobo_Core_SMS_Gateway::provider();
+		$has_secret = Mobo_Core_SMS_Gateway::has_secret();
+		$tags       = class_exists( 'Mobo_Core_SMS_Notifications' ) ? Mobo_Core_SMS_Notifications::internal_order_tag_help() : array();
+		?>
+		<div class="mobo-card mobo-card-wide">
+			<div class="mobo-card-head">
+				<h2>سرویس ارسال پیامک <span class="mobo-admin-badge mobo-admin-badge--info">سراسری فروشگاه</span></h2>
+				<p>بدون افزونه «پیامک حرفه‌ای ووکامرس» هم می‌توانید پیامک بفرستید. اگر سرویسی اینجا انتخاب شود همیشه همان سرویس استفاده می‌شود؛ اگر «خاموش» باشد، مثل قبل از افزونه «پیامک حرفه‌ای ووکامرس» استفاده می‌شود. سرویس داخلی فقط ارسال الگو (Pattern) دارد.</p>
+			</div>
+
+			<div class="mobo-field">
+				<label for="mobo_core_sms_gateway_provider">سرویس پیامک</label>
+				<select id="mobo_core_sms_gateway_provider" name="mobo_core_sms_gateway_provider">
+					<option value="" <?php selected( '', $provider ); ?>>خاموش — از افزونه «پیامک حرفه‌ای ووکامرس» استفاده شود</option>
+					<?php foreach ( Mobo_Core_SMS_Gateway::providers() as $key => $label ) : ?>
+						<option value="<?php echo esc_attr( $key ); ?>" <?php selected( $key, $provider ); ?>><?php echo esc_html( $label ); ?></option>
+					<?php endforeach; ?>
+				</select>
+			</div>
+
+			<div class="mobo-field">
+				<label for="mobo_core_sms_gateway_secret">کلید API پنل پیامک</label>
+				<input type="password" autocomplete="new-password" spellcheck="false" autocapitalize="none" id="mobo_core_sms_gateway_secret" name="mobo_core_sms_gateway_secret" value="" dir="ltr" placeholder="<?php echo esc_attr( $has_secret ? 'کلید قبلی ذخیره شده؛ برای تغییر، کلید جدید را وارد کنید' : 'کلید API (توکن) پنل پیامک' ); ?>">
+				<?php if ( $has_secret ) : ?>
+					<label style="display:block;margin-top:6px;"><input type="checkbox" name="mobo_core_sms_gateway_secret_clear" value="1"> حذف کلید ذخیره‌شده</label>
+				<?php endif; ?>
+				<div class="mobo-help">کلید ذخیره‌شده هیچ‌وقت در صفحه نمایش داده نمی‌شود و در گزارش‌ها نمی‌آید. در ملی پیامک، کلید API همان رمز وب‌سرویس است.</div>
+			</div>
+
+			<div class="mobo-field">
+				<label for="mobo_core_sms_gateway_username">نام کاربری پنل (فقط ملی پیامک)</label>
+				<input type="text" id="mobo_core_sms_gateway_username" name="mobo_core_sms_gateway_username" dir="ltr" value="<?php echo esc_attr( (string) Mobo_Core_Settings::get( Mobo_Core_SMS_Gateway::OPTION_USERNAME, '' ) ); ?>">
+			</div>
+
+			<div class="mobo-field">
+				<label for="mobo_core_sms_gateway_sender">شماره خط ارسال (IPPanel Edge و فراز اس‌ام‌اس)</label>
+				<input type="text" id="mobo_core_sms_gateway_sender" name="mobo_core_sms_gateway_sender" dir="ltr" value="<?php echo esc_attr( (string) Mobo_Core_Settings::get( Mobo_Core_SMS_Gateway::OPTION_SENDER, '' ) ); ?>">
+				<div class="mobo-help">مثال: <code dir="ltr">3000505</code>. در فراز اس‌ام‌اس اگر الگوی خدماتی را از خطی بفرستید که خدماتی نیست، مشترکانی که پیامک تبلیغاتی را بسته‌اند پیامک را نمی‌گیرند؛ هشدار فراز در یادداشت سفارش و نتیجه ارسال آزمایشی نشان داده می‌شود.</div>
+			</div>
+
+			<div class="mobo-message mobo-message-info">
+				<strong>شکل Template در سرویس داخلی:</strong> خط اول <code dir="ltr">pattern:کد الگو</code> و هر خط بعد <code dir="ltr">نام متغیر:مقدار</code>. مقدار خالی به‌صورت «-» فرستاده می‌شود.
+				<ul style="margin:8px 18px 0;list-style:disc;">
+					<li>کاوه‌نگار: کد الگو همان نام الگو است. فقط متغیرهای <code dir="ltr">token</code>، <code dir="ltr">token2</code>، <code dir="ltr">token3</code> (بدون فاصله)، <code dir="ltr">token10</code> (تا ۵ فاصله) و <code dir="ltr">token20</code> (تا ۸ فاصله).</li>
+					<li>sms.ir: کد الگو شناسه عددی قالب است. نام متغیر همان نام داخل قالب بدون #. هر مقدار حداکثر ۲۵ کاراکتر.</li>
+					<li>IPPanel Edge: کد الگو و نام متغیرهای الگوی پنل. شماره خط لازم است.</li>
+					<li>ملی پیامک: کد الگو عدد (bodyId) است. نام متغیرها مهم نیست؛ ترتیب خط‌ها همان ترتیب متغیرها در الگوی ملی پیامک است.</li>
+					<li>فراز اس‌ام‌اس: کد الگو و نام متغیرهای انگلیسی الگوی پنل. شماره خط لازم است.</li>
+				</ul>
+			</div>
+			<textarea rows="5" readonly dir="ltr" onclick="this.select();">pattern:YOUR_PATTERN_CODE
+order:{order_number}
+name:{customer_name}
+price:{price}</textarea>
+			<?php if ( ! empty( $tags ) ) : ?>
+				<div class="mobo-help">شورت‌کدهای سرویس داخلی:
+					<?php
+					$items = array();
+					foreach ( $tags as $tag => $description ) {
+						$items[] = '<code dir="ltr">' . esc_html( $tag ) . '</code> ' . esc_html( $description );
+					}
+					echo wp_kses( implode( '، ', $items ), array( 'code' => array( 'dir' => array() ) ) );
+					?>
+					. برای هشدار کیف پول: <code dir="ltr">{mobo_wallet_balance}</code>، <code dir="ltr">{mobo_wallet_balance_formatted}</code>، <code dir="ltr">{mobo_wallet_threshold}</code>، <code dir="ltr">{mobo_wallet_threshold_formatted}</code>، <code dir="ltr">{site_name}</code> و <code dir="ltr">{site_url}</code>. شورت‌کد ناشناخته باعث می‌شود پیامک ارسال نشود و دلیلش در یادداشت سفارش ثبت شود.
+				</div>
+			<?php endif; ?>
+		</div>
+		<?php
+	}
+
+	/**
+	 * Test send of one order scenario through the built-in gateway.
+	 *
+	 * @param array $scenarios Scenario => label.
+	 * @return void
+	 */
+	private function render_sms_order_test_card( $scenarios ) {
+		if ( ! class_exists( 'Mobo_Core_SMS_Gateway' ) || ! Mobo_Core_SMS_Gateway::selected() ) {
+			return;
+		}
+		$ready = Mobo_Core_SMS_Gateway::is_ready();
+		?>
+		<div class="mobo-grid" style="margin-top:16px;">
+			<div class="mobo-card mobo-card-wide">
+				<div class="mobo-card-head">
+					<h2>ارسال آزمایشی پیامک سفارش — <?php echo esc_html( Mobo_Core_SMS_Gateway::provider_label() ); ?></h2>
+					<p>Template ذخیره‌شده همان نوع سفارش با مقادیر نمونه (سفارش 1001، مبلغ 1,250,000، نام «تست آزمایشی») به شماره‌ای که وارد می‌کنید فرستاده می‌شود. به سفارش‌های واقعی و وضعیت ارسال آن‌ها کاری ندارد. هزینه یک پیامک از پنل شما کم می‌شود.</p>
+				</div>
+				<?php if ( ! $ready ) : ?>
+					<div class="mobo-message mobo-message-warning">سرویس پیامک داخلی کامل نیست: <?php echo esc_html( implode( '، ', Mobo_Core_SMS_Gateway::missing_settings() ) ); ?>. اول تنظیمات را ذخیره کنید.</div>
+				<?php else : ?>
+					<form method="post" action="<?php echo esc_url( $this->admin_post_url() ); ?>">
+						<input type="hidden" name="action" value="mobo_core_test_order_sms">
+						<?php wp_nonce_field( 'mobo_core_test_order_sms' ); ?>
+						<div class="mobo-field">
+							<label for="mobo_core_test_order_sms_scenario">نوع سفارش</label>
+							<select id="mobo_core_test_order_sms_scenario" name="mobo_core_test_order_sms_scenario">
+								<?php foreach ( $scenarios as $scenario => $label ) : ?>
+									<option value="<?php echo esc_attr( sanitize_key( $scenario ) ); ?>"><?php echo esc_html( $label ); ?></option>
+								<?php endforeach; ?>
+							</select>
+						</div>
+						<div class="mobo-field">
+							<label for="mobo_core_test_order_sms_mobile">شماره موبایل تست</label>
+							<input type="text" id="mobo_core_test_order_sms_mobile" name="mobo_core_test_order_sms_mobile" dir="ltr" placeholder="09123456789" required>
+						</div>
+						<?php submit_button( 'ارسال پیامک آزمایشی', 'secondary', 'submit', false ); ?>
+					</form>
 				<?php endif; ?>
 			</div>
 		</div>
@@ -10044,6 +10190,29 @@ https://source.example/products/test-product/
 			$updates['mobo_core_wallet_alert_template'] = sanitize_textarea_field( wp_unslash( $_POST['mobo_core_wallet_alert_template'] ) );
 		}
 
+		/* 10.34.88 built-in gateway (site-wide). An empty key field keeps the stored key. */
+		if ( class_exists( 'Mobo_Core_SMS_Gateway' ) ) {
+			if ( isset( $_POST['mobo_core_sms_gateway_provider'] ) ) {
+				$provider  = sanitize_key( wp_unslash( $_POST['mobo_core_sms_gateway_provider'] ) );
+				$providers = Mobo_Core_SMS_Gateway::providers();
+				$updates[ Mobo_Core_SMS_Gateway::OPTION_PROVIDER ] = isset( $providers[ $provider ] ) ? $provider : '';
+			}
+			if ( isset( $_POST['mobo_core_sms_gateway_username'] ) ) {
+				$updates[ Mobo_Core_SMS_Gateway::OPTION_USERNAME ] = sanitize_text_field( wp_unslash( $_POST['mobo_core_sms_gateway_username'] ) );
+			}
+			if ( isset( $_POST['mobo_core_sms_gateway_sender'] ) ) {
+				$updates[ Mobo_Core_SMS_Gateway::OPTION_SENDER ] = sanitize_text_field( wp_unslash( $_POST['mobo_core_sms_gateway_sender'] ) );
+			}
+			if ( ! empty( $_POST['mobo_core_sms_gateway_secret_clear'] ) ) {
+				$updates[ Mobo_Core_SMS_Gateway::OPTION_SECRET ] = '';
+			} elseif ( isset( $_POST['mobo_core_sms_gateway_secret'] ) ) {
+				$secret = trim( Mobo_Core_Settings::normalize_opaque_secret( wp_unslash( $_POST['mobo_core_sms_gateway_secret'] ), 512 ) );
+				if ( '' !== $secret ) {
+					$updates[ Mobo_Core_SMS_Gateway::OPTION_SECRET ] = $secret;
+				}
+			}
+		}
+
 		$scenarios = class_exists( 'Mobo_Core_SMS_Notifications' ) ? ( new Mobo_Core_SMS_Notifications() )->get_scenarios( $brand ) : array(
 			'non_mobo'  => 'سفارش بدون محصول ' . $brand,
 			'mobo_only' => 'سفارش فقط محصولات ' . $brand,
@@ -10114,7 +10283,34 @@ https://source.example/products/test-product/
 
 		$transport = $this->get_sms_transport_admin_status();
 		if ( ( Mobo_Core_Settings::enabled( 'mobo_core_sms_notifications_enabled', '0' ) || Mobo_Core_Settings::enabled( 'mobo_core_wallet_alert_enabled', '0' ) ) && empty( $transport['available'] ) ) {
-			$warnings[] = 'API افزونه Persian WooCommerce SMS در دسترس نیست؛ تنظیمات ذخیره شده‌اند اما ارسال فعلاً انجام نمی‌شود.';
+			$warnings[] = ! empty( $transport['internal'] )
+				? (string) $transport['message']
+				: 'API افزونه Persian WooCommerce SMS در دسترس نیست؛ تنظیمات ذخیره شده‌اند اما ارسال فعلاً انجام نمی‌شود.';
+		}
+		if ( ! empty( $transport['internal'] ) && class_exists( 'Mobo_Core_SMS_Gateway' ) && class_exists( 'Mobo_Core_SMS_Notifications' ) ) {
+			/* Only the pattern format is checked here (no send, no network). */
+			$check_keys = array();
+			if ( Mobo_Core_Settings::enabled( 'mobo_core_sms_notifications_enabled', '0' ) ) {
+				foreach ( $scenarios as $scenario => $label ) {
+					$scenario = sanitize_key( $scenario );
+					if ( Mobo_Core_Settings::enabled( 'mobo_core_sms_' . $scenario . '_enabled', '0' ) ) {
+						$check_keys[ 'mobo_core_sms_' . $scenario . '_template' ] = sanitize_text_field( (string) $label );
+					}
+				}
+			}
+			if ( Mobo_Core_Settings::enabled( 'mobo_core_wallet_alert_enabled', '0' ) ) {
+				$check_keys['mobo_core_wallet_alert_template'] = 'هشدار کیف پول';
+			}
+			foreach ( $check_keys as $template_key => $label ) {
+				$template = trim( (string) Mobo_Core_Settings::get( $template_key, '' ) );
+				if ( '' === $template ) {
+					continue;
+				}
+				$parsed = Mobo_Core_SMS_Gateway::parse_pattern_template( $template );
+				if ( is_wp_error( $parsed ) ) {
+					$warnings[] = 'Template «' . $label . '» برای سرویس داخلی معتبر نیست: ' . $parsed->get_error_message();
+				}
+			}
 		}
 
 		return array( 'warnings' => array_values( array_unique( $warnings ) ) );
@@ -10728,6 +10924,44 @@ https://source.example/products/test-product/
 		$this->redirect_with_message( 'API درگاه درخواست SMS آزمایشی را پذیرفت. این نتیجه تحویل نهایی پیام به گوشی را اثبات نمی‌کند.', 'success', 'sms' );
 	}
 
+
+	/**
+	 * Admin test send of one order scenario through the built-in gateway.
+	 *
+	 * @return void
+	 */
+	public function handle_test_order_sms() {
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_die( esc_html__( 'شما دسترسی لازم را ندارید.', 'mobo-core' ) );
+		}
+
+		check_admin_referer( 'mobo_core_test_order_sms' );
+
+		if ( ! class_exists( 'Mobo_Core_SMS_Notifications' ) || ! class_exists( 'Mobo_Core_SMS_Gateway' ) ) {
+			$this->redirect_with_message( 'سرویس پیامک در دسترس نیست.', 'error', 'sms' );
+		}
+
+		$scenario = isset( $_POST['mobo_core_test_order_sms_scenario'] ) ? sanitize_key( wp_unslash( $_POST['mobo_core_test_order_sms_scenario'] ) ) : '';
+		$mobile   = isset( $_POST['mobo_core_test_order_sms_mobile'] ) ? sanitize_text_field( wp_unslash( $_POST['mobo_core_test_order_sms_mobile'] ) ) : '';
+
+		$sms    = new Mobo_Core_SMS_Notifications();
+		$result = $sms->send_test_for_scenario( $scenario, $mobile );
+		if ( is_wp_error( $result ) ) {
+			$this->redirect_with_message( 'پیامک آزمایشی ارسال نشد و چیزی فرستاده نشد: ' . $result->get_error_message(), 'error', 'sms' );
+		}
+
+		$provider = Mobo_Core_SMS_Gateway::provider_label();
+		if ( empty( $result['ok'] ) ) {
+			$reasons = isset( $result['failed'] ) && is_array( $result['failed'] ) ? implode( ' | ', $result['failed'] ) : '';
+			$this->redirect_with_message( $provider . ' پیامک آزمایشی را نپذیرفت: ' . $reasons, 'error', 'sms' );
+		}
+
+		$message = $provider . ' پیامک آزمایشی را پذیرفت. پذیرش به معنی رسیدن پیام به گوشی نیست.';
+		if ( ! empty( $result['warnings'] ) ) {
+			$this->redirect_with_message( $message . ' هشدار سرویس پیامک: ' . implode( ' | ', $result['warnings'] ), 'warning', 'sms' );
+		}
+		$this->redirect_with_message( $message, 'success', 'sms' );
+	}
 
 	/**
 	 * Create one Connection from a registered Source definition.

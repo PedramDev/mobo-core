@@ -417,7 +417,7 @@ class Mobo_Core_Wallet_Alert {
 		return 0 === self::get_delivery_fence_at();
 	}
 
-	/** Errors that are known to occur before PWSMS->send_sms() is invoked. */
+	/** Errors that are known to occur before any SMS provider call (PWSMS or the built-in gateway). */
 	private static function is_pre_dispatch_sms_error( $error ) {
 		if ( ! is_wp_error( $error ) ) {
 			return false;
@@ -431,6 +431,12 @@ class Mobo_Core_Wallet_Alert {
 				'mobo_core_wallet_sms_empty_message',
 				'mobo_core_sms_pwsms_missing',
 				'mobo_core_sms_pwsms_bootstrap_exception',
+				// 10.34.88 built-in gateway: returned by prepare() before dispatch.
+				'mobo_core_sms_gateway_not_ready',
+				'mobo_core_sms_pattern_invalid',
+				'mobo_core_sms_placeholder_unknown',
+				'mobo_core_sms_pattern_value_invalid',
+				'mobo_core_sms_recipient_invalid',
 			),
 			true
 		);

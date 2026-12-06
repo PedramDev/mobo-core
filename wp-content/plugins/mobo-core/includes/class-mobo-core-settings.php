@@ -269,6 +269,12 @@ class Mobo_Core_Settings {
 			'mobo_core_sms_mixed_recipients'                => '',
 			'mobo_core_sms_mixed_template'                  => '',
 
+			// 10.34.88 built-in pattern SMS gateway (site-wide; the key is a secret).
+			'mobo_core_sms_gateway_provider'                => '',
+			'mobo_core_sms_gateway_secret'                  => '',
+			'mobo_core_sms_gateway_username'                => '',
+			'mobo_core_sms_gateway_sender'                  => '',
+
 			// Mobo wallet low-balance monitoring / one-shot SMS alert.
 			'mobo_core_wallet_alert_enabled'                => '0',
 			'mobo_core_wallet_alert_threshold'              => 0,
