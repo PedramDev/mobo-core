@@ -340,6 +340,7 @@ class Mobo_Core_SMS_Notifications {
 			'{mobo_wallet_balance_formatted}'   => number_format_i18n( (float) $balance, 0 ),
 			'{mobo_wallet_threshold}'           => (string) $threshold,
 			'{mobo_wallet_threshold_formatted}' => number_format_i18n( (float) $threshold, 0 ),
+			'{connection_name}'                 => $this->wallet_connection_name(),
 			'{site_name}'                       => wp_specialchars_decode( get_bloginfo( 'name' ), ENT_QUOTES ),
 			'{site_url}'                        => home_url( '/' ),
 		);
@@ -613,6 +614,29 @@ class Mobo_Core_SMS_Notifications {
 		);
 	}
 
+	/**
+	 * Name of the Connection whose wallet is low (owner request 10.34.88): the
+	 * wallet check runs inside that Connection's context.
+	 *
+	 * @return string
+	 */
+	private function wallet_connection_name() {
+		$id = class_exists( 'Mobo_Core_Connection_Context' ) ? absint( Mobo_Core_Connection_Context::get_effective_connection_id() ) : 0;
+		if ( $id <= 0 ) {
+			return '';
+		}
+		$row = null;
+		if ( class_exists( 'Mobo_Core_Connection_Repository' ) ) {
+			try {
+				$row = Mobo_Core_Connection_Repository::get_by_id( $id );
+			} catch ( Throwable $e ) {
+				$row = null;
+			}
+		}
+		$name = is_array( $row ) ? trim( (string) ( $row['display_name'] ?? '' ) ) : '';
+		return '' !== $name ? $name : 'اتصال #' . $id;
+	}
+
 	/** @return array Wallet alert placeholders. */
 	private function wallet_tags( $balance, $threshold ) {
 		return array(
@@ -620,6 +644,7 @@ class Mobo_Core_SMS_Notifications {
 			'{mobo_wallet_balance_formatted}'   => number_format( (float) $balance, 0, '.', ',' ),
 			'{mobo_wallet_threshold}'           => (string) $threshold,
 			'{mobo_wallet_threshold_formatted}' => number_format( (float) $threshold, 0, '.', ',' ),
+			'{connection_name}'                 => $this->wallet_connection_name(),
 			'{site_name}'                       => function_exists( 'get_bloginfo' ) ? wp_specialchars_decode( get_bloginfo( 'name' ), ENT_QUOTES ) : '',
 			'{site_url}'                        => function_exists( 'home_url' ) ? home_url( '/' ) : '',
 		);

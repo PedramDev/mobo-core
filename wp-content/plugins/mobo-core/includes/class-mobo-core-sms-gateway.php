@@ -187,27 +187,37 @@ class Mobo_Core_SMS_Gateway {
 	}
 
 	/**
-	 * Replace placeholders in every variable value. A placeholder left over is
-	 * an error, so a customer never receives a raw "{tag}".
+	 * Replace placeholders in every variable value, in one pass over the
+	 * template text. An unknown placeholder in the TEMPLATE is an error, so a
+	 * customer never receives a raw "{tag}"; substituted data (a customer or
+	 * product name containing braces) is never scanned or expanded again.
 	 *
 	 * @param array $vars Name => raw value.
 	 * @param array $tags '{tag}' => value.
 	 * @return array|WP_Error Name => final value.
 	 */
 	public static function render_vars( $vars, $tags ) {
-		$search  = array();
-		$replace = array();
+		$map = array();
 		foreach ( (array) $tags as $tag => $value ) {
-			$search[]  = (string) $tag;
-			$replace[] = is_scalar( $value ) ? (string) $value : '';
+			$map[ strtolower( (string) $tag ) ] = is_scalar( $value ) ? (string) $value : '';
 		}
 		$out = array();
 		foreach ( (array) $vars as $name => $raw ) {
-			$value = str_ireplace( $search, $replace, (string) $raw );
-			if ( preg_match( '/\{[A-Za-z0-9_\-]+\}/', $value, $m ) ) {
-				return new WP_Error( self::ERR_PLACEHOLDER, 'متغیر «' . self::short( (string) $name ) . '» شورت‌کد ناشناخته ' . $m[0] . ' دارد. فهرست شورت‌کدهای سرویس داخلی در راهنمای همین صفحه است.' );
+			if ( preg_match_all( '/\{[A-Za-z0-9_\-]+\}/', (string) $raw, $found ) ) {
+				foreach ( $found[0] as $tag ) {
+					if ( ! array_key_exists( strtolower( $tag ), $map ) ) {
+						return new WP_Error( self::ERR_PLACEHOLDER, 'متغیر «' . self::short( (string) $name ) . '» شورت‌کد ناشناخته ' . $tag . ' دارد. فهرست شورت‌کدها در «راهنمای Template» همین صفحه است.' );
+					}
+				}
 			}
-			$out[ (string) $name ] = self::clean_value( $value );
+			$value = preg_replace_callback(
+				'/\{[A-Za-z0-9_\-]+\}/',
+				function ( $m ) use ( $map ) {
+					return $map[ strtolower( $m[0] ) ];
+				},
+				(string) $raw
+			);
+			$out[ (string) $name ] = self::clean_value( is_string( $value ) ? $value : '' );
 		}
 		return $out;
 	}
@@ -335,8 +345,8 @@ class Mobo_Core_SMS_Gateway {
 						return new WP_Error( self::ERR_PATTERN, 'در فراز اس‌ام‌اس نام متغیر فقط حروف انگلیسی، عدد و _ است؛ «' . self::short( $name ) . '» مجاز نیست.' );
 					}
 				}
-				if ( ! preg_match( '/^[0-9]+$/', ltrim( self::sender_digits(), '+' ) ) ) {
-					return new WP_Error( self::ERR_NOT_READY, 'شماره خط ارسال فراز اس‌ام‌اس معتبر نیست.' );
+				if ( ! preg_match( '/^[0-9]+$/', self::sender_digits() ) ) {
+					return new WP_Error( self::ERR_NOT_READY, 'شماره خط ارسال فراز اس‌ام‌اس باید فقط رقم باشد، دقیقاً همان‌طور که در پنل فراز نوشته شده (بدون +).' );
 				}
 				return true;
 
@@ -433,7 +443,7 @@ class Mobo_Core_SMS_Gateway {
 						'code'          => $code,
 						'recipient'     => $mobile,
 						'attributes'    => empty( $values ) ? new stdClass() : (object) $values,
-						'line_number'   => ltrim( self::sender_digits(), '+' ),
+						'line_number'   => self::sender_digits(),
 						'number_format' => 'english',
 					)
 				);
@@ -531,9 +541,9 @@ class Mobo_Core_SMS_Gateway {
 				if ( $ok && ! empty( $data['warnings'] ) && is_array( $data['warnings'] ) ) {
 					foreach ( $data['warnings'] as $warning ) {
 						if ( is_array( $warning ) ) {
-							$text = isset( $warning['message'] ) ? $warning['message'] : ( isset( $warning['code'] ) ? $warning['code'] : '' );
+							$text = self::flatten( isset( $warning['message'] ) ? $warning['message'] : ( isset( $warning['code'] ) ? $warning['code'] : '' ) );
 							if ( ! empty( $warning['remedy'] ) ) {
-								$text .= ' — ' . ( is_scalar( $warning['remedy'] ) ? $warning['remedy'] : '' );
+								$text .= ' — ' . self::flatten( $warning['remedy'] );
 							}
 							$text = self::safe_text( $text );
 							if ( '' !== $text ) {

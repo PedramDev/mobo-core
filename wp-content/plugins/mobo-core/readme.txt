@@ -7,7 +7,7 @@ Requires PHP: 7.4
 Requires Plugins: woocommerce
 WC requires at least: 8.2
 WC tested up to: 10.9
-Stable tag: 10.34.87
+Stable tag: 10.34.88
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -144,6 +144,13 @@ Yes. Legacy installations should run one full Repair so product maps, image queu
 Mobo Core always clears WooCommerce product transients, WordPress post/object caches, and the changed product URL. The site administrator can configure deferred archive cache invalidation for product-category/tag archives, Shop, and Home from the Product settings tab. New installations default to a 15-minute batching window; archive invalidation can still be disabled explicitly. LiteSpeed Cache, WP Rocket, W3 Total Cache, and WP Super Cache are handled through their targeted APIs when available; custom integrations can opt in through the warmup filter. Mobo Core does not call wp_cache_flush(), rocket_clean_domain(), litespeed_purge_all, or another full-site purge. Since 10.33.16.2, after a successful targeted page-cache purge, only the current product permalink is queued for an anonymous GET warmup by the real Mobo cron. Category, tag, Shop, Home, and old permalinks are not preloaded by this warmup queue.
 
 == Changelog ==
+
+= 10.34.88 =
+* Order SMS and the wallet low-balance SMS can now be sent without the Persian WooCommerce SMS plugin. A new «سرویس ارسال پیامک» card in the SMS tab supports pattern sends through کاوه‌نگار, sms.ir, IPPanel Edge, ملی پیامک and فراز اس‌ام‌اس. When a service is selected there it is always used; when it is off, Persian WooCommerce SMS is used as before.
+* Templates for the built-in service use `pattern:CODE` plus `name:value` lines with MoboCore placeholders. An unknown placeholder or a value the service would refuse stops the send before anything is sent, and the reason goes into the order note.
+* New test button sends one order SMS with sample values to a number you enter. The API key is stored as a secret and never shown again.
+* Wallet low-balance SMS: new placeholder `{connection_name}` names the Connection whose wallet is low.
+* SMS tab reviewed: clearer status boxes, only the fields the selected service needs, a Template guide with per-service rules and the full placeholder lists, and the wallet card now correctly says the alert re-arms by itself once the balance goes back above the threshold.
 
 = 10.34.87 =
 * Mixed orders (Source items plus the shop's own products): the shipping mapping now has a second choice per WooCommerce method, «سفارش ترکیبی». When the shop picks a Source shipping method there, only the Source items of a mixed order are bought automatically, with that method, to the customer's address; the order stays «در حال انجام» for the shop's own items. Left empty (the default), mixed orders are held for manual review as before.

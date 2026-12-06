@@ -65,6 +65,13 @@ class WC_Order {
 }
 $GLOBALS['t_order'] = null;
 function wc_get_order( $id ) { return $GLOBALS['t_order']; }
+final class Mobo_Core_Connection_Context {
+	public static $id = 7;
+	public static function get_effective_connection_id() { return self::$id; }
+}
+final class Mobo_Core_Connection_Repository {
+	public static function get_by_id( $id ) { return 7 === (int) $id ? array( 'id' => 7, 'display_name' => 'فروشگاه دوم' ) : null; }
+}
 final class Mobo_Core_Product_Identity_Policy {
 	public static function is_mobo_product( $p, $pid, $vid ) { return 1 === (int) $pid; }
 }
@@ -94,6 +101,8 @@ mobo_assert_error( $G::ERR_PATTERN, $G::parse_pattern_template( "pattern:1\npatt
 $v = $G::render_vars( array( 'a' => '{order_id}', 'b' => "  \u{200C}", 'c' => "x\ny" ), array( '{order_id}' => '77' ) );
 mobo_assert( array( 'a' => '77', 'b' => '-', 'c' => 'x y' ) === $v, 'placeholders replaced; empty/zero-width value -> "-"; newline flattened' );
 mobo_assert_error( $G::ERR_PLACEHOLDER, $G::render_vars( array( 'a' => '{nope}' ), array() ), 'unknown placeholder refused' );
+$v = $G::render_vars( array( 'n' => '{customer_name}', 'u' => '{Order_ID}' ), array( '{customer_name}' => 'علی {VIP} {site_url}', '{order_id}' => '9', '{site_url}' => 'https://x/' ) );
+mobo_assert( ! is_wp_error( $v ) && 'علی {VIP} {site_url}' === $v['n'] && '9' === $v['u'], 'review: braces in customer data do not block or expand (single pass); tags are case-insensitive' );
 
 echo "2 readiness\n";
 t_opts( array() );
@@ -145,6 +154,11 @@ mobo_assert( 'https://api.iranpayamak.com/ws/v1/sms/pattern' === $r[0]['url'] &&
 mobo_assert( array( 'code' => 'SJ3FgPrE0C', 'recipient' => '09123456789', 'attributes' => array( 'var1' => '1' ), 'line_number' => '3000505', 'number_format' => 'english' ) === $b, 'FarazSMS: attributes object, line digits, number_format english' );
 mobo_assert( false !== strpos( $G::prepare( array( '09123456789' ), 'P', array() )[0]['args']['body'], '"attributes":{}' ), 'FarazSMS: no variables -> attributes {} (object, not [])' );
 mobo_assert_error( $G::ERR_PATTERN, $G::prepare( array( '09123456789' ), 'P', array( 'نام' => 'x' ) ), 'FarazSMS: non-English variable name refused' );
+t_opts( array( 'provider' => 'farazsms', 'secret' => T_KEY, 'sender' => '+983000505' ) );
+mobo_assert_error( $G::ERR_NOT_READY, $G::prepare( array( '09123456789' ), 'P', array() ), 'review: FarazSMS line with + is refused, not rewritten' );
+$o = $G::interpret( 'farazsms', t_resp( 201, array( 'status' => 'success', 'warnings' => array( array( 'message' => array( 'a', 'b' ), 'remedy' => array( 'c' ) ) ) ) ) );
+mobo_assert( $o['ok'] && 'a b — c' === $o['warnings'][0], 'review: array warning fields are flattened (no notice)' );
+t_opts( array( 'provider' => 'farazsms', 'secret' => T_KEY, 'sender' => '3000505' ) );
 mobo_assert_error( $G::ERR_RECIPIENT, $G::prepare( array( '0212345678' ), 'P', array() ), 'non-mobile recipient refused' );
 
 echo "4 responses\n";
@@ -230,12 +244,21 @@ mobo_assert( true === $res && 1 === $GLOBALS['t_pwsms_calls'] && 0 === count( $G
 echo "6 wallet alert and admin test send\n";
 t_opts( array( 'provider' => 'kavenegar', 'secret' => T_KEY ) );
 $GLOBALS['mobo_test_options']['mobo_core_wallet_alert_recipients'] = '09121112222';
-$GLOBALS['mobo_test_options']['mobo_core_wallet_alert_template']   = "pattern:low\ntoken:{mobo_wallet_balance}\ntoken2:{mobo_wallet_threshold}";
+$GLOBALS['mobo_test_options']['mobo_core_wallet_alert_template']   = "pattern:low\ntoken:{mobo_wallet_balance}\ntoken2:{mobo_wallet_threshold}\ntoken10:{connection_name}";
 t_reset_http();
 $GLOBALS['t_http_responses'] = array( t_resp( 200, array( 'return' => array( 'status' => 200 ) ) ) );
 $res = $sms->send_wallet_balance_alert( 150000, 200000, 0 );
 mobo_assert( true === $res && 1 === count( $GLOBALS['t_http_calls'] ), 'wallet alert sent through Kavenegar' );
 mobo_assert( '150000' === $GLOBALS['t_http_calls'][0]['args']['body']['token'] && '200000' === $GLOBALS['t_http_calls'][0]['args']['body']['token2'], 'wallet values rendered' );
+mobo_assert( 'فروشگاه دوم' === $GLOBALS['t_http_calls'][0]['args']['body']['token10'], 'owner request: {connection_name} names the low-balance Connection' );
+Mobo_Core_Connection_Context::$id = 9;
+t_reset_http();
+$GLOBALS['t_http_responses'] = array( t_resp( 200, array( 'return' => array( 'status' => 200 ) ) ) );
+$sms->send_wallet_balance_alert( 1, 2, 0 );
+mobo_assert( 'اتصال #9' === $GLOBALS['t_http_calls'][0]['args']['body']['token10'], '{connection_name} falls back to the Connection number' );
+Mobo_Core_Connection_Context::$id = 7;
+$sms_src_all = file_get_contents( $inc . 'class-mobo-core-sms-notifications.php' );
+mobo_assert( 2 === substr_count( $sms_src_all, "'{connection_name}'                 => \$this->wallet_connection_name()," ), '{connection_name} exists in both the built-in and the Persian WooCommerce SMS wallet paths' );
 $GLOBALS['mobo_test_options']['mobo_core_wallet_alert_template'] = "pattern:low\ntoken:{mobo_wallet_balance_formatted} تومان";
 t_reset_http();
 $res = $sms->send_wallet_balance_alert( 150000, 200000, 0 );
@@ -255,6 +278,9 @@ mobo_assert_error( $G::ERR_RECIPIENT, $sms->send_test_for_scenario( 'mixed', '12
 echo "7 source guards\n";
 $admin = file_get_contents( $inc . 'class-mobo-core-admin.php' );
 mobo_assert( false !== strpos( $admin, 'name="mobo_core_sms_gateway_secret" value=""' ), 'admin never prints the stored key' );
+mobo_assert( false === strpos( $admin, 'افزایش موجودی یا تغییر حد هشدار، ارسال را خودکار re-arm نمی‌کند' ) && false !== strpos( $admin, 'وقتی موجودی دوباره از حد هشدار بالاتر برود، هشدار خودکار برای دفعه بعد آماده می‌شود' ), 'UI: wallet text matches the automatic re-arm above the threshold' );
+mobo_assert( false !== strpos( $admin, "'{connection_name}'                 => 'نام اتصالی که موجودی‌اش کم است'" ), 'UI: {connection_name} documented in the template guide' );
+mobo_assert( false === strpos( $admin, 'خطای یا نتیجه نامطمئن' ) && false === strpos( $admin, 'تست مستقیم transport' ), 'UI: old typo and jargon removed' );
 mobo_assert( false !== strpos( $admin, "admin_post_mobo_core_test_order_sms" ) && false !== strpos( $admin, "check_admin_referer( 'mobo_core_test_order_sms' )" ), 'test send handler registered and nonce-checked' );
 $settings = file_get_contents( $inc . 'class-mobo-core-settings.php' );
 mobo_assert( false !== strpos( $settings, "'mobo_core_sms_gateway_secret'" ) && false !== strpos( $settings, "strpos( \$key, 'secret' )" ), 'key setting name contains "secret" so the Portal snapshot excludes it' );
