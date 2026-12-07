@@ -612,7 +612,7 @@ class Mobo_Core_Automatic_Shipping {
 		$remote = new Mobo_Core_Remote_Shipping_Methods();
 		$sync   = $remote->sync_now( 'automatic-shipping-setup', true );
 		if ( empty( $sync['success'] ) ) {
-			$message = isset( $sync['message'] ) ? (string) $sync['message'] : 'Shipping methods could not be synchronized from MoboCore.';
+			$message = isset( $sync['message'] ) ? (string) $sync['message'] : 'Shipping methods could not be synchronized from Manbayar.';
 			return $this->store_result( $this->fail_result( $result, $message ) );
 		}
 

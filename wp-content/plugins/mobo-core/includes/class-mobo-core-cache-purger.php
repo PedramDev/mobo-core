@@ -623,7 +623,7 @@ final class Mobo_Core_Cache_Purger {
 			self::reset_queue();
 			$last_error = self::sanitize_error( $e->getMessage() );
 			$integration_data['moboCorePurger'] = array(
-				'label'      => 'Mobo Core cache purger',
+				'label'      => 'Manbayar cache purger',
 				'detected'   => true,
 				'version'    => defined( 'MOBO_CORE_VERSION' ) ? (string) MOBO_CORE_VERSION : '',
 				'status'     => 'failed',
@@ -1742,7 +1742,7 @@ final class Mobo_Core_Cache_Purger {
 		if ( isset( $stored_integrations['moboCorePurger'] ) && is_array( $stored_integrations['moboCorePurger'] ) ) {
 			$previous = $stored_integrations['moboCorePurger'];
 			$integrations['moboCorePurger'] = array(
-				'label'                   => 'Mobo Core cache purger',
+				'label'                   => 'Manbayar cache purger',
 				'detected'                => true,
 				'status'                  => isset( $previous['status'] ) ? sanitize_key( (string) $previous['status'] ) : 'failed',
 				'testedVersion'           => isset( $previous['version'] ) ? (string) $previous['version'] : '',

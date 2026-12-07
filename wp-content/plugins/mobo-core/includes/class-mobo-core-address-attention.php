@@ -179,7 +179,7 @@ final class Mobo_Core_Address_Attention {
 		if ( empty( $list ) ) {
 			return;
 		}
-		echo '<div class="notice notice-error"><p><strong>' . esc_html( 'MoboCore:' ) . '</strong> '
+		echo '<div class="notice notice-error"><p><strong>' . esc_html( 'منبع‌یار:' ) . '</strong> '
 			. esc_html( sprintf( '%d سفارش پرداخت‌شده به‌دلیل آدرس نگاشت‌نشده هنوز در منبع ثبت نشده‌اند و نیاز به نگاشت دستی آدرس دارند:', count( $list ) ) )
 			. '</p><ul>';
 		$shown = 0;

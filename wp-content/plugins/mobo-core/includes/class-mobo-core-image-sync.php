@@ -4155,7 +4155,7 @@ class Mobo_Core_Image_Sync {
 
 		if ( class_exists( 'Mobo_Core_Logger' ) ) {
 			Mobo_Core_Logger::warning(
-				'Mobo Core quarantined an incomplete image identity for one bounded fresh source reimport.',
+				'Manbayar quarantined an incomplete image identity for one bounded fresh source reimport.',
 				array(
 					'attachment_id' => $attachment_id,
 					'image_guid'    => $image_guid,

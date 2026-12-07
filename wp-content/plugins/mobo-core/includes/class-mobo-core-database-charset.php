@@ -539,10 +539,10 @@ final class Mobo_Core_Database_Charset {
 			return 'Database Unicode column inspection is incomplete; readiness could not be verified.';
 		}
 		if ( ! empty( $mobo_audit['unsupported'] ) ) {
-			return 'One or more Mobo Core text columns are not utf8mb4.';
+			return 'One or more Manbayar text columns are not utf8mb4.';
 		}
 		if ( ! empty( $required_audit['unsupported'] ) ) {
-			return 'One or more WordPress/WooCommerce text columns required by Mobo Core are not utf8mb4.';
+			return 'One or more WordPress/WooCommerce text columns required by Manbayar are not utf8mb4.';
 		}
 		if ( $round_trip_requested && empty( $round_trip['success'] ) ) {
 			return ! empty( $round_trip['error'] ) ? (string) $round_trip['error'] : 'Supplementary Unicode round-trip failed.';

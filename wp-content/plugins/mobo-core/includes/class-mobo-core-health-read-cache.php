@@ -118,7 +118,7 @@ final class Mobo_Core_Health_Read_Cache {
 		if ( ! isset( $schedules[ self::CRON_SCHEDULE ] ) ) {
 			$schedules[ self::CRON_SCHEDULE ] = array(
 				'interval' => 60,
-				'display'  => 'MoboCore Health Snapshot (60 seconds)',
+				'display'  => 'Manbayar Health Snapshot (60 seconds)',
 			);
 		}
 		return $schedules;

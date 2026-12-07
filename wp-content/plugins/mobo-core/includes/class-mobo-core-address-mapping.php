@@ -791,7 +791,7 @@ class Mobo_Core_Address_Mapping {
 		if ( empty( $result['success'] ) || 'resolved' !== $status || empty( $location ) ) {
 			return new WP_Error(
 				'mobo_core_location_resolution_pending',
-				'آدرس سفارش هنوز در Resolver مرکزی به Location Provider متصل نشده است؛ سفارش بدون پرداخت در صف می‌ماند تا مورد استثنا یک‌بار در پنل مرکزی تعیین تکلیف شود.',
+				'آدرس سفارش هنوز در سرویس مرکزی به مکان منبع متصل نشده است؛ سفارش بدون پرداخت در صف می‌ماند تا مورد استثنا یک‌بار در پنل مرکزی تعیین تکلیف شود.',
 				array( 'action' => 'defer', 'resolutionKey' => sanitize_text_field( (string) ( $result['resolutionKey'] ?? '' ) ), 'backendStatus' => $status )
 			);
 		}

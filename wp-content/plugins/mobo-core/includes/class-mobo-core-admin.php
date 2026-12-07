@@ -2033,7 +2033,7 @@ class Mobo_Core_Admin {
 				<section class="mobo-purchase-callout" aria-labelledby="mobo-purchase-title">
 					<div class="mobo-purchase-callout__eyebrow"><span class="dashicons dashicons-cart" aria-hidden="true"></span>راه‌اندازی سرویس منبع‌یار</div>
 					<h2 id="mobo-purchase-title">خرید لایسنس و فعال‌سازی اتصال</h2>
-					<p>برای شروع، لایسنس را تهیه کنید و توکن همان لایسنس را در بخش «اتصال و لایسنس» وارد کنید. اطلاعات منبع، ارائه‌دهنده و سرویس مرکزی بعد از تأیید، توسط Backend مجاز روی همان اتصال ثبت می‌شوند. وضعیت زنده سرویس مرکزی و لایسنس نیز از همان صفحه «اتصال و لایسنس» بررسی می‌شود.</p>
+					<p>برای شروع، لایسنس را تهیه کنید و توکن همان لایسنس را در بخش «اتصال و لایسنس» وارد کنید. اطلاعات منبع و سرویس مرکزی بعد از تأیید، توسط Backend مجاز روی همان اتصال ثبت می‌شوند. وضعیت زنده سرویس مرکزی و لایسنس نیز از همان صفحه «اتصال و لایسنس» بررسی می‌شود.</p>
 					<div class="mobo-purchase-actions">
 						<a class="mobo-btn mobo-btn-primary" href="<?php echo esc_url( $purchase_url ); ?>" target="_blank" rel="noopener noreferrer"><span class="dashicons dashicons-external" aria-hidden="true"></span>خرید یا ورود به پنل منبع‌یار</a>
 						<a class="mobo-btn mobo-btn-light" href="<?php echo esc_url( $connection_url ); ?>"><span class="dashicons dashicons-admin-links" aria-hidden="true"></span>رفتن به تنظیمات اتصال</a>
@@ -2057,10 +2057,6 @@ class Mobo_Core_Admin {
 						<span>منبع</span>
 						<strong><?php echo esc_html( $source_label ); ?></strong>
 					</div>
-					<div class="mobo-purchase-status__item <?php echo $provider_ready ? 'is-success' : 'is-warning'; ?>">
-						<span>ارائه‌دهنده</span>
-						<strong><?php echo esc_html( $provider_label ); ?></strong>
-					</div>
 					<div class="mobo-purchase-status__item <?php echo esc_attr( $connection_state_class ); ?>">
 						<span>وضعیت اتصال</span>
 						<strong><?php echo esc_html( $connection_state_label ); ?></strong>
@@ -2072,13 +2068,13 @@ class Mobo_Core_Admin {
 				<section class="mobo-card mobo-purchase-card">
 					<div class="mobo-purchase-card__head">
 						<h3>مراحل راه‌اندازی</h3>
-						<p>ترتیب پیشنهادی برای یک اتصال جدید؛ بدون نیاز به واردکردن Provider یا آدرس Backend داخل افزونه.</p>
+						<p>ترتیب پیشنهادی برای یک اتصال جدید؛ بدون نیاز به واردکردن تنظیمات فنی داخل افزونه.</p>
 					</div>
 					<div class="mobo-purchase-steps">
 						<div class="mobo-purchase-step"><div><strong>تهیه لایسنس</strong><span>از پنل فروش منبع‌یار لایسنس مناسب منبع موردنظر را تهیه کنید.</span></div></div>
 						<div class="mobo-purchase-step"><div><strong>ثبت توکن در وردپرس</strong><span>در «اتصال و لایسنس» توکن را وارد کنید تا اتصال در وضعیت انتظار ساخته شود.</span></div></div>
 						<div class="mobo-purchase-step"><div><strong>ثبت دامنه در Backend</strong><span>دامنه همین فروشگاه را برای همان لایسنس در پنل منبع‌یار ثبت کنید.</span></div></div>
-						<div class="mobo-purchase-step"><div><strong>ارسال آماده‌سازی اتصال</strong><span>Backend اطلاعات منبع، ارائه‌دهنده و آدرس سرویس را با امضای معتبر به WordPress ارسال می‌کند.</span></div></div>
+						<div class="mobo-purchase-step"><div><strong>ارسال آماده‌سازی اتصال</strong><span>Backend اطلاعات منبع و آدرس سرویس را با امضای معتبر به WordPress ارسال می‌کند.</span></div></div>
 						<div class="mobo-purchase-step"><div><strong>ثبت کد امنیتی وب‌هوک</strong><span>کد امنیتی همان اتصال را در WordPress ذخیره کنید و وضعیت را بررسی کنید.</span></div></div>
 						<div class="mobo-purchase-step"><div><strong>تکمیل تنظیمات فروشگاه</strong><span>تنظیمات محصول را تکمیل کنید و اگر ثبت خودکار سفارش را فعال می‌کنید، اطلاعات فرستنده و نگاشت روش‌های ارسال را هم بررسی کنید. Location Resolver مرکزی برای مقصد سفارش استفاده می‌شود و نگاشت دستی آدرس پیش‌نیاز نیست.</span></div></div>
 					</div>
@@ -2575,7 +2571,7 @@ class Mobo_Core_Admin {
 				<div class="mobo-admin-connection-setup">
 					<div class="mobo-admin-connection-setup__intro">
 						<strong>توکن اتصال ثبت شده و این اتصال منتظر آماده‌سازی است.</strong>
-						<span>پس از آماده‌سازی توسط سرویس مرکزی، اطلاعات منبع، ارائه‌دهنده و نشانی سرویس به‌صورت خودکار روی همین اتصال ثبت می‌شوند.</span>
+						<span>پس از آماده‌سازی توسط سرویس مرکزی، اطلاعات منبع و نشانی سرویس به‌صورت خودکار روی همین اتصال ثبت می‌شوند.</span>
 					</div>
 					<ol class="mobo-admin-connection-steps">
 						<li class="<?php echo $has_token ? 'is-done' : ''; ?>"><strong>۱</strong><span>ثبت توکن اتصال</span></li>
@@ -2601,7 +2597,6 @@ class Mobo_Core_Admin {
 			<?php else : ?>
 				<div class="mobo-admin-connection-meta">
 					<div class="mobo-admin-meta-row" data-mobo-copy-row><span class="mobo-admin-meta-row__label">نام نمایشی</span><div class="mobo-admin-meta-row__value"><span data-mobo-copy-value="<?php echo esc_attr( '' !== $display_name ? $display_name : 'اتصال #' . $connection_id ); ?>"><?php echo esc_html( '' !== $display_name ? $display_name : 'اتصال #' . $connection_id ); ?></span></div></div>
-					<div class="mobo-admin-meta-row" data-mobo-copy-row><span class="mobo-admin-meta-row__label">ارائه‌دهنده</span><div class="mobo-admin-meta-row__value"><code dir="ltr" data-mobo-copy-value="<?php echo esc_attr( '' !== $provider_key ? $provider_key : '—' ); ?>"><?php echo esc_html( '' !== $provider_key ? $provider_key : '—' ); ?></code><?php if ( '' !== $provider_key ) : ?><button type="button" class="mobo-admin-copy-button" data-mobo-copy aria-label="کپی ارائه‌دهنده"><span class="dashicons dashicons-admin-page" aria-hidden="true"></span></button><?php endif; ?></div></div>
 					<div class="mobo-admin-meta-row" data-mobo-copy-row><span class="mobo-admin-meta-row__label">منبع</span><div class="mobo-admin-meta-row__value"><code dir="ltr" data-mobo-copy-value="<?php echo esc_attr( '' !== $source_key ? $source_key : '—' ); ?>"><?php echo esc_html( '' !== $source_key ? $source_key : '—' ); ?></code><?php if ( '' !== $source_key ) : ?><button type="button" class="mobo-admin-copy-button" data-mobo-copy aria-label="کپی منبع"><span class="dashicons dashicons-admin-page" aria-hidden="true"></span></button><?php endif; ?></div></div>
 					<div class="mobo-admin-meta-row" data-mobo-copy-row><span class="mobo-admin-meta-row__label">سرویس مرکزی</span><div class="mobo-admin-meta-row__value"><code dir="ltr" data-mobo-copy-value="<?php echo esc_attr( '' !== $api_base_url ? $api_base_url : '—' ); ?>"><?php echo esc_html( '' !== $api_base_url ? $api_base_url : '—' ); ?></code><?php if ( '' !== $api_base_url ) : ?><button type="button" class="mobo-admin-copy-button" data-mobo-copy aria-label="کپی نشانی سرویس"><span class="dashicons dashicons-admin-page" aria-hidden="true"></span></button><?php endif; ?></div></div>
 					<div class="mobo-admin-meta-row" data-mobo-copy-row><span class="mobo-admin-meta-row__label">سایت منبع</span><div class="mobo-admin-meta-row__value"><code dir="ltr" data-mobo-copy-value="<?php echo esc_attr( '' !== $source_site_url ? $source_site_url : '—' ); ?>"><?php echo esc_html( '' !== $source_site_url ? $source_site_url : '—' ); ?></code><?php if ( '' !== $source_site_url ) : ?><button type="button" class="mobo-admin-copy-button" data-mobo-copy aria-label="کپی سایت منبع"><span class="dashicons dashicons-admin-page" aria-hidden="true"></span></button><?php endif; ?></div></div>
@@ -2750,11 +2745,11 @@ class Mobo_Core_Admin {
 						'این صفحه چه چیزی را مدیریت می‌کند؟',
 						array(
 							array( 'title' => '۱. توکن اتصال را ثبت کنید', 'text' => 'توکن، این سایت را به لایسنس شما در منبع‌یار مرتبط می‌کند. برای هر اتصال باید توکن اختصاصی خودش استفاده شود.' ),
-							array( 'title' => '۲. منتظر آماده‌شدن اتصال بمانید', 'text' => 'سرویس مرکزی اطلاعات منبع، ارائه‌دهنده و نشانی‌های لازم را به‌صورت خودکار روی همین اتصال ثبت می‌کند.' ),
+							array( 'title' => '۲. منتظر آماده‌شدن اتصال بمانید', 'text' => 'سرویس مرکزی اطلاعات منبع و نشانی‌های لازم را به‌صورت خودکار روی همین اتصال ثبت می‌کند.' ),
 							array( 'title' => '۳. کد امنیتی وب‌هوک را ثبت کنید', 'text' => 'همان کدی که برای این اتصال در سرویس مرکزی تعریف شده است در وردپرس ذخیره شود تا درخواست‌های ورودی قابل تأیید باشند.' ),
 							array( 'title' => '۴. وضعیت اتصال را بررسی کنید', 'text' => 'پس از فعال‌شدن اتصال، وضعیت سرویس مرکزی، لایسنس و آخرین تست وب‌هوک از همین صفحه قابل مشاهده است.' ),
 						),
-						'اطلاعات ارائه‌دهنده، منبع و نشانی سرویس توسط سرویس مرکزی مدیریت می‌شوند و از داخل وردپرس قابل تغییر نیستند. توکن اتصال و کد امنیتی وب‌هوک را نیز بین سایت‌ها مشترک نکنید.'
+						'اطلاعات منبع و نشانی سرویس توسط سرویس مرکزی مدیریت می‌شوند و از داخل وردپرس قابل تغییر نیستند. توکن اتصال و کد امنیتی وب‌هوک را نیز بین سایت‌ها مشترک نکنید.'
 					);
 					?>
 				</div>
@@ -3445,7 +3440,7 @@ class Mobo_Core_Admin {
 				<div class="mobo-status-grid">
 					<?php $this->status_box( 'Resolver مرکزی', ! empty( $order_readiness['resolverReady'] ) ? 'در دسترس' : 'در دسترس نیست' ); ?>
 					<?php $this->status_box( 'مالکیت فیلدهای checkout', 'WooCommerce' ); ?>
-					<?php $this->status_box( 'روش Resolve', 'مرکزی / Provider-level در Backend' ); ?>
+					<?php $this->status_box( 'روش Resolve', 'مرکزی در Backend' ); ?>
 					<?php $this->status_box( 'وابستگی به افزونه شهر', 'ندارد' ); ?>
 				</div>
 
@@ -4041,14 +4036,14 @@ class Mobo_Core_Admin {
 				<?php $this->status_box( 'آخرین موجودی', $last_balance ); ?>
 				<?php $this->status_box( 'حد هشدار', $threshold ); ?>
 				<?php $this->status_box( 'آخرین بررسی', $last_checked ); ?>
-				<?php $this->status_box( 'هشدار پیامکی', ! $supported ? 'Provider پشتیبانی نمی‌کند' : ( ! $runtime_ready ? 'Connection برای runtime آماده نیست' : ( $enabled ? ( $uncertain ? 'نامطمئن؛ ارسال خودکار متوقف' : ( $notified ? 'اطلاع داده شده' : 'آماده ارسال' ) ) : 'غیرفعال' ) ) ); ?>
+				<?php $this->status_box( 'هشدار پیامکی', ! $supported ? 'منبع پشتیبانی نمی‌کند' : ( ! $runtime_ready ? 'Connection برای runtime آماده نیست' : ( $enabled ? ( $uncertain ? 'نامطمئن؛ ارسال خودکار متوقف' : ( $notified ? 'اطلاع داده شده' : 'آماده ارسال' ) ) : 'غیرفعال' ) ) ); ?>
 				<?php $this->status_box( 'آخرین تلاش SMS', $sms_last_attempt ); ?>
 				<?php $this->status_box( 'نتیجه Transport', $sms_result_label ); ?>
 				<?php $this->status_box( 'آخرین درخواست پذیرفته‌شده', $sms_last_success ); ?>
 			</div>
 
 			<?php if ( ! $supported ) : ?>
-				<div class="mobo-message mobo-message-info">Provider این Connection قابلیت خواندن موجودی کیف پول را ارائه نمی‌کند؛ پایش Wallet برای این اتصال اجرا نمی‌شود.</div>
+				<div class="mobo-message mobo-message-info">منبع این اتصال قابلیت خواندن موجودی کیف پول را ارائه نمی‌کند؛ پایش Wallet برای این اتصال اجرا نمی‌شود.</div>
 			<?php elseif ( ! $runtime_ready ) : ?>
 				<div class="mobo-message mobo-message-warning">Connection انتخاب‌شده برای runtime فعال/provisioned/ownership-ready نیست؛ تا آماده‌شدن آن، پایش کیف پول اجرا نمی‌شود.</div>
 			<?php elseif ( $uncertain ) : ?>
@@ -4377,7 +4372,7 @@ class Mobo_Core_Admin {
 				<label for="mobo_core_sms_gateway_secret">کلید API</label>
 				<input type="password" autocomplete="new-password" spellcheck="false" autocapitalize="none" id="mobo_core_sms_gateway_secret" name="mobo_core_sms_gateway_secret" value="" dir="ltr" placeholder="<?php echo esc_attr( $has_secret ? 'ذخیره شده؛ فقط برای تغییر پر کنید' : 'کلید API پنل پیامک' ); ?>">
 				<?php if ( $has_secret ) : ?>
-					<label style="display:block;margin-top:6px;"><input type="checkbox" name="mobo_core_sms_gateway_secret_clear" value="1"> حذف کلید ذخیره‌شده</label>
+					<label style="display:block;margin-top:6px;font-weight:500;"><input type="checkbox" name="mobo_core_sms_gateway_secret_clear" value="1"> حذف کلید ذخیره‌شده</label>
 				<?php endif; ?>
 				<div class="mobo-help">کلید ذخیره‌شده نشان داده نمی‌شود. خالی بگذارید تا همان بماند.</div>
 			</div>
@@ -5009,7 +5004,7 @@ type:{mobo_order_type_label}</pre>
 		$url = $this->admin_page_url( array( 'tab' => 'health' ) );
 		?>
 		<div class="notice notice-warning">
-			<p><strong>MoboCore:</strong>
+			<p><strong>منبع‌یار:</strong>
 			<?php
 			echo esc_html(
 				sprintf(
@@ -5073,7 +5068,7 @@ type:{mobo_order_type_label}</pre>
 			'Default Socket Timeout' => Mobo_Core_Environment::ini( 'default_socket_timeout' ),
 			'WordPress Version'  => get_bloginfo( 'version' ),
 			'WooCommerce Version'=> defined( 'WC_VERSION' ) ? WC_VERSION : 'not loaded',
-			'Mobo Core Version'  => defined( 'MOBO_CORE_VERSION' ) ? MOBO_CORE_VERSION : '',
+			'Manbayar Version'    => defined( 'MOBO_CORE_VERSION' ) ? MOBO_CORE_VERSION : '',
 		);
 		$extensions = get_loaded_extensions();
 		sort( $extensions, SORT_NATURAL | SORT_FLAG_CASE );
@@ -7915,16 +7910,16 @@ https://source.example/products/test-product/
 			if ( ! $enabled ) {
 				$result['issues'][] = 'Connection انتخاب‌شده برای runtime فعال نیست.';
 			} elseif ( ! $provisioned ) {
-				$result['issues'][] = 'Connection هنوز metadata کامل Provider/Source/URL را از Backend دریافت نکرده است.';
+				$result['issues'][] = 'اتصال هنوز اطلاعات کامل منبع و نشانی سرویس را از Backend دریافت نکرده است.';
 			} elseif ( ! $ownership_ready ) {
 				$result['issues'][] = 'مالکیت Multi-Connection هنوز برای runtime آماده نیست.';
 			} else {
 				$provider_key = class_exists( 'Mobo_Core_Provider_Registry' ) ? Mobo_Core_Provider_Registry::normalize_key( $connection['provider_key'] ?? '' ) : '';
 				$provider = '' !== $provider_key && class_exists( 'Mobo_Core_Provider_Registry' ) ? Mobo_Core_Provider_Registry::get( $provider_key ) : null;
 				if ( ! $provider instanceof Mobo_Core_Provider_Interface ) {
-					$result['issues'][] = 'Provider این Connection در build فعلی پشتیبانی نمی‌شود.';
+					$result['issues'][] = 'منبع این اتصال در این نسخه افزونه پشتیبانی نمی‌شود.';
 				} elseif ( 'replace' !== sanitize_key( (string) $provider->get_cart_sync_strategy() ) ) {
-					$result['issues'][] = 'Provider این Connection قرارداد deterministic replace-cart لازم برای ثبت سفارش را ندارد.';
+					$result['issues'][] = 'منبع این اتصال قرارداد deterministic replace-cart لازم برای ثبت سفارش را ندارد.';
 				} else {
 					$result['connectionReady'] = true;
 				}
@@ -15518,6 +15513,17 @@ https://source.example/products/test-product/
 				color: #111827;
 				box-shadow: none;
 				min-height: 42px;
+			}
+
+			/* A plain checkbox inside a field (e.g. «حذف کلید ذخیره‌شده») must stay a checkbox, not a full-width box. */
+			.mobo-field input[type="checkbox"] {
+				width: 16px;
+				height: 16px;
+				min-height: 0;
+				padding: 0;
+				margin: 0 0 0 6px;
+				border-radius: 4px;
+				vertical-align: middle;
 			}
 
 			.mobo-field textarea {
