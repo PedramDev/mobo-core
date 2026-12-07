@@ -1,23 +1,23 @@
 === منبع‌یار ===
 Contributors: pedramdev
-Tags: woocommerce, iran, product sync, mobomobo, order automation
+Tags: woocommerce, iran, product sync, order automation
 Requires at least: 5.8
 Tested up to: 7.0
 Requires PHP: 7.4
 Requires Plugins: woocommerce
 WC requires at least: 8.2
 WC tested up to: 10.9
-Stable tag: 10.34.95
+Stable tag: 10.34.96
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
-Connect WooCommerce to MoboCore for product sync, webhook queues, shipping mapping, checkout validation, and optional order automation.
+Connect WooCommerce to Manbayar for product sync, webhook queues, shipping mapping, checkout validation, and optional order automation.
 
 == Description ==
 
-Mobo Core is a WooCommerce integration plugin built for stores operating in Iran and using the specific `mobomobo.ir` workflow as their Mobo/Mobomobo product and order source. This plugin is not presented as the official plugin of mobomobo.ir unless such authorization is explicitly stated by the service owner.
+Manbayar is a WooCommerce integration plugin for stores operating in Iran that sell products from a connected source. The source of each connection is set up by the central Manbayar service; the plugin is not the official plugin of any source unless that source's owner explicitly says so.
 
-The plugin connects WooCommerce to the MoboCore service for product synchronization, webhook processing, shipping method mapping, checkout validation, automatic order submission, and operational health checks.
+The plugin connects WooCommerce to the Manbayar service for product synchronization, webhook processing, shipping method mapping, checkout validation, automatic order submission, and operational health checks.
 
 Required plugin: WooCommerce. Persian WooCommerce (`persian-woocommerce`) is recommended for Iranian address fields and SMS.
 
@@ -52,17 +52,17 @@ Technical support contact:
 
 == External services ==
 
-This plugin is designed for Iranian WooCommerce stores and a specific external Mobo/Mobomobo source: `mobomobo.ir`.
+This plugin is designed for Iranian WooCommerce stores that sell products from a connected external source.
 
 The plugin may connect to these external services depending on administrator settings:
 
-1. MoboCore service at `mobo.codeya.ir`
+1. Manbayar service at `mobo.codeya.ir`
 
 Used for license/account access, token-based connection, product synchronization orchestration, webhook processing, queue status, repair/sync workflows, health reporting, and order automation support.
 
-2. Mobo/Mobomobo source at `mobomobo.ir`
+2. The connected source's website
 
-Used when checkout validation, cart checking, shipping method retrieval, or automatic order submission is enabled. This is the specific source this plugin is built for.
+Used when checkout validation, cart checking, shipping method retrieval, or automatic order submission is enabled. The source's address is set by the central service for each connection and is shown on the connection page.
 
 The plugin may send or receive the following data depending on enabled settings:
 
@@ -100,7 +100,7 @@ http://mobo.codeya.ir/privacy
 
 = Is this plugin for all countries? =
 
-No. This plugin is intended for WooCommerce stores operating in Iran and using the specific `mobomobo.ir` source/workflow.
+No. This plugin is intended for WooCommerce stores operating in Iran that are connected to a source through Manbayar.
 
 = Why does Mobo Core refuse to activate? =
 
@@ -110,9 +110,9 @@ Mobo Core requires WooCommerce. Persian WooCommerce (`persian-woocommerce`) is r
 
 The admin screens can be opened, but synchronization, license status, webhook processing, health reporting, checkout validation, and Mobo order automation require an active MoboCore account and token.
 
-= Does this plugin connect to mobomobo.ir? =
+= Does this plugin connect to the source's website? =
 
-Yes, when checkout validation, cart checking, shipping method retrieval, or automatic order submission is enabled. The plugin is built for that specific source.
+Yes, when checkout validation, cart checking, shipping method retrieval, or automatic order submission is enabled. It connects only to the source set for each connection.
 
 = Does it create WooCommerce shipping methods? =
 
@@ -144,6 +144,9 @@ Yes. Legacy installations should run one full Repair so product maps, image queu
 Mobo Core always clears WooCommerce product transients, WordPress post/object caches, and the changed product URL. The site administrator can configure deferred archive cache invalidation for product-category/tag archives, Shop, and Home from the Product settings tab. New installations default to a 15-minute batching window; archive invalidation can still be disabled explicitly. LiteSpeed Cache, WP Rocket, W3 Total Cache, and WP Super Cache are handled through their targeted APIs when available; custom integrations can opt in through the warmup filter. Mobo Core does not call wp_cache_flush(), rocket_clean_domain(), litespeed_purge_all, or another full-site purge. Since 10.33.16.2, after a successful targeted page-cache purge, only the current product permalink is queued for an anonymous GET warmup by the real Mobo cron. Category, tag, Shop, Home, and old permalinks are not preloaded by this warmup queue.
 
 == Changelog ==
+
+= 10.34.96 =
+* The plugin works with several sources, so its texts no longer name one: the plugin description and readme no longer mention a specific source's website, and the order and cart check messages, the mixed-order message and the retired shipping method title say «منبع» instead of «موبو». Shoppers still never see these technical messages. Only texts changed.
 
 = 10.34.95 =
 * The provider is no longer shown to the store: removed from the purchase and activation page and from the connection info card. Help texts and messages that named the provider now name the source.

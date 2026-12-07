@@ -60,7 +60,7 @@ $allowed = array(
 		"'ثبت خودکار سفارش موبو',", "'نگاشت آدرس موبو',",                          /* Portal settings labels feed settingsHash */
 	),
 	'class-mobo-core-sms-notifications.php'  => array(), /* 10.34.87: SMS order-type labels use the brand (owner decision) */
-	'class-wc-mobo-core-shipping-method.php' => array( "'روش ارسال قدیمی موبو (غیرفعال)'", "'روش ارسال قدیمی موبو'" ), /* retired method */
+	'class-wc-mobo-core-shipping-method.php' => array(), /* 10.34.96: the retired method's title says «منبع» */
 );
 $other_groups = array(
 	'class-mobo-core-admin.php', 'class-mobo-core-checkout-validator.php',

@@ -41,18 +41,10 @@ echo "[1] remaining «موبو» are only the reviewed exclusions\n";
 $cv_allowed = array(
 	'supplier (موبو / Mobo'                                   => 'comment: shopper_safe_message() doc',
 	"\$persian     = '/(موبو|"                                 => 'regex: shopper neutraliser (matched)',
-	"'سبد موبو یک آیتم ناشناخته یا ناقص دارد"                   => 'customer: compare errors reach the shopper notice',
-	"'سبد موبو حاوی آیتمی است که در سبد WooCommerce"           => 'customer: compare errors reach the shopper notice',
-	"' در سبد موبو وضعیت قابل تأیید ندارد.'"                   => 'customer: compare errors reach the shopper notice',
-	"'محصول «%s» بعد از آماده‌سازی در سبد موبو پیدا نشد.'"     => 'customer: compare errors reach the shopper notice',
-	"'تعداد محصول «%s» در سبد موبو با سبد سایت برابر نیست."    => 'customer: compare errors reach the shopper notice',
-	"'محصول «%s» در موبو وضعیت قابل تایید ندارد.'"             => 'customer: compare errors reach the shopper notice',
-	"'حداقل تعداد قابل خرید محصول «%s» در موبو %s است.'"       => 'customer: compare errors reach the shopper notice',
-	"'حداکثر تعداد قابل خرید محصول «%s» در موبو %s است.'"      => 'customer: compare errors reach the shopper notice',
-	"strpos( (string) \$error_text, 'غیرموبو' )"               => 'identifier: matcher',
-	"'سفارش ترکیبی است؛ آیتم غیرموبو «%s»"                     => 'identifier: text matched by the line above',
 );
-/* 10.34.86 owner decision: the plugin's own name is neutral wording; nothing left here. */
+/* 10.34.86 owner decision: the plugin's own name is neutral wording; nothing left here.
+ * 10.34.96 owner decision: the Source is never named «موبو» either; the compare errors
+ * and the mixed-order text say «منبع» (the shopper neutraliser still hides them). */
 $pr_allowed = array();
 $scan = function ( $src, $allowed ) {
 	$bad   = array();
@@ -80,7 +72,7 @@ list( $cv_kept, $cv_bad ) = $scan( $cv_src, $cv_allowed );
 list( $pr_kept, $pr_bad ) = $scan( $pr_src, $pr_allowed );
 check( array() === $cv_bad, 'checkout validator: no unreviewed «موبو» left' . ( $cv_bad ? ' -> ' . implode( ' | ', $cv_bad ) : '' ) );
 check( array() === $pr_bad, 'order price review: no unreviewed «موبو» left' . ( $pr_bad ? ' -> ' . implode( ' | ', $pr_bad ) : '' ) );
-check( 12 === $cv_kept && count( $cv_allowed ) === $cv_kept, 'checkout validator keeps exactly the 12 reviewed lines (got ' . $cv_kept . ')' );
+check( 2 === $cv_kept && count( $cv_allowed ) === $cv_kept, 'checkout validator keeps exactly the 2 reviewed lines (got ' . $cv_kept . ')' );
 check( 0 === $pr_kept && false === strpos( $pr_src, 'موبو' ), 'order price review keeps no «موبو» (got ' . $pr_kept . ')' );
 /* The plugin's own name became neutral wording (owner decision, 10.34.86). */
 check( 0 === substr_count( $cv_src, '<strong>موبو' ) && 8 <= substr_count( $cv_src, 'notice notice-' ), 'admin notices: no «موبو:» prefix' );

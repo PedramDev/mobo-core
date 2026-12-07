@@ -17,7 +17,7 @@ if ( class_exists( 'WC_Shipping_Method' ) && ! class_exists( 'WC_Mobo_Core_Shipp
 		public function __construct( $instance_id = 0 ) {
 			$this->id                 = Mobo_Core_Automatic_Shipping::METHOD_ID;
 			$this->instance_id        = absint( $instance_id );
-			$this->method_title       = 'روش ارسال قدیمی موبو (غیرفعال)';
+			$this->method_title       = 'روش ارسال قدیمی منبع (غیرفعال)';
 			$this->method_description = 'این روش قدیمی بازنشسته شده است. منبع‌یار فقط نگاشت روش‌های ارسال WooCommerce به shipping_id منبع را نگه می‌دارد.';
 			$this->supports           = array();
 
@@ -25,7 +25,7 @@ if ( class_exists( 'WC_Shipping_Method' ) && ! class_exists( 'WC_Mobo_Core_Shipp
 			$this->init_settings();
 
 			$this->enabled = 'no';
-			$this->title   = $this->get_option( 'title', 'روش ارسال قدیمی موبو' );
+			$this->title   = $this->get_option( 'title', 'روش ارسال قدیمی منبع' );
 		}
 
 		public function init_instance_form_fields() {

@@ -2823,13 +2823,13 @@ class Mobo_Core_Checkout_Validator {
 			$cart_id    = isset( $row['cartItemId'] ) ? absint( $row['cartItemId'] ) : 0;
 			if ( empty( $row['schemaValid'] ) || $variant_id <= 0 || $cart_id <= 0 ) {
 				$this->last_compare_kinds[] = 'schema';
-				$errors[] = 'سبد موبو یک آیتم ناشناخته یا ناقص دارد؛ خرید برای جلوگیری از ارسال آیتم اشتباه متوقف شد.';
+				$errors[] = 'سبد منبع یک آیتم ناشناخته یا ناقص دارد؛ خرید برای جلوگیری از ارسال آیتم اشتباه متوقف شد.';
 				continue;
 			}
 			$key = (string) $variant_id;
 			if ( ! isset( $expected[ $key ] ) ) {
 				$this->last_compare_kinds[] = 'extra';
-				$errors[] = 'سبد موبو حاوی آیتمی است که در سبد WooCommerce این سفارش وجود ندارد (Variant #' . $variant_id . ').';
+				$errors[] = 'سبد منبع حاوی آیتمی است که در سبد WooCommerce این سفارش وجود ندارد (Variant #' . $variant_id . ').';
 				continue;
 			}
 
@@ -2839,7 +2839,7 @@ class Mobo_Core_Checkout_Validator {
 			$row_status = isset( $row['status'] ) && is_array( $row['status'] ) ? $row['status'] : array();
 			if ( ! empty( $row_status ) && ! in_array( 'approved', $row_status, true ) ) {
 				$this->last_compare_kinds[] = 'status';
-				$errors[] = 'یکی از ردیف‌های Variant #' . $variant_id . ' در سبد موبو وضعیت قابل تأیید ندارد.';
+				$errors[] = 'یکی از ردیف‌های Variant #' . $variant_id . ' در سبد منبع وضعیت قابل تأیید ندارد.';
 			}
 
 			if ( ! isset( $remote[ $key ] ) ) {
@@ -2869,30 +2869,30 @@ class Mobo_Core_Checkout_Validator {
 			$name = isset( $names[ $key ] ) ? $names[ $key ] : 'محصول';
 			if ( ! isset( $remote[ $key ] ) ) {
 				$this->last_compare_kinds[] = 'missing';
-				$errors[] = sprintf( 'محصول «%s» بعد از آماده‌سازی در سبد موبو پیدا نشد.', $name );
+				$errors[] = sprintf( 'محصول «%s» بعد از آماده‌سازی در سبد منبع پیدا نشد.', $name );
 				continue;
 			}
 
 			$remote_qty = isset( $remote[ $key ]['quantity'] ) ? (float) $remote[ $key ]['quantity'] : 0.0;
 			if ( abs( $remote_qty - (float) $expected_qty ) > 0.0001 ) {
 				$this->last_compare_kinds[] = $remote_qty > (float) $expected_qty ? 'quantity_extra' : 'quantity_short';
-				$errors[] = sprintf( 'تعداد محصول «%s» در سبد موبو با سبد سایت برابر نیست. تعداد درخواستی: %s، تعداد موبو: %s', $name, wc_format_decimal( $expected_qty ), wc_format_decimal( $remote_qty ) );
+				$errors[] = sprintf( 'تعداد محصول «%s» در سبد منبع با سبد سایت برابر نیست. تعداد درخواستی: %s، تعداد منبع: %s', $name, wc_format_decimal( $expected_qty ), wc_format_decimal( $remote_qty ) );
 			}
 
 			$status = isset( $remote[ $key ]['status'] ) && is_array( $remote[ $key ]['status'] ) ? $remote[ $key ]['status'] : array();
 			if ( ! empty( $status ) && ! in_array( 'approved', $status, true ) ) {
 				$this->last_compare_kinds[] = 'status';
-				$errors[] = sprintf( 'محصول «%s» در موبو وضعیت قابل تایید ندارد.', $name );
+				$errors[] = sprintf( 'محصول «%s» در منبع وضعیت قابل تایید ندارد.', $name );
 			}
 			$minimum = isset( $remote[ $key ]['min'] ) && null !== $remote[ $key ]['min'] ? (float) $remote[ $key ]['min'] : null;
 			$maximum = isset( $remote[ $key ]['max'] ) && null !== $remote[ $key ]['max'] ? (float) $remote[ $key ]['max'] : null;
 			if ( null !== $minimum && $minimum > 0 && (float) $expected_qty < $minimum ) {
 				$this->last_compare_kinds[] = 'bounds';
-				$errors[] = sprintf( 'حداقل تعداد قابل خرید محصول «%s» در موبو %s است.', $name, wc_format_decimal( $minimum ) );
+				$errors[] = sprintf( 'حداقل تعداد قابل خرید محصول «%s» در منبع %s است.', $name, wc_format_decimal( $minimum ) );
 			}
 			if ( null !== $maximum && $maximum > 0 && (float) $expected_qty > $maximum ) {
 				$this->last_compare_kinds[] = 'bounds';
-				$errors[] = sprintf( 'حداکثر تعداد قابل خرید محصول «%s» در موبو %s است.', $name, wc_format_decimal( $maximum ) );
+				$errors[] = sprintf( 'حداکثر تعداد قابل خرید محصول «%s» در منبع %s است.', $name, wc_format_decimal( $maximum ) );
 			}
 		}
 
@@ -9947,7 +9947,7 @@ class Mobo_Core_Checkout_Validator {
 		if ( ! empty( $errors ) ) {
 			$error_code = 'local_validation_failed';
 			foreach ( $errors as $error_text ) {
-				if ( false !== strpos( (string) $error_text, 'غیرموبو' ) ) {
+				if ( false !== strpos( (string) $error_text, 'محصول خود فروشگاه است و اجازه ارسال جزئی' ) ) {
 					$error_code = 'non_mobo_items_in_order';
 					break;
 				}
@@ -10582,7 +10582,7 @@ class Mobo_Core_Checkout_Validator {
 					$errors[] = sprintf( 'آیتم «%s» در زمان سفارش محصول فروشگاه ثبت شده اما اکنون مالک منبع دارد؛ سفارش ترکیبی برای بررسی دستی نگه داشته شد.', $name );
 					continue;
 				}
-				$errors[] = sprintf( 'سفارش ترکیبی است؛ آیتم غیرموبو «%s» اجازه ارسال جزئی سفارش به موبو را نمی‌دهد.', $name );
+				$errors[] = sprintf( 'سفارش ترکیبی است؛ آیتم «%s» محصول خود فروشگاه است و اجازه ارسال جزئی سفارش به منبع را نمی‌دهد.', $name );
 				continue;
 			}
 			$current_connection_id = class_exists( 'Mobo_Core_Connection_Context' ) ? absint( Mobo_Core_Connection_Context::get_effective_connection_id() ) : 0;
