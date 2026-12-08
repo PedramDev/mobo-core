@@ -1698,6 +1698,19 @@ class Mobo_Core_Cron_Runner {
 			}
 		}
 
+		/* 10.34.97: the Source category list is refreshed by the runner itself (every
+		 * 12 h with automatic categories, or early when a product could not resolve
+		 * its Source category). It used to run only from the categories/ensure-sync
+		 * REST route, which nothing ever called, so stores with automatic categories
+		 * off never received the list to map. Once per invocation, never during a
+		 * Sync/Repair (it refreshes categories itself) or before the database version
+		 * is stamped (a periodic quarantine re-probe after the stamp does not block
+		 * it), only with time left. */
+		if ( 1 === absint( $round_number ) && ! isset( $disabled_stages['categoryRefresh'] ) && ! $this->sync_state_is_running()
+			&& defined( 'MOBO_CORE_VERSION' ) && MOBO_CORE_VERSION === trim( (string) get_option( 'mobo_core_db_version', '' ) ) ) {
+			$round['categoryRefresh'] = $this->maybe_refresh_categories( $deadline );
+		}
+
 		/* Reprice queue. */
 		$reprice_active = $this->option_state_is_running( 'mobo_core_reprice_state' );
 		if ( $reprice_active && class_exists( 'Mobo_Core_Reprice_Queue' ) && ! isset( $disabled_stages['repriceQueue'] ) && $allow_reprice_queue && ! $this->stage_circuit_open( $config, 'repriceQueue' ) ) {
@@ -2621,6 +2634,71 @@ class Mobo_Core_Cron_Runner {
 	 * @return bool
 	 */
 	/** Batch H: Sync/Repair state is running/waiting, whatever its lastError. @return bool */
+	/** Seconds between two real category refresh attempts of one Connection (a failure is retried after this). */
+	const CATEGORY_REFRESH_RETRY_SECONDS = 900;
+
+	/** Minimum runner time left before a category refresh may start (it makes one Source request). */
+	const CATEGORY_REFRESH_MIN_SECONDS = 6.0;
+
+	/**
+	 * Pure: whether the runner may try a category refresh now.
+	 *
+	 * @param int   $now             Now.
+	 * @param int   $last_attempt_at Last real attempt of this Connection (0 = never).
+	 * @param float $seconds_left    Runner time left.
+	 * @return string '' when allowed, else the skip reason.
+	 */
+	public static function category_refresh_gate( $now, $last_attempt_at, $seconds_left ) {
+		if ( (float) $seconds_left < self::CATEGORY_REFRESH_MIN_SECONDS ) {
+			return 'no-time';
+		}
+		if ( absint( $last_attempt_at ) > 0 && ( absint( $now ) - absint( $last_attempt_at ) ) < self::CATEGORY_REFRESH_RETRY_SECONDS ) {
+			return 'throttled';
+		}
+		return '';
+	}
+
+	/**
+	 * Refresh the Source category list of the current Connection when it is due
+	 * (Mobo_Core_Product_Sync::ensure_categories_synced_if_due decides: interval,
+	 * early request, automatic categories on/off, mapping-only refresh). Cheap when
+	 * not due; a real attempt is recorded so a failing Source is retried every
+	 * CATEGORY_REFRESH_RETRY_SECONDS, not on every runner tick. Never throws.
+	 *
+	 * @param float $deadline Runner deadline (microtime).
+	 * @return array
+	 */
+	private function maybe_refresh_categories( $deadline ) {
+		if ( ! class_exists( 'Mobo_Core_Product_Sync' ) || ! method_exists( 'Mobo_Core_Product_Sync', 'ensure_categories_synced_if_due' ) ) {
+			return array( 'status' => 'unavailable' );
+		}
+		$connection_id = class_exists( 'Mobo_Core_Connection_Context' ) && method_exists( 'Mobo_Core_Connection_Context', 'get_effective_connection_id' )
+			? absint( Mobo_Core_Connection_Context::get_effective_connection_id() )
+			: 0;
+		$option = 'mobo_core_category_refresh_attempt_at_' . $connection_id;
+		$now    = time();
+		$gate   = self::category_refresh_gate( $now, absint( get_option( $option, 0 ) ), $deadline - microtime( true ) );
+		if ( '' !== $gate ) {
+			return array( 'status' => 'skipped', 'reason' => $gate );
+		}
+		try {
+			$result = ( new Mobo_Core_Product_Sync() )->ensure_categories_synced_if_due( 'runner-category-refresh-' . gmdate( 'YmdHis' ), false );
+		} catch ( Throwable $e ) {
+			update_option( $option, $now, false );
+			return array( 'status' => 'exception', 'exceptionClass' => sanitize_key( get_class( $e ) ) );
+		}
+		$data    = isset( $result['data'] ) && is_array( $result['data'] ) ? $result['data'] : array();
+		$skipped = ! empty( $data['skipped'] );
+		if ( ! $skipped ) {
+			update_option( $option, $now, false );
+		}
+		return array(
+			'status'  => $skipped ? 'not-due' : ( ! empty( $result['success'] ) ? 'refreshed' : 'failed' ),
+			'reason'  => sanitize_key( (string) ( $data['reason'] ?? '' ) ),
+			'success' => ! empty( $result['success'] ),
+		);
+	}
+
 	private function sync_state_is_running() {
 		$state = ( class_exists( 'Mobo_Core_State_Store' ) && Mobo_Core_State_Store::is_available() )
 			? Mobo_Core_State_Store::get( 'sync_state', array() )

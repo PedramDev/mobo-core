@@ -543,7 +543,7 @@ $ls5 = file_get_contents( $t_inc . 'class-mobo-core-pricing-legacy-semantics.php
 $ad5 = substr( $ls5, strpos( $ls5, 'public static function adopt_on_upgrade(' ), 3000 );
 t_check( false === strpos( $ad5, 'self::maybe_queue_reprice();' ), 'adoption no longer calls the Reprice queue' );
 $cr5  = file_get_contents( $t_inc . 'class-mobo-core-cron-runner.php' );
-$heal = substr( $cr5, strpos( $cr5, '/* Pricing self-healing (cheap; once per invocation)' ), 4000 );
+$heal = substr( $cr5, strpos( $cr5, '/* Pricing self-healing (cheap; once per invocation)' ), 6000 ); /* 10.34.97: the category refresh step sits between the two */
 t_check( false !== strpos( $heal, "\$round['pricingSemanticsReprice'] = Mobo_Core_Pricing_Legacy_Semantics::maybe_queue_reprice();" ) && strpos( $heal, 'maybe_queue_reprice' ) < strpos( $heal, '/* Reprice queue. */' ), 'the runner\'s pricing self-healing starts it, before the Reprice stage of the same invocation' );
 $mq = substr( $ls5, strpos( $ls5, 'public static function maybe_queue_reprice()' ), 2500 );
 t_check( false !== strpos( $mq, "MOBO_CORE_VERSION !== trim( (string) get_option( 'mobo_core_db_version', '' ) )" ) && false !== strpos( $mq, 'Mobo_Core_Migration::normal_runtime_ready()' ) && false !== strpos( $mq, 'Mobo_Core_Storage_Schema::is_ready()' ) && false !== strpos( $mq, 'Mobo_Core_Connection_Context::run(' ), '...gated on the normal runtime and storage, run in the Default Connection context' );

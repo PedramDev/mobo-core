@@ -146,7 +146,8 @@ Mobo Core always clears WooCommerce product transients, WordPress post/object ca
 == Changelog ==
 
 = 10.34.97 =
-* The store's connection settings no longer show the source's technical ID or website: the connection selector, the connection info card and the purchase page show only the connection name and its state. Only texts changed.
+* The store's connection settings no longer show the source's technical ID or website: the connection selector, the connection info card and the purchase page show only the connection name and its state. These are text changes.
+* The source category list is now refreshed automatically by the plugin's own background runner: every 12 hours when automatic categories are on, and soon after a product meets a source category that is not known yet. With automatic categories off, only the list used for manual mapping is refreshed (no WooCommerce category is created). Before, this refresh never ran by itself, so stores with automatic categories off only got the list when someone pressed «دریافت تازه‌ترین فهرست دسته‌ها».
 
 = 10.34.96 =
 * The plugin works with several sources, so its texts no longer name one: the plugin description and readme no longer mention a specific source's website, and the order and cart check messages, the mixed-order message and the retired shipping method title say «منبع» instead of «موبو». Shoppers still never see these technical messages. Only texts changed.
