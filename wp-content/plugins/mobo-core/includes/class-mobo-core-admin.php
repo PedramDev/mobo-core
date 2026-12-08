@@ -319,10 +319,8 @@ class Mobo_Core_Admin {
 				<?php foreach ( $connections as $connection ) : ?>
 					<?php
 					$id = absint( $connection['id'] ?? 0 );
-					$source_key = sanitize_key( (string) ( $connection['source_key'] ?? '' ) );
 					$name = sanitize_text_field( (string) ( $connection['display_name'] ?? '' ) );
 					if ( '' === $name ) { $name = 'اتصال #' . $id; }
-					$source_name = '' !== $source_key ? $source_key : 'در انتظار';
 					$is_provisioned = Mobo_Core_Connection_Repository::is_provisioned( $connection );
 					if ( ! $is_provisioned ) {
 						$status = 'در انتظار آماده‌سازی';
@@ -332,7 +330,8 @@ class Mobo_Core_Admin {
 						$status = 'آماده ولی غیرفعال';
 					}
 					$default_badge = ! empty( $connection['is_default'] ) ? ' — پیش‌فرض' : '';
-					$label = $name . ' — ' . $source_name . ' — ' . $status . $default_badge . ' (#' . $id . ')';
+					/* 10.34.97: the technical source key (e.g. the supplier's slug) is never shown to the merchant. */
+					$label = $name . ' — ' . $status . $default_badge . ' (#' . $id . ')';
 					?>
 					<option value="<?php echo esc_attr( $id ); ?>" <?php selected( $current_id, $id ); ?>><?php echo esc_html( $label ); ?></option>
 				<?php endforeach; ?>
@@ -2020,9 +2019,10 @@ class Mobo_Core_Admin {
 		$security_valid  = '' !== $security_code && Mobo_Core_Settings::is_valid_security_code( $security_code );
 		$source_ready    = $is_provisioned && '' !== $source_key;
 		$provider_ready  = $is_provisioned && '' !== $provider_key;
+		/* 10.34.97: never the technical source key; the display name or a neutral state. */
 		$source_label    = $source_ready
-			? ( '' !== $display_name ? $display_name : $source_key )
-			: ( '' !== $source_key ? $source_key . ' — آماده‌سازی ناقص' : 'هنوز تعیین نشده' );
+			? ( '' !== $display_name ? $display_name : 'تعیین شده' )
+			: ( '' !== $source_key ? 'آماده‌سازی ناقص' : 'هنوز تعیین نشده' );
 		$provider_label  = $provider_ready ? $provider_key : ( '' !== $provider_key ? $provider_key . ' — آماده‌سازی ناقص' : 'هنوز تعیین نشده' );
 		$connection_state_label = ! $is_provisioned ? 'در انتظار آماده‌سازی' : ( $is_enabled ? 'فعال' : 'آماده ولی غیرفعال' );
 		$connection_state_class = $is_provisioned && $is_enabled ? 'is-success' : 'is-warning';
@@ -2426,7 +2426,6 @@ class Mobo_Core_Admin {
 		$provider_key      = is_array( $connection ) && class_exists( 'Mobo_Core_Provider_Registry' ) ? Mobo_Core_Provider_Registry::normalize_key( $connection['provider_key'] ?? '' ) : '';
 		$display_name      = is_array( $connection ) ? sanitize_text_field( (string) ( $connection['display_name'] ?? '' ) ) : '';
 		$api_base_url      = is_array( $connection ) ? esc_url_raw( (string) ( $connection['api_base_url'] ?? '' ) ) : '';
-		$source_site_url   = is_array( $connection ) ? esc_url_raw( (string) ( $connection['source_site_url'] ?? '' ) ) : '';
 		$provisioned       = class_exists( 'Mobo_Core_Connection_Repository' ) && Mobo_Core_Connection_Repository::is_provisioned( $connection );
 		$is_enabled        = is_array( $connection ) && ! empty( $connection['is_enabled'] );
 		$is_default        = is_array( $connection ) && ! empty( $connection['is_default'] );
@@ -2597,9 +2596,7 @@ class Mobo_Core_Admin {
 			<?php else : ?>
 				<div class="mobo-admin-connection-meta">
 					<div class="mobo-admin-meta-row" data-mobo-copy-row><span class="mobo-admin-meta-row__label">نام نمایشی</span><div class="mobo-admin-meta-row__value"><span data-mobo-copy-value="<?php echo esc_attr( '' !== $display_name ? $display_name : 'اتصال #' . $connection_id ); ?>"><?php echo esc_html( '' !== $display_name ? $display_name : 'اتصال #' . $connection_id ); ?></span></div></div>
-					<div class="mobo-admin-meta-row" data-mobo-copy-row><span class="mobo-admin-meta-row__label">منبع</span><div class="mobo-admin-meta-row__value"><code dir="ltr" data-mobo-copy-value="<?php echo esc_attr( '' !== $source_key ? $source_key : '—' ); ?>"><?php echo esc_html( '' !== $source_key ? $source_key : '—' ); ?></code><?php if ( '' !== $source_key ) : ?><button type="button" class="mobo-admin-copy-button" data-mobo-copy aria-label="کپی منبع"><span class="dashicons dashicons-admin-page" aria-hidden="true"></span></button><?php endif; ?></div></div>
 					<div class="mobo-admin-meta-row" data-mobo-copy-row><span class="mobo-admin-meta-row__label">سرویس مرکزی</span><div class="mobo-admin-meta-row__value"><code dir="ltr" data-mobo-copy-value="<?php echo esc_attr( '' !== $api_base_url ? $api_base_url : '—' ); ?>"><?php echo esc_html( '' !== $api_base_url ? $api_base_url : '—' ); ?></code><?php if ( '' !== $api_base_url ) : ?><button type="button" class="mobo-admin-copy-button" data-mobo-copy aria-label="کپی نشانی سرویس"><span class="dashicons dashicons-admin-page" aria-hidden="true"></span></button><?php endif; ?></div></div>
-					<div class="mobo-admin-meta-row" data-mobo-copy-row><span class="mobo-admin-meta-row__label">سایت منبع</span><div class="mobo-admin-meta-row__value"><code dir="ltr" data-mobo-copy-value="<?php echo esc_attr( '' !== $source_site_url ? $source_site_url : '—' ); ?>"><?php echo esc_html( '' !== $source_site_url ? $source_site_url : '—' ); ?></code><?php if ( '' !== $source_site_url ) : ?><button type="button" class="mobo-admin-copy-button" data-mobo-copy aria-label="کپی سایت منبع"><span class="dashicons dashicons-admin-page" aria-hidden="true"></span></button><?php endif; ?></div></div>
 					<div class="mobo-admin-meta-row"><span class="mobo-admin-meta-row__label">شناسه داخلی اتصال</span><div class="mobo-admin-meta-row__value"><code dir="ltr">#<?php echo esc_html( (string) $connection_id ); ?></code></div></div>
 				</div>
 
