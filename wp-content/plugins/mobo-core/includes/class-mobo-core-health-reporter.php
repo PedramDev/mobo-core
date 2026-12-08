@@ -171,7 +171,9 @@ class Mobo_Core_Health_Reporter {
 
 			'wpDebug'               => defined( 'WP_DEBUG' ) ? (bool) WP_DEBUG : false,
 			'wpDebugLog'            => defined( 'WP_DEBUG_LOG' ) ? (bool) WP_DEBUG_LOG : false,
-			'wpDebugDisplay'        => defined( 'WP_DEBUG_DISPLAY' ) ? (bool) WP_DEBUG_DISPLAY : false,
+			// Effective value: WordPress defines WP_DEBUG_DISPLAY = true itself when wp-config.php does not set it, and it
+			// only turns display_errors on while WP_DEBUG is on (wp_debug_mode). The raw constant alone is a false alarm.
+			'wpDebugDisplay'        => self::debug_display_effective(),
 			'debugLogPath'          => $logs['debug_log_path'],
 			'debugLogSizeBytes'     => $logs['debug_log_size_bytes'],
 			'phpErrorLogPath'       => $logs['php_error_log_path'],
@@ -496,6 +498,25 @@ class Mobo_Core_Health_Reporter {
 			'status'  => 'portal-pull-only',
 			'message' => 'ارسال گزارش سلامت غیرفعال است؛ Portal گزارش را مستقیماً از endpoint سلامت دریافت می‌کند.',
 		);
+	}
+
+	/**
+	 * Whether WordPress shows PHP errors to visitors because of its debug constants: WP_DEBUG_DISPLAY is defined true
+	 * by WordPress itself (wp_initial_constants) when wp-config.php does not set it, but wp_debug_mode() applies it only
+	 * while WP_DEBUG is on. A php.ini display_errors setting is not a WordPress debug constant and is not reported here.
+	 *
+	 * @param mixed $debug   WP_DEBUG value (null = read the constant).
+	 * @param mixed $display WP_DEBUG_DISPLAY value (null = read the constant).
+	 * @return bool
+	 */
+	public static function debug_display_effective( $debug = null, $display = null ) {
+		if ( null === $debug ) {
+			$debug = defined( 'WP_DEBUG' ) ? WP_DEBUG : false;
+		}
+		if ( null === $display ) {
+			$display = defined( 'WP_DEBUG_DISPLAY' ) ? WP_DEBUG_DISPLAY : false;
+		}
+		return (bool) $debug && (bool) $display;
 	}
 
 	/**
