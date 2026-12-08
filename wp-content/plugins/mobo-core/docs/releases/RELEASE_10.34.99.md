@@ -15,8 +15,9 @@ owner cannot log in to every store (seen on ZEMZ.IR and NICEGARD.IR).
 | `/portal/data-health/scan` | POST `{actor}` | Fresh read-only scan («بررسی دوباره»). |
 | `/portal/data-health/step` | POST | One bounded slice (6 s) while the Backend page is open, like the local page's own stepping. |
 
-Envelope: `{success:true, status:"ok", data}`; errors `{success:false, code, message}`
-with HTTP 404/409/503.
+Envelope: `{success:true, status:"ok", data}`; refusals `{success:false, code, message}`
+with HTTP 200 (the Backend client turns any non-2xx answer into a transport code and
+would lose the Persian message).
 
 ## Safety (`Mobo_Core_Data_Health_Remote::apply_gate`)
 

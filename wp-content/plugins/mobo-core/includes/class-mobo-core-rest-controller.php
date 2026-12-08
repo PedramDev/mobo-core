@@ -2058,14 +2058,15 @@ class Mobo_Core_Rest_Controller {
 
 	/**
 	 * Shared envelope: {success, status, data} or {success:false, code, message}.
+	 * Business refusals (stale scan, job running, unknown detector...) answer
+	 * HTTP 200 with success=false so the Backend client keeps the Persian message
+	 * (it maps any non-2xx answer to a transport failure code).
 	 *
 	 * @param array|WP_Error $result Result.
 	 * @return WP_REST_Response
 	 */
 	private function portal_data_health_response( $result ) {
 		if ( is_wp_error( $result ) ) {
-			$data   = $result->get_error_data();
-			$status = is_array( $data ) && isset( $data['status'] ) ? absint( $data['status'] ) : 409;
 			return new WP_REST_Response(
 				array(
 					'success' => false,
@@ -2073,7 +2074,7 @@ class Mobo_Core_Rest_Controller {
 					'code'    => (string) $result->get_error_code(),
 					'message' => (string) $result->get_error_message(),
 				),
-				$status > 0 ? $status : 409
+				200
 			);
 		}
 		return rest_ensure_response( array( 'success' => true, 'status' => 'ok', 'data' => $result ) );
