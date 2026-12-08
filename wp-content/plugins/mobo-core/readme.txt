@@ -7,7 +7,7 @@ Requires PHP: 7.4
 Requires Plugins: woocommerce
 WC requires at least: 8.2
 WC tested up to: 10.9
-Stable tag: 10.34.97
+Stable tag: 10.34.98
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -144,6 +144,9 @@ Yes. Legacy installations should run one full Repair so product maps, image queu
 Mobo Core always clears WooCommerce product transients, WordPress post/object caches, and the changed product URL. The site administrator can configure deferred archive cache invalidation for product-category/tag archives, Shop, and Home from the Product settings tab. New installations default to a 15-minute batching window; archive invalidation can still be disabled explicitly. LiteSpeed Cache, WP Rocket, W3 Total Cache, and WP Super Cache are handled through their targeted APIs when available; custom integrations can opt in through the warmup filter. Mobo Core does not call wp_cache_flush(), rocket_clean_domain(), litespeed_purge_all, or another full-site purge. Since 10.33.16.2, after a successful targeted page-cache purge, only the current product permalink is queued for an anonymous GET warmup by the real Mobo cron. Category, tag, Shop, Home, and old permalinks are not preloaded by this warmup queue.
 
 == Changelog ==
+
+= 10.34.98 =
+* Category settings: with «الزام نگاشت دستی» on, the «دسته جایگزین» field now shows a red ✕ badge «برای دسته نگاشت‌نشده استفاده نمی‌شود», and its help text says exactly where products go: a new product whose source category is not mapped goes to WooCommerce «دسته‌بندی نشده», and the fallback category is used only for a new product the source sends with no category at all. The field stays editable. Text and display only; category behaviour is unchanged.
 
 = 10.34.97 =
 * The store's connection settings no longer show the source's technical ID or website: the connection selector, the connection info card and the purchase page show only the connection name and its state. These are text changes.

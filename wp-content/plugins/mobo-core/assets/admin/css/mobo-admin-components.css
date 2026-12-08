@@ -460,3 +460,20 @@
     display: none !important;
   }
 }
+
+/* 10.34.98: the fallback category does not replace a missing required mapping. */
+#mobo-core-admin .mobo-fallback-limited-badge {
+  display: inline-block;
+  margin-inline-start: 8px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: #fcf0f1;
+  color: #b32d2e;
+  font-size: 12px;
+  font-weight: 600;
+  vertical-align: middle;
+}
+
+#mobo-core-admin .mobo-fallback-limited-badge[hidden] {
+  display: none;
+}

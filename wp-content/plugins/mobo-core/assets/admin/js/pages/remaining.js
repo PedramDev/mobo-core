@@ -33,6 +33,7 @@
     var requiredOff = root.querySelector('input[name="mobo_core_category_mapping_required"][value="0"]');
     var fallbackHelp = root.querySelector('[data-mobo-category-fallback-help]');
     var policyNote = root.querySelector('[data-mobo-category-policy-note]');
+    var fallbackBadge = root.querySelector('[data-mobo-category-fallback-badge]');
     if (!mappingEnabled || !requiredInputs.length) return;
 
     var enabled = String(mappingEnabled.value) === '1';
@@ -41,12 +42,13 @@
     var required = enabled && requiredOn && requiredOn.checked;
     if (fallbackHelp) {
       fallbackHelp.textContent = required
-        ? 'در حالت نگاشت اجباری، این دسته جای نگاشت گمشده را نمی‌گیرد.'
+        ? 'محصول جدیدی که دسته منبعش نگاشت نشده به این دسته نمی‌رود؛ در دسته پیش‌فرض ووکامرس («دسته‌بندی نشده») قرار می‌گیرد تا نگاشتش را انجام دهید. این دسته فقط برای محصول جدیدی استفاده می‌شود که منبع هیچ دسته‌ای برایش نفرستاده.'
         : 'اگر سیستم برای یک محصول جدید نتیجه معتبر دیگری پیدا نکند، این دسته می‌تواند به‌عنوان آخرین مسیر جایگزین استفاده شود.';
     }
+    if (fallbackBadge) fallbackBadge.hidden = !required;
     if (policyNote) {
       policyNote.textContent = required
-        ? 'در حالت نگاشت اجباری، دسته جایگزین جای نگاشت گمشده را نمی‌گیرد.'
+        ? 'نگاشت دستی اجباری است: محصول جدیدی که دسته منبعش نگاشت نشده در «دسته‌بندی نشده» ووکامرس قرار می‌گیرد و هشدار «دسته نگاشت‌نشده» ثبت می‌شود. محصولاتی که از قبل دسته دارند، دسته فعلی‌شان را نگه می‌دارند.'
         : 'دسته جایگزین فقط زمانی استفاده می‌شود که runtime نتواند دسته معتبری پیدا کند؛ محصول موجود بدون نتیجه معتبر بی‌دلیل جابه‌جا نمی‌شود.';
     }
   }

@@ -6170,7 +6170,7 @@ type:{mobo_order_type_label}</pre>
 					<div class="mobo-message mobo-message-warning">تنظیم قدیمی «الزام نگاشت دستی» هنوز روشن است، اما نگاشت دستی غیرفعال شده. با ذخیره این بخش، این حالت مبهم به‌صورت امن خاموش می‌شود.</div>
 				<?php endif; ?>
 				<div class="mobo-note" data-mobo-category-policy-note>
-					<?php if ( $mapping_required ) : ?>در حالت نگاشت اجباری، دسته جایگزین جای نگاشت گمشده را نمی‌گیرد.<?php else : ?>دسته جایگزین فقط زمانی استفاده می‌شود که runtime نتواند دسته معتبری پیدا کند؛ محصول موجود بدون نتیجه معتبر بی‌دلیل جابه‌جا نمی‌شود.<?php endif; ?>
+					<?php if ( $mapping_required ) : ?>نگاشت دستی اجباری است: محصول جدیدی که دسته منبعش نگاشت نشده در «دسته‌بندی نشده» ووکامرس قرار می‌گیرد و هشدار «دسته نگاشت‌نشده» ثبت می‌شود. محصولاتی که از قبل دسته دارند، دسته فعلی‌شان را نگه می‌دارند.<?php else : ?>دسته جایگزین فقط زمانی استفاده می‌شود که runtime نتواند دسته معتبری پیدا کند؛ محصول موجود بدون نتیجه معتبر بی‌دلیل جابه‌جا نمی‌شود.<?php endif; ?>
 				</div>
 			</div>
 			<?php $this->save_button( 'ذخیره رفتار دسته‌بندی' ); ?>
@@ -8762,14 +8762,14 @@ https://source.example/products/test-product/
 		$mapping_required = Mobo_Core_Settings::enabled( 'mobo_core_category_mapping_required', '0' );
 		?>
 		<div class="mobo-field">
-			<label for="<?php echo esc_attr( $key ); ?>"><?php echo esc_html( $label ); ?></label>
+			<label for="<?php echo esc_attr( $key ); ?>"><?php echo esc_html( $label ); ?><?php if ( 'mobo_default_category_id' === $key ) : ?> <span class="mobo-fallback-limited-badge" data-mobo-category-fallback-badge<?php echo $mapping_required ? '' : ' hidden'; ?>>✕ برای دسته نگاشت‌نشده استفاده نمی‌شود</span><?php endif; ?></label>
 			<select id="<?php echo esc_attr( $key ); ?>" name="<?php echo esc_attr( $key ); ?>" class="mobo-category-select2 mobo-search-select" data-placeholder="جستجو و انتخاب دسته">
 				<option value="0">انتخاب نشده</option>
 				<?php foreach ( $terms as $term ) : $term_id = absint( $term->term_id ); $path = $paths[ $term_id ] ?? $term->name; ?>
 					<option value="<?php echo esc_attr( $term_id ); ?>" data-term-name="<?php echo esc_attr( $term->name ); ?>" data-term-path="<?php echo esc_attr( $path ); ?>" <?php selected( $selected, $term_id ); ?>><?php echo esc_html( $path ); ?></option>
 				<?php endforeach; ?>
 			</select>
-			<div class="mobo-help" data-mobo-category-fallback-help><?php echo esc_html( $mapping_required ? 'در حالت نگاشت اجباری، این دسته جای نگاشت گمشده را نمی‌گیرد.' : 'اگر سیستم برای یک محصول جدید نتیجه معتبر دیگری پیدا نکند، این دسته می‌تواند به‌عنوان آخرین مسیر جایگزین استفاده شود.' ); ?></div>
+			<div class="mobo-help" data-mobo-category-fallback-help><?php echo esc_html( $mapping_required ? 'محصول جدیدی که دسته منبعش نگاشت نشده به این دسته نمی‌رود؛ در دسته پیش‌فرض ووکامرس («دسته‌بندی نشده») قرار می‌گیرد تا نگاشتش را انجام دهید. این دسته فقط برای محصول جدیدی استفاده می‌شود که منبع هیچ دسته‌ای برایش نفرستاده.' : 'اگر سیستم برای یک محصول جدید نتیجه معتبر دیگری پیدا نکند، این دسته می‌تواند به‌عنوان آخرین مسیر جایگزین استفاده شود.' ); ?></div>
 		</div>
 		<?php
 	}
