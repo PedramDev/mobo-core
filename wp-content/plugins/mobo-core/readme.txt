@@ -7,7 +7,7 @@ Requires PHP: 7.4
 Requires Plugins: woocommerce
 WC requires at least: 8.2
 WC tested up to: 10.9
-Stable tag: 10.34.99
+Stable tag: 10.34.100
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -144,6 +144,9 @@ Yes. Legacy installations should run one full Repair so product maps, image queu
 Mobo Core always clears WooCommerce product transients, WordPress post/object caches, and the changed product URL. The site administrator can configure deferred archive cache invalidation for product-category/tag archives, Shop, and Home from the Product settings tab. New installations default to a 15-minute batching window; archive invalidation can still be disabled explicitly. LiteSpeed Cache, WP Rocket, W3 Total Cache, and WP Super Cache are handled through their targeted APIs when available; custom integrations can opt in through the warmup filter. Mobo Core does not call wp_cache_flush(), rocket_clean_domain(), litespeed_purge_all, or another full-site purge. Since 10.33.16.2, after a successful targeted page-cache purge, only the current product permalink is queued for an anonymous GET warmup by the real Mobo cron. Category, tag, Shop, Home, and old permalinks are not preloaded by this warmup queue.
 
 == Changelog ==
+
+= 10.34.100 =
+* Health report: «نمایش خطا روی سایت» (wpDebugDisplay) is now the effective value. WordPress defines WP_DEBUG_DISPLAY as true by itself when wp-config.php does not set it, but it shows errors to visitors only while WP_DEBUG is on. The raw constant made the status box say «فعال» and cost the site 15 health points on the Backend although no error was shown. Report and display only.
 
 = 10.34.99 =
 * Data health decisions from the Backend: the Manbayar support panel can see the store's data health table, open the dry-run list of any item and apply or undo the «با تأیید مدیر» repairs remotely. Only those repairs can be applied from the Backend (report-only items never; automatic ones keep running by themselves), only for the exact check the operator reviewed, and with the same per-item re-check and backup as the store's own page. The store's repair history shows «پشتیبانی منبع‌یار: <name>» for these.
