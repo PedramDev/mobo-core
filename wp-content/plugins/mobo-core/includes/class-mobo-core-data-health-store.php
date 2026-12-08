@@ -364,6 +364,23 @@ final class Mobo_Core_Data_Health_Store {
 	}
 
 	/**
+	 * 10.34.99: open findings of one repair class across all detectors of a scan
+	 * (uses the scan_detector index prefix).
+	 *
+	 * @param string $scan_id Scan.
+	 * @param string $class   Repair class.
+	 * @return int
+	 */
+	public static function count_open_in_scan( $scan_id, $class ) {
+		global $wpdb;
+		if ( ! self::is_ready() ) {
+			return 0;
+		}
+		$table = self::findings_table();
+		return absint( $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$table} WHERE scan_id=%s AND status='open' AND repair_class=%s", (string) $scan_id, (string) $class ) ) );
+	}
+
+	/**
 	 * @param int    $finding_id Finding.
 	 * @param string $status New status.
 	 * @param string $batch_id Batch.

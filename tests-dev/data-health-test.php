@@ -595,6 +595,7 @@ function get_post( $id ) { $r = $GLOBALS['wpdb']->get_row( 'SELECT * FROM wp_pos
 function get_edit_post_link( $id ) { return 'http://127.0.0.1/wp-admin/post.php?post=' . (int) $id; }
 function wp_html_excerpt( $s, $n, $more = '' ) { return mb_substr( (string) $s, 0, $n ); }
 require $inc . 'class-mobo-core-data-health-admin.php';
+require $inc . 'class-mobo-core-data-health-remote.php'; // 10.34.99: Persian reason labels in the preview.
 fresh_db();
 seed_catalog();
 update_option( Mobo_Core_Data_Health::AUTO_OPTION, '1' );
@@ -613,6 +614,51 @@ t_ok( false !== strpos( $html, 'سلامت داده محصولات' ) && false !
 t_ok( false !== strpos( $html, '#200' ) && false !== strpos( $html, 'Copy of phone case' ) && false !== strpos( $html, '#100' ), 'dry-run preview lists the exact copy and its canonical product' );
 t_ok( false !== strpos( $html, 'mobo_core_data_health_apply' ) && false !== strpos( $html, 'confirm_reviewed' ), 'apply form requires the explicit review checkbox' );
 t_ok( false !== strpos( $html, 'mobo_core_data_health_undo' ), 'history offers undo for the automatic batch' );
+
+/* ------------------------------------------------------------------ */
+/* 10.34.99: decisions from the Backend (runtime)                      */
+/* ------------------------------------------------------------------ */
+echo "\n[13] Backend remote decisions\n";
+$ov   = Mobo_Core_Data_Health_Remote::overview();
+$scan = (string) $ov['scanId'];
+$byid = array();
+foreach ( $ov['detectors'] as $row ) { $byid[ $row['id'] ] = $row; }
+t_ok( '' !== $scan && 'complete' === $ov['status'], 'overview names the completed scan' );
+t_ok( $byid['dup_product_guid']['open'] > 0 && 'b' === $byid['dup_product_guid']['class'], 'overview counts open admin decisions per detector' );
+t_same( 0, $byid['quarantine']['open'], 'report-only detectors never show open decisions' );
+$sum_before = Mobo_Core_Data_Health::health_summary();
+t_ok( $sum_before['pendingDecision'] > 0 && $scan === $sum_before['scanId'], 'health summary: pendingDecision and scanId' );
+$page = Mobo_Core_Data_Health_Remote::findings( 'dup_product_guid', 0, 50 );
+$hit  = null;
+foreach ( $page['items'] as $item ) { if ( 200 === $item['object']['id'] ) { $hit = $item; } }
+t_ok( is_array( $hit ) && 100 === $hit['canonical']['id'] && 'duplicate_guid' === $hit['reason'] && '' !== $hit['reasonLabel'], 'findings list the copy, its canonical and a Persian reason' );
+t_ok( is_wp_error( Mobo_Core_Data_Health_Remote::findings( 'no_such_detector', 0, 10 ) ), 'unknown detector: findings refused' );
+$e = Mobo_Core_Data_Health_Remote::apply( 'dup_product_guid', 's_not_the_reviewed_one', 'Ali' );
+t_ok( is_wp_error( $e ) && 'mobo_core_data_health_stale_scan' === $e->get_error_code(), 'apply on a scan the operator did not review: refused' );
+$e = Mobo_Core_Data_Health_Remote::apply( 'quarantine', $scan, 'Ali' );
+t_ok( is_wp_error( $e ) && 'mobo_core_data_health_not_admin_confirm' === $e->get_error_code(), 'report-only detector: refused' );
+$e = Mobo_Core_Data_Health_Remote::apply( 'orphan_term_relationship', $scan, 'Ali' );
+t_ok( is_wp_error( $e ) && 'mobo_core_data_health_not_admin_confirm' === $e->get_error_code(), 'automatic detector: not applied from the Backend' );
+t_same( 'G1', m1( 200, 'product_guid' ), '  refused applies changed nothing' );
+$res = Mobo_Core_Data_Health_Remote::apply( 'dup_product_guid', $scan, 'Ali' );
+t_ok( is_array( $res ) && isset( $res['job'] ), 'apply on the reviewed scan starts the job' );
+run_until_idle();
+t_same( 'outofstock', m1( 200, '_stock_status' ), '  copy P200 hidden and out of stock' );
+t_same( 'G1', m1( 100, 'product_guid' ), '  canonical P100 untouched' );
+$batches = Mobo_Core_Data_Health::get_batches();
+t_same( 'backend', $batches[0]['type'], '  batch type backend' );
+t_same( 'backend:Ali', $batches[0]['actor'], '  operator recorded' );
+t_same( 'پشتیبانی منبع‌یار: Ali', Mobo_Core_Data_Health_Admin::batch_actor_label( $batches[0] ), '  store admin sees who decided' );
+t_ok( Mobo_Core_Data_Health::health_summary()['pendingDecision'] < $sum_before['pendingDecision'], '  pendingDecision drops after the apply' );
+$res = Mobo_Core_Data_Health_Remote::undo( $batches[0]['id'], 'Ali' );
+t_ok( is_array( $res ), 'undo from the Backend starts' );
+run_until_idle();
+t_same( 'G1', m1( 200, 'product_guid' ), '  undo restores the copy identity' );
+t_ok( is_wp_error( Mobo_Core_Data_Health_Remote::undo( 'b_unknown', 'Ali' ) ), 'undo of an unknown batch refused' );
+$res = Mobo_Core_Data_Health_Remote::scan( 'Ali' );
+t_ok( is_array( $res ) && in_array( $res['status'], array( 'running', 'complete' ), true ), 'rescan from the Backend starts' );
+run_until_idle();
+t_ok( '' !== (string) Mobo_Core_Data_Health_Remote::step()['scanId'], 'step returns the overview' );
 
 /* ------------------------------------------------------------------ */
 /* E8: hide_copy never hides the only published product; page caches  */

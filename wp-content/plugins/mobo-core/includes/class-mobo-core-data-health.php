@@ -329,7 +329,7 @@ final class Mobo_Core_Data_Health {
 		self::upsert_batch(
 			array(
 				'id'        => $job['batchId'],
-				'type'      => 'auto' === $actor ? 'auto' : 'admin',
+				'type'      => 'auto' === $actor ? 'auto' : ( 0 === strpos( (string) $actor, 'backend:' ) ? 'backend' : 'admin' ),
 				'detectors' => $valid,
 				'actor'     => $job['actor'],
 				'createdAt' => time(),
@@ -904,6 +904,10 @@ final class Mobo_Core_Data_Health {
 		}
 		$batches = self::get_batches();
 		$last    = isset( $batches[0] ) ? $batches[0] : array();
+		/* 10.34.99: open «با تأیید مدیر» items of the last complete scan (one indexed COUNT). */
+		$pending = ( 'running' !== $state['status'] && '' !== (string) $state['lastCompleteScan'] && $by_class['b'] > 0 )
+			? Mobo_Core_Data_Health_Store::count_open_in_scan( (string) $state['lastCompleteScan'], 'b' )
+			: 0;
 		return array(
 			'status'          => sanitize_key( (string) $state['status'] ),
 			'scanComplete'    => 'complete' === $state['status'],
@@ -911,6 +915,9 @@ final class Mobo_Core_Data_Health {
 			'lastCompleteAt'  => absint( $state['lastCompleteAt'] ) > 0 ? gmdate( 'c', absint( $state['lastCompleteAt'] ) ) : '',
 			'issues'          => $counts,
 			'byRepairClass'   => array( 'automatic' => $by_class['a'], 'adminConfirm' => $by_class['b'], 'reportOnly' => $by_class['c'] ),
+			'pendingDecision' => $pending,
+			'scanId'          => (string) $state['lastCompleteScan'],
+			'remoteDecisions' => true,
 			'detectorErrors'  => $errors,
 			'storageReady'    => Mobo_Core_Data_Health_Store::is_ready(),
 			'autoRepair'      => self::auto_repair_enabled(),

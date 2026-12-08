@@ -162,7 +162,7 @@ final class Mobo_Core_Data_Health_Admin {
 	/* ------------------------------------------------------------------ */
 
 	/** @return array<string,string> */
-	private static function class_labels() {
+	public static function class_labels() {
 		return array(
 			'a' => 'خودکار و امن',
 			'b' => 'با تأیید مدیر',
@@ -171,7 +171,7 @@ final class Mobo_Core_Data_Health_Admin {
 	}
 
 	/** @return array<string,string> */
-	private static function group_labels() {
+	public static function group_labels() {
 		return array(
 			'identity' => 'شناسه و نگاشت محصولات ' . Mobo_Core_Source_Brand::name(),
 			'topology' => 'ساختار محصول و تنوع',
@@ -197,6 +197,41 @@ final class Mobo_Core_Data_Health_Admin {
 			'undoing'  => 'در حال بازگردانی',
 			'partially_undone' => 'بخشی بازگردانده شد',
 		);
+	}
+
+	/**
+	 * 10.34.99: Persian status of one finding row.
+	 *
+	 * @param string $status Raw status.
+	 * @return string
+	 */
+	public static function finding_status_label( $status ) {
+		$labels = array(
+			'open'    => 'باز',
+			'applied' => 'اعمال شد',
+			'skipped' => 'رد شد (وضعیت عوض شده بود)',
+			'failed'  => 'ناموفق',
+			'undone'  => 'بازگردانده شد',
+		);
+		return isset( $labels[ $status ] ) ? $labels[ $status ] : (string) $status;
+	}
+
+	/**
+	 * 10.34.99: who started a batch (automatic, store admin, Backend operator).
+	 *
+	 * @param array $batch Batch.
+	 * @return string
+	 */
+	public static function batch_actor_label( array $batch ) {
+		$type  = isset( $batch['type'] ) ? (string) $batch['type'] : '';
+		$actor = isset( $batch['actor'] ) ? (string) $batch['actor'] : '';
+		if ( 'auto' === $type ) {
+			return 'خودکار';
+		}
+		if ( 'backend' === $type || 0 === strpos( $actor, Mobo_Core_Data_Health_Remote::ACTOR_PREFIX ) ) {
+			return 'پشتیبانی منبع‌یار: ' . substr( $actor, strlen( Mobo_Core_Data_Health_Remote::ACTOR_PREFIX ) );
+		}
+		return 'مدیر: ' . $actor;
 	}
 
 	/** @return string */
@@ -456,9 +491,9 @@ final class Mobo_Core_Data_Health_Admin {
 								<td><?php if ( $oid > 0 && function_exists( 'get_edit_post_link' ) && get_edit_post_link( $oid ) ) : ?><a href="<?php echo esc_url( (string) get_edit_post_link( $oid ) ); ?>"><?php echo esc_html( '#' . $oid ); ?></a><?php else : ?><?php echo esc_html( $oid > 0 ? '#' . $oid : (string) $row['object_ref'] ); ?><?php endif; ?></td>
 								<td><?php echo esc_html( self::object_label( $oid ) ); ?></td>
 								<td><?php echo esc_html( absint( $row['canonical_id'] ) > 0 ? '#' . absint( $row['canonical_id'] ) . ' ' . self::object_label( absint( $row['canonical_id'] ) ) : '—' ); ?></td>
-								<td><small><?php echo esc_html( isset( $detail['reason'] ) ? (string) $detail['reason'] : '' ); ?></small></td>
+								<td><small><?php echo esc_html( isset( $detail['reason'] ) ? Mobo_Core_Data_Health_Remote::reason_label( (string) $detail['reason'] ) : '' ); ?></small></td>
 								<td><?php echo esc_html( isset( $classes[ $row['repair_class'] ] ) ? $classes[ $row['repair_class'] ] : $row['repair_class'] ); ?></td>
-								<td><?php echo esc_html( (string) $row['status'] ); ?></td>
+								<td><?php echo esc_html( self::finding_status_label( (string) $row['status'] ) ); ?></td>
 							</tr>
 						<?php endforeach; ?>
 						</tbody>
@@ -510,7 +545,7 @@ final class Mobo_Core_Data_Health_Admin {
 							?>
 							<tr>
 								<td><?php echo esc_html( self::date_label( isset( $batch['createdAt'] ) ? $batch['createdAt'] : 0 ) ); ?></td>
-								<td><?php echo esc_html( 'auto' === ( isset( $batch['type'] ) ? $batch['type'] : '' ) ? 'خودکار' : 'مدیر: ' . ( isset( $batch['actor'] ) ? $batch['actor'] : '' ) ); ?></td>
+								<td><?php echo esc_html( self::batch_actor_label( $batch ) ); ?></td>
 								<td><small><?php echo esc_html( implode( '، ', $labels ) ); ?></small></td>
 								<td><?php echo esc_html( self::fa_number( isset( $batch['applied'] ) ? $batch['applied'] : 0 ) ); ?></td>
 								<td><?php echo esc_html( self::fa_number( isset( $batch['undone'] ) ? $batch['undone'] : 0 ) ); ?></td>

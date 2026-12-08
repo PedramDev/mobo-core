@@ -65,6 +65,12 @@ class Mobo_Core_Rest_Controller {
 		'/mobo-core/v1/portal/operations/start'          => 'xsec',
 		'/mobo-core/v1/portal/operations/status'         => 'xsec',
 		'/mobo-core/v1/portal/operations/cancel'         => 'xsec',
+		'/mobo-core/v1/portal/data-health'              => 'xsec',
+		'/mobo-core/v1/portal/data-health/findings'     => 'xsec',
+		'/mobo-core/v1/portal/data-health/apply'        => 'xsec',
+		'/mobo-core/v1/portal/data-health/undo'         => 'xsec',
+		'/mobo-core/v1/portal/data-health/scan'         => 'xsec',
+		'/mobo-core/v1/portal/data-health/step'         => 'xsec',
 		'/mobo-core/v1/support/login-link'               => 'xsec',
 		'/mobo-core/v1/support/request-access'           => 'xsec',
 	);
@@ -486,6 +492,66 @@ class Mobo_Core_Rest_Controller {
 			array(
 				'methods'             => 'POST',
 				'callback'            => array( $this, 'cancel_portal_operation' ),
+				'permission_callback' => array( $this, 'check_security' ),
+			)
+		);
+
+		register_rest_route(
+			'mobo-core/v1',
+			'/portal/data-health',
+			array(
+				'methods'             => 'GET',
+				'callback'            => array( $this, 'get_portal_data_health' ),
+				'permission_callback' => array( $this, 'check_security' ),
+			)
+		);
+
+		register_rest_route(
+			'mobo-core/v1',
+			'/portal/data-health/findings',
+			array(
+				'methods'             => 'GET',
+				'callback'            => array( $this, 'get_portal_data_health_findings' ),
+				'permission_callback' => array( $this, 'check_security' ),
+			)
+		);
+
+		register_rest_route(
+			'mobo-core/v1',
+			'/portal/data-health/apply',
+			array(
+				'methods'             => 'POST',
+				'callback'            => array( $this, 'apply_portal_data_health' ),
+				'permission_callback' => array( $this, 'check_security' ),
+			)
+		);
+
+		register_rest_route(
+			'mobo-core/v1',
+			'/portal/data-health/undo',
+			array(
+				'methods'             => 'POST',
+				'callback'            => array( $this, 'undo_portal_data_health' ),
+				'permission_callback' => array( $this, 'check_security' ),
+			)
+		);
+
+		register_rest_route(
+			'mobo-core/v1',
+			'/portal/data-health/scan',
+			array(
+				'methods'             => 'POST',
+				'callback'            => array( $this, 'scan_portal_data_health' ),
+				'permission_callback' => array( $this, 'check_security' ),
+			)
+		);
+
+		register_rest_route(
+			'mobo-core/v1',
+			'/portal/data-health/step',
+			array(
+				'methods'             => 'POST',
+				'callback'            => array( $this, 'step_portal_data_health' ),
 				'permission_callback' => array( $this, 'check_security' ),
 			)
 		);
@@ -1905,6 +1971,112 @@ class Mobo_Core_Rest_Controller {
 	 */
 	public function cancel_portal_operation( $request ) {
 		return rest_ensure_response( Mobo_Core_Remote_Control::cancel_operation() );
+	}
+
+	/**
+	 * 10.34.99: data health table for the Backend (same data as the local tab).
+	 *
+	 * @param WP_REST_Request $request Request.
+	 * @return WP_REST_Response
+	 */
+	public function get_portal_data_health( $request ) {
+		return $this->portal_data_health_response( Mobo_Core_Data_Health_Remote::overview() );
+	}
+
+	/**
+	 * 10.34.99: one page of findings of the last complete scan.
+	 *
+	 * @param WP_REST_Request $request Request.
+	 * @return WP_REST_Response
+	 */
+	public function get_portal_data_health_findings( $request ) {
+		return $this->portal_data_health_response(
+			Mobo_Core_Data_Health_Remote::findings(
+				(string) $request->get_param( 'detector' ),
+				absint( $request->get_param( 'after' ) ),
+				absint( $request->get_param( 'limit' ) )
+			)
+		);
+	}
+
+	/**
+	 * 10.34.99: apply one «با تأیید مدیر» detector of the reviewed scan.
+	 *
+	 * @param WP_REST_Request $request Request.
+	 * @return WP_REST_Response
+	 */
+	public function apply_portal_data_health( $request ) {
+		$params = $request->get_json_params();
+		$params = is_array( $params ) ? $params : array();
+		return $this->portal_data_health_response(
+			Mobo_Core_Data_Health_Remote::apply(
+				isset( $params['detector'] ) ? (string) $params['detector'] : '',
+				isset( $params['scanId'] ) ? (string) $params['scanId'] : '',
+				isset( $params['actor'] ) ? (string) $params['actor'] : ''
+			)
+		);
+	}
+
+	/**
+	 * 10.34.99: undo one repair batch.
+	 *
+	 * @param WP_REST_Request $request Request.
+	 * @return WP_REST_Response
+	 */
+	public function undo_portal_data_health( $request ) {
+		$params = $request->get_json_params();
+		$params = is_array( $params ) ? $params : array();
+		return $this->portal_data_health_response(
+			Mobo_Core_Data_Health_Remote::undo(
+				isset( $params['batchId'] ) ? (string) $params['batchId'] : '',
+				isset( $params['actor'] ) ? (string) $params['actor'] : ''
+			)
+		);
+	}
+
+	/**
+	 * 10.34.99: start a fresh read-only scan.
+	 *
+	 * @param WP_REST_Request $request Request.
+	 * @return WP_REST_Response
+	 */
+	public function scan_portal_data_health( $request ) {
+		$params = $request->get_json_params();
+		$params = is_array( $params ) ? $params : array();
+		return $this->portal_data_health_response( Mobo_Core_Data_Health_Remote::scan( isset( $params['actor'] ) ? (string) $params['actor'] : '' ) );
+	}
+
+	/**
+	 * 10.34.99: one bounded slice while the Backend page is open.
+	 *
+	 * @param WP_REST_Request $request Request.
+	 * @return WP_REST_Response
+	 */
+	public function step_portal_data_health( $request ) {
+		return $this->portal_data_health_response( Mobo_Core_Data_Health_Remote::step() );
+	}
+
+	/**
+	 * Shared envelope: {success, status, data} or {success:false, code, message}.
+	 *
+	 * @param array|WP_Error $result Result.
+	 * @return WP_REST_Response
+	 */
+	private function portal_data_health_response( $result ) {
+		if ( is_wp_error( $result ) ) {
+			$data   = $result->get_error_data();
+			$status = is_array( $data ) && isset( $data['status'] ) ? absint( $data['status'] ) : 409;
+			return new WP_REST_Response(
+				array(
+					'success' => false,
+					'status'  => 'error',
+					'code'    => (string) $result->get_error_code(),
+					'message' => (string) $result->get_error_message(),
+				),
+				$status > 0 ? $status : 409
+			);
+		}
+		return rest_ensure_response( array( 'success' => true, 'status' => 'ok', 'data' => $result ) );
 	}
 
 	/**
