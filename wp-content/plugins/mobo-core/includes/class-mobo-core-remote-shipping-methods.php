@@ -1192,8 +1192,11 @@ class Mobo_Core_Remote_Shipping_Methods {
 			return false;
 		}
 
+		/* The Source sends JSON null for "no restriction"; normalize_methods() already
+		 * reads null as an empty list, so null is accepted like an absent key. Only a
+		 * present non-list value is malformed. */
 		foreach ( array( 'countries', 'states', 'cities' ) as $location_key ) {
-			if ( ! array_key_exists( $location_key, $method ) ) {
+			if ( ! array_key_exists( $location_key, $method ) || null === $method[ $location_key ] ) {
 				continue;
 			}
 			if ( ! is_array( $method[ $location_key ] ) ) {
@@ -1219,7 +1222,7 @@ class Mobo_Core_Remote_Shipping_Methods {
 			}
 		}
 
-		if ( array_key_exists( 'rules', $method ) ) {
+		if ( array_key_exists( 'rules', $method ) && null !== $method['rules'] ) {
 			if ( ! is_array( $method['rules'] ) ) {
 				return false;
 			}
