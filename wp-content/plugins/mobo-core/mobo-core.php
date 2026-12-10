@@ -1356,6 +1356,17 @@ add_action(
 			20,
 			2
 		);
+		add_action(
+			'woocommerce_order_status_changed',
+			function ( $order_id, $from, $to, $order = null ) {
+				if ( Mobo_Core_Revenue_Ledger::status_excluded( $from ) !== Mobo_Core_Revenue_Ledger::status_excluded( $to ) ) {
+					$ledger = new Mobo_Core_Revenue_Ledger();
+					$ledger->handle_order_status_changed( $order_id, $from, $to, $order );
+				}
+			},
+			20,
+			4
+		);
 
 		/* REST controller is parsed only on actual REST requests. */
 		add_action(

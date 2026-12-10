@@ -393,6 +393,7 @@ class Mobo_Core_Admin {
 			'product'     => 'تنظیمات محصول',
 			'categories'  => 'دسته‌بندی‌ها',
 			'pricing'     => 'قیمت‌گذاری',
+			'profit'      => 'دفتر سود',
 			'sync-health' => 'سلامت همگام‌سازی',
 			'health'      => 'سلامت سایت',
 			'data-health' => 'سلامت داده',
@@ -1268,7 +1269,7 @@ class Mobo_Core_Admin {
 			);
 		}
 
-		$remaining_tabs = array( 'categories', 'pricing', 'filters', 'queue', 'sync-health', 'image-refresh', 'cron', 'checkout', 'sms', 'health', 'data-health', 'support' );
+		$remaining_tabs = array( 'categories', 'pricing', 'profit', 'filters', 'queue', 'sync-health', 'image-refresh', 'cron', 'checkout', 'sms', 'health', 'data-health', 'support' );
 		if ( in_array( $active_tab, $remaining_tabs, true ) ) {
 			$remaining_style = 'assets/admin/css/pages/remaining.css';
 			wp_enqueue_style(
@@ -1325,6 +1326,7 @@ class Mobo_Core_Admin {
 			'product',
 			'categories',
 			'pricing',
+			'profit',
 			'filters',
 			'queue',
 			'sync-health',
@@ -1351,6 +1353,7 @@ class Mobo_Core_Admin {
 			'product'     => array( 'تنظیمات محصول', 'کنترل رفتار همگام‌سازی محصول، موجودی، قیمت و تصاویر.' ),
 			'categories'  => array( 'دسته‌بندی‌ها', 'مدیریت نگاشت و سیاست همگام‌سازی دسته‌بندی‌های ووکامرس.' ),
 			'pricing'     => array( 'قیمت‌گذاری', 'مدیریت سیاست‌ها و قواعد قیمت‌گذاری محصولات ' . $brand . '.' ),
+			'profit'      => array( 'دفتر سود', 'سود ثبت‌شده‌ی سفارش‌های تکمیل‌شده‌ی ' . $brand . '؛ فقط برای مشاهده.' ),
 			'filters'     => array( 'فیلتر محصولات', 'استثناهای همگام‌سازی را برای محصولاتی مدیریت کنید که منبع نباید آن‌ها را تغییر دهد.' ),
 			'queue'       => array( 'سرعت و صف‌ها', 'تنظیم ظرفیت پردازش برای هماهنگی با توان هاست.' ),
 			'sync-health' => array( 'سلامت همگام‌سازی', 'وضعیت عملیاتی فعلی محصولات ' . $brand . ' و مسیر بازیابی موارد ناهماهنگ.' ),
@@ -1415,6 +1418,8 @@ class Mobo_Core_Admin {
 					<?php $this->render_categories_tab(); ?>
 				<?php elseif ( 'pricing' === $active_tab ) : ?>
 					<?php $this->render_pricing_tab(); ?>
+				<?php elseif ( 'profit' === $active_tab ) : ?>
+					<?php Mobo_Core_Revenue_Admin::render_tab( $this->current_admin_connection_id(), $this->admin_page_url( array( 'tab' => 'profit' ) ), $brand ); ?>
 				<?php elseif ( 'filters' === $active_tab ) : ?>
 					<?php $this->render_filters_tab(); ?>
 				<?php elseif ( 'queue' === $active_tab ) : ?>

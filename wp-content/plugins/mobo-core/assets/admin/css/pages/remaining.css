@@ -541,3 +541,49 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* "دفتر سود" (profit ledger) tab. */
+#mobo-core-admin .mobo-profit-rules {
+  margin: 0;
+  padding-inline-start: 18px;
+  list-style: disc;
+  color: var(--mobo-admin-muted);
+  line-height: 1.9;
+}
+
+#mobo-core-admin .mobo-profit-grid .mobo-status-box span,
+#mobo-core-admin .mobo-profit-grid .mobo-status-box strong {
+  display: block;
+}
+
+#mobo-core-admin .mobo-profit-grid .mobo-status-box strong {
+  font-size: 16px;
+}
+
+#mobo-core-admin .mobo-profit-grid .mobo-status-box.is-profit strong,
+#mobo-core-admin .mobo-profit-table td.is-profit {
+  color: #0a7a3d;
+}
+
+#mobo-core-admin .mobo-profit-grid .mobo-status-box.is-loss strong,
+#mobo-core-admin .mobo-profit-table td.is-loss {
+  color: #b32d2e;
+}
+
+#mobo-core-admin .mobo-profit-table td.is-legacy {
+  color: var(--mobo-admin-muted);
+  text-decoration: line-through;
+}
+
+#mobo-core-admin .mobo-profit-table td,
+#mobo-core-admin .mobo-profit-table th {
+  white-space: nowrap;
+}
+
+#mobo-core-admin .mobo-profit-table .mobo-admin-badge {
+  margin-inline-start: 6px;
+}
+
+#mobo-core-admin.mobo-admin--profit .notice.inline {
+  margin: 0 0 14px;
+}

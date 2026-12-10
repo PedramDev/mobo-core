@@ -25,10 +25,10 @@ class Mobo_Core_Revenue_Ledger {
 	const ITEM_META_SOURCE_UNIT        = '_mobo_revenue_source_unit';
 
 	const OPTION_REVISION = 'mobo_core_revenue_ledger_revision';
-	const OPTION_CACHE    = 'mobo_core_revenue_summary_cache';
+	const OPTION_CACHE    = 'mobo_core_revenue_summary_cache_v2'; // v2 (10.34.101): refunded/cancelled orders left out of the totals; old caches ignored.
 
 	/** Bounded summary: resumable build state per scope (keyset cursor + partial aggregates). */
-	const OPTION_BUILD = 'mobo_core_revenue_summary_build';
+	const OPTION_BUILD = 'mobo_core_revenue_summary_build_v2';
 
 	/** A complete summary is rebuilt after this long (the 30-day window ages; new records are applied incrementally). */
 	const SUMMARY_TTL_SECONDS = 21600;
@@ -172,6 +172,49 @@ class Mobo_Core_Revenue_Ledger {
 		if ( $order instanceof WC_Order ) {
 			$this->record_order_if_eligible( $order );
 		}
+	}
+
+	/**
+	 * Order statuses whose ledger record stays stored (immutable) but is not counted
+	 * in the totals: the order was refunded or cancelled after completion (owner
+	 * decision 2026-12-10). Moving the order back to completed counts it again.
+	 *
+	 * @return string[] Statuses without the wc- prefix.
+	 */
+	public static function excluded_statuses() {
+		return array( 'refunded', 'cancelled' );
+	}
+
+	/**
+	 * @param string $status Order status with or without the wc- prefix.
+	 * @return bool
+	 */
+	public static function status_excluded( $status ) {
+		$status = strtolower( preg_replace( '/^wc-/', '', trim( (string) $status ) ) );
+		return in_array( $status, self::excluded_statuses(), true );
+	}
+
+	/**
+	 * A ledger order entering or leaving a refunded/cancelled status changes the
+	 * totals: the cached summaries are dropped and rebuilt (bounded) on next read.
+	 *
+	 * @param int    $order_id Order id.
+	 * @param string $from     Old status.
+	 * @param string $to       New status.
+	 * @param mixed  $order    Order.
+	 * @return void
+	 */
+	public function handle_order_status_changed( $order_id, $from, $to, $order = null ) {
+		if ( self::status_excluded( $from ) === self::status_excluded( $to ) ) {
+			return;
+		}
+		if ( ! $order instanceof WC_Order ) {
+			$order = function_exists( 'wc_get_order' ) ? wc_get_order( absint( $order_id ) ) : null;
+		}
+		if ( ! $order instanceof WC_Order || '' === (string) $order->get_meta( self::META_LEDGER_VERSION, true ) ) {
+			return;
+		}
+		$this->invalidate_summary_cache();
 	}
 
 	public function snapshot_missing_source_costs( $order ) {
@@ -684,6 +727,7 @@ class Mobo_Core_Revenue_Ledger {
 			'recent'      => array(),
 			'legacyCount' => 0,
 			'legacy'      => array(),
+			'excludedCount' => 0,
 		);
 	}
 
@@ -779,6 +823,11 @@ class Mobo_Core_Revenue_Ledger {
 				'totals'      => $this->finalize_aggregate( is_array( $state['legacy'] ?? null ) ? $state['legacy'] : array() ),
 				'note'        => 'Recorded before cost conversion while the Source money unit differs from the order currency: moboCost is in the Source unit and grossProfit is wrong. Not included in allTime/last30Days.',
 			),
+			/* Records kept (immutable) but not counted: the order is now refunded or cancelled. */
+			'excludedAfterCompletion' => array(
+				'recordCount' => absint( $state['excludedCount'] ?? 0 ),
+				'statuses'    => self::excluded_statuses(),
+			),
 		);
 	}
 
@@ -812,7 +861,9 @@ class Mobo_Core_Revenue_Ledger {
 				}
 				$build['cursor'] = $order_id;
 				$record = function_exists( 'maybe_unserialize' ) ? maybe_unserialize( $row['record'] ?? '' ) : @unserialize( (string) ( $row['record'] ?? '' ) ); // phpcs:ignore
-				if ( ! is_array( $record ) || empty( $record ) ) {
+				/* A record copied onto another order (duplication plugin) is not this
+				 * order's and is not counted: the original order already counts it. */
+				if ( ! is_array( $record ) || empty( $record ) || absint( $record['orderId'] ?? 0 ) !== $order_id ) {
 					continue;
 				}
 				if ( $connection_id > 0 ) {
@@ -823,6 +874,10 @@ class Mobo_Core_Revenue_Ledger {
 					if ( absint( $record['connectionId'] ?? 0 ) <= 0 ) {
 						$record['connectionId'] = $owner;
 					}
+				}
+				if ( self::status_excluded( (string) ( $row['order_status'] ?? '' ) ) ) {
+					$build['state']['excludedCount'] = absint( $build['state']['excludedCount'] ?? 0 ) + 1;
+					continue;
 				}
 				$this->add_record_to_state( $build['state'], $record );
 			}
@@ -849,45 +904,121 @@ class Mobo_Core_Revenue_Ledger {
 	 * Keyset page of ledger rows (order id, serialized record, order owner meta) from
 	 * the authoritative order store. Trashed orders and other order types excluded.
 	 *
-	 * @param int $after_id Exclusive order id cursor.
-	 * @param int $limit Page size.
+	 * @param int  $after_id Exclusive order id cursor (with $descending: rows BELOW it; 0 = from the newest).
+	 * @param int  $limit Page size.
+	 * @param bool $descending Newest first (admin ledger list) instead of the summary's oldest first.
 	 * @return array|null Rows, or null on a read failure.
 	 */
-	private function read_ledger_page( $after_id, $limit ) {
+	private function read_ledger_page( $after_id, $limit, $descending = false ) {
 		global $wpdb;
 		$hpos = self::hpos_meta_table();
 		$wpdb->last_error = '';
+		$cmp    = $descending ? '<' : '>';
+		$dir    = $descending ? 'DESC' : 'ASC';
+		$cursor = absint( $after_id );
+		if ( $descending && $cursor <= 0 ) {
+			$cursor = PHP_INT_MAX;
+		}
 		if ( '' !== $hpos ) {
 			$meta   = preg_replace( '/[^A-Za-z0-9_]/', '', $hpos );
 			$store  = '\\Automattic\\WooCommerce\\Internal\\DataStores\\Orders\\OrdersTableDataStore';
 			$orders = class_exists( $store ) && method_exists( $store, 'get_orders_table_name' ) ? (string) call_user_func( array( $store, 'get_orders_table_name' ) ) : $wpdb->prefix . 'wc_orders';
 			$orders = preg_replace( '/[^A-Za-z0-9_]/', '', $orders );
-			$sql = "SELECT r.order_id AS order_id, r.meta_value AS record,
+			$sql = "SELECT r.order_id AS order_id, r.meta_value AS record, p.status AS order_status,
 					(SELECT MAX(o.meta_value) FROM {$meta} o WHERE o.order_id = r.order_id AND o.meta_key = %s) AS owner
 				FROM {$meta} r
 				INNER JOIN {$meta} v ON v.order_id = r.order_id AND v.meta_key = %s AND v.meta_value = %s
 				INNER JOIN {$orders} p ON p.id = r.order_id AND p.type = 'shop_order' AND p.status <> 'trash'
-				WHERE r.meta_key = %s AND r.order_id > %d
-				ORDER BY r.order_id ASC
+				WHERE r.meta_key = %s AND r.order_id {$cmp} %d
+				ORDER BY r.order_id {$dir}
 				LIMIT %d";
 		} else {
-			$sql = "SELECT r.post_id AS order_id, r.meta_value AS record,
+			$sql = "SELECT r.post_id AS order_id, r.meta_value AS record, p.post_status AS order_status,
 					(SELECT MAX(o.meta_value) FROM {$wpdb->postmeta} o WHERE o.post_id = r.post_id AND o.meta_key = %s) AS owner
 				FROM {$wpdb->postmeta} r
 				INNER JOIN {$wpdb->postmeta} v ON v.post_id = r.post_id AND v.meta_key = %s AND v.meta_value = %s
 				INNER JOIN {$wpdb->posts} p ON p.ID = r.post_id AND p.post_type = 'shop_order' AND p.post_status <> 'trash'
-				WHERE r.meta_key = %s AND r.post_id > %d
-				ORDER BY r.post_id ASC
+				WHERE r.meta_key = %s AND r.post_id {$cmp} %d
+				ORDER BY r.post_id {$dir}
 				LIMIT %d";
 		}
 		$rows = $wpdb->get_results(
-			$wpdb->prepare( $sql, self::META_CONNECTION_ID, self::META_LEDGER_VERSION, (string) self::LEDGER_VERSION, self::META_LEDGER_RECORD, absint( $after_id ), max( 1, absint( $limit ) ) ), // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- table names are internal and sanitized.
+			$wpdb->prepare( $sql, self::META_CONNECTION_ID, self::META_LEDGER_VERSION, (string) self::LEDGER_VERSION, self::META_LEDGER_RECORD, $cursor, max( 1, absint( $limit ) ) ), // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- table names are internal and sanitized; direction/operator are fixed literals.
 			ARRAY_A
 		);
 		if ( '' !== trim( (string) $wpdb->last_error ) || ! is_array( $rows ) ) {
 			return null;
 		}
 		return $rows;
+	}
+
+	/** Wall-clock budget of one admin ledger list page. */
+	const LIST_BUDGET_SECONDS = 2.0;
+
+	/**
+	 * Newest-first page of ledger records for the admin "دفتر سود" tab. Read-only:
+	 * reads the same immutable ledger rows as the summary (no order object unless a
+	 * pre-ownership record needs its owner resolved) and writes nothing.
+	 *
+	 * @param int $connection_id Scope (0 = installation).
+	 * @param int $before_id Only orders with a lower id (0 = from the newest).
+	 * @param int $limit Records per page (1..100).
+	 * @return array{records:array,nextBefore:int,error:bool}
+	 */
+	public function list_records( $connection_id = 0, $before_id = 0, $limit = 25 ) {
+		$connection_id = absint( $connection_id );
+		$limit         = max( 1, min( 100, absint( $limit ) ) );
+		$cursor        = absint( $before_id );
+		$records       = array();
+		$more          = true;
+		$deadline      = microtime( true ) + self::LIST_BUDGET_SECONDS;
+		$page_size     = max( $limit, 50 );
+		do {
+			$rows = $this->read_ledger_page( $cursor, $page_size, true );
+			if ( null === $rows ) {
+				return array( 'records' => $records, 'nextBefore' => 0, 'error' => true );
+			}
+			foreach ( $rows as $row ) {
+				$order_id = absint( $row['order_id'] ?? 0 );
+				if ( $order_id <= 0 || ( $cursor > 0 && $order_id >= $cursor ) ) {
+					continue;
+				}
+				$cursor = $order_id;
+				$record = function_exists( 'maybe_unserialize' ) ? maybe_unserialize( $row['record'] ?? '' ) : @unserialize( (string) ( $row['record'] ?? '' ) ); // phpcs:ignore
+				if ( ! is_array( $record ) || empty( $record ) || absint( $record['orderId'] ?? 0 ) !== $order_id ) {
+					continue; /* not this order's record (e.g. copied by a duplication plugin) */
+				}
+				if ( $connection_id > 0 ) {
+					$owner = $this->record_owner_from_row( $record, $row );
+					if ( $owner !== $connection_id ) {
+						continue;
+					}
+					if ( absint( $record['connectionId'] ?? 0 ) <= 0 ) {
+						$record['connectionId'] = $owner;
+					}
+				}
+				$public                      = $this->public_recent_record( $record );
+				$public['customerTax']       = (float) ( $record['customerTax'] ?? 0 );
+				$public['orderStatus']       = sanitize_key( preg_replace( '/^wc-/', '', (string) ( $row['order_status'] ?? '' ) ) );
+				$public['legacyUnconverted'] = empty( $record['costConverted'] ) && $this->legacy_cost_unit_differs( $record );
+				$records[]                   = $public;
+				if ( count( $records ) >= $limit ) {
+					break 2;
+				}
+			}
+			if ( count( $rows ) < $page_size ) {
+				$more = false;
+				break;
+			}
+		} while ( microtime( true ) < $deadline );
+
+		/* Page full or time budget used: older rows may remain, and the next page
+		 * continues below the last row read (nothing skipped or repeated). */
+		return array(
+			'records'    => $records,
+			'nextBefore' => $more && $cursor > 0 ? $cursor : 0,
+			'error'      => false,
+		);
 	}
 
 	/**
