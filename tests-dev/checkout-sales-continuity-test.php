@@ -333,7 +333,11 @@ check( true === call( $cv, 'auto_order_scope_pre_payment_error', $mixed ), "defa
 $GLOBALS['opts']['mobo_core_mixed_cart_policy'] = 'block';
 check( is_wp_error( call( $cv, 'auto_order_scope_pre_payment_error', $mixed ) ), "policy 'block': refused before payment (pre-1122 behaviour)" );
 $GLOBALS['opts'] = array();
-check( is_wp_error( call( $cv, 'auto_order_scope_pre_payment_error', array( 'status' => 'multi_connection', 'connectionIds' => array( 1, 2 ) ) ) ), 'multi-Connection carts still refused (no split order)' );
+check( true === call( $cv, 'auto_order_scope_pre_payment_error', array( 'status' => 'multi_connection', 'connectionIds' => array( 1, 2 ) ) ), 'multi-Connection cart is paid (owner 2026-12-12: never block sales)' );
+$GLOBALS['opts']['mobo_core_mixed_cart_policy'] = 'block';
+check( true === call( $cv, 'auto_order_scope_pre_payment_error', array( 'status' => 'multi_connection', 'connectionIds' => array( 1, 2 ) ) ), "multi-Connection cart is paid even with the mixed policy 'block'" );
+$GLOBALS['opts']['mobo_core_mixed_cart_policy'] = 'review';
+check( false === call( $cv, 'order_scope_is_submittable', array( 'status' => 'multi_connection', 'connectionIds' => array( 1, 2 ), 'connectionId' => 0 ) ), 'multi-Connection order is never submitted automatically (no split, no partial purchase)' );
 $GLOBALS['owner'] = array( 60 => 1, 61 => 1 );
 $mo = new WC_Order( 901, array( mobo_item( 60, 61, 1, 961 ), new WC_Order_Item_Product( 40, 0, 'Local', array( Mobo_Core_Checkout_Validator::ITEM_META_IDENTITY_CAPTURED => 'yes', Mobo_Core_Checkout_Validator::ITEM_META_IS_MOBO => 'no' ) ) ) );
 $ms = call( $cv, 'get_order_mobo_item_scope', $mo );
@@ -776,6 +780,31 @@ call( $cv, 'recheck_shipping_mapping_holds' );
 check( empty( Mobo_Core_Problem_Report::$log ), 're-check throttled to once a minute' );
 check( strpos( $src, '$shipping_hold = $this->hold_if_shipping_method_unmapped( $order );' ) < strpos( $src, "\$lock = \$this->acquire_mobo_cart_lock( 'order_submission_' . \$order_id );" ), 'hold decided before the cart lock / any Source call (no remote order can exist)' );
 check( false !== strpos( $src, "if ( self::SHIPPING_HOLD_STATUS === \$durable_submit_status ) {" ) && false !== strpos( $src, "\$this->recheck_shipping_mapping_holds();" ), 'queue rows never revive a held order; the queue pass re-checks the holds' );
+
+/* ------------------------------------------------------------------ */
+echo "\n[8b] multi-Connection order (owner 2026-12-12): paid, never bought, held AND reported\n";
+$GLOBALS['opts'] = array();
+$cv = new $V();
+$GLOBALS['owner'] = array( 70 => 1, 71 => 1, 80 => 2, 81 => 2 );
+$two = new WC_Order( 7701, array( mobo_item( 70, 71, 1, 971 ), mobo_item( 80, 81, 2, 981 ) ) );
+$GLOBALS['orders'][7701] = $two;
+$ts = call( $cv, 'get_order_mobo_item_scope', $two );
+check( 'multi_connection' === $ts['status'] && array( 1, 2 ) === $ts['connectionIds'], 'two Sources in one order -> scope multi_connection (built from the real line items)' );
+check( false === call( $cv, 'order_scope_is_submittable', $ts ), 'a real multi-Connection scope is never submittable (no split, no partial purchase)' );
+check( true === call( $cv, 'auto_order_scope_pre_payment_error', $ts ), 'checkout of that cart is not refused before payment' );
+if ( ! function_exists( 'get_transient' ) ) { function get_transient( $k ) { return $GLOBALS['transients'][ $k ] ?? false; } }
+if ( ! function_exists( 'set_transient' ) ) { function set_transient( $k, $v, $t = 0 ) { $GLOBALS['transients'][ $k ] = $v; return true; } }
+if ( ! function_exists( 'wc_create_order_note' ) ) { function wc_create_order_note( $id, $note, $c = false, $s = false ) { $GLOBALS['order_notes'][ $id ][] = $note; return 1; } }
+Mobo_Core_Problem_Report::$log = array();
+$cv->handle_order_status_changed( 7701, 'pending', 'processing', $two );
+check( 'blocked_multi_connection' === $two->get_meta( '_mobo_order_submit_status' ) && 'yes' === $two->get_meta( '_mobo_order_requires_review' ), 'paid order is marked held for manual review on the status hook' );
+$blocked = Mobo_Core_Problem_Report::records( 'order_blocked_scope' );
+check( 1 === count( $blocked ) && 7701 === $blocked[0][2]['object_id'] && 'multi_connection' === $blocked[0][2]['data']['scopeStatus'], 'held order is reported to the problem registry (order id only)' );
+check( empty( $two->get_meta( '_mobo_order_submit_queued' ) ), 'nothing is queued for purchase' );
+$msg = call( $cv, 'build_unsubmittable_order_message', $ts );
+check( false !== strpos( $msg, 'بیش از یک منبع' ) && false !== strpos( $msg, 'هیچ خرید یا برداشتی از کیف پول انجام نشد' ) && false === strpos( $msg, 'نگاشت' ), 'admin note: two Sources, nothing bought, no mapping advice' );
+$mixed_two = $ts; $mixed_two['status'] = 'mixed'; $mixed_two['mixedShippingId'] = 0;
+check( false !== strpos( call( $cv, 'build_unsubmittable_order_message', $mixed_two ), 'بیش از یک منبع' ), 'two Sources + own items: the two-Source note, not the mixed-mapping advice' );
 
 echo PHP_EOL . ( $failures ? "FAILED: $failures of $checks" : "ALL $checks CHECKS PASSED" ) . PHP_EOL;
 exit( $failures ? 1 : 0 );

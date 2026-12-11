@@ -1590,8 +1590,12 @@ class Mobo_Core_Checkout_Validator {
 		if ( 'mixed' === $status ) {
 			return new WP_Error( 'mobo_core_checkout_mixed_order_blocked', 'امکان پرداخت یکجای کالاهای این سبد وجود ندارد. لطفاً کالاها را در دو سفارش جداگانه ثبت کنید.' );
 		}
+		/* Owner 2026-12-12 (never block sales): a cart with items of more than one
+		 * Connection (Source) is placed and paid normally, like a mixed cart. Nothing
+		 * of it is bought automatically (no split order, no partial purchase); the
+		 * paid order is held for manual review and reported (order_blocked_scope). */
 		if ( 'multi_connection' === $status ) {
-			return new WP_Error( 'mobo_core_checkout_multi_connection_blocked', 'امکان پرداخت یکجای کالاهای این سبد وجود ندارد. لطفاً کالاها را در سفارش‌های جداگانه ثبت کنید.' );
+			return true;
 		}
 		if ( 'invalid' === $status ) {
 			return new WP_Error( 'mobo_core_checkout_owner_ambiguous', 'یکی از کالاهای سبد در حال حاضر قابل سفارش نیست. لطفاً آن را از سبد حذف کنید و دوباره تلاش کنید.' );
@@ -4792,6 +4796,9 @@ class Mobo_Core_Checkout_Validator {
 			$held_status = sanitize_key( (string) ( $scope['status'] ?? '' ) );
 			$hold_relevant = 'quarantined' === $held_status
 				|| ( 'mixed' === $held_status && $this->auto_order_enabled_for_connection_ids( $scope['connectionIds'] ?? array() ) )
+				/* Owner 2026-12-12: a multi-Connection cart is now paid (never block sales);
+				 * the paid order is held for manual review like a mixed one. */
+				|| ( 'multi_connection' === $held_status && $this->auto_order_enabled_for_connection_ids( $scope['connectionIds'] ?? array() ) )
 				|| ( 'owner_pending' === $held_status && class_exists( 'Mobo_Core_Order_Submission_Policy' ) && Mobo_Core_Order_Submission_Policy::is_enabled() );
 			if ( $hold_relevant && $order_object instanceof WC_Order ) {
 				/* M4 / fix-checkout-1122: manual-review path (meta only; the order row is
@@ -4804,6 +4811,18 @@ class Mobo_Core_Checkout_Validator {
 					$order_object->update_meta_data( '_mobo_order_owner_pending_since', time() );
 				}
 				$order_object->save_meta_data();
+				/* Hold AND report: a held mixed/multi-Connection order reaches the problem
+				 * registry (health/diagnostics), not only a private order note. */
+				if ( in_array( $held_status, array( 'mixed', 'multi_connection' ), true ) ) {
+					$this->report_order_problem(
+						$order_object,
+						'order_blocked_scope',
+						'warn',
+						'سفارش به‌صورت خودکار قابل خرید از ' . self::scope_brand( $scope ) . ' نیست (ترکیبی/چند منبع/قرنطینه/نامشخص) و نیاز به ثبت دستی دارد',
+						'Order scope not automatically submittable: ' . $held_status,
+						array( 'scopeStatus' => $held_status, 'source' => 'status_processing' )
+					);
+				}
 			}
 			$this->add_unsubmittable_order_note( absint( $order_id ), $scope, 'status_processing' );
 			return;
@@ -9504,6 +9523,15 @@ class Mobo_Core_Checkout_Validator {
 	private function build_unsubmittable_order_message( $scope ) {
 		$status = sanitize_key( (string) ( is_array( $scope ) && isset( $scope['status'] ) ? $scope['status'] : 'invalid' ) );
 		$brand  = self::scope_brand( $scope );
+		$connection_count = count( is_array( $scope['connectionIds'] ?? null ) ? $scope['connectionIds'] : array() );
+		if ( 'multi_connection' === $status || ( 'mixed' === $status && $connection_count > 1 ) ) {
+			/* Items of more than one Source (optionally with the store's own items):
+			 * never bought automatically, no mapping or button changes that. */
+			if ( ! $this->auto_order_enabled_for_connection_ids( $scope['connectionIds'] ?? array() ) ) {
+				return 'این سفارش شامل محصولات بیش از یک منبع است. خرید خودکار برای این منابع خاموش است؛ کالاهای هر منبع را دستی از همان منبع سفارش دهید.';
+			}
+			return 'این سفارش شامل محصولات بیش از یک منبع است. سفارش ثبت و پرداخت شد، اما هیچ بخشی از آن به‌صورت خودکار خریده نشد (خرید نیمه‌کاره انجام نمی‌شود) و برای ثبت دستی نزد هر منبع نگه داشته شد. هیچ خرید یا برداشتی از کیف پول انجام نشد.';
+		}
 		if ( 'mixed' === $status ) {
 			if ( absint( $scope['mixedShippingId'] ?? 0 ) > 0 && ! empty( $scope['mixedHeld'] ) && ! $this->mixed_cart_blocked_for_connection_ids( array( absint( $scope['connectionId'] ?? 0 ) ) ) ) {
 				return 'این سفارش شامل محصول ' . $brand . ' و محصولات دیگر است و پیش از انتخاب «نگاشت سفارش ترکیبی» برای بررسی دستی نگه داشته شده بود؛ خودکار خریده نمی‌شود. اگر بخش ' . $brand . ' آن را دستی نخریده‌اید، «ارسال به ' . $brand . '» را بزنید تا فقط کالاهای ' . $brand . ' خریده شوند. هیچ خرید یا برداشتی از کیف پول انجام نشده است.';
@@ -9515,9 +9543,6 @@ class Mobo_Core_Checkout_Validator {
 		}
 		if ( 'owner_pending' === $status ) {
 			return 'مالکیت یک یا چند قلم (' . $brand . ') هنوز در ذخیره‌سازی افزونه ثبت نشده است (مثلاً بلافاصله بعد از به‌روزرسانی). خریدی انجام نشد؛ افزونه هر چند دقیقه دوباره بررسی می‌کند و به‌محض ثبت مالکیت، سفارش خودکار ارسال می‌شود. محصول(ها): ' . implode( '، ', array_slice( is_array( $scope['nonMoboNames'] ?? null ) ? $scope['nonMoboNames'] : array(), 0, 5 ) );
-		}
-		if ( 'multi_connection' === $status ) {
-			return 'این سفارش شامل محصولات متعلق به بیش از یک منبع است. تا زمان تعریف سیاست Split Order، ارسال خودکار کل سفارش متوقف است.';
 		}
 		if ( 'invalid' === $status ) {
 			return 'ارسال سفارش به ' . $brand . ' متوقف شد چون مالکیت حداقل یک آیتم سفارش قابل اثبات نیست.';
