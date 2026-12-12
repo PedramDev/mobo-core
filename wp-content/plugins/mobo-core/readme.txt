@@ -7,7 +7,7 @@ Requires PHP: 7.4
 Requires Plugins: woocommerce
 WC requires at least: 8.2
 WC tested up to: 10.9
-Stable tag: 10.34.101
+Stable tag: 10.34.102
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -144,6 +144,10 @@ Yes. Legacy installations should run one full Repair so product maps, image queu
 Mobo Core always clears WooCommerce product transients, WordPress post/object caches, and the changed product URL. The site administrator can configure deferred archive cache invalidation for product-category/tag archives, Shop, and Home from the Product settings tab. New installations default to a 15-minute batching window; archive invalidation can still be disabled explicitly. LiteSpeed Cache, WP Rocket, W3 Total Cache, and WP Super Cache are handled through their targeted APIs when available; custom integrations can opt in through the warmup filter. Mobo Core does not call wp_cache_flush(), rocket_clean_domain(), litespeed_purge_all, or another full-site purge. Since 10.33.16.2, after a successful targeted page-cache purge, only the current product permalink is queued for an anonymous GET warmup by the real Mobo cron. Category, tag, Shop, Home, and old permalinks are not preloaded by this warmup queue.
 
 == Changelog ==
+
+= 10.34.102 =
+* Cash on delivery (security review 10.34.101): a cash-on-delivery order reaches "processing" before the customer pays, and was bought from the Source wallet straight away, so fake orders could drain the wallet. It is now held as «پرداخت در محل؛ منتظر تأیید» with the usual «ارسال به …» / «رد (ارسال نشود)» buttons (admin notice and order screen) until the shop sends it. New setting in the checkout tab, under automatic ordering: «سفارش‌های «پرداخت در محل» منتظر تأیید من بمانند» (default on); off = bought automatically like an online-paid order. Payment method "cod"; other pay-later gateways through the filter mobo_core_pay_later_payment_methods. Online gateways, bank transfer and cheque are unchanged.
+* Carts with products from two Sources are paid (the sale is no longer blocked); the order is held for manual placement at the Sources and reported.
 
 = 10.34.101 =
 * New read-only «دفتر سود» tab: the recorded profit of completed Manbayar orders, per Connection, with sales and profit totals and a paged order list. Only orders recorded since the revenue ledger exists are shown (no backfill). An order refunded or cancelled after completion is listed with its status but left out of the totals; changing the order status back to completed counts it again. A record copied from another order (for example by an order duplication plugin) and records on refund orders are not counted. Display only: no order and no ledger record is changed (only the cached totals are stored).
