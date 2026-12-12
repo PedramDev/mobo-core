@@ -75,6 +75,8 @@ class Mobo_Core_Checkout_Validator {
 	const GATEWAY_COMPLETION_WINDOW   = 1800;
 	/** Round 5: terminal review state of an order completed while its Mobo purchase was not finished. */
 	const COMPLETED_REVIEW_STATUS     = 'held_completed_review';
+	/** Owner 2026-12-12: pay-later (cash on delivery) order waiting for the shop's approval. */
+	const UNPAID_REVIEW_STATUS        = 'held_unpaid_review';
 	/** Coverage audit 5: paid order whose address the central resolver has not decided yet (sell and hold). */
 	const ADDRESS_HOLD_STATUS         = 'held_address_pending';
 	const ADDRESS_HOLD_INDEX_OPTION   = 'mobo_core_address_pending_held_orders';
@@ -3912,7 +3914,7 @@ class Mobo_Core_Checkout_Validator {
 			return;
 		}
 		$status = sanitize_key( (string) $order->get_meta( '_mobo_order_submit_status', true ) );
-		if ( in_array( $status, array( 'aborted', 'dismissed_stale', 'not_mobo', 'blocked_clone', self::COMPLETED_REVIEW_STATUS ), true ) ) {
+		if ( in_array( $status, array( 'aborted', 'dismissed_stale', 'not_mobo', 'blocked_clone', self::COMPLETED_REVIEW_STATUS, self::UNPAID_REVIEW_STATUS ), true ) ) {
 			return; // Already a final decision for automation.
 		}
 		/* Round 6 item 1: the gateway decision comes first and sets the paid trigger
@@ -3994,6 +3996,110 @@ class Mobo_Core_Checkout_Validator {
 		} else {
 			$run();
 		}
+	}
+
+	/**
+	 * Owner 2026-12-12: payment methods whose orders reach "processing" before the
+	 * customer pays (cash on delivery). Such an order never spends the Source
+	 * wallet automatically: a fake order would otherwise be bought and returned.
+	 *
+	 * @param string $method WooCommerce payment method id.
+	 * @return bool
+	 */
+	public static function is_pay_later_method( $method ) {
+		$method = sanitize_key( (string) $method );
+		if ( '' === $method ) {
+			return false;
+		}
+		$methods = apply_filters( 'mobo_core_pay_later_payment_methods', array( 'cod' ) );
+		return in_array( $method, array_map( 'sanitize_key', (array) $methods ), true );
+	}
+
+	/**
+	 * Whether this order waits for the shop's approval before any Source purchase:
+	 * a pay-later order the administrator has not approved (Send / Retry).
+	 *
+	 * @param WC_Order $order Order.
+	 * @return bool
+	 */
+	private function order_needs_unpaid_approval( $order ) {
+		if ( ! $order instanceof WC_Order || ! method_exists( $order, 'get_payment_method' ) ) {
+			return false;
+		}
+		if ( ! self::is_pay_later_method( (string) $order->get_payment_method() ) ) {
+			return false;
+		}
+		return empty( $order->get_meta( '_mobo_order_unpaid_approved', true ) );
+	}
+
+	/**
+	 * The administrator's explicit Send / Retry is the shop's approval of a
+	 * pay-later order. Callers check capability and nonce.
+	 *
+	 * @param WC_Order $order Order.
+	 * @return void
+	 */
+	private function approve_unpaid_order_by_admin( $order ) {
+		if ( ! $order instanceof WC_Order || ! method_exists( $order, 'get_payment_method' ) || ! self::is_pay_later_method( (string) $order->get_payment_method() ) ) {
+			return;
+		}
+		$order->update_meta_data( '_mobo_order_unpaid_approved', array( 'userId' => get_current_user_id(), 'at' => time() ) );
+		$order->save_meta_data();
+	}
+
+	/**
+	 * Owner 2026-12-12: hold a pay-later order for the shop's approval. Same
+	 * Send / Dismiss list and order-screen buttons as the other held orders;
+	 * nothing is bought until the administrator sends it. An attempt already in
+	 * flight is never touched.
+	 *
+	 * @param WC_Order $order Order.
+	 * @param array    $scope Item scope.
+	 * @param string   $source Where the hold was decided.
+	 * @return bool Whether the order is (now) held.
+	 */
+	private function hold_unpaid_for_review( $order, $scope, $source ) {
+		if ( ! $order instanceof WC_Order || $this->bought_order_locked( $order, 'unpaid_review' ) || $this->order_was_already_sent_to_mobo( $order ) ) {
+			return false;
+		}
+		if ( 'none' !== $this->get_order_submission_attempt_state( $order ) ) {
+			return false;
+		}
+		$order_id = absint( $order->get_id() );
+		if ( self::UNPAID_REVIEW_STATUS === sanitize_key( (string) $order->get_meta( '_mobo_order_submit_status', true ) ) ) {
+			return true;
+		}
+		$order->delete_meta_data( '_mobo_order_submit_queued' );
+		$order->delete_meta_data( '_mobo_order_submit_context' );
+		$this->clear_order_defer_backoff_meta( $order );
+		$order->update_meta_data( '_mobo_order_submit_status', self::UNPAID_REVIEW_STATUS );
+		$order->update_meta_data( '_mobo_order_requires_review', 'yes' );
+		$order->update_meta_data( '_mobo_order_last_error_code', 'order_unpaid_review' );
+		$order->update_meta_data( '_mobo_order_last_error', 'Pay-later order (not paid yet); bought only after the shop approves it.' );
+		$order->update_meta_data( '_mobo_order_stale_held_at', time() );
+		$order->save_meta_data();
+		$brand = self::scope_brand( $scope );
+		$order->add_order_note( 'این سفارش «پرداخت در محل» است و هنوز پرداخت نشده. برای جلوگیری از خرید با سفارش جعلی، خرید از ' . $brand . ' تا تأیید شما انجام نمی‌شود. اگر سفارش واقعی است (مثلاً با مشتری تماس گرفته‌اید)، «ارسال به ' . $brand . '» را بزنید؛ اگر جعلی یا لغوشده است، «رد (ارسال نشود)».' );
+		$this->append_order_log( $order, 'order_unpaid_review', array( 'source' => sanitize_key( (string) $source ), 'paymentMethod' => sanitize_key( (string) $order->get_payment_method() ) ) );
+		$this->report_order_problem( $order, 'order_unpaid_review', 'info', 'سفارش پرداخت در محل منتظر تأیید مدیر فروشگاه برای خرید از ' . $brand . ' است', 'Pay-later order waiting for the shop to approve the Source purchase.', array( 'source' => sanitize_key( (string) $source ) ) );
+		$stale = get_option( self::STALE_INDEX_OPTION, array() );
+		$stale = is_array( $stale ) ? $stale : array();
+		$stale[ $order_id ] = time();
+		if ( count( $stale ) > 100 ) {
+			asort( $stale );
+			$stale = array_slice( $stale, -100, null, true );
+		}
+		update_option( self::STALE_INDEX_OPTION, $stale, false );
+		$connection_id = absint( $scope['connectionId'] ?? 0 );
+		$run           = function () use ( $order_id ) {
+			return $this->remove_order_queue_rows_for_order( $order_id );
+		};
+		if ( $connection_id > 0 && class_exists( 'Mobo_Core_Connection_Context' ) ) {
+			Mobo_Core_Connection_Context::run( $connection_id, $run );
+		} else {
+			$run();
+		}
+		return true;
 	}
 
 	/** @var bool B2-6: the current Source request is Checkout or Wallet payment. */
@@ -4647,7 +4753,7 @@ class Mobo_Core_Checkout_Validator {
 			$this->restore_bought_status( $order_object, 'status_processing' );
 			return;
 		}
-		if ( $order_object instanceof WC_Order && self::COMPLETED_REVIEW_STATUS === sanitize_key( (string) $order_object->get_meta( '_mobo_order_submit_status', true ) ) ) {
+		if ( $order_object instanceof WC_Order && in_array( sanitize_key( (string) $order_object->get_meta( '_mobo_order_submit_status', true ) ), array( self::COMPLETED_REVIEW_STATUS, self::UNPAID_REVIEW_STATUS ), true ) ) {
 			return; // Round 5: back to processing never revives it; only the admin's Send.
 		}
 		/* M1: "aborted" stays final for automation when the order returns to
@@ -4706,6 +4812,13 @@ class Mobo_Core_Checkout_Validator {
 		$connection_id = absint( isset( $scope['connectionId'] ) ? $scope['connectionId'] : 0 );
 		if ( $connection_id <= 0 || ! class_exists( 'Mobo_Core_Connection_Context' ) ) {
 			$this->add_unsubmittable_order_note( absint( $order_id ), $scope, 'status_processing_missing_connection_context' );
+			return;
+		}
+		/* Owner 2026-12-12: cash on delivery is not paid yet; a fake order must never
+		 * spend the Source wallet. Held for the shop's Send (auto-order on only; the
+		 * queue processor holds it too if auto-order is switched on later). */
+		if ( $this->order_needs_unpaid_approval( $order_object ) && $this->auto_order_enabled_for_connection_ids( array( $connection_id ) ) ) {
+			$this->hold_unpaid_for_review( $order_object, $scope, 'status_processing' );
 			return;
 		}
 
@@ -5305,6 +5418,10 @@ class Mobo_Core_Checkout_Validator {
 		if ( in_array( $status, array( 'queued', 'running', 'uncertain' ), true ) ) {
 			return false;
 		}
+		if ( $this->order_needs_unpaid_approval( $order ) ) {
+			$this->hold_unpaid_for_review( $order, $scope, sanitize_key( (string) ( $context['trigger'] ?? 'queue_request' ) ) );
+			return new WP_Error( 'mobo_core_order_unpaid_needs_approval', 'این سفارش پرداخت در محل است و تا تأیید مدیر فروشگاه از ' . self::scope_brand( $scope ) . ' خریده نمی‌شود.' );
+		}
 
 		$order->update_meta_data( '_mobo_order_submit_queued', 'yes' );
 		$order->update_meta_data( '_mobo_order_submit_queued_at', time() );
@@ -5739,7 +5856,7 @@ class Mobo_Core_Checkout_Validator {
 				return 'skip'; // Remote evidence or gone: reconciliation, never a hold-then-buy.
 			}
 			$status = sanitize_key( (string) $order->get_meta( '_mobo_order_submit_status', true ) );
-			if ( 'held_stale' !== $status && ! in_array( $status, array( 'dismissed_stale', 'stale_released' ), true ) ) {
+			if ( 'held_stale' !== $status && ! in_array( $status, array( 'dismissed_stale', 'stale_released', self::UNPAID_REVIEW_STATUS ), true ) ) {
 				$this->hold_stale_order( $order, $reason, $source );
 			}
 			if ( 'stale_released' === $status ) {
@@ -5841,11 +5958,12 @@ class Mobo_Core_Checkout_Validator {
 		$rows        = array();
 		$ship_rows   = array();
 		$review_rows = array();
-		$list_ids    = array( 'rows' => array(), 'ship_rows' => array(), 'review_rows' => array() );
+		$unpaid_rows = array();
+		$list_ids    = array( 'rows' => array(), 'ship_rows' => array(), 'review_rows' => array(), 'unpaid_rows' => array() );
 		foreach ( array_slice( array_keys( $index ), 0, 15 ) as $order_id ) {
 			$order = wc_get_order( absint( $order_id ) );
 			$held_status = $order instanceof WC_Order ? sanitize_key( (string) $order->get_meta( '_mobo_order_submit_status', true ) ) : '';
-			if ( ! $order instanceof WC_Order || ! in_array( $held_status, array( 'held_stale', self::COMPLETED_REVIEW_STATUS ), true ) ) {
+			if ( ! $order instanceof WC_Order || ! in_array( $held_status, array( 'held_stale', self::COMPLETED_REVIEW_STATUS, self::UNPAID_REVIEW_STATUS ), true ) ) {
 				unset( $index[ $order_id ] );
 				continue;
 			}
@@ -5855,7 +5973,7 @@ class Mobo_Core_Checkout_Validator {
 					. wp_nonce_field( $action . '_' . absint( $order_id ), '_wpnonce', true, false )
 					. '<button type="submit" class="button ' . esc_attr( $class ) . '">' . esc_html( $label ) . '</button></form>';
 			};
-			$row_list = self::COMPLETED_REVIEW_STATUS === $held_status ? 'review_rows' : ( 'shipping_mapping_added' === sanitize_key( (string) $order->get_meta( '_mobo_order_stale_reason', true ) ) ? 'ship_rows' : 'rows' );
+			$row_list = self::UNPAID_REVIEW_STATUS === $held_status ? 'unpaid_rows' : ( self::COMPLETED_REVIEW_STATUS === $held_status ? 'review_rows' : ( 'shipping_mapping_added' === sanitize_key( (string) $order->get_meta( '_mobo_order_stale_reason', true ) ) ? 'ship_rows' : 'rows' ) );
 			$list_ids[ $row_list ][] = absint( $order_id );
 			$row_brand     = $this->order_brand( $order );
 			${$row_list}[] = '<li><a href="' . esc_url( $order->get_edit_order_url() ) . '">سفارش #' . absint( $order_id ) . '</a> ('
@@ -5864,6 +5982,10 @@ class Mobo_Core_Checkout_Validator {
 				. $form( 'mobo_core_stale_order_dismiss', 'رد (ارسال نشود)', '', 'این سفارش هرگز خودکار به ' . $row_brand . ' ارسال نمی‌شود. ادامه می‌دهید؟' ) . '</li>';
 		}
 		update_option( self::STALE_INDEX_OPTION, $index, false );
+		if ( ! empty( $unpaid_rows ) ) {
+			$b = esc_html( $this->orders_brand( $list_ids['unpaid_rows'] ) );
+			echo '<div class="notice notice-warning"><p><strong>سفارش‌های «پرداخت در محل» منتظر تأیید شما هستند.</strong> این سفارش‌ها هنوز پرداخت نشده‌اند. برای جلوگیری از خرید با سفارش جعلی، خرید از ' . $b . ' بدون تأیید شما انجام نمی‌شود. اگر سفارش واقعی است (مثلاً با مشتری تماس گرفته‌اید)، «ارسال به ' . $b . '» را بزنید؛ اگر جعلی یا لغوشده است، «رد (ارسال نشود)».</p><ul>' . implode( '', $unpaid_rows ) . '</ul></div>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- rows escaped above.
+		}
 		if ( ! empty( $review_rows ) ) {
 			$b = esc_html( $this->orders_brand( $list_ids['review_rows'] ) );
 			echo '<div class="notice notice-warning"><p><strong>سفارش‌هایی پیش از خرید از ' . $b . ' «تکمیل‌شده» شدند.</strong> خرید خودکار برای این سفارش‌ها انجام نمی‌شود. اگر آن‌ها را دستی در ' . $b . ' ثبت کرده‌اید «رد (ارسال نشود)» را بزنید؛ در غیر این صورت «ارسال به ' . $b . '» را بزنید.</p><ul>' . implode( '', $review_rows ) . '</ul></div>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- rows escaped above.
@@ -5896,6 +6018,7 @@ class Mobo_Core_Checkout_Validator {
 	 * @return true|WP_Error|false Queue result.
 	 */
 	private function release_held_order_by_admin( $order, $trigger ) {
+		$this->approve_unpaid_order_by_admin( $order );
 		$order->update_meta_data( '_mobo_order_stale_override', array( 'userId' => get_current_user_id(), 'at' => time() ) );
 		if ( 'completed' === sanitize_key( (string) $order->get_status() ) ) {
 			/* Round 5: an explicit administrator Send may buy a completed order. */
@@ -5951,7 +6074,7 @@ class Mobo_Core_Checkout_Validator {
 		$order_id = isset( $_POST['order_id'] ) ? absint( $_POST['order_id'] ) : 0;
 		check_admin_referer( $action . '_' . $order_id );
 		$order = $order_id > 0 ? wc_get_order( $order_id ) : null;
-		if ( ! $order instanceof WC_Order || ! in_array( sanitize_key( (string) $order->get_meta( '_mobo_order_submit_status', true ) ), array( 'held_stale', self::COMPLETED_REVIEW_STATUS, self::ADDRESS_HOLD_STATUS ), true ) ) {
+		if ( ! $order instanceof WC_Order || ! in_array( sanitize_key( (string) $order->get_meta( '_mobo_order_submit_status', true ) ), array( 'held_stale', self::COMPLETED_REVIEW_STATUS, self::ADDRESS_HOLD_STATUS, self::UNPAID_REVIEW_STATUS ), true ) ) {
 			wp_die( 'این سفارش در وضعیت «نگه‌داشته‌شده به‌دلیل قدیمی بودن» نیست.', '', array( 'response' => 409, 'back_link' => true ) );
 		}
 		return $order;
@@ -6713,7 +6836,7 @@ class Mobo_Core_Checkout_Validator {
 				$this->cleanup_order_queue_item( $queue_item );
 				continue;
 			}
-			if ( in_array( $durable_submit_status, array( 'failed', 'aborted', 'price_review', 'blocked_clone', 'held_stale', 'dismissed_stale', 'held_refunded', self::COMPLETED_REVIEW_STATUS, self::ADDRESS_HOLD_STATUS ), true ) ) {
+			if ( in_array( $durable_submit_status, array( 'failed', 'aborted', 'price_review', 'blocked_clone', 'held_stale', 'dismissed_stale', 'held_refunded', self::COMPLETED_REVIEW_STATUS, self::ADDRESS_HOLD_STATUS, self::UNPAID_REVIEW_STATUS ), true ) ) {
 				$result['skipped']++;
 				$this->cleanup_order_queue_item( $queue_item );
 				continue;
@@ -6775,6 +6898,12 @@ class Mobo_Core_Checkout_Validator {
 			if ( ! $this->order_scope_is_submittable( $scope ) ) {
 				$result['skipped']++;
 				$this->mark_order_scope_unsubmittable( $order, $scope, 'queue_processor' );
+				$this->cleanup_order_queue_item( $queue_item );
+				continue;
+			}
+			if ( 'none' === $attempt_state && $this->order_needs_unpaid_approval( $order ) ) {
+				$result['skipped']++;
+				$this->hold_unpaid_for_review( $order, $scope, 'queue_processor' );
 				$this->cleanup_order_queue_item( $queue_item );
 				continue;
 			}
@@ -11082,6 +11211,10 @@ class Mobo_Core_Checkout_Validator {
 		if ( ! $this->order_status_allows_submission( $fresh ) ) {
 			return new WP_Error( 'mobo_core_final_order_status_changed', 'وضعیت سفارش WooCommerce قبل از پرداخت در ' . $this->order_brand( $fresh ) . ' از «در حال انجام» خارج شد؛ پرداخت در ' . $this->order_brand( $fresh ) . ' متوقف شد.', array( 'action' => 'abort', 'status' => $fresh->get_status() ) );
 		}
+		/* Owner 2026-12-12: last boundary for a pay-later order the shop has not approved. */
+		if ( $this->order_needs_unpaid_approval( $fresh ) ) {
+			return new WP_Error( 'mobo_core_final_order_unpaid', 'سفارش پرداخت در محل هنوز تأیید مدیر فروشگاه را ندارد؛ پرداخت در ' . $this->order_brand( $fresh ) . ' انجام نشد. پس از اطمینان از سفارش، «ارسال مجدد به ' . $this->order_brand( $fresh ) . '» را بزنید.', array( 'action' => 'abort' ) );
+		}
 
 		/* Last irreversible boundary: neither a Store currency switch nor a
 		 * changed signed Source monetary contract may reach Wallet unnoticed. */
@@ -11789,6 +11922,7 @@ class Mobo_Core_Checkout_Validator {
 			'blocked_clone'               => 'نگه‌داشته (سایت کپی)',
 			'held_stale'                  => 'نگه‌داشته برای تصمیم مدیر',
 			self::COMPLETED_REVIEW_STATUS => 'تکمیل‌شده پیش از خرید',
+			self::UNPAID_REVIEW_STATUS    => 'پرداخت در محل؛ منتظر تأیید',
 			self::ADDRESS_HOLD_STATUS     => 'منتظر تعیین تکلیف آدرس',
 			self::SHIPPING_HOLD_STATUS    => 'منتظر نگاشت روش ارسال',
 			'held_refunded'               => 'نگه‌داشته (بازپرداخت‌شده)',
@@ -13318,7 +13452,7 @@ class Mobo_Core_Checkout_Validator {
 
 		/* Round 6 item 4: for a held order Retry is the administrator's Send (same
 		 * capability + nonce checks above), so a held order never loses its Send. */
-		if ( in_array( sanitize_key( (string) $order->get_meta( '_mobo_order_submit_status', true ) ), array( 'held_stale', self::COMPLETED_REVIEW_STATUS, self::ADDRESS_HOLD_STATUS ), true ) ) {
+		if ( in_array( sanitize_key( (string) $order->get_meta( '_mobo_order_submit_status', true ) ), array( 'held_stale', self::COMPLETED_REVIEW_STATUS, self::ADDRESS_HOLD_STATUS, self::UNPAID_REVIEW_STATUS ), true ) ) {
 			$this->release_held_order_by_admin( $order, 'admin_retry_as_send' );
 			wp_safe_redirect( wp_get_referer() ? wp_get_referer() : $order->get_edit_order_url() );
 			exit;
@@ -13447,6 +13581,7 @@ class Mobo_Core_Checkout_Validator {
 				'priceReviewAcknowledged' => 'price_review' === $submit_status,
 			)
 		);
+		$this->approve_unpaid_order_by_admin( $order ); // Owner 2026-12-12: the administrator's Retry approves a pay-later order.
 		$result = $this->submit_order_to_mobo( $order, $retry_context );
 
 		if ( true === $result ) {
@@ -13693,6 +13828,7 @@ class Mobo_Core_Checkout_Validator {
 		 * buttons are rendered next to this state (no second Retry button). */
 		$held_labels = array(
 			'held_stale'                  => array( 'منتظر تصمیم شما: ارسال یا رد', 'این سفارش برای خرید خودکار نگه داشته شد. اگر قبلاً دستی در ' . $brand . ' ثبت نشده، «ارسال به ' . $brand . '» را بزنید؛ وگرنه «رد (ارسال نشود)».' ),
+			self::UNPAID_REVIEW_STATUS    => array( 'پرداخت در محل؛ منتظر تأیید شما', 'این سفارش هنوز پرداخت نشده و برای جلوگیری از خرید با سفارش جعلی، خودکار از ' . $brand . ' خریده نمی‌شود. اگر سفارش واقعی است «ارسال به ' . $brand . '» را بزنید؛ وگرنه «رد (ارسال نشود)».' ),
 			self::COMPLETED_REVIEW_STATUS => array( 'تکمیل‌شده پیش از خرید؛ منتظر تصمیم شما', 'سفارش پیش از تمام شدن خرید از ' . $brand . ' «تکمیل‌شده» شد و خودکار خریده نمی‌شود. «ارسال به ' . $brand . '» یا «رد (ارسال نشود)» را انتخاب کنید.' ),
 			/* UI audit 17: Send is allowed here (the purchase re-checks the address
 			 * and holds the order again if it is still undecided); say so. */
@@ -13925,12 +14061,12 @@ class Mobo_Core_Checkout_Validator {
 			return;
 		}
 		$status = sanitize_key( (string) $order->get_meta( '_mobo_order_submit_status', true ) );
-		if ( ! in_array( $status, array( 'held_stale', self::COMPLETED_REVIEW_STATUS, self::ADDRESS_HOLD_STATUS ), true ) ) {
+		if ( ! in_array( $status, array( 'held_stale', self::COMPLETED_REVIEW_STATUS, self::ADDRESS_HOLD_STATUS, self::UNPAID_REVIEW_STATUS ), true ) ) {
 			return;
 		}
 		$order_id = absint( $order->get_id() );
 		$brand    = $this->order_brand( $order );
-		echo '<p><strong>' . esc_html( self::COMPLETED_REVIEW_STATUS === $status ? 'این سفارش پیش از خرید از ' . $brand . ' «تکمیل‌شده» شد و منتظر تصمیم شماست.' : 'این سفارش برای خرید خودکار نگه داشته شد و منتظر تصمیم شماست.' ) . '</strong></p>';
+		echo '<p><strong>' . esc_html( self::UNPAID_REVIEW_STATUS === $status ? 'این سفارش «پرداخت در محل» است، هنوز پرداخت نشده و منتظر تأیید شما برای خرید از ' . $brand . ' است.' : ( self::COMPLETED_REVIEW_STATUS === $status ? 'این سفارش پیش از خرید از ' . $brand . ' «تکمیل‌شده» شد و منتظر تصمیم شماست.' : 'این سفارش برای خرید خودکار نگه داشته شد و منتظر تصمیم شماست.' ) ) . '</strong></p>';
 		foreach ( array(
 			array( 'mobo_core_stale_order_send', 'ارسال به ' . $brand, 'button button-primary', 'مطمئن هستید این سفارش قبلاً دستی در ' . $brand . ' ثبت نشده و اکنون باید خرید شود؟' ),
 			array( 'mobo_core_stale_order_dismiss', 'رد (ارسال نشود)', 'button', 'این سفارش هرگز خودکار به ' . $brand . ' ارسال نمی‌شود. ادامه می‌دهید؟' ),

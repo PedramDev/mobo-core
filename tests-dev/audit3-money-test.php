@@ -137,6 +137,8 @@ class WC_Order {
 	public function get_total_refunded() { return $this->refunded; }
 	public function get_currency() { return 'IRT'; }
 	public function has_status( $s ) { return in_array( $this->status, (array) $s, true ); }
+	public $payment_method = '';
+	public function get_payment_method() { return $this->payment_method; }
 }
 final class T_Date { private $t; public function __construct( $t ) { $this->t = $t; } public function getTimestamp() { return $this->t; } }
 
@@ -490,7 +492,7 @@ foreach ( array( 'failed', 'price_review' ) as $k => $st ) {
 /* only an explicit Send buys it */
 $b1->meta['_mobo_order_paid_trigger'] = 'admin_send';
 check( true === call( $cv, 'order_status_allows_submission', $b1 ) && false !== strpos( $src, "\$order->update_meta_data( '_mobo_order_paid_trigger', 'admin_send' );" ), "administrator Send of a completed review order sets an explicit trigger the purchase accepts" );
-check( false !== strpos( $src, "array( 'held_stale', self::COMPLETED_REVIEW_STATUS, self::ADDRESS_HOLD_STATUS ), true ) ) {\n\t\t\twp_die(" ), 'Send/Dismiss accept the review state' );
+check( false !== strpos( $src, "array( 'held_stale', self::COMPLETED_REVIEW_STATUS, self::ADDRESS_HOLD_STATUS, self::UNPAID_REVIEW_STATUS ), true ) ) {\n\t\t\twp_die(" ), 'Send/Dismiss accept the review state' );
 /* auto-order off: nothing at all */
 $GLOBALS['auto_off'] = true;
 Mobo_Core_Problem_Report::$log = array();
@@ -558,6 +560,46 @@ check( 'admin_send' === $hr->get_meta( '_mobo_order_paid_trigger' ) && ! isset( 
 $retry = substr( $src, strpos( $src, 'public function handle_admin_retry_mobo_order_submission()' ), 3200 );
 check( false !== strpos( $retry, "\$this->release_held_order_by_admin( \$order, 'admin_retry_as_send' );" ) && strpos( $retry, "check_admin_referer( 'mobo_core_retry_mobo_order_submission_' . \$order_id );" ) < strpos( $retry, 'release_held_order_by_admin' ) && strpos( $retry, "current_user_can( 'manage_woocommerce' )" ) < strpos( $retry, 'release_held_order_by_admin' ), 'Retry acts as Send for held orders, after the capability and nonce checks' );
 check( false !== strpos( $src, '$this->render_held_order_actions( $order );' ) && false !== strpos( $src, '$this->render_box_action( $action[0], $order_id, $action[1], $action[2], $action[3] );' ), 'order edit screen shows Send/Dismiss for held_stale and held_completed_review (manage_woocommerce, per-order nonce; no nested form)' );
+
+/* ------------------------------------------------------------------ */
+echo "\n[R21] owner 2026-12-12: cash on delivery is held for the shop's approval\n";
+$GLOBALS['opts'] = array(); $GLOBALS['orders'] = array(); unset( $GLOBALS['auto_off'] );
+$GLOBALS['opts']['mobo_core_order_auto_submit_enabled'] = '1';
+Mobo_Core_Problem_Report::$log = array();
+$cv = new $V();
+check( $V::is_pay_later_method( 'cod' ) && ! $V::is_pay_later_method( 'zarinpal' ) && ! $V::is_pay_later_method( '' ) && ! $V::is_pay_later_method( 'bacs' ), 'pay-later methods: cod only by default (bacs/cheque wait on-hold until the shop marks them processing)' );
+$cod = order_at( 6101, 60 ); $cod->payment_method = 'cod';
+$GLOBALS['orders'][6101] = $cod;
+$GLOBALS['opts']['mobo_core_mobo_order_submission_queue'] = array( '6101' => array( 'orderId' => 6101, 'queueToken' => 't', 'queuedAt' => time(), 'gen' => 2, 'context' => array() ) );
+$cv->handle_order_status_changed( 6101, 'pending', 'processing', $cod );
+check( 'held_unpaid_review' === $cod->get_meta( '_mobo_order_submit_status' ) && 'yes' === $cod->get_meta( '_mobo_order_requires_review' ) && ! isset( q_rows()['6101'] ), 'COD order entering processing -> held_unpaid_review, review flag, queue row removed' );
+check( 1 === count( $cod->notes ) && false !== strpos( $cod->notes[0], 'پرداخت در محل' ) && isset( get_option( $V::STALE_INDEX_OPTION )[6101] ), 'one Persian note and listed in the Send/Dismiss notice' );
+$cv->handle_order_status_changed( 6101, 'on-hold', 'processing', $cod );
+check( 1 === count( $cod->notes ) && 'held_unpaid_review' === $cod->get_meta( '_mobo_order_submit_status' ), 'back to processing never revives it (no second note, still held)' );
+$qbody = substr( $src, strpos( $src, 'private function queue_mobo_order_submission(' ), 4200 );
+check( false !== strpos( $qbody, 'if ( $this->order_needs_unpaid_approval( $order ) ) {' ) && strpos( $qbody, 'order_needs_unpaid_approval' ) < strpos( $qbody, "update_meta_data( '_mobo_order_submit_queued', 'yes' )" ), 'recovery / catch-up / Send queue path refuses an unapproved COD order before it is queued' );
+$cod->status = 'completed';
+$cv->handle_order_status_changed( 6101, 'processing', 'completed', $cod );
+check( 'held_unpaid_review' === $cod->get_meta( '_mobo_order_submit_status' ), 'shop completes it after delivery -> stays held (never bought automatically)' );
+$cod->status = 'processing';
+call( $cv, 'release_held_order_by_admin', $cod, 'admin_stale_release' );
+$approved = $cod->get_meta( '_mobo_order_unpaid_approved' );
+check( is_array( $approved ) && 1 === $approved['userId'] && ! call( $cv, 'order_needs_unpaid_approval', $cod ) && ! isset( get_option( $V::STALE_INDEX_OPTION )[6101] ), 'administrator Send approves it: approval recorded, out of the held list' );
+check( in_array( array( 'resolve', 'order_unpaid_review', '6101', 1 ), Mobo_Core_Problem_Report::$log, true ) || 'held_unpaid_review' !== $cod->get_meta( '_mobo_order_submit_status' ), 'after Send the order leaves the held state' );
+$on = order_at( 6102, 60 ); $on->payment_method = 'zarinpal';
+check( ! call( $cv, 'order_needs_unpaid_approval', $on ), 'online-paid order needs no approval (bought as before)' );
+check( true === call( $cv, 'hold_unpaid_for_review', $cod2 = order_at( 6103, 60, array( '_mobo_order_submit_status' => 'held_unpaid_review' ) ), array( 'connectionId' => 1 ), 't' ) && empty( $cod2->notes ), 'holding twice is a no-op (no duplicate note)' );
+$fin = substr( $src, strpos( $src, 'private function validate_order_before_wallet_payment(' ), 2600 );
+check( false !== strpos( $fin, 'order_needs_unpaid_approval( $fresh )' ) && false !== strpos( $fin, "'mobo_core_final_order_unpaid'" ), 'last boundary before Wallet refuses an unapproved COD order' );
+$proc = substr( $src, strpos( $src, "mark_order_scope_unsubmittable( \$order, \$scope, 'queue_processor' );" ), 600 );
+check( false !== strpos( $proc, "'none' === \$attempt_state && \$this->order_needs_unpaid_approval( \$order )" ), 'queue processor holds an unapproved COD order (only when no attempt is in flight)' );
+$retry = substr( $src, strpos( $src, 'public function handle_admin_retry_mobo_order_submission()' ), 20000 );
+check( strpos( $retry, '$this->approve_unpaid_order_by_admin( $order );' ) < strpos( $retry, '$result = $this->submit_order_to_mobo( $order, $retry_context );' ) && strpos( $retry, "check_admin_referer( 'mobo_core_retry_mobo_order_submission_' . \$order_id );" ) < strpos( $retry, 'approve_unpaid_order_by_admin' ), 'manual Retry approves a COD order only after the capability and nonce checks' );
+$GLOBALS['auto_off'] = true;
+$off = order_at( 6104, 60 ); $off->payment_method = 'cod'; $GLOBALS['orders'][6104] = $off;
+$cv->handle_order_status_changed( 6104, 'pending', 'processing', $off );
+check( 'held_unpaid_review' !== $off->get_meta( '_mobo_order_submit_status' ) && empty( $off->notes ), 'auto-order off: no hold notice (nothing would be bought; the processor holds it if auto-order is switched on later)' );
+unset( $GLOBALS['auto_off'] );
 
 echo PHP_EOL . ( $failures ? "FAILED: $failures of $checks" : "ALL $checks CHECKS PASSED" ) . PHP_EOL;
 exit( $failures ? 1 : 0 );

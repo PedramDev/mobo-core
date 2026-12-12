@@ -171,7 +171,7 @@ $hold = substr( $cv_src, strpos( $cv_src, 'private function hold_address_pending
 t_check( false !== strpos( $hold, "'_mobo_order_requires_review', 'yes'" ) && false !== strpos( $hold, 'Mobo_Core_Address_Attention::notify(' ) && false !== strpos( $hold, 'add_order_note(' ), '...review flag, Persian note, administrator notified (notice + e-mail)' );
 $re = substr( $cv_src, strpos( $cv_src, 'private function recheck_address_holds()' ), 9000 );
 t_check( false !== strpos( $re, "'_mobo_order_stale_reason', 'address_resolved'" ) && false !== strpos( $re, '! $this->is_order_submission_enabled()' ) && false === strpos( $re, 'queue_mobo_order_submission' ), 'resolved later -> "ready to send" (one-click Send), never an automatic purchase' );
-t_check( false !== strpos( $cv_src, "'held_refunded', self::COMPLETED_REVIEW_STATUS, self::ADDRESS_HOLD_STATUS )" ) && false !== strpos( $cv_src, "array( 'held_stale', self::COMPLETED_REVIEW_STATUS, self::ADDRESS_HOLD_STATUS ), true ) ) {\n\t\t\twp_die(" ), 'queue rows never revive it; Send/Dismiss accept it' );
+t_check( false !== strpos( $cv_src, "'held_refunded', self::COMPLETED_REVIEW_STATUS, self::ADDRESS_HOLD_STATUS, self::UNPAID_REVIEW_STATUS )" ) && false !== strpos( $cv_src, "array( 'held_stale', self::COMPLETED_REVIEW_STATUS, self::ADDRESS_HOLD_STATUS, self::UNPAID_REVIEW_STATUS ), true ) ) {\n\t\t\twp_die(" ), 'queue rows never revive it; Send/Dismiss accept it' );
 t_check( false !== strpos( $re, "Mobo_Core_Problem_Report::resolve( 'location_resolution_pending'" ), 'the per-order problem resolves once the address is decided' );
 
 echo "\n[6] shopper wording\n";

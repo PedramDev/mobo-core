@@ -184,7 +184,7 @@ $cv = file_get_contents( $inc . 'class-mobo-core-checkout-validator.php' );
 $p_hold = strpos( $cv, "\$this->hold_order_for_clone_review( \$order, 'queue_processor' );" );
 $p_submit = strpos( $cv, '$submit = $this->submit_order_to_mobo( $order, $context );' );
 mobo_assert( false !== $p_hold && false !== $p_submit && $p_hold < $p_submit, 'queue worker holds before any reconcile/submit' );
-mobo_assert( false !== strpos( $cv, "array( 'failed', 'aborted', 'price_review', 'blocked_clone', 'held_stale', 'dismissed_stale', 'held_refunded', self::COMPLETED_REVIEW_STATUS, self::ADDRESS_HOLD_STATUS )" ), 'blocked_clone is terminal for automation' );
+mobo_assert( false !== strpos( $cv, "array( 'failed', 'aborted', 'price_review', 'blocked_clone', 'held_stale', 'dismissed_stale', 'held_refunded', self::COMPLETED_REVIEW_STATUS, self::ADDRESS_HOLD_STATUS, self::UNPAID_REVIEW_STATUS )" ), 'blocked_clone is terminal for automation' );
 $rest = file_get_contents( $inc . 'class-mobo-core-rest-controller.php' );
 mobo_assert( false !== strpos( $rest, "Mobo_Core_Clone_Guard::bind_current_site( 'provision' )" ), 'provisioning re-binds the site' );
 $health = file_get_contents( $inc . 'class-mobo-core-health-reporter.php' );
