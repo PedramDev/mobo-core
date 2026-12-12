@@ -3408,6 +3408,7 @@ class Mobo_Core_Admin {
 							<?php $this->bool_field( 'تکمیل خودکار سفارش‌هایی که همه اقلامشان از ' . $brand . ' است، بعد از ثبت موفق', 'mobo_core_mobo_order_auto_complete_enabled' ); ?>
 							<?php $this->bool_field( 'بررسی اختلاف قیمت قبل از خرید خودکار', 'mobo_core_source_price_guard_enabled', false, '', 'پیش از پرداخت، قیمت هر عدد در سبد Source با قیمت همگام‌شده مقایسه می‌شود. قیمت ارزان‌تر (تا نصف) خودکار پرداخت می‌شود؛ قیمت گران‌تر از حد مجاز سفارش را به بررسی دستی می‌برد. فقط اگر قالب قیمت Source ناسازگار است و پشتیبانی پلاگین تأیید کرده، خاموش کنید.', '1' ); ?>
 							<?php $this->int_field( 'حد مجاز گران‌تر بودن قیمت Source / درصد', 'mobo_core_source_price_tolerance_percent', 0, 20, 0 ); ?>
+							<?php $this->bool_field( 'سفارش‌های «پرداخت در محل» منتظر تأیید من بمانند', 'mobo_core_pay_later_requires_approval', false, '', 'روشن (پیشنهادی): سفارش پرداخت در محل هنوز پرداخت نشده است؛ خودکار از ' . $brand . ' خریده نمی‌شود تا شما در اعلان پیشخوان یا صفحه‌ی سفارش «ارسال به ' . $brand . '» را بزنید. این کار جلوی خالی شدن کیف پول با سفارش جعلی را می‌گیرد. خاموش: مثل سفارش‌های پرداخت آنلاین، بلافاصله خودکار خریده می‌شود. سفارش‌هایی که از قبل منتظر تأیید هستند با خاموش کردن خریده نمی‌شوند؛ برای آن‌ها «ارسال» را بزنید.', '1' ); ?>
 							<?php $this->int_field( 'حداکثر سن سفارش برای خرید خودکار / ساعت (قدیمی‌ترها برای تأیید مدیر نگه داشته می‌شوند)', 'mobo_core_order_auto_submit_max_age_hours', 1, 720, 48 ); ?>
 							<div class="mobo-field">
 								<label for="mobo_core_mixed_cart_policy">سبد ترکیبی (<?php echo esc_html( $brand ); ?> + سایر محصولات)</label>
@@ -10888,6 +10889,7 @@ https://source.example/products/test-product/
 						'mobo_core_mobo_order_submission_enabled',
 						'mobo_core_mobo_order_auto_complete_enabled',
 						'mobo_core_source_price_guard_enabled',
+						'mobo_core_pay_later_requires_approval',
 						'mobo_core_checkout_external_validation_enabled',
 						'mobo_core_address_mapping_show_all_countries',
 					)

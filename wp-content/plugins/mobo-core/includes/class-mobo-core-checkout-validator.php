@@ -4033,6 +4033,10 @@ class Mobo_Core_Checkout_Validator {
 		if ( ! self::is_pay_later_method( (string) $order->get_payment_method() ) ) {
 			return false;
 		}
+		/* Owner 2026-12-12: the shop decides (setting, default ON); off = bought like a paid order. */
+		if ( class_exists( 'Mobo_Core_Settings' ) && ! Mobo_Core_Settings::enabled( 'mobo_core_pay_later_requires_approval', '1' ) ) {
+			return false;
+		}
 		return empty( $order->get_meta( '_mobo_order_unpaid_approved', true ) );
 	}
 

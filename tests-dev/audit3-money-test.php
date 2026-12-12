@@ -588,6 +588,13 @@ check( is_array( $approved ) && 1 === $approved['userId'] && ! call( $cv, 'order
 check( in_array( array( 'resolve', 'order_unpaid_review', '6101', 1 ), Mobo_Core_Problem_Report::$log, true ) || 'held_unpaid_review' !== $cod->get_meta( '_mobo_order_submit_status' ), 'after Send the order leaves the held state' );
 $on = order_at( 6102, 60 ); $on->payment_method = 'zarinpal';
 check( ! call( $cv, 'order_needs_unpaid_approval', $on ), 'online-paid order needs no approval (bought as before)' );
+$sw = order_at( 6105, 60 ); $sw->payment_method = 'cod';
+check( call( $cv, 'order_needs_unpaid_approval', $sw ), 'setting absent -> default ON: COD needs approval' );
+$GLOBALS['opts']['mobo_core_pay_later_requires_approval'] = '0';
+check( ! call( $cv, 'order_needs_unpaid_approval', $sw ), 'shop switched the setting off -> COD bought like a paid order' );
+$GLOBALS['opts']['mobo_core_pay_later_requires_approval'] = '1';
+check( call( $cv, 'order_needs_unpaid_approval', $sw ), 'setting on -> COD waits for approval' );
+unset( $GLOBALS['opts']['mobo_core_pay_later_requires_approval'] );
 check( true === call( $cv, 'hold_unpaid_for_review', $cod2 = order_at( 6103, 60, array( '_mobo_order_submit_status' => 'held_unpaid_review' ) ), array( 'connectionId' => 1 ), 't' ) && empty( $cod2->notes ), 'holding twice is a no-op (no duplicate note)' );
 $fin = substr( $src, strpos( $src, 'private function validate_order_before_wallet_payment(' ), 2600 );
 check( false !== strpos( $fin, 'order_needs_unpaid_approval( $fresh )' ) && false !== strpos( $fin, "'mobo_core_final_order_unpaid'" ), 'last boundary before Wallet refuses an unapproved COD order' );
